@@ -395,8 +395,13 @@ struct InputElementDesc {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct TaaParams {
-    inv_view_proj_cur: [[f32; 4]; 4],
+    /// World space <- view space, current frame. Not inv(VP): cond(VP) is 4.4e7 on this
+    /// camera, so the composed float32 inverse is lossy. See camera::inv_view.
+    inv_view_cur: [[f32; 4]; 4],
     view_proj_prev: [[f32; 4]; 4],
+    /// m00, m11, m22, m23 of the current projection, so the shader can recover `w`
+    /// from the depth buffer instead of assuming it.
+    proj_cur: [f32; 4],
     jitter_cur: [f32; 4],
     jitter_prev: [f32; 4],
     resolve: [f32; 4],
@@ -409,8 +414,9 @@ impl TaaParams {
             // Identity until stage 2b feeds the game's real matrices. The shader
             // only uses these when gResolve.w > 0.5, which stays 0 until then,
             // so an identity here is inert rather than wrong.
-            inv_view_proj_cur: identity(),
+            inv_view_cur: identity(),
             view_proj_prev: identity(),
+            proj_cur: [1.0, 1.0, -1.0, 0.0],
             jitter_cur: [0.0; 4],
             jitter_prev: [0.0; 4],
             // x = history weight, y = depth-rejection threshold,
@@ -2040,8 +2046,9 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     // decode has succeeded yet the fields stay identity, which is inert because
     // history_weight is 0.0 and the shader only reads them when gResolve.w > 0.5.
     if let Some(m) = crate::camera::take_for_present() {
-        p.inv_view_proj_cur = transpose_for_hlsl(m.inv_vp_cur);
+        p.inv_view_cur = transpose_for_hlsl(m.inv_view_cur);
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
+        p.proj_cur = m.proj_cur;
     }
     std::ptr::copy_nonoverlapping(
         &p as *const TaaParams,

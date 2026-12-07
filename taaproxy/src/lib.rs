@@ -393,6 +393,17 @@ static CB_SEEN: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::ne
 fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
     CB_SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
+
+/// Has this resource ever been bound to a shader stage we hook?
+///
+/// The camera decode finds roughly twenty buffers per frame carrying camera-shaped data,
+/// and they are not all the same camera — probes, and more than one projection at the
+/// camera's own position. A resource that was bound at VSSetConstantBuffers or
+/// PSSetConstantBuffers is one the driver actually consumed for a draw, which separates
+/// the camera the game rendered with from ones it merely uploaded.
+pub fn res_bound_at_stage(res: usize) -> bool {
+    cb_seen().lock().map_or(false, |g| g.contains(&res))
+}
 // Per-res hex-dump budget for CB uploads (content changes every frame; caps log size).
 static CB_DUMP_COUNT: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 fn cb_dump_count() -> &'static Mutex<std::collections::HashMap<usize, u32>> {

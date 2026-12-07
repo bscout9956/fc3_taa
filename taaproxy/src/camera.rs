@@ -312,10 +312,21 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // twenty buffers per frame decode, so "last write wins" is not automatically
             // the main camera: a shadow or reflection camera carries the same shape with
             // a different projection. Without this the winner is anonymous.
-            if decode_res().lock().map_or(false, |mut g| g.insert(res)) {
+            // Whether the driver ever bound this buffer to a hooked shader stage, and
+            // how often it decodes. The main camera updates every frame and is consumed
+            // by a draw; a probe may upload without ever being bound, and a second
+            // projection at the same position may belong to a pass we do not care about.
+            // Counting separates "once at startup" from "once per frame".
+            let bound = crate::res_bound_at_stage(res);
+            let n = decode_counts().lock().map_or(0, |mut g| {
+                *g.entry(res).or_insert(0u64) += 1;
+                g[&res]
+            });
+            if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 {
                 log(format!(
-                    "cam: decode res={res:#x} len={} m00={:.6} m11={:.6} m22={:.6} m23={:.6}                      pos=({:.1},{:.1},{:.1})",
-                    data.len(), cam.m00, cam.m11, cam.m22, cam.m23,
+                    "cam: decode #{n} res={res:#x} len={} bound={} m00={:.6} m11={:.6}                      m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
+                    data.len(), if bound { 1 } else { 0 },
+                    cam.m00, cam.m11, cam.m22, cam.m23,
                     cam.pos[0], cam.pos[1], cam.pos[2]
                 ));
             }
@@ -349,10 +360,11 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     }
 }
 
-/// Resources that have decoded successfully, so each one is named once.
-fn decode_res() -> &'static Mutex<std::collections::HashSet<usize>> {
-    static D: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
-    D.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+/// Per-resource decode counts, so a resource that updates every frame is told apart
+/// from one that uploaded a single projection at startup.
+fn decode_counts() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
+    static D: OnceLock<Mutex<std::collections::HashMap<usize, u64>>> = OnceLock::new();
+    D.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 /// Per-resource Unmap observation counts, for the `cam: obs` lines above.
@@ -369,7 +381,6 @@ fn reject_logged() -> &'static Mutex<std::collections::HashSet<usize>> {
 }
 
 static WATCH_LOGGED: AtomicBool = AtomicBool::new(false);
-static DECODE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Why the resolve sees no camera. Reported by the reading image, which otherwise has
 /// no way to tell "nothing decoded" from "the section is not shared" from "the watch
@@ -476,57 +487,44 @@ fn build_vp(cam: &Camera) -> M4 {
     out
 }
 
-/// inv(VP), built analytically instead of by general cofactor inversion.
+/// inv(V), the world-from-view matrix of the current frame.
 ///
-/// V is rigid, so `inv(V) = [R^T | pos]` — exact, because the rows of R are
-/// orthonormal by construction (the decode rejects anything that is not). The
-/// translation is `+pos`, not `-R^T pos`: V maps a world point p to `R·p - R·pos`, so
-/// its inverse maps a view point x back to `R^T·x + pos`. Getting that sign wrong is
-/// not a small error — it offsets every reprojected pixel by twice the camera position.
+/// `inv(V) = [R^T | pos]`, exact because the decode rejects anything whose rows are not
+/// orthonormal. The translation is `+pos`, not `-R^T pos`: V maps a world point p to
+/// `R*p - R*pos`, so its inverse maps a view point x back to `R^T*x + pos`. Getting that
+/// sign wrong offsets every reprojected pixel by twice the camera position.
 ///
-/// P keeps the projection's own sparse shape, so its inverse is four reciprocals and
-/// one negation. Both halves are cheap enough to redo every frame, and the product is
-/// checked against a numeric inverse in tools/check_vp_inv.py before it ships.
-fn inv_view_proj(cam: &Camera) -> M4 {
-    let mut ivp = [[0f32; 4]; 4];
-    // inv(P), columns as derived from P * x = e_i:
-    //   x0 = (1/m00, 0, 0, 0), x1 = (0, 1/m11, 0, 0),
-    //   x2 = (0, 0, 0, 1/m23), x3 = (0, 0, -1, m22/m23).
-    let ip = [
-        [1.0 / cam.m00, 0.0, 0.0, 0.0],
-        [0.0, 1.0 / cam.m11, 0.0, 0.0],
-        [0.0, 0.0, 0.0, -1.0],
-        [0.0, 0.0, 1.0 / cam.m23, cam.m22 / cam.m23],
-    ];
-    // inv(V) = [R^T | -R^T p]; then inv(VP) = inv(V) * inv(P). Written in plain
-    // row/column order so the product reads the way it is defined: an earlier version
-    // indexed the accumulator as ivp[i][j] while summing over the *j*th row of inv(V),
-    // which returned the transpose. tools/check_vp_inv.py caught it.
+/// This is deliberately *not* `inv(VP)`. `cond(VP)` measures 4.4e7 on this camera,
+/// because zn=0.1 against zf~=7993 spans world units of thousands against clip units of
+/// ~1; in float32 the composed inverse leaves a residual of 0.26 even for numpy's own.
+/// `inv(V)` alone has unit rotation and a translation of ~1254, so handing it to the
+/// shader separately keeps every intermediate bounded. tools/check_vp_inv.py checks the
+/// product against a numeric inverse.
+fn inv_view(cam: &Camera) -> M4 {
+    let mut out = [[0f32; 4]; 4];
     for i in 0..4 {
         for j in 0..4 {
-            let mut sum = 0.0;
-            for k in 0..4 {
-                let a = match (i, k) {
-                    (3, 3) => 1.0,
-                    (3, _) => 0.0,
-                    // The translation column of inv(V) is +pos.
-                    (_, 3) => cam.pos[i],
-                    _ => cam.r[i][k],
-                };
-                sum += a * ip[k][j];
-            }
-            ivp[i][j] = sum;
+            out[i][j] = match (i, j) {
+                (3, 3) => 1.0,
+                (3, _) => 0.0,
+                (_, 3) => cam.pos[i],
+                _ => cam.r[j][i],
+            };
         }
     }
-    ivp
+    out
 }
 
 /// What the resolve needs for one present.
 pub struct PresentMatrices {
-    /// Clip space of the current frame -> world space.
-    pub inv_vp_cur: M4,
+    /// World space <- view space, current frame. Bounded intermediates; see inv_view.
+    pub inv_view_cur: M4,
     /// World space -> clip space of the frame history was drawn with.
     pub vp_prev: M4,
+    /// The current projection's own entries (m00, m11, m22, m23). The shader needs them
+    /// to recover `w` from the depth buffer: `z_view = -m23 / (z_ndc + m22)`, and
+    /// `w = -z_view`. Without them an unprojection has no way to scale the clip vector.
+    pub proj_cur: [f32; 4],
 }
 
 /// (current, previous) frame matrices for the resolve. The previous slot is the matrix
@@ -546,8 +544,9 @@ pub fn take_for_present() -> Option<PresentMatrices> {
         *g = Some(cur);
     }
     Some(PresentMatrices {
-        inv_vp_cur: inv_view_proj(&cam),
+        inv_view_cur: inv_view(&cam),
         vp_prev: prev.unwrap_or(cur),
+        proj_cur: [cam.m00, cam.m11, cam.m22, cam.m23],
     })
 }
 

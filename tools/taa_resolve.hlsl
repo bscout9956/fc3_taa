@@ -32,12 +32,22 @@
 
 cbuffer TaaParams : register(b0)
 {
-    // Clip space of the current frame -> world space. Row-major, D3D style
-    // (mul(matrix, vector) treats it as row-vector times matrix).
-    float4x4 gInvViewProjCur;
+    // World space <- view space, current frame. Row-major, D3D style: mul(matrix,
+    // vector) treats it as row-vector times matrix, so the proxy transposes on upload.
+    //
+    // This is inv(V), NOT inv(VP). cond(VP) measures 4.4e7 for this camera -- zn=0.1
+    // against zf~=7993 spans world units of thousands against clip units of ~1 -- so a
+    // float32 inv(VP) leaves a residual of 0.26 even when computed exactly in float64
+    // and then rounded. inv(V) has unit rotation and a translation of ~1254, and the
+    // projection is applied separately below, so every intermediate stays bounded.
+    float4x4 gInvViewCur;
 
     // World space -> clip space of the previous frame.
     float4x4 gViewProjPrev;
+
+    // m00, m11, m22, m23 of the current projection. Needed to recover w from depth:
+    // an unprojection cannot scale the clip vector without it.
+    float4 gProjCur;
 
     // xy = sub-pixel jitter applied to the current frame, in pixels.
     // zw = sub-pixel jitter applied to the previous frame, in pixels.
@@ -89,18 +99,40 @@ VSOut MainVS(uint vid : SV_VertexID)
     return o;
 }
 
-// Rebuild the current fragment's clip position from its screen uv, so we have
-// something to push through gInvViewProjCur.
-float4 CurrentClipFromUv(float2 uv, float depth)
+// Reconstruct the current fragment's view-space position from its screen uv and the
+// depth buffer.
+//
+// The earlier version pushed float4(ndcX, ndcY, depth, 1.0) straight through inv(VP).
+// That is wrong: a clip vector has to carry its own w, and with w fixed at 1 the
+// unprojection is only correct for points that happen to sit at w = 1. The depth buffer
+// supplies what was missing.
+//
+// With clip = P * view and P's last row (0,0,-1,0):
+//     clip.w  = -z_view
+//     clip.z  =  m22*z_view + m23
+//     z_ndc   =  clip.z / clip.w = (m22*z_view + m23) / (-z_view)
+// solving for z_view gives  z_view = -m23 / (z_ndc + m22),  and w = -z_view.
+// Then clip.x = m00*x_view and clip.y = m11*y_view, so x_view = ndc.x*w/m00.
+float3 ReconstructView(float2 uv, float depth)
 {
     float ndcX = uv.x * 2.0 - 1.0;
     float ndcY = 1.0 - uv.y * 2.0;
-    return float4(ndcX, ndcY, depth, 1.0);
+    // D3D window depth is [0,1]; NDC z is [-1,1].
+    float zNdc = depth * 2.0 - 1.0;
+    float m22 = gProjCur.z;
+    float zView = -gProjCur.w / (zNdc + m22);
+    // Behind the camera, or exactly on the far plane (zNdc + m22 -> 0): the caller's
+    // off-screen handling neutralises whatever comes out.
+    float w = -zView;
+    float xView = ndcX * w / gProjCur.x;
+    float yView = ndcY * w / gProjCur.y;
+    return float3(xView, yView, zView);
 }
 
-float2 ProjectToPrevUv(float2 clipXY, float depth)
+float2 ProjectToPrevUv(float2 uv, float depth)
 {
-    float4 world = mul(gInvViewProjCur, float4(clipXY, depth, 1.0));
+    float3 view = ReconstructView(uv, depth);
+    float4 world = mul(gInvViewCur, float4(view, 1.0));
     float4 prevClip = mul(gViewProjPrev, world);
     // Plain perspective divide. Points that land behind the previous camera
     // (w <= 0) produce garbage uv, which the point-clamp sampler and the
@@ -126,8 +158,7 @@ float4 MainPS(VSOut i) : SV_Target
 #if DEPTH_REJECTION == 1
     if (gResolve.w > 0.5)
     {
-        float4 clipCur = CurrentClipFromUv(uv, depth);
-        prevUv = ProjectToPrevUv(clipCur.xy, depth);
+        prevUv = ProjectToPrevUv(uv, depth);
     }
     else
 #endif
