@@ -20,7 +20,7 @@ use std::ffi::{c_void, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::collections::HashSet;
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -662,10 +662,94 @@ static CBREAD_STAGING_SIZE: AtomicU32 = AtomicU32::new(0);
 static CBREAD_BURST: AtomicU32 = AtomicU32::new(0);
 /// Last logged payload per CB slot, so an unchanged buffer is logged once
 /// instead of once per frame. Index 0..15 = VS slots, 16..31 = PS slots.
-static CBREAD_LAST: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+/// Last logged payload per dedup key, so an unchanged buffer is logged once
+/// instead of once per frame. A map, not a fixed array: the key used to be a
+/// slot index, and a caller that passed a resource pointer instead indexed far
+/// past the table and took an access violation in the game's render thread.
+static CBREAD_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u64>>> = OnceLock::new();
+
+fn cbread_last() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
+    CBREAD_LAST.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Cached: this is called from the SetConstantBuffers thunks, once per draw
+/// batch, and std::env::var allocates.
+static CBREAD_ON: OnceLock<bool> = OnceLock::new();
+
+/// Handing the constant-buffer slot table from the d3d11 copy of this crate to
+/// the dxgi copy, which is the one that sees Present.
+///
+/// They are separate loaded images with separate statics. SetConstantBuffers
+/// runs in the d3d11 copy, so only it ever has CB pointers; Present runs in the
+/// dxgi copy, which found an empty table and skipped every CB — hence zero
+/// readback lines ever, despite the burst arming correctly.
+///
+/// A named file mapping was tried first and does not work here: both copies ask
+/// for the byte-identical name inside the same process and OpenFileMappingW
+/// still returns ERROR_FILE_NOT_FOUND. A small binary file sidesteps the name
+/// lookup entirely, and because both sides only touch it while the F10 burst is
+/// armed, the I/O stays bounded to the burst rather than every frame.
+///
+/// The readback itself stays at Present. Copying and Map(READ) from inside a
+/// SetConstantBuffers hook re-enters the context mid-state and took an access
+/// violation in the game's render thread, while taa.rs does the same copy at
+/// Present without trouble.
+const CBSLOTS_PATH: &str = "C:/vibedev/fc3_taa/logs/cbslots.bin";
+const CBSLOTS_MAGIC: usize = 0x43425331; // "CBS1"
+/// magic, dev, ctx, then 16 VS pointers and 16 PS pointers.
+const CBSLOTS_SIZE: usize = 4 + 2 * 4 + 32 * 4;
+
+fn cbslots_write(
+    dev: *mut c_void,
+    ctx: *mut c_void,
+    vs: &[AtomicPtr<c_void>],
+    ps: &[AtomicPtr<c_void>],
+) {
+    let mut b = vec![0u8; CBSLOTS_SIZE];
+    let mut w = |off: usize, v: u32| {
+        let n = v.to_le_bytes();
+        b[off..off + 4].copy_from_slice(&n);
+    };
+    w(0, CBSLOTS_MAGIC as u32);
+    w(4, dev as usize as u32);
+    w(8, ctx as usize as u32);
+    for i in 0..16 {
+        w(12 + i * 4, vs[i].load(Ordering::Relaxed) as usize as u32);
+    }
+    for i in 0..16 {
+        w(12 + 64 + i * 4, ps[i].load(Ordering::Relaxed) as usize as u32);
+    }
+    let _ = std::fs::write(CBSLOTS_PATH, b);
+}
+
+/// Read the table the d3d11 copy last published. None when the file is absent,
+/// short, or not ours, so the caller falls back to its own (empty) table.
+fn cbslots_read() -> Option<(*mut c_void, *mut c_void, [*mut c_void; 16], [*mut c_void; 16])> {
+    let b = std::fs::read(CBSLOTS_PATH).ok()?;
+    if b.len() < CBSLOTS_SIZE {
+        return None;
+    }
+    let g = |off: usize| u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]) as usize;
+    if g(0) != CBSLOTS_MAGIC {
+        return None;
+    }
+    let mut vs = [std::ptr::null_mut(); 16];
+    let mut ps = [std::ptr::null_mut(); 16];
+    for i in 0..16 {
+        vs[i] = g(12 + i * 4) as *mut c_void;
+    }
+    for i in 0..16 {
+        ps[i] = g(12 + 64 + i * 4) as *mut c_void;
+    }
+    Some((g(4) as *mut c_void, g(8) as *mut c_void, vs, ps))
+}
 
 fn cbread_enabled() -> bool {
-    std::env::var("FC3_TAA_CBREAD").map(|v| v == "1").unwrap_or(false)
+    *CBREAD_ON.get_or_init(|| {
+        std::env::var("FC3_TAA_CBREAD")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+    })
 }
 
 /// Bisect switch for the framerate regression: load and forward the proxy but
@@ -704,7 +788,17 @@ unsafe fn readback_cb(
         log(format!("taa: [cbread] {label} res_byte_width unknown — skipped"));
         return false;
     };
-    let width = width.min(4096);
+    // CopyResource copies the resource's whole ByteWidth, so the staging buffer
+    // must be at least that large. Clamping the width without clamping the copy
+    // would write past the end of an undersized buffer, so anything bigger than
+    // the readback cap is refused instead.
+    const CBREAD_MAX_BYTES: u32 = 4096;
+    if width > CBREAD_MAX_BYTES {
+        log(format!(
+            "taa: [cbread] {label} res_byte_width={width} exceeds {CBREAD_MAX_BYTES} — skipped"
+        ));
+        return false;
+    }
     if CBREAD_STAGING_SIZE.load(Ordering::Relaxed) < width {
         let old = CBREAD_STAGING.swap(std::ptr::null_mut(), Ordering::Relaxed);
         if !old.is_null() {
@@ -755,7 +849,16 @@ unsafe fn readback_cb(
     // the per-frame camera candidate, and that is what we are looking for.
     let h = fnv1a(mb.data as *const u8, n);
     let changed = match dedup_key {
-        Some(k) => CBREAD_LAST[k].swap(h, Ordering::Relaxed) != h,
+        Some(k) => {
+            let mut m = match cbread_last().lock() {
+                Ok(g) => g,
+                Err(_) => return true,
+            };
+            let e = m.entry(k).or_insert(0);
+            let old = *e;
+            *e = h;
+            old != h
+        }
         None => true,
     };
     if changed {
@@ -1249,6 +1352,10 @@ unsafe extern "system" fn thunk_pscb(
             }
         }
     }
+    if cbread_enabled() {
+        let c = CTX.load(Ordering::Relaxed);
+        cbslots_write(c, c, &VS_CB_SLOTS, &PS_CB_SLOTS);
+    }
     let budget = PSCB_BUDGET.load(Ordering::Relaxed);
     if budget > 0 && verbose() && !pp_cbs.is_null() {
         let cb = unsafe { *pp_cbs };
@@ -1292,6 +1399,10 @@ unsafe extern "system" fn thunk_vscb(
             }
         }
     }
+    if cbread_enabled() {
+        let c = CTX.load(Ordering::Relaxed);
+        cbslots_write(c, c, &VS_CB_SLOTS, &PS_CB_SLOTS);
+    }
     let budget = VSCB_BUDGET.load(Ordering::Relaxed);
     if budget > 0 && verbose() && !pp_cbs.is_null() {
         let cb = unsafe { *pp_cbs };
@@ -1326,15 +1437,35 @@ unsafe extern "system" fn thunk_present(
     // camera matrix regardless of how the game got the bytes in there.
     if cbread_enabled() && DUMP_OPEN.load(Ordering::Relaxed) && CBREAD_FRAMES.load(Ordering::Relaxed) > 0 {
         CBREAD_FRAMES.store(CBREAD_FRAMES.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
-        let dev = DEVICE.load(Ordering::Relaxed);
-        let ctx = CTX.load(Ordering::Relaxed);
+        let mut dev = DEVICE.load(Ordering::Relaxed);
+        let mut ctx = CTX.load(Ordering::Relaxed);
+        // This copy hooks Present but not SetConstantBuffers, so its own table is
+        // empty. Take the one the d3d11 copy published; the pointers are valid
+        // because both copies live in this process.
+        let mut pvs = [std::ptr::null_mut(); 16];
+        let mut pps = [std::ptr::null_mut(); 16];
+        if let Some((d2, c2, v2, p2)) = cbslots_read() {
+            dev = d2;
+            ctx = c2;
+            pvs = v2;
+            pps = p2;
+            log(format!(
+                "taa: [cbread] took published slots dev={dev:p} ctx={ctx:p} vs={} ps={}",
+                pvs.iter().filter(|p| !p.is_null()).count(),
+                pps.iter().filter(|p| !p.is_null()).count()
+            ));
+        }
         if !dev.is_null() && !ctx.is_null() {
             let burst = CBREAD_BURST.load(Ordering::Relaxed);
-            for (base, (name, slots)) in
-                [(0usize, ("vs", &VS_CB_SLOTS)), (16usize, ("ps", &PS_CB_SLOTS))]
-            {
-                for (i, slot) in slots.iter().enumerate() {
-                    let cb = slot.load(Ordering::Relaxed);
+            let published = !pvs.iter().all(|p| p.is_null()) || !pps.iter().all(|p| p.is_null());
+            for (base, name) in [(0usize, "vs"), (16usize, "ps")] {
+                let own = if base == 0 { &VS_CB_SLOTS } else { &PS_CB_SLOTS };
+                for i in 0..16 {
+                    let cb = if published {
+                        if base == 0 { pvs[i] } else { pps[i] }
+                    } else {
+                        own[i].load(Ordering::Relaxed)
+                    };
                     if cb.is_null() {
                         continue;
                     }
