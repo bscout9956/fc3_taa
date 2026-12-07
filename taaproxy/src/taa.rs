@@ -779,6 +779,21 @@ fn diag_readback() -> bool {
     *V.get_or_init(|| env_flag("FC3_TAA_RB"))
 }
 
+/// History blend weight. Shipping default is 0.0: without a verified reprojection
+/// any accumulation smears. `FC3_TAA_HW=<float>` raises it for a test run, which is
+/// the only way to exercise the temporal path — the shader gates the reprojection
+/// on `gResolve.w` and blends by `gResolve.x`, and neither was ever non-zero.
+fn history_weight() -> f32 {
+    static V: OnceLock<f32> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("FC3_TAA_HW")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|v| v.clamp(0.0, 1.0))
+            .unwrap_or(0.0)
+    })
+}
+
 /// Which isolation shader to draw, if any. `FC3_TAA_DIAG=const` paints the back
 /// buffer solid magenta (does a draw write anything at all?); `=pass` blits the
 /// mirror through Texture2D.Load with no sampler/CB/history (does the copy chain
@@ -2042,13 +2057,16 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     }
     let mut p = TaaParams::new(w, h);
     p.resolve[0] = history_weight;
-    // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. When no
-    // decode has succeeded yet the fields stay identity, which is inert because
-    // history_weight is 0.0 and the shader only reads them when gResolve.w > 0.5.
+    // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. With no
+    // decode the fields stay identity, and `resolve[3]` stays 0, so the shader takes
+    // the jitter-only branch and nothing reads them — inert rather than wrong.
     if let Some(m) = crate::camera::take_for_present() {
         p.inv_view_cur = transpose_for_hlsl(m.inv_view_cur);
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
         p.proj_cur = m.proj_cur;
+        // The shader reads the reprojection matrices only when gResolve.w > 0.5, so this
+        // is what actually turns the temporal path on. Inert while the weight is 0.
+        p.resolve[3] = 1.0;
     }
     std::ptr::copy_nonoverlapping(
         &p as *const TaaParams,
@@ -2254,11 +2272,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         return;
     }
 
-    // History is pinned to 0.0: TaaParams still carries identity matrices and no
-    // jitter, so any accumulation would smear without reprojection. Raise this
-    // only once stage 2b feeds real camera matrices (TAA_MOD_NOTES.md).
     // Diagnostic modes read no constant buffer at all, so nothing is uploaded.
-    let history_weight = 0.0;
+    let history_weight = history_weight();
     if !diag && !upload_params(ctx, desc.width, desc.height, history_weight) {
         return;
     }

@@ -1182,3 +1182,47 @@ and compose only inside the shader, where each intermediate stays bounded.
 The menu runs 120.0 FPS with the resolve and camera watch both on and `Dump=0`, so the
 1.8–2.1 FPS seen in-world earlier is **not** attributable to hook overhead at menu state.
 The in-world figure still needs one run with dumps off to attribute it.
+
+---
+
+## Session 26 — reprojection built, deployed, gated; render test blocked by Ubisoft login
+
+### What shipped
+
+`inv(V)` + `proj_cur` replaced `inv(VP)`. Verified offline: `tools/check_reproject.py`
+round-trips to uv error 7.5e-08 against the archived in-world camera in
+`logs/proxy_s24_camera_found.log`. Shaders recompiled (4/4), proxy rebuilt clean, and
+all four DLL copies deployed at md5 `35e43220bcddd49c29e6731a49f2cf4a`.
+
+Two gates pass on that build:
+- `smoketest.exe` → `SMOKE TEST PASS`
+- `dxgitest.exe` → two `hr=0x0`
+
+### The temporal path was never reachable
+
+`TaaParams::new` sets `resolve = [0.0, 0.2, 0.0, 0.0]` and nothing ever wrote past
+index 0, so `gResolve.w` — the flag the shader gates the whole reprojection on — was
+permanently 0. Raising the history weight alone would have changed nothing.
+
+Now: `resolve[3] = 1.0` is set whenever a camera decode is valid, and the weight comes
+from `FC3_TAA_HW` (launcher `-Hw`). Both default to inert: with weight 0 the shader
+outputs `cur` regardless of the reprojection, so enabling the path is safe to leave on.
+
+### Two traps found, both worth remembering
+
+**Two game processes can be alive at once.** A `farcry3_d3d11` from 13:34 was still
+running next to the freshly launched one. The stale instance had loaded the *pre-rebuild*
+DLLs, and because Windows keeps a handle to a renamed file, it kept appending to
+`proxy.log` *after* it was rotated — so the rotated file grew and the new run's
+`proxy.log` never appeared. A run that looks silent may simply be the wrong instance
+writing somewhere else. Always confirm exactly one game PID before trusting a log.
+
+**Ubisoft Connect re-auth blocks the game.** After killing the game, relaunching produced
+no `farcry3_d3d11` process at all and an Uplay login dialog instead. Killing
+`UplayWebCore` and relaunching did not clear it. The render test cannot proceed without
+the operator logging in.
+
+### Still open, unchanged
+
+Camera family (`m00=0.804380` vs `1.569685`), the `m11` sign, and jitter. All three are
+settled by a rendered frame, so all three wait on the login.
