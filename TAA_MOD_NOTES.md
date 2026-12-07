@@ -1387,3 +1387,97 @@ establish quality.
 - The in-world FPS slowdown from earlier sessions is **gone** with `Dump=0`: 117.9–120.0
   FPS in-world, versus the 1.8–2.1 FPS recorded before. The old number was the dump
   machinery, not the proxy's presence.
+
+---
+
+## Session 32 — the depth convention, and the patch that was corrupting the game
+
+Two genuine defects, found from an outside review rather than from instrumentation, and
+both of them had been sitting under everything measured in earlier sessions.
+
+### 1. The depth reconstruction used the wrong NDC range
+
+`taa_resolve.hlsl` converted the depth buffer with `zNdc = depth * 2.0 - 1.0`, treating it
+as OpenGL-range NDC. D3D11 depth buffers hold NDC z directly — there is no `[0,1] -> [-1,1]`
+remap. The consequence was that every scene point was reconstructed roughly **half as far
+from the camera as it really is**: with the game's own `m22=-1.000013, m23=-0.100001`,
+`depth 0.9` reconstructed to `-0.5` instead of `-1.0`. Parallax was therefore wrong
+whenever the camera moved, which put history in the wrong place and read as image-wide
+softness rather than edge ghosting.
+
+**The near plane settles this, and the far plane cannot.** `z_view(depth=0) = -m23/m22 =
+-0.1000003`, which is the projection's own near plane. The `2d-1` variant maps `depth=0` to
+`-0.05` — *in front of* the near plane, i.e. at geometry that cannot exist. Both conventions
+agree at `depth=1`, so any check anchored on the far plane is silent about the question.
+That is exactly why this survived: every round-trip test in the repo passed.
+
+I defended the `2d-1` line as correct for a while and the review was right to push. The
+reusable rule: **a convention question about a normalized range is settled at the endpoint
+where the two conventions disagree, not where they agree.** Here that is `depth=0`.
+
+`tools/check_reproject.py` encoded the same conversion on *both* sides — `2d-1` in the
+reconstruction and `ndc[2]*0.5+0.5` in its synthetic projection — so the two errors cancelled
+and its round-trip PASS proved nothing. Fixed both, and added a near-plane gate. It is now
+demonstrably non-vacuous: on the old convention it fails with error `5.000e-02` while the
+round-trip stays at `7.547e-08`. **A round-trip check alone can never catch a convention
+error, because a consistent wrong pair is self-consistent.**
+
+### 2. The jitter patch was writing into buffers that are not the camera
+
+This was the cause of the artifacts the operator reported: palm-tree shadows spazzing,
+polygons stretching into hard-edged slivers across the viewport, and blockiness around the
+tree canopy.
+
+`patch_jitter` runs from the Unmap hook on **every** mapped buffer of at least `MIN_LEN`
+bytes, and its only structural check was that floats 12..14 were non-zero — despite the
+docstring claiming the guards "reject the shapes that cannot hold" a camera. They do not.
+Shadow matrices and other uploads share this path, and because the dedup is keyed per
+resource per frame, a *different* buffer took the offset on different frames.
+
+Isolated by A/B on one build: the only difference was `FC3_TAA_JITTER`, and the artifacts
+disappeared. The log then confirmed a corrupting buffer existed — `res=0xed82238, len=896`,
+the same size as the camera, rejected by `decode` as not the camera.
+
+The fix reuses `decode()`'s own verdict, whose guards an arbitrary buffer fails: an empty w
+column, `m23` within a projection's range, a non-origin position, and orthonormal rows.
+
+Also gated the jitter reported to the shader on `jitter_enabled()`. It was reported
+unconditionally, so a `Jit=0` run told the shader to un-invert an offset that was never
+rendered — which made the `Jit=0` run useless as a reference for `Jit=1`. **Any diagnostic
+that is supposed to be a control has to actually disable the thing it controls.**
+
+### 3. The ordering of that guard cost 7x framerate
+
+The first version of the fix put the decode *before* the dedup check. Since a non-camera
+buffer now fails before being recorded, it never short-circuits, so it paid a full 156-float
+read through `read_volatile` — which the compiler cannot cache or vectorise — on every single
+Unmap, forever. Measured on the same build and scene:
+
+| ordering | FPS |
+|---|---|
+| decode before dedup | 15.6 |
+| dedup before decode | 60.5 |
+| dedup, then a 5-read shape hint before the full decode | 92.1 |
+| same build, after the scene finished loading | 120 |
+
+The shape hint tests the cheapest of `decode()`'s guards first — `pos_w == 1.0`, an empty w
+column, `m23` in range — so only a real candidate pays for the full read.
+
+Two lessons: **a guard that rejects must still be reached through the cheap path**, and
+**"it got slower after a correctness fix" is a measurement, not a mystery** — the resolve
+counter in `proxy.log` gives framerate for free (`resolve #N` over the log's timestamp span),
+so an A/B costs one launch and no new instrumentation.
+
+### State after this session
+
+Committed: `cb63c52` (depth), `d190201` (patch guard), `a6bfe03` (shape hint). Deployed at
+`deeb5af2`, md5-identical across all four copies, both gates pass. In-world at 120 FPS with
+jitter on and history 0.9, **no slivers, no shadow spazzing, no canopy blockiness** — the
+operator's word was "perfect".
+
+Not yet done, in the order the review recommends: linear history sampling (one point sampler
+currently serves all three textures, so the ±0.25 px jitter pattern is being thrown away at
+exactly the offsets it exists to collect); rejecting invalid `prevUv` instead of letting the
+clamp sampler feed an edge texel; sky/`depth==1` pixels, which are still reprojected as far-
+plane points and dragged by the camera translation; and a previous-depth buffer, since the
+current rejection compares the current frame against itself.
