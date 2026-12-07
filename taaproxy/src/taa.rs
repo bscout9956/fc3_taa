@@ -2071,6 +2071,10 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         return false;
     }
     let mut p = TaaParams::new(w, h);
+    // The buffer patcher lives in the other image and cannot see the swapchain
+    // description, so the render size travels through the section. It is what turns a
+    // pixel offset into the NDC offset the projection matrix works in.
+    crate::camera::set_size_shared(w, h);
     p.resolve[0] = history_weight;
     p.resolve[1] = depth_threshold();
     // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. With no
@@ -2080,6 +2084,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         p.inv_view_cur = transpose_for_hlsl(m.inv_view_cur);
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
         p.proj_cur = m.proj_cur;
+        p.jitter_cur = m.jitter_cur;
         // The shader reads the reprojection matrices only when gResolve.w > 0.5, so this
         // is what actually turns the temporal path on. Inert while the weight is 0.
         p.resolve[3] = 1.0;

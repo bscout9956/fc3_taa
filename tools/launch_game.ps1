@@ -47,7 +47,11 @@ param(
     # Depth-rejection threshold. Set very high to disable rejection, which is what
     # makes a wrong reprojection visible instead of silently falling back to the
     # current frame.
-    [string]$Dt = ''
+    [string]$Dt = '',
+    # Sub-pixel projection jitter. Without it every frame samples the same pixel, so
+    # accumulation can only blur; this is what turns it into supersampling. Off by
+    # default because it patches the game's constant buffers.
+    [string]$Jit = '0'
 )
 
 $env:FC3_TAA = $Taa
@@ -72,9 +76,10 @@ $env:FC3_TAA_CAM = $Cam
 if ($M11Sign -ne '') { $env:FC3_TAA_M11SIGN = $M11Sign } else { Remove-Item Env:FC3_TAA_M11SIGN -ErrorAction SilentlyContinue }
 if ($Hw -ne '') { $env:FC3_TAA_HW = $Hw } else { Remove-Item Env:FC3_TAA_HW -ErrorAction SilentlyContinue }
 if ($Dt -ne '') { $env:FC3_TAA_DT = $Dt } else { Remove-Item Env:FC3_TAA_DT -ErrorAction SilentlyContinue }
+$env:FC3_TAA_JITTER = $Jit
 $env:DXVK_CONFIG_FILE = 'C:\vibedev\fc3_taa\dxvk.conf'
 
-Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget CAM=$Cam M11SIGN=$M11Sign HW=$Hw DT=$Dt"
+Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget CAM=$Cam M11SIGN=$M11Sign HW=$Hw DT=$Dt JITTER=$Jit"
 Write-Host "DXVK_CONFIG_FILE=$env:DXVK_CONFIG_FILE"
 
 $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru

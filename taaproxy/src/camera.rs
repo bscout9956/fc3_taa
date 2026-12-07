@@ -85,6 +85,10 @@ const OFF_DECODES: usize = 72;
 const OFF_REJECTS: usize = 80;
 /// The resource that published the camera currently in the section.
 const OFF_RES: usize = 88;
+/// Index of the frame that is about to be rendered.
+const OFF_NXT: usize = 96;
+/// Render size as two f32, written by whichever side knows the swapchain description.
+const OFF_WH: usize = 104;
 
 unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
     ptr::read_volatile(p.add(off) as *const u32)
@@ -475,7 +479,13 @@ fn decode(f: &[f32]) -> Result<Camera, &'static str> {
 }
 
 /// V = [R | -R*p], then VP = P*V. Row-major, matching the shader's layout.
-fn build_vp(cam: &Camera) -> M4 {
+///
+/// `jitter` is the NDC offset the frame was rendered with. In view-space P the offset
+/// belongs in column 2: clip.x = m00*x_view + P[0][2]*z_view, and w = -z_view, so
+/// P[0][2] = -jx contributes exactly +jx*w and nothing depth-dependent. Baking it into
+/// the matrix that becomes the *next* frame's vp_prev is what keeps the history chain
+/// consistent — each stored matrix already carries the offset its own frame used.
+fn build_vp(cam: &Camera, jitter: Option<(f32, f32)>) -> M4 {
     let t = [
         -dot3(&cam.r[0], &cam.pos),
         -dot3(&cam.r[1], &cam.pos),
@@ -487,9 +497,10 @@ fn build_vp(cam: &Camera) -> M4 {
         [cam.r[2][0], cam.r[2][1], cam.r[2][2], t[2]],
         [0.0, 0.0, 0.0, 1.0],
     ];
+    let (jx, jy) = jitter.unwrap_or((0.0, 0.0));
     let p: M4 = [
-        [cam.m00, 0.0, 0.0, 0.0],
-        [0.0, cam.m11, 0.0, 0.0],
+        [cam.m00, 0.0, -jx, 0.0],
+        [0.0, cam.m11, -jy, 0.0],
         [0.0, 0.0, cam.m22, cam.m23],
         [0.0, 0.0, -1.0, 0.0],
     ];
@@ -540,6 +551,11 @@ pub struct PresentMatrices {
     /// to recover `w` from the depth buffer: `z_view = -m23 / (z_ndc + m22)`, and
     /// `w = -z_view`. Without them an unprojection has no way to scale the clip vector.
     pub proj_cur: [f32; 4],
+    /// The offset the current frame was rendered with, in pixels. ReconstructView has to
+    /// remove it from the NDC it recovers from depth, or every reprojected pixel lands
+    /// off by the jitter. gJitterPrev stays zero: the previous frame's offset is already
+    /// baked into vp_prev, so the shader has nothing to undo there.
+    pub jitter_cur: [f32; 4],
 }
 
 /// (current, previous) frame matrices for the resolve. The previous slot is the matrix
@@ -554,14 +570,23 @@ pub fn take_for_present() -> Option<PresentMatrices> {
         Ok(g) => *g,
         Err(_) => None,
     };
-    let cur = build_vp(&cam);
+    // The frame index is read here, before advancing: d3d11 patched this frame's buffer
+    // with the same index, so both sides agree on which offset was rendered.
+    let k = unsafe { frame_index() };
+    let jit = unsafe { jitter_ndc(k) };
+    let cur = build_vp(&cam, jit);
     if let Ok(mut g) = CAM_PREV.lock() {
         *g = Some(cur);
     }
+    // Advance only once the frame has been consumed, so a present that finds no camera
+    // does not skip an index the patcher is still using.
+    unsafe { advance_frame() };
+    let (px, py) = jitter_px(k);
     Some(PresentMatrices {
         inv_view_cur: inv_view(&cam),
         vp_prev: prev.unwrap_or(cur),
         proj_cur: [cam.m00, cam.m11, cam.m22, cam.m23],
+        jitter_cur: [px, py, 0.0, 0.0],
     })
 }
 
@@ -572,6 +597,132 @@ pub fn stats() -> (u64, u64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Sub-pixel jitter
+// ---------------------------------------------------------------------------
+//
+// Accumulating frames that were rendered on the same pixel grid cannot sharpen
+// anything: every frame samples the same point, so the average is a blur. The
+// offset that turns accumulation into supersampling has to be *in the rendered
+// image*, which means patching the projection the game draws with.
+//
+// Where the offset goes is the part that is easy to get wrong. The stored buffer
+// is `P * R`, so its row 0 head is `m00 * R_row0`; adding a constant to element
+// [0][2] scales with that element's z, i.e. it shifts by depth and warps the image
+// instead of moving it. What moves a pixel is a term that multiplies `w`, and
+// `w = -z_view = R_row2 . (pos - world)`. So the offset has to be spread across the
+// whole row in proportion to `R_row2`:
+//
+//     row0[j] += jx * R_row2[j]      ->  clip.x += jx * w  ->  ndc.x += jx
+//     row1[j] += jy * R_row2[j]      ->  clip.y += jy * w  ->  ndc.y += jy
+//
+// with `R_row2 = -row3.head`, which is already in the buffer. The w column
+// (floats 3, 7, 15) stays zero, so the decode's own guards still accept the buffer.
+
+/// A 2x2 grid at +-0.25 px. Four distinct sub-pixel positions, so four frames
+/// together sample the area of one pixel rather than stacking on one point.
+fn jitter_px(k: u32) -> (f32, f32) {
+    match k % 4 {
+        0 => (-0.25, -0.25),
+        1 => (0.25, -0.25),
+        2 => (-0.25, 0.25),
+        _ => (0.25, 0.25),
+    }
+}
+
+pub fn jitter_enabled() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("FC3_TAA_JITTER").map(|v| v != "0").unwrap_or(false))
+}
+
+/// Frame index of the frame about to be rendered. Both images read this: d3d11 while
+/// patching, the resolve before advancing, so they agree on which frame is which.
+pub unsafe fn frame_index() -> u32 {
+    match shared() {
+        Some(p) => read_u32(p, OFF_NXT),
+        None => 0,
+    }
+}
+
+pub unsafe fn advance_frame() {
+    if let Some(p) = shared() {
+        let i = read_u32(p, OFF_NXT);
+        write_u32(p, OFF_NXT, i.wrapping_add(1));
+    }
+}
+
+/// Publish the render size for the other image. Named for what crosses the boundary:
+/// the patcher reads it to convert a pixel offset into NDC.
+pub unsafe fn set_size_shared(w: u32, h: u32) {
+    if let Some(p) = shared() {
+        write_f32(p, OFF_WH, w as f32);
+        write_f32(p, OFF_WH + 4, h as f32);
+    }
+}
+
+/// Frame `k`'s jitter in NDC units, or None until the render size is known.
+/// The resolve needs pixels for the shader's own bookkeeping; the buffer patch
+/// needs NDC, because that is the unit the projection matrix works in.
+pub unsafe fn jitter_ndc(k: u32) -> Option<(f32, f32)> {
+    let w = if let Some(p) = shared() { read_f32(p, OFF_WH) } else { 0.0 };
+    let h = if let Some(p) = shared() { read_f32(p, OFF_WH + 4) } else { 0.0 };
+    if !(w > 0.0) || !(h > 0.0) {
+        return None;
+    }
+    let (px, py) = jitter_px(k);
+    Some((2.0 * px / w, 2.0 * py / h))
+}
+
+/// Resources already patched for a given frame. A buffer can be mapped and unmapped
+/// more than once per frame, and patching on every Unmap would add the offset again
+/// each time, doubling it and then some.
+fn patched_frames() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
+    static P: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Add frame `k`'s jitter to a mapped camera buffer, in place. Returns true when the
+/// offset was applied. Safe to call on a buffer that is not a camera: the guards
+/// below reject the shapes that cannot hold one.
+pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
+    if !jitter_enabled() || len < MIN_LEN {
+        return false;
+    }
+    let k = frame_index();
+    let Some((jx, jy)) = jitter_ndc(k) else { return false };
+    if patched_frames()
+        .lock()
+        .map_or(false, |mut g| {
+            if g.get(&res) == Some(&k) {
+                true // already patched this frame
+            } else {
+                g.insert(res, k);
+                false
+            }
+        })
+    {
+        return false;
+    }
+    let p = ptr as *mut u8;
+    let get = |i: usize| -> f32 { read_f32(p, i * 4) };
+    // row3.head is the negated view axis.
+    let r2 = [-get(12), -get(13), -get(14)];
+    if !(norm3(&r2) > 1e-6) {
+        return false;
+    }
+    // Negated, and the sign is not arbitrary. row3.head is -R_row2, so adding
+    // `A * R_row2` to row 0 changes clip.x by A * (R_row2 . (world - pos)) = A * z_view
+    // = -A * w, i.e. ndc.x moves by -A. The shader inverts +jx, so A must be -jx.
+    // tools/jitter_check.py measures both: -jx reprojects to 3.6e-15, +jx to 2.3e-3,
+    // which is roughly three pixels of smear at 1280 wide -- enough to turn TAA into
+    // the smear it exists to remove.
+    for j in 0..3 {
+        write_f32(p, (0 * 4 + j) * 4, get(0 * 4 + j) - jx * r2[j]);
+        write_f32(p, (1 * 4 + j) * 4, get(1 * 4 + j) - jy * r2[j]);
+    }
+    true
+}
+
 /// A live self-check of the decode, in the game's own numbers rather than offline.
 ///
 /// `VP * (pos, 1)` must land on `(0, 0, m23, 0)`: the camera's own origin sits at the
@@ -580,7 +731,7 @@ pub fn stats() -> (u64, u64) {
 /// tools/check_vp.py, the plumbing — not the math — is what broke.
 pub fn report() -> Option<String> {
     let cam = unsafe { subscribe() }?;
-    let vp = build_vp(&cam);
+    let vp = build_vp(&cam, None);
     let mut clip = [0f32; 4];
     for i in 0..4 {
         clip[i] = vp[i][0] * cam.pos[0]

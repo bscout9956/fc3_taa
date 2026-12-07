@@ -1188,6 +1188,10 @@ unsafe extern "system" fn thunk_unmap(
                         r.data.0 as usize,
                         unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) },
                     );
+                    // Jitter goes in after the decode, so the camera the resolve is
+                    // handed is the unjittered one and the offset cannot leak into the
+                    // reprojection's own matrices. No-op unless FC3_TAA_JITTER is set.
+                    camera::patch_jitter(p_resource as usize, r.data.0 as usize, w);
                 }
             }
         }
