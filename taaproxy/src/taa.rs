@@ -140,6 +140,10 @@ const FMT_D32_FLOAT: u32 = 40;
 const FMT_R32_FLOAT: u32 = 41;
 const FMT_R32_UINT: u32 = 42;
 const FMT_D24_UNORM_S8_UINT: u32 = 45;
+// The SRV-compatible view format for a typeless D24S8 resource. D24_UNORM_S8_UINT
+// itself is *not* a shader-resource format, so probing it never works; this is the
+// one that does when the game created the buffer typeless.
+const FMT_R24_UNORM_X8_TYPELESS: u32 = 46;
 // shared/dxgiformat.h:29 — 16, not 10 (10 is R16G16B16A16_FLOAT).
 const FMT_R32G32_FLOAT: u32 = 16;
 
@@ -599,8 +603,25 @@ static STAGING_FMT: AtomicU32 = AtomicU32::new(0);
 static DEPTH_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static DEPTH_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static DEPTH_MODE: AtomicU32 = AtomicU32::new(0);
-static DEPTH_FORMATS: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
+// Dimensions of the texture DEPTH_TEX currently points at. Depth *availability*
+// (DEPTH_MODE) and depth *resource validity* are separate questions: a resize or a
+// recreated buffer invalidates the resource without changing whether the idea is
+// possible at all, so the candidate must be checked against the back buffer rather
+// than trusted once.
+static DEPTH_W: AtomicU32 = AtomicU32::new(0);
+static DEPTH_H: AtomicU32 = AtomicU32::new(0);
+// Back-buffer size, refreshed every present. Depth candidate selection needs it:
+// FC3 creates a 640x360 helper depth buffer *after* the real 1280x720 one, so a
+// "newest candidate wins" policy latches the wrong texture and throws away a probe
+// that already succeeded.
+static BACK_W: AtomicU32 = AtomicU32::new(0);
+static BACK_H: AtomicU32 = AtomicU32::new(0);
+// Texture pointers already logged, bounded so a game that recreates depth buffers
+// every resize cannot grow this forever.
+static DEPTH_SEEN: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+const DEPTH_SEEN_CAP: usize = 64;
 static DEPTH_PROBE_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+static DEPTH_REFUSE_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 static RESOLVES: AtomicU32 = AtomicU32::new(0);
 static SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -615,23 +636,61 @@ const DEPTH_PROBE_BUDGET: u32 = 30;
 /// format is logged rather than assumed; we keep the most recent single-sample
 /// candidate and let `probe_depth` find out whether it works.
 pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
-    if DEPTH_MODE.load(Ordering::Relaxed) != 0 {
+    // Depth *availability* is not the same question as depth *resource validity*.
+    // Returning early once DEPTH_MODE is decided used to mean three separate
+    // failures: a resolution change kept the old depth SRV, a recreated depth buffer
+    // never replaced it, and the 30-present fallback disabled discovery permanently.
+    // A new single-sample candidate therefore always replaces the previous one.
+    if tex.is_null() {
         return;
     }
-    let mut seen = DEPTH_FORMATS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
-    if !seen.contains(&desc.format) {
-        seen.push(desc.format);
+    if DEPTH_TEX.load(Ordering::Relaxed) == tex {
+        // Same texture the game is still using; nothing to re-probe.
+        return;
+    }
+    // Dedup on the texture pointer, not on the format. Keying on format alone hid
+    // every later depth texture that shared a format with an earlier one, which made
+    // "was this texture ever seen?" unanswerable from the log.
+    // Candidate selection is a preference, not a race. A texture the size of the
+    // back buffer can reproject onto it; anything else cannot. So a held candidate
+    // that already matches the back buffer is only evicted by another that also
+    // matches. FC3's half-resolution helper depth is created last, and under a
+    // plain "newest wins" rule it displaced the real buffer and discarded an SRV
+    // probe that had already succeeded.
+    let bw = BACK_W.load(Ordering::Relaxed);
+    let bh = BACK_H.load(Ordering::Relaxed);
+    if bw != 0 {
+        let held_matches = !DEPTH_TEX.load(Ordering::Relaxed).is_null()
+            && DEPTH_W.load(Ordering::Relaxed) == bw
+            && DEPTH_H.load(Ordering::Relaxed) == bh;
+        let new_matches = desc.width == bw && desc.height == bh;
+        if held_matches && !new_matches {
+            if DEPTH_REFUSE_LOGGED.fetch_add(1, Ordering::Relaxed) < 3 {
+                log(format!(
+                    "taa: keeping {}x{} depth over new {}x{} (back buffer {}x{})",
+                    DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed),
+                    desc.width, desc.height, bw, bh
+                ));
+            }
+            return;
+        }
+    }
+
+    let mut seen = DEPTH_SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+    let key = tex as usize;
+    if !seen.contains(&key) {
+        if seen.len() >= DEPTH_SEEN_CAP {
+            seen.clear();
+        }
+        seen.push(key);
         drop(seen);
         log(format!(
-            "taa: depth-bound texture fmt={} {}x{} samples={} bind={:#x}",
-            desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags
+            "taa: depth-bound texture tex={:p} fmt={} {}x{} samples={} bind={:#x}",
+            tex, desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags
         ));
     }
     if desc.sample_count != 1 {
         // Multisampled depth cannot be SRV'd; keep looking.
-        return;
-    }
-    if tex.is_null() {
         return;
     }
     let held = qi(tex, &IID_ID3D11_RESOURCE);
@@ -640,6 +699,10 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
         return;
     }
     release(DEPTH_TEX.swap(held, Ordering::Relaxed));
+    // The SRV belongs to the texture being replaced, so it goes with it.
+    release(DEPTH_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
+    DEPTH_W.store(desc.width, Ordering::Relaxed);
+    DEPTH_H.store(desc.height, Ordering::Relaxed);
     // A fresh texture means the old probe result no longer applies.
     DEPTH_MODE.store(0, Ordering::Relaxed);
     DEPTH_PROBE_ATTEMPTS.store(0, Ordering::Relaxed);
@@ -1069,7 +1132,7 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
 /// Try to get an SRV of the game's depth texture. Only TYPELESS depth formats
 /// can be read back, so this usually fails for a plain D24_UNORM_S8_UINT or
 /// D32_FLOAT buffer — that is expected, not an error.
-unsafe fn probe_depth(dev: *mut c_void) {
+unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
     if DEPTH_MODE.load(Ordering::Relaxed) != 0 {
         return;
     }
@@ -1085,8 +1148,32 @@ unsafe fn probe_depth(dev: *mut c_void) {
         return;
     }
 
+    // A depth buffer that is not the size of the back buffer cannot reproject onto
+    // it. Note that this does NOT latch DEPTH_MODE: the game may still be creating
+    // the real one, and note_depth_texture resets the mode when it does.
+    let dw = DEPTH_W.load(Ordering::Relaxed);
+    let dh = DEPTH_H.load(Ordering::Relaxed);
+    if dw != bw || dh != bh {
+        if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
+            log(format!(
+                "taa: depth {}x{} != back buffer {}x{}; not using it this frame",
+                dw, dh, bw, bh
+            ));
+        }
+        return;
+    }
+
     let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
-    let tried_formats = [FMT_R32_FLOAT, FMT_R32_UINT, FMT_D32_FLOAT, FMT_D24_UNORM_S8_UINT];
+    // R24_UNORM_X8_TYPELESS is the compatible SRV view of a typeless D24S8 buffer,
+    // which is the shape most games create depth in. D24_UNORM_S8_UINT is kept last
+    // as a cheap no-op probe, not as a substitute for it.
+    let tried_formats = [
+        FMT_R32_FLOAT,
+        FMT_R24_UNORM_X8_TYPELESS,
+        FMT_R32_UINT,
+        FMT_D32_FLOAT,
+        FMT_D24_UNORM_S8_UINT,
+    ];
 
     for &fmt in tried_formats.iter() {
         let mut desc = SrvDesc::default();
@@ -1140,7 +1227,17 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let cw = HIST_W.load(Ordering::Relaxed);
     let ch = HIST_H.load(Ordering::Relaxed);
     let cf = HIST_FMT.load(Ordering::Relaxed);
-    if cw == w && ch == h && cf == fmt && !HIST_TEX[0].load(Ordering::Relaxed).is_null() {
+    // Both the texture and its view must exist: a failed creation can leave the
+    // texture stored with a null RTV, and the release loop at the top of the
+    // retry cleans that up. Dimensions are only stored on full success, so a
+    // half-built pair can never satisfy this guard.
+    if cw == w
+        && ch == h
+        && cf == fmt
+        && !HIST_TEX[0].load(Ordering::Relaxed).is_null()
+        && !HIST_RTV[0].load(Ordering::Relaxed).is_null()
+        && !HIST_SRV[0].load(Ordering::Relaxed).is_null()
+    {
         return true;
     }
     log(format!(
@@ -1153,6 +1250,9 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         release(HIST_SRV[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
         release(HIST_TEX[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
     }
+    // The parity index refers to these textures; the new pair is cleared below,
+    // so start from slot 0 rather than reading a stale parity.
+    HIST_INDEX.store(0, Ordering::Relaxed);
 
     let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
     let frtv: CreateRtvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_RTV));
@@ -2037,8 +2137,11 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
 
     // Depth is probed on the first presents after the game creates a depth
-    // texture; probe_depth retries within a bounded budget.
-    probe_depth(dev);
+    // texture; probe_depth retries within a bounded budget, and needs the back
+    // buffer dimensions to reject a depth texture that belongs to another size.
+    BACK_W.store(desc.width, Ordering::Relaxed);
+    BACK_H.store(desc.height, Ordering::Relaxed);
+    probe_depth(dev, desc.width, desc.height);
 
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;

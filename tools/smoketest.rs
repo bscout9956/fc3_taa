@@ -228,6 +228,39 @@ fn main() {
         println!("factory->CreateSwapChain hr={hr:#x} sc1={sc1:?}");
         if hr != 0 || sc1.is_null() { return; }
 
+        // --- Depth-stencil texture, so the proxy's depth discovery runs offline ---
+        // ID3D11Device::CreateTexture2D is vtable slot 5. The proxy hooks it and
+        // forwards BIND_DEPTH_STENCIL textures to note_depth_texture; on the next
+        // Present, probe_depth tries to make an SRV of it. DXGI_FORMAT 45 is the
+        // typed D24_UNORM_S8_UINT, whose compatible *view* format is
+        // R24_UNORM_X8_TYPELESS (46) — the format that was missing until Priority 3.
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Tex2DDesc {
+            width: u32, height: u32, mip_levels: u32, array_size: u32,
+            format: u32, sample_count: u32, sample_quality: u32,
+            usage: u32, bind_flags: u32, cpu_access_flags: u32, misc_flags: u32,
+        }
+        type CreateTex2DV = unsafe extern "system" fn(
+            *mut c_void, *const Tex2DDesc, *const c_void, *mut *mut c_void) -> i32;
+        let dvt: *mut *mut c_void = *(device as *mut *mut *mut c_void);
+        let p_create_tex: CreateTex2DV = std::mem::transmute_copy(&(*dvt.add(5)));
+        let mut make_depth = |w: u32, h: u32| -> (*mut c_void, i32) {
+            let d = Tex2DDesc {
+                width: w, height: h, mip_levels: 1, array_size: 1,
+                format: 45, // DXGI_FORMAT_D24_UNORM_S8_UINT
+                sample_count: 1, sample_quality: 0,
+                usage: 0, // D3D11_USAGE_DEFAULT
+                bind_flags: 0x40, // D3D11_BIND_DEPTH_STENCIL
+                cpu_access_flags: 0, misc_flags: 0,
+            };
+            let mut t: *mut c_void = ptr::null_mut();
+            let hr = p_create_tex(device, &d, ptr::null_mut(), &mut t);
+            (t, hr)
+        };
+        let (depth_ok, hr_depth) = make_depth(640, 480);
+        println!("CreateTexture2D(D24S8 640x480) hr={hr_depth:#x} tex={depth_ok:?}");
+
         // --- Present twice through slot 8 (hook must log both frames) ---
         type PresentV = unsafe extern "system" fn(*mut c_void, u32, u32) -> i32;
         let svt: *mut *mut c_void = *(sc1 as *mut *mut *mut c_void);
@@ -248,6 +281,19 @@ fn main() {
             let slot_pr2: *mut c_void = *(svt2.add(8));
             let p_present2: PresentV = std::mem::transmute_copy(&slot_pr2);
             println!("Present#3 hr={:#x}", p_present2(sc2, 0, 0));
+        }
+
+        // --- Depth of the wrong size: exercises the dimension check ---
+        // note_depth_texture always replaces the held candidate, so this second
+        // texture supersedes the good one. probe_depth must reject it on size and
+        // must NOT latch DEPTH_MODE, leaving room for a later real depth buffer.
+        let (depth_bad, hr_depth2) = make_depth(320, 240);
+        println!("CreateTexture2D(D24S8 320x240) hr={hr_depth2:#x} tex={depth_bad:?}");
+        if hr == 0 && !sc2.is_null() {
+            let svt2: *mut *mut c_void = *(sc2 as *mut *mut *mut c_void);
+            let slot_pr2: *mut c_void = *(svt2.add(8));
+            let p_present2: PresentV = std::mem::transmute_copy(&slot_pr2);
+            println!("Present#4 hr={:#x}", p_present2(sc2, 0, 0));
         }
 
         // --- Verify the proxy log shows the hook chain ---

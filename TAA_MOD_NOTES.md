@@ -649,3 +649,175 @@ Both gates were re-run on the *new* md5, not carried over from the previous buil
 3. Stage 2b jitter last: `prevUv = uv + (J_prev - J_cur) * gInvRes.xy`
    (`tools/taa_resolve.hlsl:31`). Viewport-shift jitter via the float `TopLeftX/Y` of `RSSetViewports`
    is the legitimate no-matrix fallback but can cause seams.
+
+---
+
+## Session 13 — the first in-game run: black screen fixed, and the game's depth buffer is SRV-readable
+
+Session 12 ended with Priority 2 committed and Priority 3 still unwritten. This session ran
+Priority 3, then took the build into Far Cry 3 for the first time since the proxy started
+intercepting. Both halves produced hard evidence.
+
+### The black screen is gone — verified by readback, not by eye
+
+The in-game run with `FC3_TAA=1 FC3_TAA_RB=1` (`logs/proxy_gate_prev.log`) read back the
+back buffer and our resolve at 1280×720, `fmt=87` (R8G8B8A8_UNORM), `pitch=5120`:
+
+```
+[rb] in       frame=299 painted=921600/921600 (100.0%) mean=(21,14,2,254) max=(166,157,125,255)
+[rb] back     frame=299 painted=921600/921600 (100.0%) mean=(21,14,2,254) max=(166,157,125,255)
+[rb] resolved frame=299 painted=921600/921600 (100.0%) mean=(21,14,2,254) max=(166,157,125,255)
+```
+
+Three things are worth pulling out of that block:
+
+- **The source texture is non-black.** `in` carries real pixels — a mean of (21,14,2) with a
+  max of (166,157,125) is a dark jungle scene, not an empty buffer. The game is rendering.
+- **The three are bit-identical.** `in == back == resolved` exactly. That is the correct
+  signature for `history_weight=0`: the resolve is a pure passthrough, so the output must equal
+  the input. Any divergence here would have meant the resolve itself was destroying the frame.
+- **Coverage is 100%, not a quarter.** The `bbox=rows 0..=719 cols 0..=1279` with equal quadrant
+  counts confirms Session 11's divisor fix rather than merely surviving it.
+
+Honest caveat: frames 9 and 49 in the same log read back all-zero on all three buffers. That is
+the game's own loading/fade-in state — source, back buffer and resolve agree at zero, so the
+resolve is not at fault — but it does mean the first ~50 presents carry no image.
+
+Visually, `evidence/s13_taaon_menu.png` was inspected with `ReadMediaFile` and is live gameplay:
+first-person view, weapon, minimap HUD, jungle, wrecked car. The DXVK HUD overlay confirms the
+whole chain is alive underneath us (RTX 3060, driver 621.40, ~120 fps, 885 draw calls, GPU 28%).
+`history_weight` stayed 0.0 throughout, so nothing in this capture is TAA output — it is proof
+that the interception layer no longer corrupts the frame.
+
+### Priority 3, part 1: depth *availability* is not depth *resource validity*
+
+`note_depth_texture()` used to return early once `DEPTH_MODE != 0`. That single early return was
+the cause of three separate latent failures, all of which would have surfaced only in-game:
+
+1. a resolution change kept the stale depth SRV;
+2. a recreated depth buffer never replaced it;
+3. the 30-present fallback disabled discovery *permanently*.
+
+The fix separates the two questions. `DEPTH_MODE` now records only whether depth reprojection is
+possible at all; a new single-sample candidate always replaces the held texture, and replacing it
+releases the old SRV and resets the mode so `probe_depth` runs again:
+
+```rust
+release(DEPTH_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
+DEPTH_W.store(desc.width, Ordering::Relaxed);
+DEPTH_H.store(desc.height, Ordering::Relaxed);
+DEPTH_MODE.store(0, Ordering::Relaxed);
+```
+
+`probe_depth(dev, bw, bh)` additionally refuses a depth buffer whose dimensions do not match the
+back buffer, because a 640×360 depth cannot reproject onto a 1280×720 colour target. That refusal
+deliberately does *not* latch `DEPTH_MODE` — the real buffer may still be on its way.
+
+### The finding that made this worth the run: FC3 creates a half-resolution depth buffer *last*
+
+Depth textures observed in creation order, all `fmt=44` (R24G8_TYPELESS), `bind=0x48` (SRV|DSV):
+
+| order | size | samples | note |
+| --- | --- | --- | --- |
+| 1 | 256×256 | 1 | shadow/offscreen helper |
+| 2 | 1280×720 | 1 | **the real one** |
+| 3 | 1280×720 | 2 | MSAA variant |
+| 4 | 640×360 | 1 | half-res helper, created **last** |
+
+Under a plain "most recent candidate wins" rule, texture 4 displaced texture 2 and threw away an
+SRV probe that had already succeeded. So selection is now a *preference*, not a race: a held
+candidate that already matches the back buffer is evicted only by another that also matches. The
+refusal is logged, bounded to 3 emissions so a resizing game cannot spam the log:
+
+```
+taa: keeping 1280x720 depth over new 640x360 (back buffer 1280x720)
+```
+
+### `R24_UNORM_X8_TYPELESS` is the format that works, and the probe proves it
+
+`D24_UNORM_S8_UINT` is not a shader-resource format, so probing it can never succeed. The
+compatible SRV view of a typeless D24S8 buffer is `R24_UNORM_X8_TYPELESS` (46). FC3 creates its
+depth typeless (`fmt=44`), so 46 is exactly right. In-game:
+
+```
+taa: depth SRV probe fmt=41 hr=0x80070057      # R32_FLOAT rejected, expected
+taa: depth SRV probe fmt=46 hr=0x00000000      # R24_UNORM_X8_TYPELESS succeeded
+taa: depth reprojection AVAILABLE via SRV format 46
+```
+
+`hr=0x80070057` is `E_INVALIDARG`, which is the probe working as designed, not a failure.
+
+### The verification that closed the fix
+
+In the post-fix run (`logs/proxy.log`, RB off):
+
+- `keeping 1280x720 depth over new 640x360` fired twice — the selection fix is live.
+- `depth reprojection AVAILABLE via SRV format 46` fired four times, re-established after each
+  depth re-creation, which is the availability-vs-validity separation behaving correctly.
+- **`depth=true` from `resolve #300` through `resolve #7800`.** This is the real proof: every
+  previous in-game run reported `depth=false`. 7800 presents over ~84 s with no error line and no
+  crash; the only non-zero HRESULT in the entire log is the expected `fmt=41` probe rejection.
+
+### The logging blind spot that nearly hid all of this
+
+Depth dedup keyed on `desc.format`. Since every FC3 depth texture shares `fmt=44`, only the very
+first was ever logged, which made "was this texture ever seen?" unanswerable from the log and
+made the 640×360 displacement invisible. Dedup now keys on the **texture pointer**, bounded to 64
+entries with a clear-on-overflow so a resizing game cannot grow it forever:
+
+```
+taa: depth-bound texture tex=0x2e53a1b8 fmt=44 640x360 samples=1 bind=0x48
+```
+
+### The cross-instance question is closed: it was a smoketest artifact
+
+Both DLLs (`d3d11.dll` and `dxgi.dll`) report the *same* texture pointer in-game
+(`tex=0x2e53c6e8` logged by each), so the hook chain forwards correctly and depth sharing across
+instances is not needed. The earlier divergence was reproducible only in the offline harness,
+where the `dxgi` instance never sees a depth texture at all. No fix was written for it, and none
+is required.
+
+### The smoketest stays — with a stated limitation
+
+It was worth weighing against discarding it. Keep it: it caught the `0x400` vs `0x40` bind-flag
+error and the format-keyed dedup blind spot, and it verifies API correctness without launching the
+game (GPU contention with llama.cpp). But it is a **regression gate, not evidence** — it cannot
+speak to real rendering, and its `dxgi` instance never sees a depth texture, so it cannot test
+depth selection at all. Its build command was previously unrecorded; it is:
+
+```bash
+cd /c/vibedev/fc3_taa && rustc --edition 2021 --target i686-pc-windows-msvc \
+  -C target-feature=+crt-static -o smoketest_bin/smoketest.exe tools/smoketest.rs
+```
+
+### Offline gates re-run on the new binary
+
+Both gates were re-run on md5 `f298f9a94e4fabbaf310151a368c2024` rather than carried over:
+
+- `FC3_TAA=1 FC3_TAA_DIAG=vb FC3_TAA_RB=1` → `exit=0`, magenta `mean == max == (255,0,255,255)`,
+  100% painted on `back` and `resolved`.
+- `FC3_TAA=1 FC3_TAA_DIAG=const` → `exit=0` plus the PASS line.
+
+The staging-texture fix is confirmed applied — the log shows `cpu=0x20000`
+(`D3D11_CPU_ACCESS_READ`) on the readback descriptor, where the review flagged it as `0`.
+
+### Still unverified — do not treat these as done
+
+- Bounded diagnostic reads: no `bytes=`/`bound` line has ever appeared, because no constant buffer
+  is bound in `const`/`vb` mode and the smoketest issues no `UpdateSubresource`. The guard is
+  written but unexercised.
+- `OwnedRef` release on `GetBuffer`, the history-init `OMSetRenderTargets` DSV/RTV argument-order
+  fix, and `GetVbFn` taking `NumBuffers` by value — all code-reviewed, none independently proven.
+- The resolve shader has never consumed the depth SRV. `TaaParams` still carries identity matrices
+  and zero jitter, and `upload_params` updates only `p.resolve[0]`.
+
+### Next
+
+1. Stage 2b — the actual TAA. Feed real camera matrices and jitter into `TaaParams`, then
+   `prevUv = uv + (J_prev - J_cur) * gInvRes.xy` (`tools/taa_resolve.hlsl:31`). Raise
+   `history_weight` off 0.0 **only** once reprojection is correct; at 0.9 without reprojection the
+   result is ghosting and trails.
+2. Viewport-shift jitter via the float `TopLeftX/Y` of `RSSetViewports` is the legitimate
+   no-matrix fallback, but it can produce seams.
+3. Final evidence pair (baseline + TAA-on) into `evidence/`, each inspected with `ReadMediaFile`
+   before any claim, then user sign-off.
