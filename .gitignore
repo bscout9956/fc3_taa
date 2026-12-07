@@ -27,3 +27,6 @@ tools/*.exe
 
 # --- smoketest run transcripts ---
 smoketest_bin/smoke_*.txt
+
+# --- python bytecode from analysis tools ---
+tools/__pycache__/

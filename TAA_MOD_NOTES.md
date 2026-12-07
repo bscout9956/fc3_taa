@@ -821,3 +821,89 @@ The staging-texture fix is confirmed applied — the log shows `cpu=0x20000`
    no-matrix fallback, but it can produce seams.
 3. Final evidence pair (baseline + TAA-on) into `evidence/`, each inspected with `ReadMediaFile`
    before any claim, then user sign-off.
+---
+
+## Session 19 — the projection matrix is found; the view matrix is not
+
+Five in-game capture runs. The instrumentation, not the game, was the obstacle for most of
+them: three of the five produced results that looked like negatives but were sampling
+artifacts. Each was found by checking the budget rather than assuming absence.
+
+### The projection matrix
+
+Offset 0 of an 896-byte `cb`-tagged buffer, stable across every sample:
+
+```
+ 1.56969     0          0          0
+     0     -2.79055   -2.44e-07   0
+     0     -8.74e-08  1.000013  -0.100001
+     0     -8.74e-08  1.000000   0
+```
+
+Two independent confirmations that this is the camera projection and not a coincidence:
+
+- `m00/m11 = -0.5625` exactly, i.e. −9/16 — the reciprocal of 1280x720. Equivalently
+  `|m11|/|m00| = 1.7778` = 16/9.
+- The depth row solves cleanly. `m23 = -zn * m22` gives `zn ≈ 0.1`; `m22 = 1.000013`
+  implies `zf ≈ 7700`. `m32 = 1, m33 = 0` is the standard left-handed `w = z` row.
+
+It is constant across samples, as expected — the projection only changes on FOV change or
+resize. **Reproduced in two independent runs** (`0x4a0e1568` in run 4, `0x4b6200d8` in run
+2b), always at offset 0 of an 896-byte buffer. This is the first hard matrix win.
+
+### The view matrix — found, but not pinned down
+
+Real 4x4 view matrices exist: orthonormal upper 3x3, last row `[0,0,0,1]`, and
+**world-space translations that track the player** across a session
+(1253/186/110 → 1267/215/111 → 1313/177/106 → 1410/369/108). But the buffer carrying them
+holds *five* matrices per dump at different orientations at nearly the same position —
+a shadow-cascade or probe-array pattern, not a per-frame camera. Only ~8 samples were ever
+obtained, far too few to establish per-frame continuity.
+
+**The structural argument that matters:** a per-frame camera matrix implies a buffer mapped
+roughly every frame. No buffer with view matrices was ever observed being mapped per frame.
+The buffers that *were* mapped per frame (one hit its 1000-dump cap) turned out to be
+constant — 1000 dumps, **1 distinct payload**. So the per-frame camera upload is not going
+through `Map`/`Unmap` or `UpdateSubresource` on any buffer this proxy can see.
+
+### Instrumentation bugs found and fixed (all self-inflicted)
+
+- `scan_proj_matrices.py` `LINE_RE` had a duplicate group name (`tag` twice) — the script
+  crashed. After renaming it, the pattern expected `unmap cbres=` with no space and matched
+  **0 of 8000 lines**, reporting `with_hex=0`. A "no candidates" result was briefly
+  meaningless. Now `unmap(?: (?P<tag>cb|cand))? res=` serves both tagged and old logs.
+- The scanner ignored `usr dst=` dumps entirely; it now parses them via `match_dump`.
+- The `cand` dump budget was shared with `cb`, so 20 known CBs drained all 8000 before a
+  single widened resource was sampled — the widened experiment was a silent no-op, not a
+  negative. Split into `CAND_DUMP_TOTAL`.
+- The map-type whitelist (2/3/4/5) was chosen with no evidence about which types occur,
+  because the `map res=` line is verbose-gated and the game launch does not set
+  `FC3_TAA_VERBOSE`. Removing it surfaced **type 1 (`DO_NOT_WAIT`)** in-world. A
+  `MAP_TYPE_SEEN` bitmask now logs once per type.
+- An ungated early-boot allowance (`EARLY_DUMP_TOTAL`) was added on the hypothesis that the
+  projection is written at startup/resize. **That hypothesis is dead:** 2693 boot-phase
+  dumps contained zero view or projection matrices.
+- Lowering the `cand` cap to 8 to favour the hot tier **starved it** — run 5 lost the
+  projection entirely. Reverted to 128.
+- Constant buffers now stop being dumped after 24 identical payloads (`STATIC_REPEAT_LIMIT`),
+  reclaiming the budget one buffer wasted on 1000 identical dumps.
+
+### Where this leaves Stage 2b
+
+The projection is in hand and reproducible. `TaaParams` still carries identity matrices and
+`history_weight` is still pinned at 0.0 — correctly, because reprojection needs *both*
+`VP_cur` and `VP_prev`, and a correct `P` against an identity `V` is worse than nothing.
+
+Remaining leads, in the order I would take them:
+
+1. Read the GPU-side constant buffer at draw time (`CopyResource` into a staging buffer the
+   proxy owns, then `Map`). This sees what the shader actually receives rather than what the
+   CPU last uploaded, and is the only approach that does not depend on the game's upload path.
+2. Ghidra on `farcry3_d3d11.exe` to locate the camera struct directly. Reserved as the last
+   resort by the operator.
+
+### Gate state
+
+Clean build, md5 `ebba364d9dc603cea937199ea1993069` verified identical across the target
+artifact and all four deployed copies. Both offline gates `exit=0` with `SMOKE TEST PASS`;
+readback still exact (`mean == max == (255,0,255,255)`, 100% painted).

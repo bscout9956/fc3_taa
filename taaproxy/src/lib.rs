@@ -21,6 +21,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::collections::HashSet;
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -45,6 +46,45 @@ extern "system" {
         fl_new_protect: u32,
         lpfl_old_protect: *mut u32,
     ) -> i32;
+    fn Sleep(dw_ms: u32);
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetAsyncKeyState(vk: i32) -> i16;
+    fn MessageBeep(u_type: u32) -> i32;
+}
+
+// In-world boundary marker. The camera view-projection matrix only changes while
+// the camera moves, and menu vs world is not otherwise distinguishable in the log,
+// so a keypress writes an explicit delimiter the scanner can split on. Polled
+// rather than hotkey-registered: no message loop needed, and it works regardless
+// of which window has focus.
+const MARKER_VK: i32 = 0x79; // VK_F10
+
+fn spawn_marker_thread() {
+    std::thread::spawn(|| {
+        let mut was_down = false;
+        loop {
+            let pressed = (unsafe { GetAsyncKeyState(MARKER_VK) } as u16 & 0x8000) != 0;
+            if pressed && !was_down {
+                let ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                log(format!("### MARKER key=F10 ts_ms={ms}"));
+                if dump_gate_enabled() && !DUMP_OPEN.swap(true, Ordering::Relaxed) {
+                    log("### DUMP GATE OPEN — CB dumps now sampling");
+                }
+                // Audible confirmation: the operator cannot read the log, so the
+                // beep is what tells them the marker thread is alive and the press
+                // registered. MB_OK = 0.
+                unsafe { MessageBeep(0) };
+            }
+            was_down = pressed;
+            unsafe { Sleep(20) };
+        }
+    });
 }
 
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x4;
@@ -104,7 +144,22 @@ fn our_module_dir() -> PathBuf {
 // produced a 45 MB log whose useful tail was past the budget window. Resolve
 // lines always pass so a run can still be counted after the cap is hit.
 static LOG_LINES: AtomicU32 = AtomicU32::new(0);
-const LOG_LINE_BUDGET: u32 = 20000;
+static LOG_BUDGET: AtomicU32 = AtomicU32::new(200_000);
+static TRUNCATED_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Call tracing (map / omset_rt / vscbs / pscbs / present). Off by default: in a
+/// 60 s run these outnumbered the constant-buffer dumps about 9:1 and spent the
+/// whole line budget in the menu, leaving the in-game window empty. Set
+/// FC3_TAA_VERBOSE=1 to trace them; the hex dumps are unaffected.
+static VERBOSE: OnceLock<bool> = OnceLock::new();
+
+fn verbose() -> bool {
+    *VERBOSE.get_or_init(|| {
+        std::env::var("FC3_TAA_VERBOSE")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
+}
 
 /// Name of the DLL this instance was loaded as. The same crate ships as both
 /// d3d11.dll and dxgi.dll, so two instances share one log file; without this
@@ -140,9 +195,18 @@ fn inst_tag() -> &'static str {
 
 pub(crate) fn log(line: impl AsRef<str>) {
     let line = line.as_ref();
-    if !line.starts_with("taa: resolve") {
+    // Marker lines are exempt from the budget: they delimit the in-game window
+    // and must survive a log that has already spent its lines.
+    if !line.starts_with("taa: resolve") && !line.starts_with("### ") {
         let n = LOG_LINES.fetch_add(1, Ordering::Relaxed);
-        if n >= LOG_LINE_BUDGET {
+        if n >= LOG_BUDGET.load(Ordering::Relaxed) {
+            // Say so once, past the cap, so a run is never silently silent.
+            if !TRUNCATED_LOGGED.swap(true, Ordering::Relaxed) {
+                let mut g = LOG.lock().unwrap();
+                if let Some(f) = g.as_mut() {
+                    let _ = writeln!(f, "### LOG BUDGET EXHAUSTED at {n} lines");
+                }
+            }
             return;
         }
     }
@@ -170,6 +234,12 @@ fn init(first_call: &str) {
             "taaproxy loaded; first export call: {first_call}; module dir: {}",
             dir.display()
         ));
+        if let Ok(v) = std::env::var("FC3_TAA_LOGBUDGET") {
+            if let Ok(n) = v.parse::<u32>() {
+                LOG_BUDGET.store(n, Ordering::Relaxed);
+            }
+        }
+        spawn_marker_thread();
     });
 }
 
@@ -267,7 +337,149 @@ fn cb_dump_count() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
     CB_DUMP_COUNT.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 // Each dump is a 1 KB hex string, so this dominates log volume on its own.
-static CB_DUMP_TOTAL: AtomicU32 = AtomicU32::new(400);
+// Raised from 400: types 2/4/5 are all dumped now, and 400 dumps ran out before
+// a gameplay frame's geometry passes were covered.
+static CB_DUMP_TOTAL: AtomicU32 = AtomicU32::new(8000);
+/// Separate reserve for the widened set — buffers CB-sized but never seen bound at a
+/// hooked stage. Kept apart from CB_DUMP_TOTAL so the known CBs cannot starve it.
+static CAND_DUMP_TOTAL: AtomicU32 = AtomicU32::new(6000);
+/// Dumps permitted before the operator presses F10, so startup and resize constant
+/// buffers — where the projection matrix is written — are not skipped by the gate.
+static EARLY_DUMP_TOTAL: AtomicU32 = AtomicU32::new(4000);
+/// Bitmask of map types observed reaching a CB-shaped buffer, logged once per type so a
+/// run reveals the real distribution instead of leaving it to assumption.
+static MAP_TYPE_SEEN: AtomicU32 = AtomicU32::new(0);
+/// Reserve for promoted ("hot") buffers — those already seen carrying matrix structure.
+static HOT_DUMP_TOTAL: AtomicU32 = AtomicU32::new(20000);
+/// Resources promoted to hot. Promotion is what redirects the dump budget away from
+/// one-shot buffers toward the few that can actually hold a camera matrix.
+static MATRIX_RES: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+
+fn matrix_res() -> &'static Mutex<HashSet<usize>> {
+    MATRIX_RES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Stop dumping a resource after this many consecutive byte-identical payloads.
+static STATIC_REPEAT_LIMIT: u32 = 24;
+/// Per-resource (last payload signature, consecutive-identical run length).
+static CB_STATIC_RUN: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u32)>>> = OnceLock::new();
+/// Resources already reported as suppressed, so the notice appears once each.
+static CB_SUPPRESSED_LOGGED: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+
+fn cb_static_run() -> &'static Mutex<std::collections::HashMap<usize, (u64, u32)>> {
+    CB_STATIC_RUN.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+unsafe fn fnv1a(ptr: *const u8, n: usize) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut i = 0;
+    while i < n {
+        h ^= *ptr.add(i) as u64;
+        h = h.wrapping_mul(0x100000001b3);
+        i += 1;
+    }
+    h
+}
+
+/// True when this resource has now repeated the same bytes STATIC_REPEAT_LIMIT times
+/// in a row. Any change resets the run, so a buffer that alternates keeps dumping.
+fn repeat_static(res: usize, sig: u64) -> bool {
+    let mut run = cb_static_run().lock().unwrap();
+    let entry = run.entry(res).or_insert((sig, 0));
+    if entry.0 == sig {
+        entry.1 += 1;
+    } else {
+        entry.0 = sig;
+        entry.1 = 0;
+    }
+    entry.1 >= STATIC_REPEAT_LIMIT
+}
+
+fn log_once_static_suppressed(res: usize) {
+    let mut seen = CB_SUPPRESSED_LOGGED.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap();
+    if seen.insert(res) {
+        log(format!(
+            "diag: res=0x{:x} suppressed after {} identical payloads",
+            res, STATIC_REPEAT_LIMIT
+        ));
+    }
+}
+
+/// True when any 4x4 window in the buffer carries view or projection structure.
+/// Deliberately permissive: this decides only whether to keep *sampling* a buffer, not
+/// whether a candidate is genuine, so a false positive costs budget instead of hiding
+/// a matrix — the failure mode that made earlier runs unreadable.
+unsafe fn looks_like_matrix(ptr: *const u8, n: usize) -> bool {
+    let mut f = [0f32; 16];
+    let mut off = 0usize;
+    while off + 64 <= n {
+        for i in 0..16 {
+            f[i] = *(ptr.add(off + i * 4) as *const f32);
+        }
+        if f.iter().all(|v| v.is_finite() && v.abs() <= 1e6) {
+            let rows = [[f[0], f[1], f[2]], [f[4], f[5], f[6]], [f[8], f[9], f[10]]];
+            let mut ortho = true;
+            for r in 0..3 {
+                let s = rows[r][0] * rows[r][0] + rows[r][1] * rows[r][1] + rows[r][2] * rows[r][2];
+                if (s - 1.0).abs() > 0.02 {
+                    ortho = false;
+                    break;
+                }
+            }
+            'pairs: for i in 0..3 {
+                for j in (i + 1)..3 {
+                    let d = rows[i][0] * rows[j][0] + rows[i][1] * rows[j][1] + rows[i][2] * rows[j][2];
+                    if d.abs() > 0.02 {
+                        ortho = false;
+                        break 'pairs;
+                    }
+                }
+            }
+            if ortho && f[12] == 0.0 && f[13] == 0.0 && f[14] == 0.0 && f[15] == 1.0 {
+                if (0..12).any(|k| f[k].abs() > 1e-3) {
+                    return true;
+                }
+            }
+            // projection: the w-producing vector is [0,0,±1,0] in the last row or last
+            // column, with plausible x/y scales and a non-degenerate depth row.
+            for wv in [[f[12], f[13], f[14], f[15]], [f[3], f[7], f[11], f[15]]] {
+                if (wv[2].abs() - 1.0).abs() > 1e-3 {
+                    continue;
+                }
+                if wv[0].abs() > 1e-3 || wv[1].abs() > 1e-3 || wv[3].abs() > 1e-3 {
+                    continue;
+                }
+                if !(f[0].abs() >= 0.2 && f[0].abs() <= 6.0 && f[5].abs() >= 0.2 && f[5].abs() <= 6.0) {
+                    continue;
+                }
+                if f[0].abs() < 1.05 && f[5].abs() < 1.05 {
+                    continue;
+                }
+                if f[10].abs() <= 1e-4 && f[14].abs() <= 1e-4 {
+                    continue;
+                }
+                return true;
+            }
+        }
+        off += 4;
+    }
+    false
+}
+/// Constant-buffer dumps only begin once the operator presses F10. The menu
+/// consumed an entire dump budget before the world loaded, so the in-game
+/// window — the only region where the camera actually moves — was sampled zero
+/// times. Gating on the marker spends the budget on gameplay instead. Set
+/// FC3_TAA_DUMPGATE=0 to sample from startup regardless.
+static DUMP_GATE: OnceLock<bool> = OnceLock::new();
+static DUMP_OPEN: AtomicBool = AtomicBool::new(false);
+
+fn dump_gate_enabled() -> bool {
+    *DUMP_GATE.get_or_init(|| {
+        std::env::var("FC3_TAA_DUMPGATE")
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    })
+}
 // Per-dst-resource UpdateSubresource dump budget.
 static USR_BUDGET: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 fn usr_budget() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
@@ -413,8 +625,12 @@ unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
 /// derived from the box extents and row pitch (d3d11.h UpdateSubresource layout:
 /// `depth` slices of `rows` rows, row_pitch bytes each). None when the box is
 /// null (whole subresource, extents unknown), the row pitch is zero (tightly
-/// packed, pixel size unknown), or the extents are empty — the dump is then
-/// skipped instead of reading an unbounded prefix.
+/// packed, pixel size unknown), or the extents are empty.
+///
+/// A null box is recoverable for buffers: the whole subresource is copied
+/// tightly packed, so the source array is exactly ByteWidth long. That case is
+/// handled by the caller via res_byte_width, not here — the box alone cannot
+/// tell us the element size.
 fn subresource_byte_bound(p_dst_box: *const c_void, row_pitch: u32) -> Option<usize> {
     if p_dst_box.is_null() || row_pitch == 0 {
         return None;
@@ -527,7 +743,7 @@ unsafe extern "system" fn thunk_map(
             MapRec { data: Ptr(data), map_type },
         );
         let mb = MAP_LOG_BUDGET.load(Ordering::Relaxed);
-        if mb > 0 {
+        if mb > 0 && verbose() {
             MAP_LOG_BUDGET.store(mb - 1, Ordering::Relaxed);
             log(format!(
                 "map res={:p} sub={sub_resource} type={map_type} flags={map_flags} data={:p}",
@@ -545,40 +761,117 @@ unsafe extern "system" fn thunk_unmap(
 ) {
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
     // D3D11_MAP: 1=READ 2=WRITE 3=READ_WRITE 4=WRITE_DISCARD 5=WRITE_NO_OVERWRITE.
-    // Type 4 is the CB upload path (verified against pscb pointers). Types 2/5
-    // turned out to carry font/UI text, so they are no longer dumped.
+    // Type 4 is the CB upload path (verified against pscb pointers). Types 2/5 are
+    // dumped too: the earlier "they carry font/UI text" verdict came from menu-only
+    // runs, and the camera matrix is absent from every type=4 dump (20400 of them
+    // across two logs), so types 2/5 are the only untested upload channel.
     // Data pointer is looked up per-resource (no global misattribution).
     // Remove rather than read: the record is stale the moment Unmap runs, and
     // leaving it behind grows the map with pointers into an unmapped buffer.
     let rec = map_info().lock().unwrap().remove(&(p_resource as usize));
     if let Some(r) = rec {
-        // Type 4 = WRITE_DISCARD: the CB upload path. Dump hex only for
-        // resources known to be bound as PS or VS constant buffers.
-        if r.map_type == 4 && !r.data.0.is_null() && cb_seen().lock().unwrap().contains(&(p_resource as usize)) {
-            // A constant buffer is often smaller than the old fixed 1 KB read, so
-            // establish the real size first and consume no budget when it is unknown.
-            let width = res_byte_width(p_resource);
-            let total = CB_DUMP_TOTAL.load(Ordering::Relaxed);
-            if total > 0 {
-                if let Some(w) = width {
-                    let mut counts = cb_dump_count().lock().unwrap();
-                    let entry = counts.entry(p_resource as usize).or_insert(1000u32);
-                    if *entry > 0 {
-                        *entry -= 1;
-                        drop(counts);
+        // D3D11_MAP: 2=WRITE 3=READ_WRITE 4=WRITE_DISCARD 5=WRITE_NO_OVERWRITE.
+        // No map-type filter. Type 4 (WRITE_DISCARD) is the verified CB upload path, but
+        // the 2/3/4/5 whitelist was chosen without any evidence about which other types
+        // occur — the `map res=` line that would show it is verbose-gated and the game run
+        // does not set FC3_TAA_VERBOSE. A camera CB mapped WRITE_NO_OVERWRITE (8) or
+        // DO_NOT_WAIT (1) would have been invisible. The CB-shaped/gate/budget checks below
+        // are what bound the volume, not the type.
+        let cb_upload = true;
+        let type_bit = 1u32 << r.map_type.min(31);
+        if type_bit != 0 && MAP_TYPE_SEEN.fetch_or(type_bit, Ordering::Relaxed) & type_bit == 0 {
+            log(format!("diag: map type {} seen (first CB-shaped unmap)", r.map_type));
+        }
+        // A constant buffer is often smaller than the old fixed 1 KB read, so
+        // establish the real size first and consume no budget when it is unknown.
+        let width = res_byte_width(p_resource);
+        // CB_SEEN only learns about buffers bound at the two hooked stages
+        // (VSSetConstantBuffers, PSSetConstantBuffers), so a camera CB bound at a
+        // stage we do not hook would be invisible forever. Map/Unmap is
+        // stage-agnostic, so also accept any CB-shaped buffer — the only channel
+        // that can see every upload. Non-CB-sized buffers are skipped so staging
+        // and vertex data cannot crowd the dump budget out.
+        let cb_sized = width.map_or(false, |w| w >= 64 && w <= 4096);
+        let in_cb = cb_seen().lock().unwrap().contains(&(p_resource as usize));
+        let w = match width {
+            Some(w) => w,
+            None => {
+                if cb_upload && !r.data.0.is_null() {
+                    log_no_size_once(p_resource as usize, "mapped resource is not an ID3D11Buffer");
+                }
+                0
+            }
+        };
+        // A resource is "hot" once any dump of it has been seen carrying view or
+        // projection structure. Blanket dumping spread ~9500 dumps over 1509 resources
+        // (~6 each) and capped the interesting ones, so the camera view matrix was
+        // sampled 8 times — too few to establish per-frame continuity. Promotion spends
+        // the budget on buffers that already proved matrix-bearing instead.
+        let hot = matrix_res().lock().unwrap().contains(&(p_resource as usize));
+        let tag = if hot {
+            "hot"
+        } else if in_cb {
+            "cb"
+        } else {
+            "cand"
+        };
+        // Each tier draws on its own reserve. Sharing one counter let the 20 known CBs
+        // drain the whole budget before a single widened-set resource was sampled,
+        // which turned the experiment into a silent no-op rather than a negative result.
+        let total = if hot {
+            HOT_DUMP_TOTAL.load(Ordering::Relaxed)
+        } else if in_cb {
+            CB_DUMP_TOTAL.load(Ordering::Relaxed)
+        } else {
+            CAND_DUMP_TOTAL.load(Ordering::Relaxed)
+        };
+        // The F10 gate exists to spend the budget on gameplay, but the projection matrix
+        // is written only at startup and on resize — long before the operator reaches the
+        // world — so a gated dump can never observe it. View matrices *were* found in
+        // gated in-world dumps, which makes a missing projection look like absence rather
+        // than an unsampled window. An ungated early allowance covers boot and resize.
+        let gate_open = !dump_gate_enabled() || DUMP_OPEN.load(Ordering::Relaxed);
+        let early_left = EARLY_DUMP_TOTAL.load(Ordering::Relaxed);
+        let allowed = gate_open || early_left > 0;
+        if cb_upload && !r.data.0.is_null() && (in_cb || cb_sized) && w > 0 {
+            let n = (1024usize).min(w as usize);
+            // A buffer that keeps handing back identical bytes cannot carry a per-frame
+            // camera matrix, and one constant buffer burned 1000 dumps of the cb budget
+            // for a single distinct payload. Checked before any budget is spent.
+            if repeat_static(p_resource as usize, fnv1a(r.data.0 as *const u8, n)) {
+                log_once_static_suppressed(p_resource as usize);
+            } else if total > 0 && allowed {
+                let mut counts = cb_dump_count().lock().unwrap();
+                // Known CBs keep the full budget; the widened set gets a small
+                // per-resource allowance so the dumps spread across many resources
+                // instead of exhausting on the first few.
+                // 8 was tried for the widened set and starved it: the buffers that
+                // carried view matrices in an earlier run were cand-tier and were
+                // dropped below the threshold needed to sample them at all.
+                let cap = if hot { 3000u32 } else if in_cb { 1000u32 } else { 128u32 };
+                let entry = counts.entry(p_resource as usize).or_insert(cap);
+                if *entry > 0 {
+                    *entry -= 1;
+                    drop(counts);
+                    if hot {
+                        HOT_DUMP_TOTAL.store(total - 1, Ordering::Relaxed);
+                    } else if in_cb {
                         CB_DUMP_TOTAL.store(total - 1, Ordering::Relaxed);
-                        let n = (1024usize).min(w as usize);
-                        let hex = hexn(r.data.0 as *const u8, n);
-                        log(format!(
-                            "unmap res={:p} sub={sub_resource} type=4 data={:p} bytes={n}/{w} hex={hex}",
-                            p_resource, r.data.0
-                        ));
+                    } else {
+                        CAND_DUMP_TOTAL.store(total - 1, Ordering::Relaxed);
                     }
-                } else {
-                    log_no_size_once(
-                        p_resource as usize,
-                        "CB size unknown (resource is not an ID3D11Buffer)",
-                    );
+                    if !gate_open {
+                        EARLY_DUMP_TOTAL.store(early_left - 1, Ordering::Relaxed);
+                    }
+                    let hex = hexn(r.data.0 as *const u8, n);
+                    if !hot && looks_like_matrix(r.data.0 as *const u8, n) {
+                        matrix_res().lock().unwrap().insert(p_resource as usize);
+                        log(format!("diag: res={:p} promoted to hot (matrix structure seen)", p_resource));
+                    }
+                    log(format!(
+                        "unmap {tag} res={:p} sub={sub_resource} type={} data={:p} bytes={n}/{w} hex={hex}",
+                        p_resource, r.map_type, r.data.0
+                    ));
                 }
             }
         }
@@ -595,7 +888,7 @@ unsafe extern "system" fn thunk_omset_rt(
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
-    if seen_dsv((p_dsv as usize, num_views)) {
+    if verbose() && seen_dsv((p_dsv as usize, num_views)) {
         log(format!(
             "omset_rt num={num_views} dsv={:p} prev={:p}",
             p_dsv, last
@@ -671,7 +964,23 @@ unsafe extern "system" fn thunk_update_subresource(
         // exhaust a global budget before CB-sized (sub=0) updates are seen.
         // The source array only has to hold the box extents at row pitch, which is
         // frequently far under the old fixed 256-byte read.
-        let bound = subresource_byte_bound(p_dst_box, src_row_pitch);
+        // Two tiers: the box/row-pitch bound when the box is present, else the
+        // buffer's own ByteWidth (a null box copies the whole subresource tightly
+        // packed). Which tier resolves decides whether the skipped set is buffers
+        // or textures — textures carry no ByteWidth and still skip.
+        let by_box = subresource_byte_bound(p_dst_box, src_row_pitch);
+        let mut bound_tier = "box";
+        let bound = match by_box {
+            Some(b) => Some(b),
+            None if p_dst_box.is_null() => {
+                bound_tier = "desc";
+                res_byte_width(p_dst_resource).map(|w| w as usize)
+            }
+            None => {
+                bound_tier = "box";
+                None
+            }
+        };
         let mut budgets = usr_budget().lock().unwrap();
         let entry = budgets.entry(p_dst_resource as usize).or_insert(8u32);
         let dump = *entry > 0;
@@ -684,7 +993,7 @@ unsafe extern "system" fn thunk_update_subresource(
                 Some(b) => {
                     let n = (256usize).min(b);
                     log(format!(
-                        "usr dst={:p} sub={dst_sub_resource} row={src_row_pitch} depth={src_depth_pitch} bytes={n}/{b} hex={}",
+                        "usr dst={:p} sub={dst_sub_resource} row={src_row_pitch} depth={src_depth_pitch} bound={bound_tier} bytes={n}/{b} hex={}",
                         p_dst_resource,
                         hexn(p_src_data, n)
                     ));
@@ -692,7 +1001,10 @@ unsafe extern "system" fn thunk_update_subresource(
                 None => {
                     log_no_size_once(
                         p_dst_resource as usize,
-                        "UpdateSubresource byte bound unknown (null box or zero row pitch)",
+                        match bound_tier {
+                            "desc" => "UpdateSubresource byte bound unknown (null box and resource is not a buffer / no ByteWidth)",
+                            _ => "UpdateSubresource byte bound unknown (non-null box with zero row pitch)",
+                        },
                     );
                 }
             }
@@ -720,7 +1032,7 @@ unsafe extern "system" fn thunk_pscb(
         }
     }
     let budget = PSCB_BUDGET.load(Ordering::Relaxed);
-    if budget > 0 && !pp_cbs.is_null() {
+    if budget > 0 && verbose() && !pp_cbs.is_null() {
         let cb = unsafe { *pp_cbs };
         let key = (start_slot, cb as usize);
         let mut last = LAST_PSCB.lock().unwrap();
@@ -759,7 +1071,7 @@ unsafe extern "system" fn thunk_vscb(
         }
     }
     let budget = VSCB_BUDGET.load(Ordering::Relaxed);
-    if budget > 0 && !pp_cbs.is_null() {
+    if budget > 0 && verbose() && !pp_cbs.is_null() {
         let cb = unsafe { *pp_cbs };
         let key = (start_slot, cb as usize);
         let mut last = LAST_VSCB.lock().unwrap();
@@ -783,7 +1095,7 @@ unsafe extern "system" fn thunk_present(
 ) -> HRESULT {
     let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-    if n <= 10 || n % 120 == 0 {
+    if verbose() && (n <= 10 || n % 120 == 0) {
         log(format!("present #{n} sync={sync_interval} flags={flags}"));
     }
     // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
