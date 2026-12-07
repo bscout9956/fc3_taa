@@ -27,6 +27,61 @@ LINE_RE = re.compile(
 )
 
 
+def dynamic_scan(lines, top=12):
+    """Find 4x4 windows whose contents change between samples of the same buffer.
+
+    A camera matrix is the thing in a constant buffer that moves every frame, so
+    grouping by (stage, slot) and looking for offsets that vary across the logged
+    sequence isolates it. Ranking by distinct-resource count instead — as the
+    structural and generic modes do — favours constant padding, which is why those
+    modes surface the same static data every time.
+    """
+    groups = defaultdict(list)  # (stage, slot) -> [(cb, floats), ...]
+    for cb, stage, slot, f in lines:
+        groups[(stage, slot)].append((cb, f))
+
+    out = []
+    for key, samples in groups.items():
+        # Per-offset value history.
+        hist = defaultdict(list)
+        for cb, f in samples:
+            for off, w in windows(f):
+                hist[off].append((cb, w))
+        for off, entries in hist.items():
+            distinct = {tuple(round(v, 6) for v in w) for _, w in entries}
+            if len(distinct) < 2:
+                continue
+            # Movement magnitude: how far the window travels between samples.
+            vals = [w for _, w in entries]
+            spread = max(max(abs(a - b) for a, b in zip(vals[0], v)) for v in vals[1:])
+            nres = len({cb for cb, _ in entries})
+            out.append({"key": key, "off": off, "n": len(entries),
+                        "distinct": len(distinct), "res": nres,
+                        "spread": spread, "first": vals[0], "last": vals[-1]})
+
+    out.sort(key=lambda d: (d["spread"], d["distinct"]), reverse=True)
+    print(f"== dynamic windows (top {top} of {len(out)})")
+    for d in out[:top]:
+        stage, slot = d["key"]
+        print(f"  {stage}{slot} off={d['off']} samples={d['n']} "
+              f"distinct={d['distinct']} res={d['res']} spread={d['spread']:.4f}")
+        print(f"      first [{', '.join(f'{v:.6g}' for v in d['first'])}]")
+        print(f"      last  [{', '.join(f'{v:.6g}' for v in d['last'])}]")
+        got = classify(d["last"])
+        if got:
+            print(f"      classifies as {got[0]}/{got[1]}")
+
+
+def is_trivial(f, eps=1e-6):
+    """Identity, all-zero, or a repeated single value — padding, not a matrix."""
+    if max(abs(v) for v in f) < eps:
+        return True
+    if all(abs(f[i] - (1.0 if i in (0, 5, 10, 15) else 0.0)) < eps for i in range(16)):
+        return True
+    lo, hi = min(f), max(f)
+    return (hi - lo) < eps
+
+
 def floats(hexstr):
     """Little-endian float32 list; a trailing odd byte is dropped."""
     n = len(hexstr) // 8
@@ -46,11 +101,17 @@ def main():
     burst = None
     kind = "both"
     top = 12
+    generic = False
+    dynamic = False
     i = 0
     while i < len(args):
         a = args[i]
         if a == "--burst":
             burst = int(args[i + 1]); i += 2
+        elif a == "--generic":
+            generic = True; i += 1
+        elif a == "--dynamic":
+            dynamic = True; i += 1
         elif a == "--kind":
             kind = args[i + 1]
             if kind not in ("proj", "view", "both"):
@@ -67,6 +128,7 @@ def main():
                                  "samples": [], "off": set()})
     lines = 0
     payloads = 0
+    parsed = []
     with open(log, "r", errors="replace") as fh:
         for line in fh:
             m = LINE_RE.search(line)
@@ -80,15 +142,23 @@ def main():
                 continue
             payloads += 1
             cb = m.group("cb")
+            parsed.append((cb, m.group("stage"), m.group("slot"), f))
             slot = f"{m.group('stage')}{m.group('slot')}"
             for off, w in windows(f):
                 if max(abs(v) for v in w) > 1e6:
                     continue
                 got = classify(w)
-                if not got:
-                    continue
+                if got is None:
+                    # A combined view-projection has neither a projection's sparse
+                    # w row nor a view's orthonormal upper 3x3, so it fails both
+                    # tests. Generic mode keeps it as a candidate anyway.
+                    if not generic:
+                        continue
+                    if is_trivial(w):
+                        continue
+                    got = ("gen", "-")
                 k, orient = got
-                if kind != "both" and k != kind:
+                if kind != "both" and k != kind and not generic:
                     continue
                 key = (tuple(round(v, 6) for v in w), k, orient)
                 s = stats[key]
@@ -100,6 +170,9 @@ def main():
 
     print(f"== {log}\npayload_lines={lines} windows_scanned={payloads} "
           f"unique_keys={len(stats)}")
+    if dynamic:
+        dynamic_scan(parsed, top)
+        return
     if not stats:
         print("no candidates")
         return

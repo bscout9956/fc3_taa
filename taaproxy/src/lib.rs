@@ -20,7 +20,7 @@ use std::ffi::{c_void, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::collections::HashSet;
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -653,7 +653,48 @@ static PS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
 /// at Present the game has already moved on to UI buffers — every one of which
 /// read back as all zeros.
 static CBREAD_HOOK_READS: AtomicU32 = AtomicU32::new(0);
-const CBREAD_HOOK_MAX: u32 = 120;
+/// Hard ceiling on reads per burst. The binding constraint used to be this: the
+/// world binds six slots on each stage, so a count-based cap was exhausted inside
+/// a couple of frames and the burst never spanned enough frames to show a matrix
+/// changing. Rate limiting (below) now spreads the reads; this only bounds damage.
+const CBREAD_HOOK_MAX: u32 = 4000;
+/// Minimum milliseconds between two reads. Map(READ) forces a GPU sync, so the
+/// throttle, not the count, is what keeps the cost sane. At the world's ~5 FPS a
+/// 120 ms gap lands roughly one read per frame, which is exactly what spotting a
+/// per-frame camera matrix needs.
+static CBREAD_MIN_GAP_MS: AtomicU64 = AtomicU64::new(120);
+/// Wall-clock ms of the last read, per dedup key. Keyed per slot rather than
+/// globally: the world binds a dozen buffers per frame, so a single global
+/// throttle would sample whichever slot happened to bind first and almost never
+/// revisit the one carrying the camera. Keys are 256+slot (VS) and 512+slot (PS),
+/// so 1024 entries cover both ranges with room to spare.
+static CBREAD_SLOT_LAST_MS: [AtomicU64; 1024] =
+    [const { AtomicU64::new(0) }; 1024];
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// True when this slot has not been read within the minimum gap.
+fn cbread_throttle_ok(key: usize) -> bool {
+    let gap = CBREAD_MIN_GAP_MS.load(Ordering::Relaxed);
+    let now = now_ms();
+    let cell = CBREAD_SLOT_LAST_MS.get(key % 1024);
+    let last = match cell {
+        Some(c) => c.load(Ordering::Relaxed),
+        None => return true,
+    };
+    if now.saturating_sub(last) < gap {
+        return false;
+    }
+    if let Some(c) = cell {
+        c.store(now, Ordering::Relaxed);
+    }
+    true
+}
 
 /// Frames left to sample. Map(READ) forces a GPU sync, so this is deliberately
 /// small — enough to see per-frame change, not enough to cost framerate.
@@ -1357,6 +1398,31 @@ unsafe extern "system" fn thunk_pscb(
                 if slot < 16 {
                     PS_CB_SLOTS[slot].store(cb, Ordering::Relaxed);
                 }
+                // Same reason as the VS hook: bind time is the only moment these
+                // bytes are the frame's own. Sampling only the VS hook missed every
+                // buffer bound to the pixel stage alone, which is where a camera
+                // matrix would hide if the world shaders own it.
+                // 512+ keeps these keys clear of the VS range at 256+.
+                let key = 512 + slot;
+                if cbread_enabled()
+                    && DUMP_OPEN.load(Ordering::Relaxed)
+                    && CBREAD_HOOK_READS.load(Ordering::Relaxed) < CBREAD_HOOK_MAX
+                    && cbread_throttle_ok(key)
+                {
+                    let hd = DEVICE.load(Ordering::Relaxed);
+                    let hc = CTX.load(Ordering::Relaxed);
+                    if !hd.is_null() && !hc.is_null() {
+                        CBREAD_HOOK_READS.fetch_add(1, Ordering::Relaxed);
+                        let hb = CBREAD_BURST.load(Ordering::Relaxed);
+                        readback_cb(
+                            hd,
+                            hc,
+                            cb,
+                            &format!("b{hb} hook psslot{slot} cb={:p}", cb),
+                            Some(key),
+                        );
+                    }
+                }
             }
         }
     }
@@ -1415,9 +1481,11 @@ unsafe extern "system" fn thunk_vscb(
                 // Bind time is where the world's CBs are live. Reading here rather
                 // than at Present is the only way to see them; at Present the game
                 // has rebound UI buffers and every one read back as zeros.
+                let key = 256 + slot;
                 if cbread_enabled()
                     && DUMP_OPEN.load(Ordering::Relaxed)
                     && CBREAD_HOOK_READS.load(Ordering::Relaxed) < CBREAD_HOOK_MAX
+                    && cbread_throttle_ok(key)
                 {
                     let hd = DEVICE.load(Ordering::Relaxed);
                     let hc = CTX.load(Ordering::Relaxed);
@@ -1429,7 +1497,7 @@ unsafe extern "system" fn thunk_vscb(
                             hc,
                             cb,
                             &format!("b{hb} hook vsslot{slot} cb={:p}", cb),
-                            Some(256 + slot as usize),
+                            Some(key),
                         );
                     }
                 }
