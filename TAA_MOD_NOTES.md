@@ -1271,3 +1271,119 @@ TAA-on configuration and never with `FC3_TAA=0`. Removing that one `format!` fix
 The mechanism was not identified. The existing `taa: cam #N` line already reports
 `valid=`, which answers the same question from a call site that is known stable — prefer
 that over adding logging to the resolve's upload path.
+
+---
+
+## Session 31 — the camera-selection blocker, and jitter
+
+### The blocker was not "which buffer is the camera"
+
+The handoff said camera selection was picking a probe camera and that resource identity
+could not discriminate. Analysing `logs/proxy_s31_camselect.log` offline — 649 published
+samples over a 28-minute run — showed something different, and no rebuild was needed to
+find it:
+
+| frames | published camera |
+|---|---|
+| 6600–35100 | real: `m00=0.804380`, `pos~(1255,185,110.6)`, yaw/pitch tracking input |
+| 35100–45600 | real, different FOV (`m00=1.3032`) |
+| 45900–201000 | **`m00=m11=1.0`, `pos=(0,0,0)`, `pitch=+90` — 21 minutes, 518 of 649 samples** |
+
+So the decode and the cross-image plumbing already worked in-world. What broke was that
+`publish()` is last-write-wins: once the real camera stopped updating, an *unwritten*
+buffer holding the identity camera took the slot and held it for the rest of the run.
+`decodes` froze at 3265345 while `rejects` kept climbing, which is the signature.
+
+The fix is a guard, not a selection rule: FC3's world coordinates run into the thousands,
+so a position of exactly `(0,0,0)` is an unfilled buffer, not somewhere the player stands.
+`decode()` now returns `Err("identity")` for it. This costs nothing when the camera is
+genuinely static, because a static camera reprojects to itself and any correct value
+gives the same answer — the guard degrades gracefully exactly when it does not matter.
+
+Verified in-world on build `cf75799f`: a 20-step mouse sweep moved the published camera
+from `yaw=-0.7 pitch=-79.0` to `yaw=-108.0 pitch=-7.4` with `fwd` rotating to match. The
+identity guard fired twice. Note the winning `res=` changes between runs (`0x4a5145c0`,
+`0x288cefa8`) while the values stay consistent — several buffers carry the same real
+camera, which is why resource identity was never the discriminator.
+
+**Correction to an earlier assumption:** `pos=(1255,185,110.6)` is *not* the menu camera.
+It is the Chapter 9 save's in-world spawn. I assumed otherwise from a stale reading and
+was about to conclude navigation had failed; the screenshot showed the shack and a
+minimap. Look before concluding.
+
+### Jitter
+
+Accumulating frames rendered on the same pixel grid cannot sharpen anything — every frame
+samples one point, so the average is a blur. That is precisely what the operator reported
+seeing. The offset that turns accumulation into supersampling has to be in the rendered
+image, so it is patched into the projection the game draws with.
+
+**Where the offset goes is the part that is easy to get wrong.** The stored buffer is
+`P*R`, so its row 0 head is `m00*R_row0`; adding a constant to element `[0][2]` scales
+with that element's z, which shifts by depth and warps the image instead of moving it.
+What moves a pixel is a term multiplying `w`, and `w = -z_view = R_row2 . (pos - world)`,
+so the offset must be spread across the row in proportion to `R_row2`:
+
+```
+row0[j] += A * R_row2[j]   ->   clip.x += -A*w   ->   ndc.x -= A
+```
+
+The shader inverts `+jx`, so **`A` must be `-jx`**. This was derived twice and backwards
+once; `tools/jitter_check.py` now measures both signs instead of asserting either:
+
+```
+A=-jx (shipping)   ndc shift +3.906e-04 (want +3.906e-04)  reproj err 3.553e-15
+A=+jx (inverted)   ndc shift -3.906e-04 (want +3.906e-04)  reproj err 2.342e-03
+vp_prev ndc shift matches the same +jx : True
+```
+
+`2.3e-3` is about three pixels of smear at 1280 wide — enough to turn TAA into the smear
+it exists to remove. The script also asserts the inverted sign is 100x worse, so it
+cannot pass by agreeing with nothing.
+
+`vp_prev` needs no separate handling: the jitter is baked into the matrix that becomes
+the *next* frame's `vp_prev`, so each stored matrix already carries the offset its own
+frame used, and `gJitterPrev` stays zero.
+
+Frame index travels in the shared section (`OFF_NXT`): d3d11 reads it while patching, the
+resolve reads it before advancing, so both images agree on which frame is which. A
+resource is stamped with the frame it was last patched for, because a buffer mapped twice
+in one frame would otherwise accumulate the offset and double it.
+
+### What the measurements do and do not show
+
+Three captures of the same save at the same camera state (`yaw=-0.7 pitch=-79.0`),
+mean gradient magnitude over three detail-rich regions:
+
+| region | raw (`Hw=0`) | accum, no jitter | accum + jitter |
+|---|---|---|---|
+| wall+crates | 2.594 | 2.142 (0.825x) | 1.560 (0.601x) |
+| sign | 6.146 | 5.319 (0.865x) | 3.231 (0.526x) |
+| ceiling | 2.376 | 1.848 (0.778x) | 1.457 (0.613x) |
+
+Monotonic, and the no-jitter column is *not* the identity I predicted for a static camera
+— it is 0.78–0.87x rather than 1.0x, which says the reprojection carries small per-frame
+error rather than being exact. That is a real finding and it is not yet explained.
+
+**Not established, and not to be claimed:** that this reduction is aliasing removal rather
+than detail loss. Both lower high-frequency energy. Strong-edge density in the sign region
+falls 0.0259 -> 0.0054 (4.8x) between no-jitter and jitter, which is a lot of structure
+and sits uncomfortably close to what over-blurring would do. Settling it needs either a
+side-by-side at a detail-rich outdoor location with human eyes, or a ground-truth
+supersampled reference to compare against. The operator's standard is "TAA the real
+deal", so this gap is the thing to close next, not more instrumentation.
+
+What *is* verified: the game runs in-world at 118–120 FPS with jitter on and history 0.9,
+no crash, no visible ghosting during a 500px camera sweep — the crates, TV and wall stay
+single-edged. That rules out the broken-reprojection failure mode, though it does not
+establish quality.
+
+### Two process notes
+
+- `smoketest.exe` cannot pass when run from a bare shell. Its `loghits` assertion needs a
+  `present #` line, which `thunk_present` only emits under `FC3_TAA_VERBOSE`, and the test
+  sets no environment. Run it as `FC3_TAA_VERBOSE=1 FC3_TAA=1 ./smoketest.exe`. A stale
+  `logs/proxy.log` also confuses the hit count — rotate it first.
+- The in-world FPS slowdown from earlier sessions is **gone** with `Dump=0`: 117.9–120.0
+  FPS in-world, versus the 1.8–2.1 FPS recorded before. The old number was the dump
+  machinery, not the proxy's presence.
