@@ -84,6 +84,7 @@ fn spawn_marker_thread() {
                 if cbread_enabled() {
                     let burst = CBREAD_BURST.fetch_add(1, Ordering::Relaxed) + 1;
                     CBREAD_FRAMES.store(CBREAD_SAMPLE_FRAMES, Ordering::Relaxed);
+                    CBREAD_HOOK_READS.store(0, Ordering::Relaxed);
                     let slots = |a: &[std::sync::atomic::AtomicPtr<c_void>]| -> String {
                         a.iter()
                             .enumerate()
@@ -647,6 +648,13 @@ static VS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
     [const { AtomicPtr::new(std::ptr::null_mut()) }; 16];
 static PS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
     [const { AtomicPtr::new(std::ptr::null_mut()) }; 16];
+/// Reads taken from inside a SetConstantBuffers hook during the current burst.
+/// Bind time is the only moment the world's own CBs are known to be bound, and
+/// at Present the game has already moved on to UI buffers — every one of which
+/// read back as all zeros.
+static CBREAD_HOOK_READS: AtomicU32 = AtomicU32::new(0);
+const CBREAD_HOOK_MAX: u32 = 120;
+
 /// Frames left to sample. Map(READ) forces a GPU sync, so this is deliberately
 /// small — enough to see per-frame change, not enough to cost framerate.
 static CBREAD_FRAMES: AtomicU32 = AtomicU32::new(0);
@@ -1403,6 +1411,27 @@ unsafe extern "system" fn thunk_vscb(
                 let slot = (start_slot + i) as usize;
                 if slot < 16 {
                     VS_CB_SLOTS[slot].store(cb, Ordering::Relaxed);
+                }
+                // Bind time is where the world's CBs are live. Reading here rather
+                // than at Present is the only way to see them; at Present the game
+                // has rebound UI buffers and every one read back as zeros.
+                if cbread_enabled()
+                    && DUMP_OPEN.load(Ordering::Relaxed)
+                    && CBREAD_HOOK_READS.load(Ordering::Relaxed) < CBREAD_HOOK_MAX
+                {
+                    let hd = DEVICE.load(Ordering::Relaxed);
+                    let hc = CTX.load(Ordering::Relaxed);
+                    if !hd.is_null() && !hc.is_null() {
+                        CBREAD_HOOK_READS.fetch_add(1, Ordering::Relaxed);
+                        let hb = CBREAD_BURST.load(Ordering::Relaxed);
+                        readback_cb(
+                            hd,
+                            hc,
+                            cb,
+                            &format!("b{hb} hook vsslot{slot} cb={:p}", cb),
+                            Some(256 + slot as usize),
+                        );
+                    }
                 }
             }
         }
