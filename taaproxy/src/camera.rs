@@ -24,10 +24,13 @@
 //! `w = -z_view = 0`), and only row2 at d = -10 lands inside the frustum. So row2 is the
 //! view axis and forward is `-R_row2`.
 //!
-//! What is *not* settled offline is the sign of `m11`. It cannot be separated from the
-//! sign of `R_row1` by this data, and the frustum test does not discriminate it, because
-//! flipping `m11` does not change `w`. It decides whether the image is vertically
-//! mirrored. `FC3_TAA_M11SIGN` selects it (+1/-1) so one run can test both.
+//! The sign of `m11` is *not* observable here, and does not need to be. It cannot be
+//! separated from the sign of `R_row1` by this data — flipping `m11` does not change `w` —
+//! but it also cancels out of the reprojection: `inv_view_cur` carries `m11` into
+//! `ReconstructView`, while `vp_prev` is built from the same decoded camera, so
+//! `yView = ndcY*w/(-m11)` is undone by `clip.y = (-m11)*(-yView)`. Two runs, one with
+//! `FC3_TAA_M11SIGN=-1` and one with the default, produced byte-identical frames, exactly
+//! as this predicts. `FC3_TAA_M11SIGN` is kept only so the claim stays checkable.
 //!
 //! Gated on FC3_TAA_CAM=1 so the shipping configuration pays nothing.
 
@@ -430,6 +433,18 @@ fn decode(f: &[f32]) -> Result<Camera, &'static str> {
         return Err("m22m23");
     }
 
+    // A camera standing exactly on the world origin has not been filled in. FC3's world
+    // coordinates run into the thousands, so (0,0,0) is an unwritten or identity buffer,
+    // not somewhere the player is. Publishing one is what latched the resolve onto a
+    // frozen camera (m00=m11=1, pitch +90) for twenty-one straight minutes: publish() is
+    // last-write-wins, and once the real camera stopped updating, this one held the slot.
+    // Rejecting it costs nothing when the camera is genuinely static, because a static
+    // camera reprojects to itself and any correct value gives the same answer.
+    let pos = [f[POS_IDX], f[POS_IDX + 1], f[POS_IDX + 2]];
+    if pos[0] == 0.0 && pos[1] == 0.0 && pos[2] == 0.0 {
+        return Err("identity");
+    }
+
     let s = m11_sign();
     let r = [
         [head[0][0] / m00, head[0][1] / m00, head[0][2] / m00],
@@ -455,7 +470,7 @@ fn decode(f: &[f32]) -> Result<Camera, &'static str> {
         m22,
         m23,
         r,
-        pos: [f[POS_IDX], f[POS_IDX + 1], f[POS_IDX + 2]],
+        pos,
     })
 }
 
