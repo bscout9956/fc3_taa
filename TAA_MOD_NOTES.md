@@ -545,3 +545,107 @@ verified against DXVK 3.2 x32 without the game.
 2. In-game evidence pair (needs the user; deploy to `bin/` first), then commit.
 3. Stage 2b jitter only after the above — viewport-shift jitter via the float `TopLeftX/Y` of
    `RSSetViewports` is the no-matrix fallback but can cause seams.
+
+---
+
+## Session 12 — Priority 2: the resolve now preserves the *complete* game pipeline state
+
+### Why
+
+`save_state`/`restore_state` had been written against an assumption that Far Cry 3 binds only a
+little of the pipeline: two render targets, two viewports, two scissors, and nothing else. A proxy
+that promises not to disturb the host pipeline cannot rest on that assumption. Every slot the
+resolve touches and does not restore is a slot the game gets back wrong.
+
+### What changed in `taaproxy/src/taa.rs`
+
+**Render targets: 2 slots -> 8.** `RT_SLOTS = 8`. `OMGetRenderTargets` now asks for all eight, and
+`OMSetRenderTargets` restores all eight. Restoring a shorter array would have cleared whatever the
+game had bound above the last restored slot — silent corruption, not a crash, which is the worst
+kind.
+
+**Viewports and scissors: 2 -> 16 each.** `RS_SLOTS = 16`. The getters are passed 16 and the counts
+clamped with `.min(RS_SLOTS)`; the setters restore the full arrays. The D3D11 getters write
+`NumViewports`/`NumScissorRects` as *in/out* — the caller must supply the array capacity first,
+which is why 16 is passed in and clamped out rather than the other way round.
+
+**Vertex buffer slot 0: saved and restored.** `CTX_IA_GET_VB` (79) / `CTX_IA_SET_VB` (18), one
+buffer, stride and offset. This is the slot `DIAG=vb` overwrites, so in the diagnostic path the game
+previously got its vertex fetch back wrong.
+
+**Geometry / hull / domain shaders: unbound for the resolve, restored after.** The resolve binds only
+VS and PS. A tessellation or geometry stage the game left bound would *still execute* on our draw —
+the binding is stage state, not per-draw state. Slots derived from `um/d3d11.h` and cross-checked
+against the 107-entry ordered dump: `GSSetShader`=23, `HSSetShader`=60, `DSSetShader`=64,
+`GSGetShader`=82, `HSGetShader`=98, `DSGetShader`=102. Their SRVs, samplers and constant buffers are
+deliberately untouched: with no shader attached to the stage those bindings are inert.
+
+Naming trap worth recording: `CTX_OM_DS`=36 / `CTX_OM_GET_DS`=92 are the *depth-stencil state*, while
+`CTX_DS_SHADER`=64 is the *domain shader*. In `SavedState` they are `ds_state` and `ds_shader`.
+
+### The vtable numbering is now derived, not guessed
+
+`ID3D11DeviceContext` is a standalone COM hierarchy — `IUnknown` (QI/AddRef/Release, slots 0-2) plus
+`ID3D11DeviceChild` (`GetDevice`=3, `GetPrivateData`=4, `SetPrivateData`=5,
+`SetPrivateDataInterface`=6), then its own methods. **There is no `ID3D10Device` in the vtable**, so
+`slot = 7 + position among the ID3D11DeviceContext methods`. That reproduces the "base = 7" the code
+had been using empirically, and every existing anchor lands on the right method name.
+
+Regenerate the dump from `C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\d3d11.h`
+(vtbl struct at line 8573, declarations at 7700-8572):
+
+```
+awk 'NR>=7700 && NR<=8572' d3d11.h \
+  | grep -oE "virtual [A-Za-z_]+ STDMETHODCALLTYPE [A-Za-z0-9_]+\(" \
+  | sed -E 's/virtual [A-Za-z_]+ STDMETHODCALLTYPE ([A-Za-z0-9_]+)\(/\1/' \
+  | nl -v0 | awk '{printf "slot %2d  %s\n", $1+7, $2}' > /tmp/ctxslots.txt
+```
+
+### An assumption, flagged rather than hidden
+
+Vertex buffer slot 0 is restored **unconditionally**, including when it was NULL before the resolve.
+`IASetVertexBuffers(NULL)` is routine and games call it, so an unbind is a meaningful value here. But
+the input layout in the same function is restored **only when non-null**, because
+`IASetInputLayout(NULL)` crashes DXVK 3.2 x32. That precedent means DXVK 3.2 x32 is fragile about
+NULL binds in general, so the unconditional VB restore is the one place in this change resting on
+"documented behaviour" rather than on something observed. If the in-game run misbehaves, this is the
+first thing to make conditional.
+
+Related honesty point: VB and IL are bound **only in `DIAG=vb` mode**. In production the game's own
+bindings are what the resolve inherits, and the new save/restore is correctness hygiene for the proxy
+contract — not a live-game fix. Do not oversell it.
+
+### Deliberately out of scope
+
+Stream-output targets (`SOGetTargets`=93) and compute-shader state are not saved or restored. FC3 is
+a DX11 game with no stream output on its normal path, and the review did not ask for them. Recorded
+here so the omission is a decision, not an oversight.
+
+### Verification
+
+Build clean (only the two pre-existing `unnecessary unsafe block` warnings at `lib.rs:77`/`129`).
+Deployed to both `smoketest_bin/d3d11.dll` and `dxgi.dll`; md5 **`02fdb20a90a21fb71c0fb10507b28ee0`**,
+which differs from the previous `a5a9109c…`, so the deployed binary is provably the new code.
+
+- `FC3_TAA=1 FC3_TAA_DIAG=vb FC3_TAA_RB=1 ./smoketest.exe` -> `exit=0`, and `back` and `resolved` both
+  report `painted=307200/307200 (100.0%)` with `mean == max == (255,0,255,255)`. Full trace through
+  the new `ia_get_vb0`, `gs_get_shader`, `hs_get_shader`, `ds_get_shader` steps and out again.
+- `FC3_TAA=1 FC3_TAA_DIAG=const ./smoketest.exe` -> `exit=0` plus
+  `SMOKE TEST PASS: full proxy -> DXVK -> Vulkan chain works, factory->CreateSwapChain->Present hook chain verified`.
+
+Both gates were re-run on the *new* md5, not carried over from the previous build.
+
+### Next
+
+1. Priority 3 — depth validity vs availability. `note_depth_texture()` returns early once
+   `DEPTH_MODE != 0`, so a resolution change can leave a stale depth SRV, a recreated depth buffer
+   never replaces it, and the 30-present fallback *permanently* disables discovery. Separate
+   availability from resource validity, verify the depth texture's dimensions against the backbuffer
+   before use, add `R24_UNORM_X8_TYPELESS` (46) to the SRV format probe, and reset `HIST_INDEX` when
+   `ensure_history()` recreates resources.
+2. In-game evidence pair — needs the user, and needs the build deployed to
+   `Y:/SteamLibrary/steamapps/common/Far Cry 3/bin/`, which still holds the untouched pre-instrumentation
+   `proxy_v39` build. Inspect every capture with `ReadMediaFile` before claiming anything about it.
+3. Stage 2b jitter last: `prevUv = uv + (J_prev - J_cur) * gInvRes.xy`
+   (`tools/taa_resolve.hlsl:31`). Viewport-shift jitter via the float `TopLeftX/Y` of `RSSetViewports`
+   is the legitimate no-matrix fallback but can cause seams.

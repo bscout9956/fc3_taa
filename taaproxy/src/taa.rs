@@ -84,6 +84,28 @@ const CTX_RS_GET_STATE: usize = 94;
 const CTX_RS_GET_VIEWPORTS: usize = 95;
 const CTX_RS_GET_SCISSORS: usize = 96;
 
+// Geometry / hull / domain shader stages. The resolve binds only VS and PS, so a
+// stage the game left bound would still run alongside ours and corrupt the
+// output. Save them, unbind them for the resolve, restore them after.
+//
+// Slots derived from ID3D11DeviceContextVtbl in the Windows SDK d3d11.h.
+// ID3D11DeviceContext is a standalone hierarchy (IUnknown + ID3D11DeviceChild +
+// its own methods, no ID3D10Device in the vtable), so slot = 7 + position.
+// Verified: every one of the 30+ anchors already in use above lands on the
+// method name the header gives for that index.
+const CTX_GS_SHADER: usize = 23;
+const CTX_HS_SHADER: usize = 60;
+const CTX_DS_SHADER: usize = 64;
+const CTX_GS_GET_SHADER: usize = 82;
+const CTX_HS_GET_SHADER: usize = 98;
+const CTX_DS_GET_SHADER: usize = 102;
+
+/// D3D11 allows eight simultaneous render targets, sixteen viewports and sixteen
+/// scissors. Saving fewer than the full count and restoring that smaller count
+/// silently clears the game's remaining bindings.
+const RT_SLOTS: u32 = 8;
+const RS_SLOTS: u32 = 16;
+
 /// Constant-buffer slots per shader stage in D3D11. Asking a setter or getter
 /// for more than this runs off the end of the driver's per-stage array.
 const CB_SLOTS: u32 = 14;
@@ -1624,7 +1646,7 @@ unsafe fn readback_stats(
 
 #[derive(Default)]
 struct SavedState {
-    rtvs: [*mut c_void; 2],
+    rtvs: [*mut c_void; RT_SLOTS as usize],
     dsv: *mut c_void,
     blend: *mut c_void,
     blend_factor: [f32; 4],
@@ -1632,14 +1654,20 @@ struct SavedState {
     ds_state: *mut c_void,
     stencil_ref: u32,
     rs_state: *mut c_void,
-    viewports: [Viewport; 2],
+    viewports: [Viewport; RS_SLOTS as usize],
     num_viewports: u32,
-    scissors: [ScissorRect; 2],
+    scissors: [ScissorRect; RS_SLOTS as usize],
     num_scissors: u32,
     topology: u32,
     il: *mut c_void,
+    vb: *mut c_void,
+    vb_stride: u32,
+    vb_offset: u32,
     vs: *mut c_void,
     ps: *mut c_void,
+    gs: *mut c_void,
+    hs: *mut c_void,
+    ds_shader: *mut c_void,
     ps_srvs: [*mut c_void; 16],
     ps_samplers: [*mut c_void; 16],
     ps_cbs: [*mut c_void; CB_SLOTS as usize],
@@ -1666,9 +1694,12 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     let v = vt(ctx);
     step(trace, "om_get_rt");
     let f_get_rt: GetOmRtFn = std::mem::transmute(*v.add(CTX_OM_GET_RT));
-    let mut r: [*mut c_void; 2] = [std::ptr::null_mut(); 2];
+    // All eight slots. FC3 almost certainly binds one or two, but a proxy that
+    // promises not to disturb the host pipeline cannot assume that: restoring a
+    // shorter array would clear whatever occupied the rest.
+    let mut r: [*mut c_void; RT_SLOTS as usize] = [std::ptr::null_mut(); RT_SLOTS as usize];
     let mut d: *mut c_void = std::ptr::null_mut();
-    f_get_rt(ctx, 2, r.as_mut_ptr(), &mut d);
+    f_get_rt(ctx, RT_SLOTS, r.as_mut_ptr(), &mut d);
     s.rtvs = r;
     s.dsv = d;
 
@@ -1694,15 +1725,26 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
 
     step(trace, "rs_get_viewports");
     let f_get_vp: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
-    let mut n: u32 = 2;
+    let mut n: u32 = RS_SLOTS;
     f_get_vp(ctx, &mut n, s.viewports.as_mut_ptr());
-    s.num_viewports = n.min(2);
+    s.num_viewports = n.min(RS_SLOTS);
 
     step(trace, "rs_get_scissors");
     let f_get_sc: GetScissorsFn = std::mem::transmute(*v.add(CTX_RS_GET_SCISSORS));
-    let mut sn: u32 = 2;
+    let mut sn: u32 = RS_SLOTS;
     f_get_sc(ctx, &mut sn, s.scissors.as_mut_ptr());
-    s.num_scissors = sn.min(2);
+    s.num_scissors = sn.min(RS_SLOTS);
+
+    step(trace, "ia_get_vb0");
+    // Slot 0 only, which is the slot the resolve overwrites in DIAG=vb mode.
+    let f_get_vb: GetVbFn = std::mem::transmute(*v.add(CTX_IA_GET_VB));
+    let mut vb: *mut c_void = std::ptr::null_mut();
+    let mut vb_stride = 0u32;
+    let mut vb_off = 0u32;
+    f_get_vb(ctx, 0, 1, &mut vb, &mut vb_stride, &mut vb_off);
+    s.vb = vb;
+    s.vb_stride = vb_stride;
+    s.vb_offset = vb_off;
 
     step(trace, "ia_get_topology");
     let f_get_topo: GetTopologyFn = std::mem::transmute(*v.add(CTX_IA_GET_TOPOLOGY));
@@ -1727,6 +1769,28 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     let mut ps: *mut c_void = std::ptr::null_mut();
     f_get_ps(ctx, &mut ps, std::ptr::null_mut(), std::ptr::null_mut());
     s.ps = ps;
+
+    // The resolve binds only VS and PS. Any of these the game had bound would
+    // still run on our draw, so they are saved here, unbound before it, and
+    // restored after. Their SRVs/samplers/constant buffers are deliberately left
+    // alone: with no shader attached to the stage they are inert.
+    step(trace, "gs_get_shader");
+    let f_get_gs: GetShaderFn = std::mem::transmute(*v.add(CTX_GS_GET_SHADER));
+    let mut gs: *mut c_void = std::ptr::null_mut();
+    f_get_gs(ctx, &mut gs, std::ptr::null_mut(), std::ptr::null_mut());
+    s.gs = gs;
+
+    step(trace, "hs_get_shader");
+    let f_get_hs: GetShaderFn = std::mem::transmute(*v.add(CTX_HS_GET_SHADER));
+    let mut hs: *mut c_void = std::ptr::null_mut();
+    f_get_hs(ctx, &mut hs, std::ptr::null_mut(), std::ptr::null_mut());
+    s.hs = hs;
+
+    step(trace, "ds_get_shader");
+    let f_get_dsh: GetShaderFn = std::mem::transmute(*v.add(CTX_DS_GET_SHADER));
+    let mut dsh: *mut c_void = std::ptr::null_mut();
+    f_get_dsh(ctx, &mut dsh, std::ptr::null_mut(), std::ptr::null_mut());
+    s.ds_shader = dsh;
 
     step(trace, "ps_get_srv");
     let f_get_srv: PsSrvFn = std::mem::transmute(*v.add(CTX_PS_GET_SRV));
@@ -1755,7 +1819,9 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
 unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
     let v = vt(ctx);
     let f_set_rt: OmRtFn = std::mem::transmute(*v.add(CTX_OM_RT));
-    f_set_rt(ctx, 2, s.rtvs.as_ptr(), s.dsv);
+    // All eight slots, matching the getter. Restoring fewer would silently clear
+    // whatever the game had bound above the last restored slot.
+    f_set_rt(ctx, RT_SLOTS, s.rtvs.as_ptr(), s.dsv);
 
     let f_blend: OmBlendFn = std::mem::transmute(*v.add(CTX_OM_BLEND));
     f_blend(ctx, s.blend, s.blend_factor.as_ptr(), s.sample_mask);
@@ -1776,11 +1842,23 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
     f_topo(ctx, s.topology);
 
     // Only re-bind when the game actually had one: IASetInputLayout(NULL) crashes
-    // DXVK 3.2 x32. The vertex buffer is deliberately not restored -- the game
-    // rebinds its own every frame.
+    // DXVK 3.2 x32.
     if !s.il.is_null() {
         let f_il: SetIlFn = std::mem::transmute(*v.add(CTX_IA_SET_IL));
         f_il(ctx, s.il);
+    }
+
+    // Vertex buffer slot 0, which is the slot the resolve overwrites in DIAG=vb
+    // mode. Unlike the input layout, IASetVertexBuffers(NULL) is routine and games
+    // call it, so restore unconditionally -- an unbind is a legal, meaningful
+    // value here. Flagged as an assumption in TAA_MOD_NOTES.md: the IL precedent
+    // shows DXVK 3.2 x32 is fragile about NULL binds.
+    {
+        let f_set_vb: SetVbFn = std::mem::transmute(*v.add(CTX_IA_SET_VB));
+        let vbs: [*mut c_void; 1] = [s.vb];
+        let stride: [u32; 1] = [s.vb_stride];
+        let offset: [u32; 1] = [s.vb_offset];
+        f_set_vb(ctx, 0, 1, vbs.as_ptr(), stride.as_ptr(), offset.as_ptr());
     }
 
     let f_vs: SetShaderFn = std::mem::transmute(*v.add(CTX_VS_SHADER));
@@ -1788,6 +1866,22 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
 
     let f_ps: SetShaderFn = std::mem::transmute(*v.add(CTX_PS_SHADER));
     f_ps(ctx, s.ps, std::ptr::null_mut(), 0);
+
+    // Mirror the unbind done before the draw. Only stages the game actually had
+    // bound are touched, so no NULL bind is issued on a stage that was already
+    // empty -- the same caution as IASetInputLayout.
+    if !s.gs.is_null() {
+        let f_set_gs: SetShaderFn = std::mem::transmute(*v.add(CTX_GS_SHADER));
+        f_set_gs(ctx, s.gs, std::ptr::null_mut(), 0);
+    }
+    if !s.hs.is_null() {
+        let f_set_hs: SetShaderFn = std::mem::transmute(*v.add(CTX_HS_SHADER));
+        f_set_hs(ctx, s.hs, std::ptr::null_mut(), 0);
+    }
+    if !s.ds_shader.is_null() {
+        let f_set_dsh: SetShaderFn = std::mem::transmute(*v.add(CTX_DS_SHADER));
+        f_set_dsh(ctx, s.ds_shader, std::ptr::null_mut(), 0);
+    }
 
     let f_srv: PsSrvSetFn = std::mem::transmute(*v.add(CTX_PS_SRV));
     f_srv(ctx, 0, 16, s.ps_srvs.as_ptr());
@@ -2153,6 +2247,28 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let nulls: [*mut c_void; 1] = [std::ptr::null_mut()];
     f_set_vs(ctx, vs, nulls.as_ptr(), 0);
     f_set_ps(ctx, ps, nulls.as_ptr(), 0);
+
+    // The resolve binds only VS and PS, so a tessellation or geometry stage the
+    // game left bound would still run on our draw. Unbind those stages for the
+    // duration of the resolve; restore_state re-binds them afterwards. Their
+    // SRVs, samplers and constant buffers are deliberately left alone: with no
+    // shader attached, they are inert. Only stages the game actually had bound are
+    // touched, so no NULL bind is issued where nothing was bound.
+    if !nostate() {
+        let null_shader: *mut c_void = std::ptr::null_mut();
+        if !saved.gs.is_null() {
+            let f_set_gs: SetShaderFn = std::mem::transmute(*v.add(CTX_GS_SHADER));
+            f_set_gs(ctx, null_shader, nulls.as_ptr(), 0);
+        }
+        if !saved.hs.is_null() {
+            let f_set_hs: SetShaderFn = std::mem::transmute(*v.add(CTX_HS_SHADER));
+            f_set_hs(ctx, null_shader, nulls.as_ptr(), 0);
+        }
+        if !saved.ds_shader.is_null() {
+            let f_set_dsh: SetShaderFn = std::mem::transmute(*v.add(CTX_DS_SHADER));
+            f_set_dsh(ctx, null_shader, nulls.as_ptr(), 0);
+        }
+    }
 
     // t0 = current frame, t1 = history, t2 = depth (depth variant only). The
     // diag `pass` shader wants t0 alone; `const` wants no textures at all.
