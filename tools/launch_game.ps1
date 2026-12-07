@@ -43,7 +43,11 @@ param(
     # History blend weight for the resolve. 0 (default) reproduces the current frame
     # exactly, so it is the safe shipping value. Raise it to exercise the temporal
     # path; the reprojection only runs when the camera decode is valid.
-    [string]$Hw = ''
+    [string]$Hw = '',
+    # Depth-rejection threshold. Set very high to disable rejection, which is what
+    # makes a wrong reprojection visible instead of silently falling back to the
+    # current frame.
+    [string]$Dt = ''
 )
 
 $env:FC3_TAA = $Taa
@@ -67,9 +71,10 @@ if ($UsrBudget -ne '0') { $env:FC3_TAA_USR_BUDGET = $UsrBudget }
 $env:FC3_TAA_CAM = $Cam
 if ($M11Sign -ne '') { $env:FC3_TAA_M11SIGN = $M11Sign } else { Remove-Item Env:FC3_TAA_M11SIGN -ErrorAction SilentlyContinue }
 if ($Hw -ne '') { $env:FC3_TAA_HW = $Hw } else { Remove-Item Env:FC3_TAA_HW -ErrorAction SilentlyContinue }
+if ($Dt -ne '') { $env:FC3_TAA_DT = $Dt } else { Remove-Item Env:FC3_TAA_DT -ErrorAction SilentlyContinue }
 $env:DXVK_CONFIG_FILE = 'C:\vibedev\fc3_taa\dxvk.conf'
 
-Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget CAM=$Cam M11SIGN=$M11Sign HW=$Hw"
+Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget CAM=$Cam M11SIGN=$M11Sign HW=$Hw DT=$Dt"
 Write-Host "DXVK_CONFIG_FILE=$env:DXVK_CONFIG_FILE"
 
 $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru

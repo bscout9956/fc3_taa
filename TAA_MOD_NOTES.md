@@ -1226,3 +1226,48 @@ the operator logging in.
 
 Camera family (`m00=0.804380` vs `1.569685`), the `m11` sign, and jitter. All three are
 settled by a rendered frame, so all three wait on the login.
+
+### Session 26, continued — the `m11` sign is not a question, and the temporal path is live
+
+**The `m11` sign cancels algebraically.** It was listed as an open item since Session 24
+and it is not one. `proj_cur` supplies `m11` to `ReconstructView`, but `vp_prev` is built
+from the *same* decoded camera, so negating `m11` in the unprojection is undone by the
+re-projection:
+
+    yView = ndcY·w / (-m11)          # reconstruction, sign flipped
+    clip.y = (-m11)·(-yView) = m11·yView   # re-projection through the same P
+
+`prevClip` comes out identical either way. Both runs — `-M11Sign -1` and the default `+1`
+— produced the same frame, which is what the algebra predicts. Drop this item.
+
+**A static camera cannot test the reprojection at all.** With a static camera
+`inv_view_cur` and `vp_prev` describe the same camera, so the round trip is the identity
+*regardless of the projection values*. Worse, the jitter fallback (`prevUv = uv`) and a
+correct static reprojection (`prevUv = uv`) are the same thing. Every static capture in
+this session was therefore uninformative, and "the image looks clean" proved nothing.
+Two attempts to settle the sign this way were wasted for exactly that reason.
+
+**Depth rejection masks a broken reprojection.** With rejection on, a wrong `prevUv`
+samples depth from the wrong place, the relative-depth test fires, and the shader falls
+back to the current frame — so a broken reproject renders as if it were not there. That
+is why `FC3_TAA_DT` exists: raising it disables rejection and lets a bad reproject show.
+
+**What is now established.** In-world at 1280x720 with `history_w=0.9` and rejection off:
+the camera decodes valid (`subscribe()` succeeds, so `resolve[3]=1`), the depth shader
+variant is the one bound (`depth=true`, so the reprojection branch is compiled in), and
+the operator sees blur during camera motion — history is being accumulated. The temporal
+path runs.
+
+**What is still open.** Whether `prevUv` is genuinely reprojected rather than falling
+back to `uv` is *not* settled: the two are indistinguishable while the camera is static
+and both blur during motion. The camera family (`m00=0.804380` vs `1.569685`) only
+matters under motion too, since a wrong `P` still round-trips to the identity when static.
+
+### A crash worth remembering
+
+Logging the applied matrices from inside `upload_params` caused an access violation in
+`dxgi.dll` (event log: `0xc0000005` at offset `0x3f75e`), reproducibly, in every
+TAA-on configuration and never with `FC3_TAA=0`. Removing that one `format!` fixed it.
+The mechanism was not identified. The existing `taa: cam #N` line already reports
+`valid=`, which answers the same question from a call site that is known stable — prefer
+that over adding logging to the resolve's upload path.

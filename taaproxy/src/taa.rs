@@ -779,6 +779,21 @@ fn diag_readback() -> bool {
     *V.get_or_init(|| env_flag("FC3_TAA_RB"))
 }
 
+/// Depth-rejection threshold, `gResolve.y`. The shader rejects history whose depth
+/// differs by more than this fraction of the current depth. A large value disables
+/// rejection, which matters for one test: with rejection on, a *wrong* reprojection
+/// samples depth from the wrong place, gets rejected, and falls back to the current
+/// frame — so a broken reprojection looks clean and the test proves nothing.
+fn depth_threshold() -> f32 {
+    static V: OnceLock<f32> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("FC3_TAA_DT")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.2)
+    })
+}
+
 /// History blend weight. Shipping default is 0.0: without a verified reprojection
 /// any accumulation smears. `FC3_TAA_HW=<float>` raises it for a test run, which is
 /// the only way to exercise the temporal path — the shader gates the reprojection
@@ -2057,6 +2072,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     }
     let mut p = TaaParams::new(w, h);
     p.resolve[0] = history_weight;
+    p.resolve[1] = depth_threshold();
     // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. With no
     // decode the fields stay identity, and `resolve[3]` stays 0, so the shader takes
     // the jitter-only branch and nothing reads them — inert rather than wrong.
