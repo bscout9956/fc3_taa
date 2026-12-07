@@ -36,7 +36,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::log;
@@ -573,7 +573,11 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     // The frame index is read here, before advancing: d3d11 patched this frame's buffer
     // with the same index, so both sides agree on which offset was rendered.
     let k = unsafe { frame_index() };
-    let jit = unsafe { jitter_ndc(k) };
+    // Gated on the same flag the buffer patcher reads. Reporting an offset the game never
+    // rendered with makes the shader un-invert a jitter that is not in the image, so a
+    // Jit=0 run carries a permanent sub-pixel error and stops being a usable reference
+    // for a Jit=1 run.
+    let jit = if jitter_enabled() { unsafe { jitter_ndc(k) } } else { None };
     let cur = build_vp(&cam, jit);
     if let Ok(mut g) = CAM_PREV.lock() {
         *g = Some(cur);
@@ -581,7 +585,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     // Advance only once the frame has been consumed, so a present that finds no camera
     // does not skip an index the patcher is still using.
     unsafe { advance_frame() };
-    let (px, py) = jitter_px(k);
+    let (px, py) = if jitter_enabled() { jitter_px(k) } else { (0.0, 0.0) };
     Some(PresentMatrices {
         inv_view_cur: inv_view(&cam),
         vp_prev: prev.unwrap_or(cur),
@@ -681,20 +685,48 @@ fn patched_frames() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
     P.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+/// Buffers the jitter patch has been asked about, split by whether the camera decode
+/// accepted them. The second counter is the interesting one: every one of those was a
+/// buffer the old guard admitted and the decode rejects, i.e. something that is not the
+/// camera and must not be touched.
+static PATCH_OK: AtomicU64 = AtomicU64::new(0);
+static PATCH_SKIP: AtomicU64 = AtomicU64::new(0);
+static PATCH_FIRST_LOGGED: AtomicBool = AtomicBool::new(false);
+static SKIP_FIRST_LOGGED: AtomicBool = AtomicBool::new(false);
+
+pub fn patch_stats() -> (u64, u64) {
+    (PATCH_OK.load(Ordering::Relaxed), PATCH_SKIP.load(Ordering::Relaxed))
+}
+
 /// Add frame `k`'s jitter to a mapped camera buffer, in place. Returns true when the
-/// offset was applied. Safe to call on a buffer that is not a camera: the guards
-/// below reject the shapes that cannot hold one.
+/// offset was applied.
+///
+/// The buffer must pass the camera decode, not merely look matrix-shaped. Every mapped
+/// buffer of at least MIN_LEN bytes reaches this hook, and the previous guard -- floats
+/// 12..14 merely non-zero -- admitted shadow matrices and other uploads that share this
+/// path. Because the dedup below is keyed per resource per frame, a *different* buffer
+/// took the offset on different frames, which is what made shadows spazz and geometry
+/// stretch into slivers across the viewport. Confirmed by A/B on one build: the only
+/// difference was FC3_TAA_JITTER, and the artifacts disappeared.
+///
+/// decode()'s own guards are what exclude those: an empty w column, m23 within a
+/// projection's range, a non-origin position, and orthonormal rows. Arbitrary buffers
+/// fail them.
 pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     if !jitter_enabled() || len < MIN_LEN {
         return false;
     }
     let k = frame_index();
-    let Some((jx, jy)) = jitter_ndc(k) else { return false };
+    // Dedup BEFORE the decode, so a resource is examined at most once per frame. The
+    // decode reads 156 floats through read_volatile, which the compiler cannot cache or
+    // vectorise; put it ahead of this check and it becomes a per-Unmap cost on every
+    // buffer that is not the camera, forever. That ordering cost 7x framerate (110 ->
+    // 15.6 FPS measured on the same build and scene).
     if patched_frames()
         .lock()
         .map_or(false, |mut g| {
             if g.get(&res) == Some(&k) {
-                true // already patched this frame
+                true // already examined this frame
             } else {
                 g.insert(res, k);
                 false
@@ -703,13 +735,31 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     {
         return false;
     }
+    let Some((jx, jy)) = jitter_ndc(k) else { return false };
     let p = ptr as *mut u8;
-    let get = |i: usize| -> f32 { read_f32(p, i * 4) };
-    // row3.head is the negated view axis.
-    let r2 = [-get(12), -get(13), -get(14)];
-    if !(norm3(&r2) > 1e-6) {
+    let mut f = [0f32; POS_IDX + 4];
+    for i in 0..f.len() {
+        f[i] = read_f32(p, i * 4);
+    }
+    if decode(&f).is_err() {
+        PATCH_SKIP.fetch_add(1, Ordering::Relaxed);
+        if !SKIP_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
+            log(format!(
+                "cam: jitter patch skipped res={res:#x} len={len}: not the camera \
+                 (decode rejected; first of many)"
+            ));
+        }
         return false;
     }
+    PATCH_OK.fetch_add(1, Ordering::Relaxed);
+    if !PATCH_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
+        log(format!(
+            "cam: jitter patch applied res={res:#x} jx={jx:.3e} jy={jy:.3e} frame={k}"
+        ));
+    }
+    let get = |i: usize| -> f32 { f[i] };
+    // row3.head is the negated view axis.
+    let r2 = [-get(12), -get(13), -get(14)];
     // Negated, and the sign is not arbitrary. row3.head is -R_row2, so adding
     // `A * R_row2` to row 0 changes clip.x by A * (R_row2 . (world - pos)) = A * z_view
     // = -A * w, i.e. ndc.x moves by -A. The shader inverts +jx, so A must be -jx.
