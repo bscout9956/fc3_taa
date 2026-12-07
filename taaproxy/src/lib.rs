@@ -1,0 +1,1246 @@
+//! FC3 TAA proxy: D3D11 + DXGI interception layer.
+//! Stage 1: pure forwarding to renamed DXVK DLLs + logging, to validate the injection chain.
+//! Stage 2a: in-place vtable hooks on the immediate context + swapchain for
+//! discovery logging (DSV, viewports, UpdateSubresource, Map/Unmap, Present).
+//! Stage 2a-fix (v3.3): the swapchain hook has two paths. FC3 creates its
+//! swapchain through D3D11CreateDeviceAndSwapChain (exported below, hooked via
+//! SWAPCHAIN), and DXVK's internal legacy path goes through the factory object
+//! returned by CreateDXGIFactory1/2, whose CreateSwapChain slot 10 gets hooked so
+//! every swapchain it hands out has Present (slot 8) wrapped. Both funnel into
+//! thunk_present. Slot numbers verified from the local Windows SDK 10.0.26100.0
+//! headers with tools/vtslot.py: IDXGISwapChain.Present=8, GetBuffer=9;
+//! IDXGIFactory.CreateSwapChain=10.
+//! Note: ID3D11DeviceContext has NO OMSetDepthStencilView — the DSV arrives via
+//! OMSetRenderTargets (slot 33), which is hooked for LAST_DSV tracking.
+//!
+//! Stage 3b (v3.6): the `taa` module does the actual temporal resolve. It is
+//! entirely gated on FC3_TAA=1 and driven from thunk_present.
+
+use std::ffi::{c_void, CStr};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Mutex, Once, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+mod taa;
+
+type HRESULT = i32;
+type UINT = u32;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryA(name: *const u8) -> *mut c_void;
+    fn GetProcAddress(h: *mut c_void, name: *const u8) -> *mut c_void;
+    fn GetModuleHandleExA(
+        dwFlags: u32,
+        lpModuleName: *const c_void,
+        phModule: *mut *mut c_void,
+    ) -> i32;
+    fn GetModuleFileNameA(h: *mut c_void, buf: *mut u8, size: u32) -> u32;
+    fn VirtualProtect(
+        lp_address: *mut c_void,
+        dw_size: usize,
+        fl_new_protect: u32,
+        lpfl_old_protect: *mut u32,
+    ) -> i32;
+}
+
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x4;
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x2;
+const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+
+static LOG: Mutex<Option<File>> = Mutex::new(None);
+static OUR_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+static INIT: Once = Once::new();
+static OUR_MARKER: u8 = 0;
+
+fn our_module_dir() -> PathBuf {
+    let mut cached = OUR_DIR.lock().unwrap();
+    if let Some(d) = cached.as_ref() {
+        return d.clone();
+    }
+    let mut handle: *mut c_void = std::ptr::null_mut();
+    let ok = unsafe {
+        GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            std::ptr::addr_of!(OUR_MARKER).cast(),
+            &mut handle,
+        )
+    };
+    let mut buf = [0u8; 512];
+    let dir = if ok != 0 && !handle.is_null() {
+        let len = unsafe { GetModuleFileNameA(handle, buf.as_mut_ptr(), buf.len() as u32) };
+        if len > 0 && (len as usize) < buf.len() {
+            // len excludes the NUL; buf is zero-initialised so buf[len] is 0.
+            let raw = unsafe { CStr::from_bytes_with_nul(&buf[..len as usize + 1]) };
+            log(format!(
+                "our_module_dir: ok={ok} handle={:p} len={len} raw={:?}",
+                handle,
+                raw.map(|c| c.to_string_lossy())
+            ));
+            let path = raw
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            PathBuf::from(path)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| PathBuf::from("."))
+        } else {
+            log("WARNING: GetModuleFileNameA failed; assuming cwd");
+            PathBuf::from(".")
+        }
+    } else {
+        log("WARNING: GetModuleHandleExA failed; assuming cwd");
+        PathBuf::from(".")
+    };
+    *cached = Some(dir.clone());
+    dir
+}
+
+// Hard cap on diagnostic lines. Per-category budgets were not enough: Map and
+// constant-buffer calls outnumber frames by orders of magnitude, so a 60 s run
+// produced a 45 MB log whose useful tail was past the budget window. Resolve
+// lines always pass so a run can still be counted after the cap is hit.
+static LOG_LINES: AtomicU32 = AtomicU32::new(0);
+const LOG_LINE_BUDGET: u32 = 20000;
+
+/// Name of the DLL this instance was loaded as. The same crate ships as both
+/// d3d11.dll and dxgi.dll, so two instances share one log file; without this
+/// tag their output interleaves and cannot be attributed. Deliberately avoids
+/// log() and our_module_dir() — both would re-enter this call.
+static INST_TAG: OnceLock<String> = OnceLock::new();
+
+fn inst_tag() -> &'static str {
+    INST_TAG.get_or_init(|| {
+        let mut handle: *mut c_void = std::ptr::null_mut();
+        let ok = unsafe {
+            GetModuleHandleExA(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                std::ptr::addr_of!(OUR_MARKER).cast(),
+                &mut handle,
+            )
+        };
+        let mut buf = [0u8; 512];
+        if ok != 0 && !handle.is_null() {
+            let len = unsafe { GetModuleFileNameA(handle, buf.as_mut_ptr(), buf.len() as u32) };
+            if len > 0 && (len as usize) < buf.len() {
+                if let Ok(raw) = unsafe { CStr::from_bytes_with_nul(&buf[..len as usize + 1]) } {
+                    let p = PathBuf::from(raw.to_string_lossy().as_ref());
+                    if let Some(name) = p.file_name() {
+                        return name.to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
+        "?".to_string()
+    })
+}
+
+pub(crate) fn log(line: impl AsRef<str>) {
+    let line = line.as_ref();
+    if !line.starts_with("taa: resolve") {
+        let n = LOG_LINES.fetch_add(1, Ordering::Relaxed);
+        if n >= LOG_LINE_BUDGET {
+            return;
+        }
+    }
+    let mut guard = LOG.lock().unwrap();
+    if guard.is_none() {
+        let path = PathBuf::from("C:/vibedev/fc3_taa/logs/proxy.log");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        *guard = OpenOptions::new().create(true).append(true).open(path).ok();
+    }
+    if let Some(f) = guard.as_mut() {
+        let t = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{t}] [{}] {line}", inst_tag());
+    }
+}
+
+fn init(first_call: &str) {
+    INIT.call_once(|| {
+        let dir = our_module_dir();
+        log(format!(
+            "taaproxy loaded; first export call: {first_call}; module dir: {}",
+            dir.display()
+        ));
+    });
+}
+
+#[derive(Clone, Copy)]
+struct Ptr(*mut c_void);
+unsafe impl Send for Ptr {}
+unsafe impl Sync for Ptr {}
+
+fn forward(name: &str, dll: &str) -> *mut c_void {
+    static CACHE: Mutex<Vec<(&'static str, Ptr)>> = Mutex::new(Vec::new());
+    let mut guard = CACHE.lock().unwrap();
+    for (n, p) in guard.iter() {
+        if *n == name {
+            return p.0;
+        }
+    }
+    let path = our_module_dir().join(dll);
+    let cname = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    let h = unsafe { LoadLibraryA(cname.as_bytes().as_ptr()) };
+    if h.is_null() {
+        log(format!("FATAL: LoadLibraryA({}) failed", path.display()));
+        return std::ptr::null_mut();
+    }
+    let cname2 = std::ffi::CString::new(name).unwrap();
+    let p = unsafe { GetProcAddress(h, cname2.as_bytes().as_ptr()) };
+    if p.is_null() {
+        log(format!("FATAL: GetProcAddress({} from {}) failed", name, dll));
+    }
+    log(format!("resolved {name} from {}", dll));
+    guard.push((Box::leak(Box::new(name.to_owned())) as &'static str, Ptr(p)));
+    p
+}
+
+// ---------------------------------------------------------------------------
+// Stage 2a: in-place vtable hooks (discovery logging only, no jitter yet).
+// ---------------------------------------------------------------------------
+
+pub(crate) static DEVICE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static SWAPCHAIN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+static ORIG_MAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_UNMAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_OMSET_RT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_OMSET_RTUAV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_SET_VIEWPORTS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_UPDATE_SUBRES: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_PSCB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_VSCB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_CREATE_SC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static FACTORY_HOOKED: AtomicU32 = AtomicU32::new(0);
+// vtable of a swapchain whose Present slot is already hooked — DXVK swapchains of
+// one class share a vtable, so re-hooking it would overwrite ORIG_PRESENT with the
+// thunk itself (infinite recursion). The SC_VTABLE guard + the hook_slot re-hook
+// guard below together make double-hooking impossible.
+static SC_VTABLE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+pub(crate) static LAST_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
+static CTX_HOOKED: AtomicU32 = AtomicU32::new(0);
+static DEV_HOOKED: AtomicU32 = AtomicU32::new(0);
+static SC_HOOKED: AtomicU32 = AtomicU32::new(0);
+static ORIG_CREATE_TEX2D: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static PSCB_BUDGET: AtomicU32 = AtomicU32::new(5000);
+static VSCB_BUDGET: AtomicU32 = AtomicU32::new(5000);
+// Map lines are logged once each; the menu run produced 12.9M of them (1.27 GB
+// log). The map_info record stays unconditional, only the log line is budgeted.
+static MAP_LOG_BUDGET: AtomicU32 = AtomicU32::new(50000);
+// Per-resource Map record: res -> (data ptr, map type). Replaces the old global
+// LAST_MAP_PTR, which misattributed Unmaps when Maps were interleaved.
+#[derive(Clone, Copy)]
+struct MapRec {
+    data: Ptr,
+    map_type: u32,
+}
+unsafe impl Send for MapRec {}
+unsafe impl Sync for MapRec {}
+static MAP_INFO: OnceLock<Mutex<std::collections::HashMap<usize, MapRec>>> = OnceLock::new();
+fn map_info() -> &'static Mutex<std::collections::HashMap<usize, MapRec>> {
+    MAP_INFO.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+// Constant-buffer resources observed in PSSetConstantBuffers or
+// VSSetConstantBuffers. Verified via join_pscb_unmap.py: every pscb cb pointer
+// intersects a type=4 (WRITE_DISCARD) Map/Unmap res — these buffers are the
+// camera/matrix upload path. View/projection matrices are typically bound to
+// the VS (slot 7), so VS-bound CBs are tracked here too.
+static CB_SEEN: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
+    CB_SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+// Per-res hex-dump budget for CB uploads (content changes every frame; caps log size).
+static CB_DUMP_COUNT: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+fn cb_dump_count() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
+    CB_DUMP_COUNT.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+// Each dump is a 1 KB hex string, so this dominates log volume on its own.
+static CB_DUMP_TOTAL: AtomicU32 = AtomicU32::new(400);
+// Per-dst-resource UpdateSubresource dump budget.
+static USR_BUDGET: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+fn usr_budget() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
+    USR_BUDGET.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+// State-changing calls (viewports, OMSetRenderTargets) were logged on every
+// change, but the game alternates between a large set of configs, so "changed"
+// fired thousands of times a second and produced a 1 GB log that buried the CB
+// dumps. Logging each distinct config once instead keeps every transition that
+// matters and drops the repeats.
+static SEEN_VP: OnceLock<Mutex<std::collections::HashSet<([u32; 24], u32)>>> = OnceLock::new();
+static SEEN_DSV: OnceLock<Mutex<std::collections::HashSet<(usize, u32)>>> = OnceLock::new();
+const SEEN_MAX: usize = 8192;
+fn seen_vp(key: ([u32; 24], u32)) -> bool {
+    let set = SEEN_VP.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let mut s = set.lock().unwrap();
+    if s.len() >= SEEN_MAX {
+        return false;
+    }
+    s.insert(key)
+}
+fn seen_dsv(key: (usize, u32)) -> bool {
+    let set = SEEN_DSV.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let mut s = set.lock().unwrap();
+    if s.len() >= SEEN_MAX {
+        return false;
+    }
+    s.insert(key)
+}
+// Last (start_slot, cb_ptr) pair for PSSetConstantBuffers dedup.
+static LAST_PSCB: Mutex<Option<(u32, usize)>> = Mutex::new(None);
+// Last (start_slot, cb_ptr) pair for VSSetConstantBuffers dedup.
+static LAST_VSCB: Mutex<Option<(u32, usize)>> = Mutex::new(None);
+
+// Return types follow um/d3d11.h exactly: Map returns HRESULT (8693) and every
+// method below it that we hook returns void — Unmap (8707),
+// PSSetConstantBuffers (8715), OMSetRenderTargets (8878),
+// OMSetRenderTargetsAndUnorderedAccessViews (8888), RSSetViewports (8978),
+// UpdateSubresource (9022). Declaring these as HRESULT does not break stdcall
+// cleanup, so it cannot cause stack drift, but it misstates the COM ABI.
+type MapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut *mut c_void) -> HRESULT;
+type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
+type OmSetRtFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void);
+type OmSetRtUavFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void, u32, u32, *const *mut c_void, *const u32);
+type SetViewportsFn = unsafe extern "system" fn(*mut c_void, u32, *const f32);
+type UpdateSubresFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *const c_void, *const u8, u32, u32);
+type PscbFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
+type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT;
+
+fn hexn(p: *const u8, n: usize) -> String {
+    if p.is_null() {
+        return "<null>".to_string();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(p, n) };
+    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("")
+}
+
+// ---------------------------------------------------------------------------
+// Bounding the diagnostic hex dumps
+//
+// The CB and UpdateSubresource dumps used to read a fixed 1024 / 256 bytes with
+// no relation to the resource's real size, so dumping a small constant buffer
+// read past its allocation. Both dumps now read only a provably in-bounds
+// prefix, and are skipped outright when no bound can be established.
+// ---------------------------------------------------------------------------
+
+// um/d3d11.h:15169 DEFINE_GUID(IID_ID3D11Buffer, ...)
+const IID_ID3D11_BUFFER: taa::Guid = taa::Guid {
+    data1: 0x48570b85,
+    data2: 0xd1ee,
+    data3: 0x4fcd,
+    data4: [0xa2, 0x50, 0xeb, 0x35, 0x07, 0x22, 0xb0, 0x37],
+};
+
+// um/d3d11.h:2398-2406 D3D11_BUFFER_DESC — ByteWidth first, 24 bytes on x86.
+#[repr(C)]
+#[derive(Default)]
+struct BufferDesc {
+    byte_width: u32,
+    usage: u32,
+    bind_flags: u32,
+    cpu_access_flags: u32,
+    misc_flags: u32,
+    structure_byte_stride: u32,
+}
+type BufGetDescFn = unsafe extern "system" fn(*mut c_void, *mut BufferDesc);
+
+// um/d3d11.h:2464-2540 ID3D11BufferVtbl, counted from QueryInterface:
+// QI=0 AddRef=1 Release=2 GetDevice=3 GetPrivateData=4 SetPrivateData=5
+// SetPrivateDataInterface=6 GetType=7 SetEvictionPriority=8 GetEvictionPriority=9
+// GetDesc=10.
+const OBJ_BUF_GET_DESC: usize = 10;
+
+// um/d3d11.h:1333 D3D11_BOX — field order as laid out in memory.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct D3D11Box {
+    left: u32,
+    top: u32,
+    front: u32,
+    right: u32,
+    bottom: u32,
+    back: u32,
+}
+
+// ByteWidth per resource, so repeated dumps of the same buffer do not re-QI.
+static RES_SIZE: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+// Resources whose size we could not establish. The dump is skipped each time;
+// this keeps that visible in the log without repeating a line per frame.
+static NO_SIZE_LOGGED: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+
+/// Exact readable byte count for a mapped D3D11 buffer. None when the resource is
+/// not a buffer (textures carry no ByteWidth) or the QI/GetDesc fails — callers
+/// must then skip the dump rather than guess a length.
+unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
+    if res.is_null() {
+        return None;
+    }
+    let key = res as usize;
+    if let Some(w) = RES_SIZE.get().and_then(|m| m.lock().ok()).and_then(|m| m.get(&key).copied()) {
+        return Some(w);
+    }
+    let buf = taa::qi(res, &IID_ID3D11_BUFFER);
+    if buf.is_null() {
+        return None;
+    }
+    let mut d = BufferDesc::default();
+    let f: BufGetDescFn = std::mem::transmute(*taa::vt(buf).add(OBJ_BUF_GET_DESC));
+    f(buf, &mut d);
+    taa::release(buf);
+    if d.byte_width == 0 {
+        return None;
+    }
+    RES_SIZE
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .ok()?
+        .insert(key, d.byte_width);
+    Some(d.byte_width)
+}
+
+/// Byte count the caller's source array must hold for an UpdateSubresource,
+/// derived from the box extents and row pitch (d3d11.h UpdateSubresource layout:
+/// `depth` slices of `rows` rows, row_pitch bytes each). None when the box is
+/// null (whole subresource, extents unknown), the row pitch is zero (tightly
+/// packed, pixel size unknown), or the extents are empty — the dump is then
+/// skipped instead of reading an unbounded prefix.
+fn subresource_byte_bound(p_dst_box: *const c_void, row_pitch: u32) -> Option<usize> {
+    if p_dst_box.is_null() || row_pitch == 0 {
+        return None;
+    }
+    let b = unsafe { *(p_dst_box as *const D3D11Box) };
+    let rows = b.bottom.saturating_sub(b.top).saturating_add(1);
+    let depth = b.back.saturating_sub(b.front).saturating_add(1);
+    if rows == 0 || depth == 0 {
+        return None;
+    }
+    let n = (row_pitch as usize)
+        .saturating_mul(rows as usize)
+        .saturating_mul(depth as usize);
+    if n == 0 {
+        return None;
+    }
+    Some(n)
+}
+
+/// Logs `why` once per resource and reports false, so a skipped dump stays
+/// visible without printing per frame.
+fn log_no_size_once(res: usize, why: &str) -> bool {
+    let mut seen = NO_SIZE_LOGGED
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap();
+    if seen.contains(&res) {
+        return false;
+    }
+    seen.insert(res);
+    log(format!("diag: {why} res={res:#x} — hex dump skipped"));
+    true
+}
+
+/// Patch one vtable slot to `new_fn`, keeping the previous pointer in `orig`.
+///
+/// Returns true only when the slot is confirmed to hold `new_fn` afterwards, so a
+/// failed VirtualProtect or a write that did not stick can never leave a caller's
+/// "already hooked" guard set — which would permanently block a retry. The page
+/// protection is restored on every exit path.
+unsafe fn hook_slot(
+    name: &str,
+    obj: *mut c_void,
+    slot: usize,
+    new_fn: *mut c_void,
+    orig: &AtomicPtr<c_void>,
+) -> bool {
+    if obj.is_null() {
+        log(format!("hook {name}: null object"));
+        return false;
+    }
+    let vtable = *(obj as *mut *mut c_void);
+    if vtable.is_null() {
+        log(format!("hook {name}: null vtable"));
+        return false;
+    }
+    let slot_addr = (vtable as *mut *mut c_void).add(slot);
+    let mut old_prot: u32 = 0;
+    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+        log(format!("hook {name}: VirtualProtect failed err={err}"));
+        return false;
+    }
+    let mut p2: u32 = 0;
+    let old = *slot_addr;
+    if old == new_fn {
+        // Already hooked (shared vtable, second object): do NOT overwrite orig,
+        // which would replace the real function with our thunk and recurse.
+        let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        log(format!(
+            "hook {name} slot={slot}: already hooked on vtable={vtable:p}, skipping (prot_restored={})",
+            restored != 0
+        ));
+        // The slot does hold our thunk, so callers may still set their guard.
+        return true;
+    }
+    *slot_addr = new_fn;
+    if *slot_addr != new_fn {
+        *slot_addr = old;
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        log(format!("hook {name} slot={slot}: write did not stick, rolled back"));
+        return false;
+    }
+    let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+    if restored == 0 {
+        log(format!("hook {name} slot={slot}: could not restore page protection"));
+    }
+    orig.store(old, Ordering::Relaxed);
+    log(format!(
+        "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
+        obj, vtable, old
+    ));
+    true
+}
+
+unsafe extern "system" fn thunk_map(
+    this: *mut c_void,
+    p_resource: *mut c_void,
+    sub_resource: u32,
+    map_type: u32,
+    map_flags: u32,
+    pp_data: *mut *mut c_void,
+) -> HRESULT {
+    let f: MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
+    let hr = f(this, p_resource, sub_resource, map_type, map_flags, pp_data);
+    if hr == 0 && !pp_data.is_null() {
+        let data = *(pp_data);
+        map_info().lock().unwrap().insert(
+            p_resource as usize,
+            MapRec { data: Ptr(data), map_type },
+        );
+        let mb = MAP_LOG_BUDGET.load(Ordering::Relaxed);
+        if mb > 0 {
+            MAP_LOG_BUDGET.store(mb - 1, Ordering::Relaxed);
+            log(format!(
+                "map res={:p} sub={sub_resource} type={map_type} flags={map_flags} data={:p}",
+                p_resource, data
+            ));
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn thunk_unmap(
+    this: *mut c_void,
+    p_resource: *mut c_void,
+    sub_resource: u32,
+) {
+    let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
+    // D3D11_MAP: 1=READ 2=WRITE 3=READ_WRITE 4=WRITE_DISCARD 5=WRITE_NO_OVERWRITE.
+    // Type 4 is the CB upload path (verified against pscb pointers). Types 2/5
+    // turned out to carry font/UI text, so they are no longer dumped.
+    // Data pointer is looked up per-resource (no global misattribution).
+    // Remove rather than read: the record is stale the moment Unmap runs, and
+    // leaving it behind grows the map with pointers into an unmapped buffer.
+    let rec = map_info().lock().unwrap().remove(&(p_resource as usize));
+    if let Some(r) = rec {
+        // Type 4 = WRITE_DISCARD: the CB upload path. Dump hex only for
+        // resources known to be bound as PS or VS constant buffers.
+        if r.map_type == 4 && !r.data.0.is_null() && cb_seen().lock().unwrap().contains(&(p_resource as usize)) {
+            // A constant buffer is often smaller than the old fixed 1 KB read, so
+            // establish the real size first and consume no budget when it is unknown.
+            let width = res_byte_width(p_resource);
+            let total = CB_DUMP_TOTAL.load(Ordering::Relaxed);
+            if total > 0 {
+                if let Some(w) = width {
+                    let mut counts = cb_dump_count().lock().unwrap();
+                    let entry = counts.entry(p_resource as usize).or_insert(1000u32);
+                    if *entry > 0 {
+                        *entry -= 1;
+                        drop(counts);
+                        CB_DUMP_TOTAL.store(total - 1, Ordering::Relaxed);
+                        let n = (1024usize).min(w as usize);
+                        let hex = hexn(r.data.0 as *const u8, n);
+                        log(format!(
+                            "unmap res={:p} sub={sub_resource} type=4 data={:p} bytes={n}/{w} hex={hex}",
+                            p_resource, r.data.0
+                        ));
+                    }
+                } else {
+                    log_no_size_once(
+                        p_resource as usize,
+                        "CB size unknown (resource is not an ID3D11Buffer)",
+                    );
+                }
+            }
+        }
+    }
+    f(this, p_resource, sub_resource)
+}
+
+unsafe extern "system" fn thunk_omset_rt(
+    this: *mut c_void,
+    num_views: u32,
+    pp_rtvs: *const *mut c_void,
+    p_dsv: *mut c_void,
+) {
+    let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
+    let last = LAST_DSV.load(Ordering::Relaxed);
+    LAST_DSV.store(p_dsv, Ordering::Relaxed);
+    if seen_dsv((p_dsv as usize, num_views)) {
+        log(format!(
+            "omset_rt num={num_views} dsv={:p} prev={:p}",
+            p_dsv, last
+        ));
+    }
+    f(this, num_views, pp_rtvs, p_dsv)
+}
+
+unsafe extern "system" fn thunk_omset_rt_uav(
+    this: *mut c_void,
+    num_rtvs: u32,
+    pp_rtvs: *const *mut c_void,
+    p_dsv: *mut c_void,
+    uav_start: u32,
+    num_uavs: u32,
+    pp_uavs: *const *mut c_void,
+    p_uav_initial_counts: *const u32,
+) {
+    let f: OmSetRtUavFn = std::mem::transmute(ORIG_OMSET_RTUAV.load(Ordering::Relaxed));
+    let last = LAST_DSV.load(Ordering::Relaxed);
+    // Unconditional, matching thunk_omset_rt: a null DSV must clear the tracked
+    // pointer, otherwise depth tracking keeps reporting a view that is no longer
+    // bound and the TAA resolve reprojects against a dead depth buffer.
+    LAST_DSV.store(p_dsv, Ordering::Relaxed);
+    if p_dsv != last && !p_dsv.is_null() {
+        log(format!(
+            "omset_rt_uav numRTV={num_rtvs} dsv={:p} uavStart={uav_start} numUAV={num_uavs} prev={:p}",
+            p_dsv, last
+        ));
+    }
+    f(this, num_rtvs, pp_rtvs, p_dsv, uav_start, num_uavs, pp_uavs, p_uav_initial_counts)
+}
+
+unsafe extern "system" fn thunk_set_viewports(
+    this: *mut c_void,
+    num_viewports: u32,
+    p_viewports: *const f32,
+) {
+    let f: SetViewportsFn = std::mem::transmute(ORIG_SET_VIEWPORTS.load(Ordering::Relaxed));
+    if !p_viewports.is_null() && num_viewports >= 1 {
+        let n = (num_viewports.min(4)) as usize;
+        let mut arr = [0u32; 24];
+        for i in 0..n {
+            let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
+            for j in 0..6 {
+                arr[i * 6 + j] = vp[j].to_bits();
+            }
+        }
+        if seen_vp((arr, num_viewports)) {
+            let mut s = format!("set_viewports n={num_viewports}");
+            for i in 0..n {
+                let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
+                s.push_str(&format!(" [{i}]={vp:?}"));
+            }
+            log(s);
+        }
+    }
+    f(this, num_viewports, p_viewports)
+}
+
+unsafe extern "system" fn thunk_update_subresource(
+    this: *mut c_void,
+    p_dst_resource: *mut c_void,
+    dst_sub_resource: u32,
+    p_dst_box: *const c_void,
+    p_src_data: *const u8,
+    src_row_pitch: u32,
+    src_depth_pitch: u32,
+) {
+    let f: UpdateSubresFn = std::mem::transmute(ORIG_UPDATE_SUBRES.load(Ordering::Relaxed));
+    if !p_src_data.is_null() {
+        // Per-dst-resource budget (~8 dumps each) so one busy resource can't
+        // exhaust a global budget before CB-sized (sub=0) updates are seen.
+        // The source array only has to hold the box extents at row pitch, which is
+        // frequently far under the old fixed 256-byte read.
+        let bound = subresource_byte_bound(p_dst_box, src_row_pitch);
+        let mut budgets = usr_budget().lock().unwrap();
+        let entry = budgets.entry(p_dst_resource as usize).or_insert(8u32);
+        let dump = *entry > 0;
+        if dump {
+            *entry -= 1;
+        }
+        drop(budgets);
+        if dump {
+            match bound {
+                Some(b) => {
+                    let n = (256usize).min(b);
+                    log(format!(
+                        "usr dst={:p} sub={dst_sub_resource} row={src_row_pitch} depth={src_depth_pitch} bytes={n}/{b} hex={}",
+                        p_dst_resource,
+                        hexn(p_src_data, n)
+                    ));
+                }
+                None => {
+                    log_no_size_once(
+                        p_dst_resource as usize,
+                        "UpdateSubresource byte bound unknown (null box or zero row pitch)",
+                    );
+                }
+            }
+        }
+    }
+    f(this, p_dst_resource, dst_sub_resource, p_dst_box, p_src_data, src_row_pitch, src_depth_pitch)
+}
+
+unsafe extern "system" fn thunk_pscb(
+    this: *mut c_void,
+    start_slot: u32,
+    num_buffers: u32,
+    pp_cbs: *const *mut c_void,
+) {
+    let f: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
+    if !pp_cbs.is_null() {
+        // Track every CB bound to a PS slot, regardless of log budget: these
+        // are the resources whose type=4 uploads we want to dump.
+        let n = num_buffers.min(4);
+        for i in 0..n {
+            let cb = unsafe { *pp_cbs.add(i as usize) };
+            if !cb.is_null() {
+                cb_seen().lock().unwrap().insert(cb as usize);
+            }
+        }
+    }
+    let budget = PSCB_BUDGET.load(Ordering::Relaxed);
+    if budget > 0 && !pp_cbs.is_null() {
+        let cb = unsafe { *pp_cbs };
+        let key = (start_slot, cb as usize);
+        let mut last = LAST_PSCB.lock().unwrap();
+        if last.as_ref() != Some(&key) {
+            *last = Some(key);
+            drop(last);
+            PSCB_BUDGET.store(budget - 1, Ordering::Relaxed);
+            log(format!(
+                "pscbs slot={start_slot} n={num_buffers} cb={:p}",
+                cb
+            ));
+        }
+    }
+    f(this, start_slot, num_buffers, pp_cbs)
+}
+
+// VSSetConstantBuffers (slot 7, verified from d3d11.h ID3D11DeviceContextVtbl).
+// View/projection matrices are typically bound here, not to the PS — this hook
+// was missing in v3, which is why the menu-only run captured no FOV matrix.
+unsafe extern "system" fn thunk_vscb(
+    this: *mut c_void,
+    start_slot: u32,
+    num_buffers: u32,
+    pp_cbs: *const *mut c_void,
+) {
+    let f: PscbFn = std::mem::transmute(ORIG_VSCB.load(Ordering::Relaxed));
+    if !pp_cbs.is_null() {
+        // Track every CB bound to a VS slot, regardless of log budget: these
+        // are the resources whose type=4 uploads we want to dump.
+        let n = num_buffers.min(4);
+        for i in 0..n {
+            let cb = unsafe { *pp_cbs.add(i as usize) };
+            if !cb.is_null() {
+                cb_seen().lock().unwrap().insert(cb as usize);
+            }
+        }
+    }
+    let budget = VSCB_BUDGET.load(Ordering::Relaxed);
+    if budget > 0 && !pp_cbs.is_null() {
+        let cb = unsafe { *pp_cbs };
+        let key = (start_slot, cb as usize);
+        let mut last = LAST_VSCB.lock().unwrap();
+        if last.as_ref() != Some(&key) {
+            *last = Some(key);
+            drop(last);
+            VSCB_BUDGET.store(budget - 1, Ordering::Relaxed);
+            log(format!(
+                "vscbs slot={start_slot} n={num_buffers} cb={:p}",
+                cb
+            ));
+        }
+    }
+    f(this, start_slot, num_buffers, pp_cbs)
+}
+
+unsafe extern "system" fn thunk_present(
+    this: *mut c_void,
+    sync_interval: u32,
+    flags: u32,
+) -> HRESULT {
+    let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
+    let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if n <= 10 || n % 120 == 0 {
+        log(format!("present #{n} sync={sync_interval} flags={flags}"));
+    }
+    // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
+    // read the back buffer and write the result back into it before DXGI takes it.
+    taa::on_present(this);
+    f(this, sync_interval, flags)
+}
+
+// HRESULT ID3D11Device::CreateTexture2D(This, const D3D11_TEXTURE2D_DESC*,
+//   const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**) — slot 5.
+// Only purpose: find the game's depth-stencil texture so the TAA resolve can
+// decide whether depth-based reprojection is possible (taa.rs).
+unsafe extern "system" fn thunk_create_texture2d(
+    this: *mut c_void,
+    p_desc: *const taa::Tex2DDesc,
+    p_initial_data: *const c_void,
+    pp_texture: *mut *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(
+        *mut c_void, *const taa::Tex2DDesc, *const c_void, *mut *mut c_void,
+    ) -> HRESULT = std::mem::transmute(ORIG_CREATE_TEX2D.load(Ordering::Relaxed));
+    let hr = f(this, p_desc, p_initial_data, pp_texture);
+    if hr == 0 && !p_desc.is_null() && !pp_texture.is_null() {
+        let desc = *p_desc;
+        let tex = *pp_texture;
+        if desc.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
+            taa::note_depth_texture(tex, &desc);
+        }
+    }
+    hr
+}
+
+// IDXGIFactory::CreateSwapChain(This, IUnknown* pDevice, const DXGI_SWAP_CHAIN_DESC*,
+// IDXGISwapChain**) — vtable slot 10 (verified from SDK dxgi.h: IUnknown 0-2,
+// IDXGIObject 3-6, EnumAdapters 7, MakeWindowAssociation 8, GetWindowAssociation 9,
+// CreateSwapChain 10; IDXGIFactory2::CreateSwapChainForHwnd is slot 15, no clash).
+//
+// v3.5 — the shipped DXVK 3.2 x32 binary's LEGACY CreateSwapChain path is broken:
+// it reaches D3D11SwapChain with Format 0 even though the caller's desc carries a
+// valid Format (verified: desc bytes correct at the thunk, hr=0x80004005, and the
+// factory's slot 15 / CreateSwapChainForHwnd with the SAME params succeeds). The
+// v3.2 source (dxgi_factory.cpp) does a direct `desc.Format = pDesc->BufferDesc.Format`
+// copy that cannot produce this, so the binary diverges from the tag source.
+//
+// Fix: the thunk performs the legacy->DESC1 conversion ITSELF (mirroring the v3.2
+// source semantics) and calls IDXGIFactory2::CreateSwapChainForHwnd, obtained by
+// QueryInterface rather than by assuming the raw object's slot 15 is that method.
+// This is an API-level shim, NOT a rendering trick: the game still gets a real
+// DXGI swapchain via DXGI->Vulkan.
+type CreateScFn = unsafe extern "system" fn(
+    *mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT;
+
+// Legacy DXGI_SWAP_CHAIN_DESC (slot 10) and the DESC1/DESCFs it converts to.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LegacyModeDesc {
+    width: u32, height: u32,
+    refresh_num: u32, refresh_den: u32,
+    scanline: i32, scaling: i32, format: i32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LegacySampleDesc { count: u32, quality: u32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LegacySwapChainDesc {
+    buffer: LegacyModeDesc,       // @0, 28 bytes
+    sample: LegacySampleDesc,     // @28, 8 bytes
+    usage: u32,                   // @36
+    buffer_count: u32,            // @40
+    output_window: *mut c_void,   // @44 (HWND)
+    windowed: i32,                // @48
+    effect: i32,                  // @52
+    scaling: i32,                 // @56
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Desc1 {
+    width: u32, height: u32, format: i32, stereo: i32,
+    sample_count: u32, sample_quality: u32,
+    buffer_usage: u32, buffer_count: u32,
+    scaling: i32, swap_effect: i32, alpha_mode: i32, flags: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DescFs { refresh_num: u32, refresh_den: u32, scanline: i32, scaling: i32, windowed: i32 }
+
+type CreateScHwndFn = unsafe extern "system" fn(
+    *mut c_void, *mut c_void, *mut c_void, *const Desc1, *const DescFs,
+    *mut c_void, *mut *mut c_void) -> HRESULT;
+
+// IID_IDXGIFactory2 — dxgi1_2.h: DEFINE_GUID(IID_IDXGIFactory2, 0x50c83a1c, 0xe072,
+// 0x4c48, 0x87,0xb0,0x36,0x30,0xfa,0x36,0xa6,0xd0).
+const IID_IDXGIFACTORY2: taa::Guid = taa::Guid {
+    data1: 0x50c83a1c,
+    data2: 0xe072,
+    data3: 0x4c48,
+    data4: [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
+};
+
+// dxgi1_2.h IDXGIFactory2Vtbl: ... IsCurrent=13, IsWindowedStereoEnabled=14,
+// CreateSwapChainForHwnd=15. Verified two ways — the vtbl member order in the
+// header and the winapi IDXGIFactory2Vtbl field order — and independently by the
+// runtime log where slot 15 succeeded with these exact parameters.
+const FAC_CREATE_SWAP_CHAIN_FOR_HWND: usize = 15;
+
+static SC_DESC_DUMPED: AtomicBool = AtomicBool::new(false);
+
+/// Record a freshly created swapchain and make sure its Present slot is wrapped.
+unsafe fn adopt_swapchain(sc: *mut c_void) {
+    SWAPCHAIN.store(sc, Ordering::Relaxed);
+    let vtable = *(sc as *mut *mut c_void);
+    if !vtable.is_null() && SC_VTABLE.load(Ordering::Relaxed) != vtable {
+        // Record the vtable only once the slot is verified hooked; otherwise a
+        // failed patch would mark this vtable done and never retry it.
+        if hook_slot("Present(factory)", sc, 8, thunk_present as *mut c_void, &ORIG_PRESENT) {
+            SC_VTABLE.store(vtable, Ordering::Relaxed);
+        }
+    }
+    log(format!("factory CreateSwapChain -> sc={:p}", sc));
+}
+
+unsafe extern "system" fn thunk_create_swapchain(
+    this: *mut c_void,
+    p_device: *mut c_void,
+    p_desc: *const c_void,
+    pp_swap_chain: *mut *mut c_void,
+) -> HRESULT {
+    if p_desc.is_null() || pp_swap_chain.is_null() {
+        return 0x80070057u32 as i32; // E_INVALIDARG
+    }
+    // One-shot raw dump: DXGI_SWAP_CHAIN_DESC is 64 bytes and DESC1 is 48, so 48
+    // covers either and stays inside both. Lets the layout above be checked
+    // against real bytes instead of inferred.
+    if !SC_DESC_DUMPED.swap(true, Ordering::Relaxed) {
+        let bytes = unsafe { std::slice::from_raw_parts(p_desc as *const u8, 48) };
+        let mut s = String::with_capacity(48 * 3);
+        for (i, b) in bytes.iter().enumerate() {
+            s.push_str(&format!("{:02x} ", b));
+            if i % 16 == 15 {
+                s.push('\n');
+            }
+        }
+        log(format!("thunk CreateSwapChain desc[0..48]:\n{s}"));
+    }
+
+    // v3.7 — forward to DXVK's genuine legacy CreateSwapChain first, and only
+    // reach for the DESC1 conversion if that call really fails. The v3.5 claim
+    // that the legacy path is broken was never isolated from the shim itself:
+    // the control run (plain DXVK 3.2 x32, no proxy) renders FC3's menu with
+    // zero "Unexpected format" warnings and zero err lines, so the legacy path
+    // works and the unconditional shim was what corrupted it.
+    let orig = ORIG_CREATE_SC.load(Ordering::Relaxed);
+    if !orig.is_null() {
+        let f: CreateScFn = std::mem::transmute(orig);
+        let mut sc: *mut c_void = std::ptr::null_mut();
+        let hr = f(this, p_device, p_desc, &mut sc);
+        if hr == 0 && !sc.is_null() {
+            log(format!("thunk CreateSwapChain legacy-orig hr=0x0"));
+            *(pp_swap_chain) = sc;
+            unsafe { adopt_swapchain(sc) };
+            return hr;
+        }
+        log(format!(
+            "thunk CreateSwapChain legacy-orig hr={hr:#x}; falling back to slot15"
+        ));
+    }
+    let legacy: LegacySwapChainDesc =
+        unsafe { std::ptr::read(p_desc as *const LegacySwapChainDesc) };
+    let desc1 = Desc1 {
+        width: legacy.buffer.width,
+        height: legacy.buffer.height,
+        format: legacy.buffer.format,
+        stereo: 0,
+        sample_count: legacy.sample.count,
+        sample_quality: legacy.sample.quality,
+        buffer_usage: legacy.usage,
+        buffer_count: legacy.buffer_count,
+        scaling: 0, // DXGI_SCALING_STRETCH (DXVK forces this)
+        swap_effect: legacy.effect,
+        alpha_mode: 0, // DXGI_ALPHA_MODE_IGNORE
+        flags: 0,
+    };
+    let desc_fs = DescFs {
+        refresh_num: legacy.buffer.refresh_num,
+        refresh_den: legacy.buffer.refresh_den,
+        scanline: legacy.buffer.scanline,
+        scaling: legacy.buffer.scaling,
+        windowed: legacy.windowed,
+    };
+    let hwnd = legacy.output_window;
+    // Ask the factory for IDXGIFactory2 explicitly instead of assuming that slot
+    // 15 of whatever object handed us the call happens to be
+    // CreateSwapChainForHwnd. The QI proves the interface, so the slot index is
+    // meaningful rather than a guess.
+    let fac2 = taa::qi(this, &IID_IDXGIFACTORY2);
+    if fac2.is_null() {
+        log("thunk CreateSwapChain: factory does not QI to IDXGIFactory2; cannot convert");
+        return 0x80004002u32 as i32; // E_NOINTERFACE
+    }
+    let orig15 = *taa::vt(fac2).add(FAC_CREATE_SWAP_CHAIN_FOR_HWND);
+    if orig15.is_null() {
+        log("thunk CreateSwapChain: IDXGIFactory2 slot15 null; cannot convert");
+        taa::release(fac2);
+        return 0x80070057u32 as i32; // E_INVALIDARG
+    }
+    let f15: CreateScHwndFn = std::mem::transmute(orig15);
+    let mut sc1: *mut c_void = std::ptr::null_mut();
+    let hr = f15(fac2, p_device, hwnd, &desc1, &desc_fs, std::ptr::null_mut(), &mut sc1);
+    log(format!(
+        "thunk CreateSwapChain legacy({}x{} fmt={} win={} eff={}) -> factory2.CreateSwapChainForHwnd hr={hr:#x}",
+        desc1.width, desc1.height, desc1.format, desc_fs.windowed, desc1.swap_effect
+    ));
+    if hr == 0 && !sc1.is_null() {
+        *(pp_swap_chain) = sc1;
+        unsafe { adopt_swapchain(sc1) };
+    }
+    taa::release(fac2);
+    hr
+}
+
+// Hook the factory's CreateSwapChain slot once per process. The factory vtable is
+// shared by all factory instances of that class, so one hook covers them all.
+unsafe fn hook_factory(factory: *mut c_void) {
+    if factory.is_null() || FACTORY_HOOKED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if hook_slot(
+        "CreateSwapChain",
+        factory,
+        10,
+        thunk_create_swapchain as *mut c_void,
+        &ORIG_CREATE_SC,
+    ) {
+        FACTORY_HOOKED.store(1, Ordering::Relaxed);
+    }
+}
+
+/// Patch the context slots we observe. Returns true only if every slot is hooked,
+/// so the caller's guard is left unset when any patch failed and a later attempt
+/// can retry them.
+unsafe fn install_context_hooks(ctx: *mut c_void) -> bool {
+    if ctx.is_null() {
+        return false;
+    }
+    let mut ok = true;
+    ok &= hook_slot("Map", ctx, 14, thunk_map as *mut c_void, &ORIG_MAP);
+    ok &= hook_slot("Unmap", ctx, 15, thunk_unmap as *mut c_void, &ORIG_UNMAP);
+    ok &= hook_slot("OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
+    ok &= hook_slot("OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
+    ok &= hook_slot("RSSetViewports", ctx, 44, thunk_set_viewports as *mut c_void, &ORIG_SET_VIEWPORTS);
+    ok &= hook_slot("UpdateSubresource", ctx, 48, thunk_update_subresource as *mut c_void, &ORIG_UPDATE_SUBRES);
+    ok &= hook_slot("PSSetConstantBuffers", ctx, 16, thunk_pscb as *mut c_void, &ORIG_PSCB);
+    ok &= hook_slot("VSSetConstantBuffers", ctx, 7, thunk_vscb as *mut c_void, &ORIG_VSCB);
+    ok
+}
+
+unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
+    if sc.is_null() {
+        return false;
+    }
+    hook_slot("Present", sc, 8, thunk_present as *mut c_void, &ORIG_PRESENT)
+}
+
+unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
+    if !dev.is_null() {
+        DEVICE.store(dev, Ordering::Relaxed);
+        log(format!("device={:p}", dev));
+    }
+    if !ctx.is_null() && CTX_HOOKED.load(Ordering::Relaxed) == 0 {
+        CTX.store(ctx, Ordering::Relaxed);
+        log(format!("immediate context={:p}", ctx));
+        if install_context_hooks(ctx) {
+            CTX_HOOKED.store(1, Ordering::Relaxed);
+        }
+    }
+    ensure_device_hooks(dev);
+}
+
+/// Hook ID3D11Device::CreateTexture2D so the game's depth-stencil texture can be
+/// found. Idempotent per image.
+///
+/// This is called from two places on purpose. FC3 reaches it through
+/// D3D11CreateDeviceAndSwapChain, so one image holds the device, the context and
+/// the swapchain. The smoketest splits them across the two images instead, and
+/// the image that owns the Present hook then has to find the device itself — see
+/// taa::device_and_context. Whichever image ends up driving the resolve needs its
+/// own depth-texture notifications, so each one hooks the device it can reach.
+/// Hooking twice is harmless: the second image captures the first image's thunk
+/// as its "original" and the calls chain through to DXVK exactly once each.
+pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
+    if dev.is_null() || DEV_HOOKED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if hook_slot(
+        "CreateTexture2D",
+        dev,
+        5,
+        thunk_create_texture2d as *mut c_void,
+        &ORIG_CREATE_TEX2D,
+    ) {
+        DEV_HOOKED.store(1, Ordering::Relaxed);
+    }
+}
+
+// HRESULT D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+//   const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**)
+#[no_mangle]
+pub unsafe extern "system" fn D3D11CreateDevice(
+    p_adapter: *mut c_void,
+    driver_type: i32,
+    software: *mut c_void,
+    flags: UINT,
+    feature_levels: *const u32,
+    feature_levels_count: UINT,
+    sdk_version: UINT,
+    pp_device: *mut *mut c_void,
+    p_feature_level: *mut u32,
+    pp_immediate_context: *mut *mut c_void,
+) -> HRESULT {
+    init("D3D11CreateDevice");
+    let p = forward("D3D11CreateDevice", "dxvk_d3d11.dll");
+    if p.is_null() {
+        return 0x80004005u32 as i32;
+    }
+    type CreateFn = unsafe extern "system" fn(
+        *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT,
+        *mut *mut c_void, *mut u32, *mut *mut c_void,
+    ) -> HRESULT;
+    let f: CreateFn = std::mem::transmute(p);
+    let hr = f(
+        p_adapter, driver_type, software, flags, feature_levels,
+        feature_levels_count, sdk_version, pp_device, p_feature_level, pp_immediate_context,
+    );
+    log(format!("call D3D11CreateDevice -> hr={hr:#x}"));
+    if hr == 0 {
+        let dev = if pp_device.is_null() { std::ptr::null_mut() } else { *(pp_device) };
+        let ctx = if pp_immediate_context.is_null() { std::ptr::null_mut() } else { *(pp_immediate_context) };
+        on_device_created(dev, ctx);
+    }
+    hr
+}
+
+// HRESULT D3D11CreateDeviceAndSwapChain(..., DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
+//   ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**)
+#[no_mangle]
+pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
+    p_adapter: *mut c_void,
+    driver_type: i32,
+    software: *mut c_void,
+    flags: UINT,
+    feature_levels: *const u32,
+    feature_levels_count: UINT,
+    sdk_version: UINT,
+    p_swap_chain_desc: *const c_void,
+    pp_swap_chain: *mut *mut c_void,
+    pp_device: *mut *mut c_void,
+    p_feature_level: *mut u32,
+    pp_immediate_context: *mut *mut c_void,
+) -> HRESULT {
+    init("D3D11CreateDeviceAndSwapChain");
+    let p = forward("D3D11CreateDeviceAndSwapChain", "dxvk_d3d11.dll");
+    if p.is_null() {
+        return 0x80004005u32 as i32;
+    }
+    type CreateScFn = unsafe extern "system" fn(
+        *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT, *const c_void,
+        *mut *mut c_void, *mut *mut c_void, *mut u32, *mut *mut c_void,
+    ) -> HRESULT;
+    let f: CreateScFn = std::mem::transmute(p);
+    let hr = f(
+        p_adapter, driver_type, software, flags, feature_levels, feature_levels_count,
+        sdk_version, p_swap_chain_desc, pp_swap_chain, pp_device, p_feature_level,
+        pp_immediate_context,
+    );
+    log(format!(
+        "call D3D11CreateDeviceAndSwapChain -> hr={hr:#x}"
+    ));
+    if hr == 0 {
+        let dev = if pp_device.is_null() { std::ptr::null_mut() } else { *(pp_device) };
+        let ctx = if pp_immediate_context.is_null() { std::ptr::null_mut() } else { *(pp_immediate_context) };
+        on_device_created(dev, ctx);
+        if !pp_swap_chain.is_null() {
+            let sc = *(pp_swap_chain);
+            SWAPCHAIN.store(sc, Ordering::Relaxed);
+            log(format!("swapchain={:p}", sc));
+            if SC_HOOKED.load(Ordering::Relaxed) == 0 && install_swapchain_hooks(sc) {
+                SC_HOOKED.store(1, Ordering::Relaxed);
+            }
+        }
+    }
+    hr
+}
+
+// Factory creation exports: forward to DXVK, then hook the returned factory's
+// CreateSwapChain slot (v3.3). These replace the plain forward_call! wrappers.
+
+// HRESULT CreateDXGIFactory1(REFIID, void**)
+#[no_mangle]
+pub unsafe extern "system" fn CreateDXGIFactory1(
+    riid: *const u8,
+    pp_factory: *mut *mut c_void,
+) -> HRESULT {
+    init("CreateDXGIFactory1");
+    let p = forward("CreateDXGIFactory1", "dxvk_dxgi.dll");
+    if p.is_null() {
+        return 0x80004005u32 as i32;
+    }
+    type Fn = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> HRESULT;
+    let f: Fn = std::mem::transmute(p);
+    let hr = f(riid, pp_factory);
+    if hr == 0 && !pp_factory.is_null() {
+        hook_factory(*(pp_factory));
+    }
+    log(format!("call CreateDXGIFactory1 -> hr={hr:#x}"));
+    hr
+}
+
+// HRESULT CreateDXGIFactory(REFIID, void**)
+#[no_mangle]
+pub unsafe extern "system" fn CreateDXGIFactory(
+    riid: *const u8,
+    pp_factory: *mut *mut c_void,
+) -> HRESULT {
+    init("CreateDXGIFactory");
+    let p = forward("CreateDXGIFactory", "dxvk_dxgi.dll");
+    if p.is_null() {
+        return 0x80004005u32 as i32;
+    }
+    type Fn = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> HRESULT;
+    let f: Fn = std::mem::transmute(p);
+    let hr = f(riid, pp_factory);
+    if hr == 0 && !pp_factory.is_null() {
+        hook_factory(*(pp_factory));
+    }
+    log(format!("call CreateDXGIFactory -> hr={hr:#x}"));
+    hr
+}
+
+// HRESULT CreateDXGIFactory2(UINT Flags, REFIID, void**)
+#[no_mangle]
+pub unsafe extern "system" fn CreateDXGIFactory2(
+    flags: u32,
+    riid: *const u8,
+    pp_factory: *mut *mut c_void,
+) -> HRESULT {
+    init("CreateDXGIFactory2");
+    let p = forward("CreateDXGIFactory2", "dxvk_dxgi.dll");
+    if p.is_null() {
+        return 0x80004005u32 as i32;
+    }
+    type Fn = unsafe extern "system" fn(u32, *const u8, *mut *mut c_void) -> HRESULT;
+    let f: Fn = std::mem::transmute(p);
+    let hr = f(flags, riid, pp_factory);
+    if hr == 0 && !pp_factory.is_null() {
+        hook_factory(*(pp_factory));
+    }
+    log(format!("call CreateDXGIFactory2 -> hr={hr:#x}"));
+    hr
+}

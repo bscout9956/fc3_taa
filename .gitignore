@@ -1,0 +1,26 @@
+# --- build output ---
+taaproxy/target/
+tools/shaders/
+*.pdb
+
+# --- runtime logs (can reach hundreds of MB) ---
+logs/
+*.log
+
+# --- vendored third-party ---
+dxvk-3.2/
+reshade_installer/
+
+# --- throwaway test binaries in smoketest_bin ---
+smoketest_bin/*.exe
+smoketest_bin/*.dll
+smoketest_bin/*.log
+
+# --- game capture scratch (keep evidence/ tracked: it is the deliverable) ---
+*.png.tmp
+# --- dated proxy snapshots (bin_backup_*.dll stays tracked as the restore point) ---
+proxy_v37_*.dll
+proxy_v38_*.dll
+proxy_v39_*.dll
+smoketest_bin/*.long-type-*.txt
+tools/*.exe

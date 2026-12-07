@@ -1,0 +1,11 @@
+[package]
+name = "taaproxy"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "taaproxy"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 2

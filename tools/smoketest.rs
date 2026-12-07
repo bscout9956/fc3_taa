@@ -1,0 +1,278 @@
+// 32-bit smoke test: load the proxy d3d11.dll/dxgi.dll from the local dir,
+// forward-create a DXGI factory and a D3D11 device through them, then (v3.3)
+// create a swapchain through the FACTORY vtable (slot 10, the FC3 path) and
+// Present it, so the new hook chain is exercised without the game.
+// NOTE: all names must be NUL-terminated (CString) for the Windows loader.
+use std::ffi::{c_void, CString};
+use std::ptr;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryA(name: *const u8) -> *mut c_void;
+    fn GetProcAddress(h: *mut c_void, name: *const u8) -> *mut c_void;
+    fn GetLastError() -> u32;
+    fn GetModuleHandleA(name: *const u8) -> *mut c_void;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterClassA(wndclass: *const WNDCLASSA) -> u16;
+    fn CreateWindowExA(
+        exstyle: u32, classname: *const u8, windowname: *const u8, style: u32,
+        x: i32, y: i32, w: i32, h: i32,
+        parent: *mut c_void, menu: *mut c_void, hinst: *mut c_void, param: *mut c_void,
+    ) -> *mut c_void;
+    fn DefWindowProcA(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize;
+}
+
+#[repr(C)]
+struct WNDCLASSA {
+    style: u32,
+    lpfnWndProc: usize,
+    cbClsExtra: i32,
+    cbWndExtra: i32,
+    hInstance: *mut c_void,
+    hIcon: *mut c_void,
+    hCursor: *mut c_void,
+    hbrBackground: *mut c_void,
+    lpszMenuName: *const u8,
+    lpszClassName: *const u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DxRational { num: u32, den: u32 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ModeDesc {
+    width: u32,
+    height: u32,
+    refresh: DxRational,
+    scanline: i32,
+    scaling: i32,
+    format: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SampleDesc { count: u32, quality: u32 }
+
+// Legacy DXGI_SWAP_CHAIN_DESC (IDXGIFactory::CreateSwapChain, slot 10).
+// Full layout matters: a short struct shifts OutputWindow and DXVK rejects
+// the garbage HWND with DXGI_ERROR_INVALID_CALL.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SwapChainDesc {
+    buffer: ModeDesc,
+    sample: SampleDesc,
+    usage: u32,             // DXGI_USAGE_RENDER_TARGET_OUTPUT = 2
+    buffer_count: u32,
+    output_window: *mut c_void, // HWND
+    windowed: i32,
+    effect: i32, // 0 = DISCARD, 1 = FLIP_SEQUENTIAL, 2 = FLIP_DISCARD
+    scaling: i32, // 0 = STRETCH
+}
+
+fn ll(name: &str) -> *mut c_void {
+    let c = CString::new(name).unwrap();
+    unsafe { LoadLibraryA(c.as_bytes().as_ptr()) }
+}
+
+fn gp(h: *mut c_void, name: &str) -> *mut c_void {
+    let c = CString::new(name).unwrap();
+    unsafe { GetProcAddress(h, c.as_bytes().as_ptr()) }
+}
+
+extern "system" fn wnd_proc(_h: *mut c_void, _m: u32, _w: usize, _l: isize) -> isize {
+    unsafe { DefWindowProcA(_h, _m, _w, _l) }
+}
+
+fn main() {
+    unsafe {
+        let h_proxy_d3d11 = ll("d3d11.dll");
+        println!("LoadLibrary(d3d11.dll proxy) = {h_proxy_d3d11:?} err={}", GetLastError());
+        if h_proxy_d3d11.is_null() { return; }
+        let h_proxy_dxgi = ll("dxgi.dll");
+        println!("LoadLibrary(dxgi.dll proxy) = {h_proxy_dxgi:?} err={}", GetLastError());
+        if h_proxy_dxgi.is_null() { return; }
+
+        // --- D3D11 device through the proxy (context hooks) ---
+        type FnCreateDevice = unsafe extern "system" fn(
+            *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,
+            *mut *mut c_void, *mut u32, *mut *mut c_void) -> i32;
+        let p_create_raw = gp(h_proxy_d3d11, "D3D11CreateDevice");
+        if p_create_raw.is_null() { println!("no D3D11CreateDevice export in proxy"); return; }
+        let p_create: FnCreateDevice = std::mem::transmute_copy(&p_create_raw);
+        let levels: [u32; 3] = [0xb000, 0xa000, 0x9300];
+        let mut device: *mut c_void = ptr::null_mut();
+        let mut ctx: *mut c_void = ptr::null_mut();
+        let mut feature_level: u32 = 0;
+        let hr = p_create(ptr::null_mut(), 2 /*HARDWARE*/, ptr::null_mut(), 0,
+            levels.as_ptr(), 3, 7 /*D3D11_SDK_VERSION*/,
+            &mut device, &mut feature_level, &mut ctx);
+        println!("D3D11CreateDevice hr={hr:#x} device={device:?} ctx={ctx:?} fl={feature_level:#x}");
+        if hr != 0 || device.is_null() {
+            println!("SMOKE TEST FAIL at device creation");
+            return;
+        }
+
+        // --- Factory through the proxy (v3.3 hooks the factory vtable) ---
+        type FnCreateDXGIFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
+        let p_factory1_raw = gp(h_proxy_dxgi, "CreateDXGIFactory1");
+        if p_factory1_raw.is_null() { println!("no CreateDXGIFactory1 export in proxy dxgi"); return; }
+        let p_factory1: FnCreateDXGIFactory1 = std::mem::transmute_copy(&p_factory1_raw);
+        // IID_IDXGIFactory1 {770aae78-f26f-4dba-a829-253c83d1b387}
+        let iid_dxgi_factory1: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d,
+            0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87];
+        let mut factory: *mut c_void = ptr::null_mut();
+        let hr = p_factory1(iid_dxgi_factory1.as_ptr(), &mut factory);
+        println!("CreateDXGIFactory1 hr={hr:#x} factory={factory:?}");
+        if hr != 0 || factory.is_null() { return; }
+
+        // --- Hidden window for the swapchain (never shown) ---
+        let hinst = GetModuleHandleA(ptr::null());
+        let cls = CString::new("SmoketestWindow").unwrap();
+        let wc = WNDCLASSA {
+            style: 0,
+            lpfnWndProc: wnd_proc as usize,
+            cbClsExtra: 0, cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: ptr::null_mut(), hCursor: ptr::null_mut(), hbrBackground: ptr::null_mut(),
+            lpszMenuName: ptr::null(),
+            lpszClassName: cls.as_ptr() as *const u8,
+        };
+        let atom = RegisterClassA(&wc);
+        println!("RegisterClassA atom={atom} err={}", GetLastError());
+        if atom == 0 { return; }
+        let wname = CString::new("smoketest").unwrap();
+        let hwnd = CreateWindowExA(0, cls.as_ptr() as *const u8, wname.as_ptr() as *const u8,
+            0x00CF0000 /*WS_OVERLAPPEDWINDOW*/, 0, 0, 640, 480,
+            ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
+        println!("CreateWindowExA hwnd={hwnd:?} err={}", GetLastError());
+        if hwnd.is_null() { return; }
+
+        // --- Swapchain via factory vtable slot 10 (the FC3 path) ---
+        // IDXGIFactory::CreateSwapChain is 4-arg: (this, pDevice, pDesc, ppSwapChain).
+        type CreateScV = unsafe extern "system" fn(*mut c_void, *mut c_void, *const SwapChainDesc, *mut *mut c_void) -> i32;
+        let fvt: *mut *mut c_void = *(factory as *mut *mut *mut c_void);
+        let slot_cs: *mut c_void = *(fvt.add(10));
+        println!("factory vtable={fvt:?} slot10(CreateSwapChain)={slot_cs:?}");
+        let p_create_sc: CreateScV = std::mem::transmute_copy(&slot_cs);
+        let desc = SwapChainDesc {
+            buffer: ModeDesc {
+                width: 640, height: 480,
+                refresh: DxRational { num: 60, den: 1 },
+                scanline: 0, scaling: 0,
+                format: 28, // DXGI_FORMAT_R8G8B8A8_UNORM
+            },
+            sample: SampleDesc { count: 1, quality: 0 },
+            usage: 2, // RENDER_TARGET_OUTPUT
+            buffer_count: 2,
+            output_window: hwnd,
+            windowed: 1,
+            effect: 1, // FLIP_SEQUENTIAL
+            scaling: 0, // STRETCH
+        };
+        // --- Isolation probe: slot 15 (CreateSwapChainForHwnd) with DESC1 ---
+        // Bypasses DXVK's legacy->DESC1 conversion. If this succeeds while
+        // slot 10 fails with Format:0, the bug is in the legacy path.
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Desc1 {
+            width: u32, height: u32, format: i32, stereo: i32,
+            sample_count: u32, sample_quality: u32,
+            buffer_usage: u32, buffer_count: u32,
+            scaling: i32, swap_effect: i32, alpha_mode: i32, flags: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct DescFs {
+            refresh_num: u32, refresh_den: u32,
+            scanline: i32, scaling: i32, windowed: i32,
+        }
+        type CreateScHwndV = unsafe extern "system" fn(
+            *mut c_void, *mut c_void, *mut c_void, *const Desc1, *const DescFs,
+            *mut c_void, *mut *mut c_void) -> i32;
+        let slot15: *mut c_void = *(fvt.add(15));
+        println!("slot15(CreateSwapChainForHwnd)={slot15:?}");
+        let p_create_hwnd: CreateScHwndV = std::mem::transmute_copy(&slot15);
+        let desc1 = Desc1 {
+            width: 640, height: 480, format: 28, stereo: 0,
+            sample_count: 1, sample_quality: 0,
+            buffer_usage: 2, buffer_count: 2,
+            scaling: 0, swap_effect: 1, alpha_mode: 0, flags: 0,
+        };
+        let desc_fs = DescFs { refresh_num: 60, refresh_den: 1, scanline: 0, scaling: 0, windowed: 1 };
+        let mut sc_probe: *mut c_void = ptr::null_mut();
+        let hr15 = p_create_hwnd(factory, device, hwnd, &desc1, &desc_fs,
+            ptr::null_mut(), &mut sc_probe);
+        println!("slot15 CreateSwapChainForHwnd hr={hr15:#x} sc={sc_probe:?}");
+
+        // Release the probe swapchain so the slot-10 call below can create its own
+        // chain on this HWND instead of colliding with a live one.
+        if !sc_probe.is_null() {
+            let pvt: *mut *mut c_void = *(sc_probe as *mut *mut *mut c_void);
+            let rel: unsafe extern "system" fn(*mut c_void) -> u32 =
+                std::mem::transmute_copy(&(*pvt.add(2)));
+            println!("release probe sc hr={:#x}", rel(sc_probe));
+        }
+
+        let mut sc1: *mut c_void = ptr::null_mut();
+        println!("desc size={} bytes={:02x?}", std::mem::size_of::<SwapChainDesc>(),
+            unsafe { std::slice::from_raw_parts(
+                &desc as *const SwapChainDesc as *const u8,
+                std::mem::size_of::<SwapChainDesc>()) });
+        println!("calling slot10 now (desc 640x480 fmt28 win=1 flip=1)...");
+        let hr = p_create_sc(factory, device, &desc, &mut sc1);
+        println!("factory->CreateSwapChain hr={hr:#x} sc1={sc1:?}");
+        if hr != 0 || sc1.is_null() { return; }
+
+        // --- Present twice through slot 8 (hook must log both frames) ---
+        type PresentV = unsafe extern "system" fn(*mut c_void, u32, u32) -> i32;
+        let svt: *mut *mut c_void = *(sc1 as *mut *mut *mut c_void);
+        let slot_pr: *mut c_void = *(svt.add(8));
+        let p_present: PresentV = std::mem::transmute_copy(&slot_pr);
+        let hr1 = p_present(sc1, 0, 0);
+        println!("Present#1 hr={hr1:#x}");
+        let hr2 = p_present(sc1, 0, 0);
+        println!("Present#2 hr={hr2:#x}");
+
+        // --- Second swapchain from the same factory: re-hook must be skipped ---
+        let mut sc2: *mut c_void = ptr::null_mut();
+        let hr = p_create_sc(factory, device, &desc, &mut sc2);
+        println!("factory->CreateSwapChain#2 hr={hr:#x} sc2={sc2:?} vtable_same={}",
+            !sc2.is_null() && *(sc2 as *mut *mut *mut c_void) == svt);
+        if hr == 0 && !sc2.is_null() {
+            let svt2: *mut *mut c_void = *(sc2 as *mut *mut *mut c_void);
+            let slot_pr2: *mut c_void = *(svt2.add(8));
+            let p_present2: PresentV = std::mem::transmute_copy(&slot_pr2);
+            println!("Present#3 hr={:#x}", p_present2(sc2, 0, 0));
+        }
+
+        // --- Verify the proxy log shows the hook chain ---
+        let logp = "C:/vibedev/fc3_taa/logs/proxy.log";
+        if let Ok(txt) = std::fs::read_to_string(logp) {
+            let hits: Vec<&str> = txt.lines()
+                .filter(|l| l.contains("hook CreateSwapChain")
+                    || l.contains("hook Present")
+                    || l.contains("factory CreateSwapChain")
+                    || l.contains("already hooked")
+                    || l.contains("present #"))
+                .collect();
+            println!("--- proxy.log hits ({} total) ---", hits.len());
+            for h in hits.iter().take(20) { println!("{h}"); }
+            let ok = hits.iter().any(|l| l.contains("hook CreateSwapChain"))
+                && hits.iter().any(|l| l.contains("hook Present"))
+                && hits.iter().any(|l| l.contains("present #"));
+            if hr1 == 0 && hr2 == 0 && ok {
+                println!("SMOKE TEST PASS: full proxy -> DXVK -> Vulkan chain works, \
+                    factory->CreateSwapChain->Present hook chain verified");
+            } else {
+                println!("SMOKE TEST FAIL: hook chain incomplete (hr1={hr1:#x} hr2={hr2:#x} loghits={})", ok);
+            }
+        } else {
+            println!("SMOKE TEST FAIL: cannot read {logp}");
+        }
+    }
+}

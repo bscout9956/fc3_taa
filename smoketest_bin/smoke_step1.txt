@@ -1,0 +1,13 @@
+LoadLibrary(d3d11.dll proxy) = 0x74830000 err=0
+LoadLibrary(dxgi.dll proxy) = 0x747e0000 err=0
+D3D11CreateDevice hr=0x0 device=0xb89c130 ctx=0xb90adc0 fl=0xb000
+CreateDXGIFactory1 hr=0x0 factory=0xb854cf8
+RegisterClassA atom=49675 err=6
+CreateWindowExA hwnd=0xcb1a8c err=0
+factory vtable=0x70f3cb5c slot10(CreateSwapChain)=0x747ea1b0
+slot15(CreateSwapChainForHwnd)=0x70a185f0
+slot15 CreateSwapChainForHwnd hr=0x0 sc=0xb8b4230
+release probe sc hr=0x0
+desc size=60 bytes=[80, 02, 00, 00, e0, 01, 00, 00, 3c, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 1c, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00, 02, 00, 00, 00, 02, 00, 00, 00, 8c, 1a, cb, 00, 01, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00]
+calling slot10 now (desc 640x480 fmt28 win=1 flip=1)...
+factory->CreateSwapChain hr=0x0 sc1=0xb8b4260

@@ -1,0 +1,89 @@
+LoadLibrary(d3d11.dll proxy) = 0x74830000 err=0
+LoadLibrary(dxgi.dll proxy) = 0x747d0000 err=0
+D3D11CreateDevice hr=0x0 device=0xa94f6a0 ctx=0xa99c280 fl=0xb000
+CreateDXGIFactory1 hr=0x0 factory=0xc78628
+RegisterClassA atom=50045 err=6
+CreateWindowExA hwnd=0x6a0f18 err=0
+factory vtable=0x70f3cb5c slot10(CreateSwapChain)=0x747db050
+slot15(CreateSwapChainForHwnd)=0x70a185f0
+slot15 CreateSwapChainForHwnd hr=0x0 sc=0xd5f1d50
+release probe sc hr=0x0
+desc size=60 bytes=[80, 02, 00, 00, e0, 01, 00, 00, 3c, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 1c, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00, 02, 00, 00, 00, 02, 00, 00, 00, 18, 0f, 6a, 00, 01, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00]
+calling slot10 now (desc 640x480 fmt28 win=1 flip=1)...
+factory->CreateSwapChain hr=0x0 sc1=0xd5f1d50
+[trace] params uploaded, vtdump-begin
+[trace] vtdump-built len=559
+[trace] vtdump-file-written
+[trace] vtdump-logged
+[trace] entering save_state
+[save] om_get_rt
+[save] om_get_blend
+[save] om_get_ds
+[save] rs_get_state
+[save] rs_get_viewports
+[save] rs_get_scissors
+[save] ia_get_topology
+[save] ia_get_il
+[save] vs_get_shader
+[save] ps_get_shader
+[save] ps_get_srv
+[save] ps_get_samplers
+[save] ps_get_cb
+[save] vs_get_cb
+[save] vs_get_cb.ret
+[trace] save_state returned
+Present#1 hr=0x0
+[trace] params uploaded, vtdump-begin
+[trace] vtdump-built len=559
+[trace] vtdump-file-written
+[trace] vtdump-logged
+[trace] entering save_state
+[save] om_get_rt
+[save] om_get_blend
+[save] om_get_ds
+[save] rs_get_state
+[save] rs_get_viewports
+[save] rs_get_scissors
+[save] ia_get_topology
+[save] ia_get_il
+[save] vs_get_shader
+[save] ps_get_shader
+[save] ps_get_srv
+[save] ps_get_samplers
+[save] ps_get_cb
+[save] vs_get_cb
+[save] vs_get_cb.ret
+[trace] save_state returned
+Present#2 hr=0x0
+factory->CreateSwapChain#2 hr=0x0 sc2=0x1434df08 vtable_same=true
+[trace] params uploaded, vtdump-begin
+[trace] vtdump-built len=559
+[trace] vtdump-file-written
+[trace] vtdump-logged
+[trace] entering save_state
+[save] om_get_rt
+[save] om_get_blend
+[save] om_get_ds
+[save] rs_get_state
+[save] rs_get_viewports
+[save] rs_get_scissors
+[save] ia_get_topology
+[save] ia_get_il
+[save] vs_get_shader
+[save] ps_get_shader
+[save] ps_get_srv
+[save] ps_get_samplers
+[save] ps_get_cb
+[save] vs_get_cb
+[save] vs_get_cb.ret
+[trace] save_state returned
+Present#3 hr=0x80004005
+--- proxy.log hits (7 total) ---
+[1796606949] [dxgi.dll] hook CreateSwapChain slot=10 obj=0xbd2520 vtable=0x70f3cb5c old=0x70a184d0
+[1796606949] [dxgi.dll] hook Present(factory) slot=8 obj=0xd5f1d50 vtable=0x70f3ce54 old=0x70d8dc90
+[1796606949] [dxgi.dll] factory CreateSwapChain -> sc=0xd5f1d50
+[1796606949] [dxgi.dll] present #1 sync=0 flags=0
+[1796606949] [dxgi.dll] present #2 sync=0 flags=0
+[1796606949] [dxgi.dll] factory CreateSwapChain -> sc=0x1434df08
+[1796606949] [dxgi.dll] present #3 sync=0 flags=0
+SMOKE TEST PASS: full proxy -> DXVK -> Vulkan chain works, factory->CreateSwapChain->Present hook chain verified

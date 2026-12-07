@@ -1,0 +1,33 @@
+LoadLibrary(d3d11.dll proxy) = 0x74830000 err=0
+LoadLibrary(dxgi.dll proxy) = 0x747d0000 err=0
+D3D11CreateDevice hr=0x0 device=0xb5a3168 ctx=0xb61d600 fl=0xb000
+CreateDXGIFactory1 hr=0x0 factory=0x14c1290
+RegisterClassA atom=50408 err=6
+CreateWindowExA hwnd=0x6f0058 err=0
+factory vtable=0x70f3cb5c slot10(CreateSwapChain)=0x747da830
+slot15(CreateSwapChainForHwnd)=0x70a185f0
+slot15 CreateSwapChainForHwnd hr=0x0 sc=0xe034178
+release probe sc hr=0x0
+desc size=60 bytes=[80, 02, 00, 00, e0, 01, 00, 00, 3c, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 1c, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00, 02, 00, 00, 00, 02, 00, 00, 00, 58, 00, 6f, 00, 01, 00, 00, 00, 01, 00, 00, 00, 00, 00, 00, 00]
+calling slot10 now (desc 640x480 fmt28 win=1 flip=1)...
+factory->CreateSwapChain hr=0x0 sc1=0xe034190
+Present#1 hr=0x0
+Present#2 hr=0x0
+factory->CreateSwapChain#2 hr=0x0 sc2=0xb62e818 vtable_same=true
+Present#3 hr=0x80004005
+--- proxy.log hits (14 total) ---
+[1796604356] [dxgi.dll] hook CreateSwapChain slot=10 obj=0x1092520 vtable=0x70f3cb5c old=0x70a184d0
+[1796604356] [dxgi.dll] hook Present(factory) slot=8 obj=0xdb908e0 vtable=0x70f3ce54 old=0x70d8dc90
+[1796604356] [dxgi.dll] factory CreateSwapChain -> sc=0xdb908e0
+[1796604356] [dxgi.dll] present #1 sync=0 flags=0
+[1796604356] [dxgi.dll] present #2 sync=0 flags=0
+[1796604356] [dxgi.dll] factory CreateSwapChain -> sc=0xdd6d490
+[1796604356] [dxgi.dll] present #3 sync=0 flags=0
+[1796604456] [dxgi.dll] hook CreateSwapChain slot=10 obj=0x14522c0 vtable=0x70f3cb5c old=0x70a184d0
+[1796604456] [dxgi.dll] hook Present(factory) slot=8 obj=0xe034190 vtable=0x70f3ce54 old=0x70d8dc90
+[1796604456] [dxgi.dll] factory CreateSwapChain -> sc=0xe034190
+[1796604456] [dxgi.dll] present #1 sync=0 flags=0
+[1796604456] [dxgi.dll] present #2 sync=0 flags=0
+[1796604456] [dxgi.dll] factory CreateSwapChain -> sc=0xb62e818
+[1796604456] [dxgi.dll] present #3 sync=0 flags=0
+SMOKE TEST PASS: full proxy -> DXVK -> Vulkan chain works, factory->CreateSwapChain->Present hook chain verified
