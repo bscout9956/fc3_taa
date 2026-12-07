@@ -1,32 +1,20 @@
-# --- build output ---
-taaproxy/target/
-tools/shaders/
+# Rust build outputs
+target/
 *.pdb
 
-# --- runtime logs (can reach hundreds of MB) ---
+# Generated diagnostic logs (rotate into logs/ manually when a run matters)
 logs/
-*.log
+vtdump.log
 
-# --- vendored third-party ---
-dxvk-3.2/
-reshade_installer/
+# Harness measurement output
+harness/*.json
+harness/calib_crop.png
+harness/.venv/
+__pycache__/
 
-# --- throwaway test binaries in smoketest_bin ---
-smoketest_bin/*.exe
-smoketest_bin/*.dll
+# Built binaries and vendored DLLs (tracked copies predate this rule)
+*.dll
+*.exe
+tools/shaders/*.cso
+smoketest_bin/*.txt
 smoketest_bin/*.log
-
-# --- game capture scratch (keep evidence/ tracked: it is the deliverable) ---
-*.png.tmp
-# --- dated proxy snapshots (bin_backup_*.dll stays tracked as the restore point) ---
-proxy_v37_*.dll
-proxy_v38_*.dll
-proxy_v39_*.dll
-smoketest_bin/*.long-type-*.txt
-tools/*.exe
-
-# --- smoketest run transcripts ---
-smoketest_bin/smoke_*.txt
-
-# --- python bytecode from analysis tools ---
-tools/__pycache__/

@@ -13,7 +13,20 @@ param(
     [string]$Rb = '0',
     # Isolation shader: 'const' paints the back buffer solid magenta, 'pass'
     # blits the mirror through Texture2D.Load. Empty = the real TAA resolve.
-    [string]$Diag = ''
+    [string]$Diag = '',
+    # Draw-time constant-buffer readback: copies the CBs actually bound to the
+    # VS/PS into a CPU-readable buffer and logs their bytes. Armed when the F10
+    # dump gate opens, then samples a fixed number of frames.
+    [string]$CbRead = '0',
+    # Framerate bisect: load and forward the proxy but install no vtable hooks.
+    # Separates "a hooked call is expensive" from "the proxy's presence is expensive".
+    [string]$NoHooks = '0',
+    # Comma-separated hook names to leave uninstalled, for narrowing the
+    # framerate regression to a specific hook group. Exact hook names only.
+    [string]$SkipHooks = '',
+    # Map/Unmap byte tracing. Off by default because it costs ~120 FPS; turn it
+    # on only for the runs that exist to dump constant-buffer bytes.
+    [string]$Dump = '0'
 )
 
 $env:FC3_TAA = $Taa
@@ -21,9 +34,13 @@ $env:FC3_TAA_PASS = $Pass
 $env:FC3_TAA_BLIT = $Blit
 $env:FC3_TAA_RB = $Rb
 if ($Diag -ne '') { $env:FC3_TAA_DIAG = $Diag } else { Remove-Item Env:FC3_TAA_DIAG -ErrorAction SilentlyContinue }
+$env:FC3_TAA_CBREAD = $CbRead
+$env:FC3_TAA_NOHOOKS = $NoHooks
+$env:FC3_TAA_SKIP_HOOKS = $SkipHooks
+$env:FC3_TAA_DUMP = $Dump
 $env:DXVK_CONFIG_FILE = 'C:\vibedev\fc3_taa\dxvk.conf'
 
-Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag"
+Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump"
 Write-Host "DXVK_CONFIG_FILE=$env:DXVK_CONFIG_FILE"
 
 $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru

@@ -20,7 +20,7 @@ use std::ffi::{c_void, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::collections::HashSet;
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -75,6 +75,29 @@ fn spawn_marker_thread() {
                 log(format!("### MARKER key=F10 ts_ms={ms}"));
                 if dump_gate_enabled() && !DUMP_OPEN.swap(true, Ordering::Relaxed) {
                     log("### DUMP GATE OPEN — CB dumps now sampling");
+                }
+                // Re-arm on every press, not only the first: the gate is one-way, so
+                // a second burst is otherwise unreachable. Two bursts let the operator
+                // change a setting (e.g. FOV) between them and diff the result. Arming
+                // here rather than at load because Map(READ) forces a GPU sync, so it
+                // must only run once the world is on screen.
+                if cbread_enabled() {
+                    let burst = CBREAD_BURST.fetch_add(1, Ordering::Relaxed) + 1;
+                    CBREAD_FRAMES.store(CBREAD_SAMPLE_FRAMES, Ordering::Relaxed);
+                    let slots = |a: &[std::sync::atomic::AtomicPtr<c_void>]| -> String {
+                        a.iter()
+                            .enumerate()
+                            .filter(|(_, s)| !s.load(Ordering::Relaxed).is_null())
+                            .map(|(i, _)| i.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    };
+                    log(format!(
+                        "### CB readback burst #{burst} armed for {CBREAD_SAMPLE_FRAMES} frames \
+                         vs_slots=[{}] ps_slots=[{}]",
+                        slots(&VS_CB_SLOTS),
+                        slots(&PS_CB_SLOTS)
+                    ));
                 }
                 // Audible confirmation: the operator cannot read the log, so the
                 // beep is what tells them the marker thread is alive and the press
@@ -161,6 +184,22 @@ fn verbose() -> bool {
     })
 }
 
+/// Whether Map/Unmap byte tracing is on. Off by default: Far Cry 3 Unmaps
+/// textures constantly while streaming, and each such Unmap used to cost a
+/// mutex pair plus a COM QueryInterface that always failed (a texture is not an
+/// ID3D11Buffer), and the failure was never cached. Measured: hooks on = 7.7 FPS
+/// mean, Map/Unmap skipped = 127.1, pure DXVK baseline = 126.3. Set
+/// FC3_TAA_DUMP=1 to restore the dumps used to hunt camera matrices.
+static DUMP_TRACE: OnceLock<bool> = OnceLock::new();
+
+fn dump_trace() -> bool {
+    *DUMP_TRACE.get_or_init(|| {
+        std::env::var("FC3_TAA_DUMP")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
+}
+
 /// Name of the DLL this instance was loaded as. The same crate ships as both
 /// d3d11.dll and dxgi.dll, so two instances share one log file; without this
 /// tag their output interleaves and cannot be attributed. Deliberately avoids
@@ -219,9 +258,13 @@ pub(crate) fn log(line: impl AsRef<str>) {
         *guard = OpenOptions::new().create(true).append(true).open(path).ok();
     }
     if let Some(f) = guard.as_mut() {
+        // Milliseconds, not seconds. Whole-second resolution made every temporal
+        // correlation inconclusive: a whole frame's worth of buffer writes collapsed
+        // into one timestamp, so "written by the same call" was indistinguishable
+        // from "written at the same time".
         let t = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis())
             .unwrap_or(0);
         let _ = writeln!(f, "[{t}] [{}] {line}", inst_tag());
     }
@@ -573,6 +616,156 @@ type BufGetDescFn = unsafe extern "system" fn(*mut c_void, *mut BufferDesc);
 // GetDesc=10.
 const OBJ_BUF_GET_DESC: usize = 10;
 
+// --- draw-time constant-buffer readback -------------------------------------
+// Map/Unmap and UpdateSubresource only show what the CPU last *uploaded*. A
+// buffer whose contents the game changes by some other route is invisible to
+// both, which is exactly the gap the camera view matrix fell into. Reading the
+// CB the shader is actually bound to closes that gap: it sees the bytes the
+// vertex shader receives, whatever produced them.
+const DEV_CREATE_BUFFER: usize = 3;
+const CTX_MAP: usize = 14;
+const CTX_COPY_RESOURCE: usize = 47;
+const CTX_UNMAP: usize = 15;
+const USAGE_STAGING: u32 = 3;
+const CPU_ACCESS_READ: u32 = 0x0002_0000;
+const MAP_READ: u32 = 1;
+
+type CreateBufferFn =
+    unsafe extern "system" fn(*mut c_void, *const BufferDesc, *const c_void, *mut *mut c_void) -> HRESULT;
+type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
+/// For a buffer, only pData is meaningful; row/depth pitch belong to textures.
+#[repr(C)]
+struct MappedBuf {
+    data: *mut c_void,
+    row_pitch: u32,
+    depth_pitch: u32,
+}
+
+/// Last CB bound to each VS and PS slot. Written by the two SetConstantBuffers
+/// thunks and read back once per frame at Present.
+static VS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
+    [const { AtomicPtr::new(std::ptr::null_mut()) }; 16];
+static PS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
+    [const { AtomicPtr::new(std::ptr::null_mut()) }; 16];
+/// Frames left to sample. Map(READ) forces a GPU sync, so this is deliberately
+/// small — enough to see per-frame change, not enough to cost framerate.
+static CBREAD_FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Enough frames to see whether a CB changes every frame and to accumulate real
+/// camera motion, few enough that the forced GPU syncs do not dominate the run.
+/// Per-slot dedup keeps the log small even when every frame differs.
+static CBREAD_SAMPLE_FRAMES: u32 = 120;
+/// One CPU-readable staging buffer, resized on demand.
+static CBREAD_STAGING: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static CBREAD_STAGING_SIZE: AtomicU32 = AtomicU32::new(0);
+/// Which F10 press armed the current burst, so log lines say which burst they
+/// belong to.
+static CBREAD_BURST: AtomicU32 = AtomicU32::new(0);
+/// Last logged payload per CB slot, so an unchanged buffer is logged once
+/// instead of once per frame. Index 0..15 = VS slots, 16..31 = PS slots.
+static CBREAD_LAST: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+
+fn cbread_enabled() -> bool {
+    std::env::var("FC3_TAA_CBREAD").map(|v| v == "1").unwrap_or(false)
+}
+
+/// Bisect switch for the framerate regression: load and forward the proxy but
+/// install no vtable hooks at all. Separates "a hooked call is expensive" from
+/// "the proxy's mere presence is expensive", which reading the code could not.
+fn nohooks() -> bool {
+    std::env::var("FC3_TAA_NOHOOKS").map(|v| v == "1").unwrap_or(false)
+}
+
+/// Comma-separated hook names to leave uninstalled, e.g.
+/// `FC3_TAA_SKIP_HOOKS=VSSetConstantBuffers,PSSetConstantBuffers`. Used to bisect
+/// the framerate regression one hook group at a time: NOHOOKS=1 proved the hooks
+/// are the cost, this narrows it to which.
+fn hook_skipped(name: &str) -> bool {
+    static SKIP: OnceLock<String> = OnceLock::new();
+    let s = SKIP.get_or_init(|| std::env::var("FC3_TAA_SKIP_HOOKS").unwrap_or_default());
+    if s.is_empty() {
+        return false;
+    }
+    // Exact match, not substring: `Map` must not also skip `Unmap`, or a
+    // bisect that names one silently drops both.
+    s.split(',').any(|n| !n.trim().is_empty() && name.trim() == n.trim())
+}
+
+/// Copy `cb` into the staging buffer and log its bytes. Returns false if any
+/// step failed; the caller has already checked that CopyResource returns void
+/// and therefore proves nothing on its own, so the mapped bytes are the evidence.
+unsafe fn readback_cb(
+    dev: *mut c_void,
+    ctx: *mut c_void,
+    cb: *mut c_void,
+    label: &str,
+    dedup_key: Option<usize>,
+) -> bool {
+    let Some(width) = res_byte_width(cb) else {
+        log(format!("taa: [cbread] {label} res_byte_width unknown — skipped"));
+        return false;
+    };
+    let width = width.min(4096);
+    if CBREAD_STAGING_SIZE.load(Ordering::Relaxed) < width {
+        let old = CBREAD_STAGING.swap(std::ptr::null_mut(), Ordering::Relaxed);
+        if !old.is_null() {
+            taa::release(old);
+        }
+        let desc = BufferDesc {
+            byte_width: width,
+            usage: USAGE_STAGING,
+            bind_flags: 0,
+            cpu_access_flags: CPU_ACCESS_READ,
+            misc_flags: 0,
+            structure_byte_stride: 0,
+        };
+        let fbuf: CreateBufferFn = std::mem::transmute(*taa::vt(dev).add(DEV_CREATE_BUFFER));
+        let mut staging = std::ptr::null_mut();
+        let hr = fbuf(dev, &desc, std::ptr::null_mut(), &mut staging);
+        log(format!(
+            "taa: [cbread] CreateBuffer(staging {} bytes cpu={:#x}) hr={}",
+            width, desc.cpu_access_flags, hr
+        ));
+        if hr != 0 || staging.is_null() {
+            CBREAD_STAGING.store(std::ptr::null_mut(), Ordering::Relaxed);
+            return false;
+        }
+        CBREAD_STAGING.store(staging, Ordering::Relaxed);
+        CBREAD_STAGING_SIZE.store(width, Ordering::Relaxed);
+    }
+    let staging = CBREAD_STAGING.load(Ordering::Relaxed);
+    let v = taa::vt(ctx);
+    let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
+    f_copy(ctx, staging, cb);
+
+    let mut mb = MappedBuf {
+        data: std::ptr::null_mut(),
+        row_pitch: 0,
+        depth_pitch: 0,
+    };
+    let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
+    let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
+    let hr = f_map(ctx, staging, 0, MAP_READ, 0, &mut mb.data as *mut *mut c_void);
+    if hr != 0 || mb.data.is_null() {
+        log(format!("taa: [cbread] {label} Map(READ) failed hr={hr} — CopyResource into a CPU-readable buffer may be rejected"));
+        return false;
+    }
+    let n = width as usize;
+    // Log a slot only when its bytes actually differ from the last logged payload.
+    // A buffer that never changes is noise; a buffer that changes every frame is
+    // the per-frame camera candidate, and that is what we are looking for.
+    let h = fnv1a(mb.data as *const u8, n);
+    let changed = match dedup_key {
+        Some(k) => CBREAD_LAST[k].swap(h, Ordering::Relaxed) != h,
+        None => true,
+    };
+    if changed {
+        let hex = hexn(mb.data as *const u8, n);
+        log(format!("taa: [cbread] {label} bytes={n} hex={hex}"));
+    }
+    f_unmap(ctx, staging, 0);
+    true
+}
+
 // um/d3d11.h:1333 D3D11_BOX — field order as laid out in memory.
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -599,26 +792,32 @@ unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
         return None;
     }
     let key = res as usize;
+    // 0 is the cached "not a buffer" marker: the QueryInterface below is the
+    // expensive part, and a texture fails it every single time unless the
+    // failure is remembered.
     if let Some(w) = RES_SIZE.get().and_then(|m| m.lock().ok()).and_then(|m| m.get(&key).copied()) {
-        return Some(w);
+        return if w == 0 { None } else { Some(w) };
     }
     let buf = taa::qi(res, &IID_ID3D11_BUFFER);
-    if buf.is_null() {
-        return None;
-    }
     let mut d = BufferDesc::default();
-    let f: BufGetDescFn = std::mem::transmute(*taa::vt(buf).add(OBJ_BUF_GET_DESC));
-    f(buf, &mut d);
-    taa::release(buf);
-    if d.byte_width == 0 {
-        return None;
-    }
+    let width = if buf.is_null() {
+        0
+    } else {
+        let f: BufGetDescFn = std::mem::transmute(*taa::vt(buf).add(OBJ_BUF_GET_DESC));
+        f(buf, &mut d);
+        taa::release(buf);
+        d.byte_width
+    };
     RES_SIZE
         .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
         .lock()
         .ok()?
-        .insert(key, d.byte_width);
-    Some(d.byte_width)
+        .insert(key, width);
+    if width == 0 {
+        None
+    } else {
+        Some(width)
+    }
 }
 
 /// Byte count the caller's source array must hold for an UpdateSubresource,
@@ -678,6 +877,10 @@ unsafe fn hook_slot(
     new_fn: *mut c_void,
     orig: &AtomicPtr<c_void>,
 ) -> bool {
+    if nohooks() || hook_skipped(name) {
+        log(format!("hook {name}: skipped (NOHOOKS={} SKIP={:?})", nohooks(), hook_skipped(name)));
+        return false;
+    }
     if obj.is_null() {
         log(format!("hook {name}: null object"));
         return false;
@@ -736,6 +939,11 @@ unsafe extern "system" fn thunk_map(
 ) -> HRESULT {
     let f: MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
     let hr = f(this, p_resource, sub_resource, map_type, map_flags, pp_data);
+    // Unmap needs this record to attribute a dump, so with tracing off there is
+    // nothing to record and no lock is taken at all.
+    if !dump_trace() {
+        return hr;
+    }
     if hr == 0 && !pp_data.is_null() {
         let data = *(pp_data);
         map_info().lock().unwrap().insert(
@@ -760,6 +968,12 @@ unsafe extern "system" fn thunk_unmap(
     sub_resource: u32,
 ) {
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
+    // Everything below is diagnostic. With tracing off this hook is a bare
+    // forward, which is what restored full framerate (127.1 FPS vs 7.7).
+    if !dump_trace() {
+        f(this, p_resource, sub_resource);
+        return;
+    }
     // D3D11_MAP: 1=READ 2=WRITE 3=READ_WRITE 4=WRITE_DISCARD 5=WRITE_NO_OVERWRITE.
     // Type 4 is the CB upload path (verified against pscb pointers). Types 2/5 are
     // dumped too: the earlier "they carry font/UI text" verdict came from menu-only
@@ -1023,11 +1237,15 @@ unsafe extern "system" fn thunk_pscb(
     if !pp_cbs.is_null() {
         // Track every CB bound to a PS slot, regardless of log budget: these
         // are the resources whose type=4 uploads we want to dump.
-        let n = num_buffers.min(4);
+        let n = num_buffers.min(16);
         for i in 0..n {
             let cb = unsafe { *pp_cbs.add(i as usize) };
             if !cb.is_null() {
                 cb_seen().lock().unwrap().insert(cb as usize);
+                let slot = (start_slot + i) as usize;
+                if slot < 16 {
+                    PS_CB_SLOTS[slot].store(cb, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -1062,11 +1280,15 @@ unsafe extern "system" fn thunk_vscb(
     if !pp_cbs.is_null() {
         // Track every CB bound to a VS slot, regardless of log budget: these
         // are the resources whose type=4 uploads we want to dump.
-        let n = num_buffers.min(4);
+        let n = num_buffers.min(16);
         for i in 0..n {
             let cb = unsafe { *pp_cbs.add(i as usize) };
             if !cb.is_null() {
                 cb_seen().lock().unwrap().insert(cb as usize);
+                let slot = (start_slot + i) as usize;
+                if slot < 16 {
+                    VS_CB_SLOTS[slot].store(cb, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -1097,6 +1319,35 @@ unsafe extern "system" fn thunk_present(
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     if verbose() && (n <= 10 || n % 120 == 0) {
         log(format!("present #{n} sync={sync_interval} flags={flags}"));
+    }
+    // Diagnostic: read the constant buffers the shader was actually bound to at
+    // the end of the frame. This sees GPU-side contents, so it answers the one
+    // question Map/Unmap dumps cannot: whether any bound CB carries a per-frame
+    // camera matrix regardless of how the game got the bytes in there.
+    if cbread_enabled() && DUMP_OPEN.load(Ordering::Relaxed) && CBREAD_FRAMES.load(Ordering::Relaxed) > 0 {
+        CBREAD_FRAMES.store(CBREAD_FRAMES.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
+        let dev = DEVICE.load(Ordering::Relaxed);
+        let ctx = CTX.load(Ordering::Relaxed);
+        if !dev.is_null() && !ctx.is_null() {
+            let burst = CBREAD_BURST.load(Ordering::Relaxed);
+            for (base, (name, slots)) in
+                [(0usize, ("vs", &VS_CB_SLOTS)), (16usize, ("ps", &PS_CB_SLOTS))]
+            {
+                for (i, slot) in slots.iter().enumerate() {
+                    let cb = slot.load(Ordering::Relaxed);
+                    if cb.is_null() {
+                        continue;
+                    }
+                    readback_cb(
+                        dev,
+                        ctx,
+                        cb,
+                        &format!("b{burst} frame={n} {name}slot{i} cb={:p}", cb),
+                        Some(base + i),
+                    );
+                }
+            }
+        }
     }
     // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
     // read the back buffer and write the result back into it before DXGI takes it.
