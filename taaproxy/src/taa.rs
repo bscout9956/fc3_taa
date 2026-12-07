@@ -429,6 +429,20 @@ fn identity() -> [[f32; 4]; 4] {
     m
 }
 
+/// HLSL's `mul(M, v)` is a **row-vector** times matrix: `result[j] = sum_i v[i]*M[i][j]`.
+/// For that to act as the column-vector product `M_math * v`, a cbuffer `float4x4` must
+/// hold the *transpose* of the math matrix. Both camera matrices are transposed on the
+/// way into the constant buffer for exactly this reason.
+fn transpose_for_hlsl(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            out[i][j] = m[j][i];
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Function-pointer types.
 // ---------------------------------------------------------------------------
@@ -2022,6 +2036,13 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     }
     let mut p = TaaParams::new(w, h);
     p.resolve[0] = history_weight;
+    // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. When no
+    // decode has succeeded yet the fields stay identity, which is inert because
+    // history_weight is 0.0 and the shader only reads them when gResolve.w > 0.5.
+    if let Some(m) = crate::camera::take_for_present() {
+        p.inv_view_proj_cur = transpose_for_hlsl(m.inv_vp_cur);
+        p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
+    }
     std::ptr::copy_nonoverlapping(
         &p as *const TaaParams,
         data as *mut TaaParams,
@@ -2685,6 +2706,16 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             "taa: resolve #{} {}x{} fmt={} mode={mode} depth={} history_w={history_weight} (hr deferred)",
             n + 1, desc.width, desc.height, desc.format, use_depth
         ));
+    }
+    // The camera self-check, on the same cadence. It reports the decode's own numbers
+    // in-game rather than trusting the offline analysis: vp*pos must come out as
+    // (0, 0, m23, 0), and decodes/rejects say whether the Unmap hook is seeing the
+    // buffer at all. Without this line a silent no-op is indistinguishable from a
+    // working decode.
+    if n < 3 || (n + 1) % 300 == 0 {
+        if let Some(r) = crate::camera::report() {
+            log(format!("taa: cam #{} {}", n + 1, r));
+        }
     }
 }
 

@@ -34,14 +34,17 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use crate::log;
-
 /// Index of the camera position's `w`, which is 1 for a point.
 const POS_IDX: usize = 152;
 
 /// Loose enough to accept float noise, tight enough to reject arbitrary buffers.
 const ORTHO_TOL: f32 = 1e-3;
 
+/// Smallest mapped buffer that can hold the camera: the position's `w` is the last
+/// float the decode reads.
+pub const MIN_LEN: usize = (POS_IDX + 4) * 4;
+
+#[derive(Clone, Copy)]
 pub struct Camera {
     pub m00: f32,
     pub m11: f32,
@@ -54,7 +57,7 @@ pub struct Camera {
 
 type M4 = [[f32; 4]; 4];
 
-fn watch_enabled() -> bool {
+pub fn watch_enabled() -> bool {
     static V: OnceLock<bool> = OnceLock::new();
     *V.get_or_init(|| std::env::var("FC3_TAA_CAM").map(|v| v != "0").unwrap_or(false))
 }
@@ -75,8 +78,8 @@ fn dot3(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Most recent decoded camera matrix. Set on every upload that decodes; read at present.
-static CAM_VP: Mutex<Option<M4>> = Mutex::new(None);
+/// Most recent decoded camera. Set on every upload that decodes; read at present.
+static CAM_CUR: Mutex<Option<Camera>> = Mutex::new(None);
 /// The matrix of the frame presented immediately before the current one.
 static CAM_PREV: Mutex<Option<M4>> = Mutex::new(None);
 static CAM_DECODES: AtomicU64 = AtomicU64::new(0);
@@ -97,10 +100,9 @@ pub fn note(data: &[u8]) {
 
     match decode(f) {
         Some(cam) => {
-            let vp = build_vp(&cam);
             CAM_DECODES.fetch_add(1, Ordering::Relaxed);
-            if let mut g = CAM_VP.lock() {
-                *g = Some(vp);
+            if let Ok(mut g) = CAM_CUR.lock() {
+                *g = Some(cam);
             }
         }
         None => {
@@ -194,21 +196,112 @@ fn build_vp(cam: &Camera) -> M4 {
     out
 }
 
+/// inv(VP), built analytically instead of by general cofactor inversion.
+///
+/// V is rigid, so `inv(V) = [R^T | pos]` — exact, because the rows of R are
+/// orthonormal by construction (the decode rejects anything that is not). The
+/// translation is `+pos`, not `-R^T pos`: V maps a world point p to `R·p - R·pos`, so
+/// its inverse maps a view point x back to `R^T·x + pos`. Getting that sign wrong is
+/// not a small error — it offsets every reprojected pixel by twice the camera position.
+///
+/// P keeps the projection's own sparse shape, so its inverse is four reciprocals and
+/// one negation. Both halves are cheap enough to redo every frame, and the product is
+/// checked against a numeric inverse in tools/check_vp_inv.py before it ships.
+fn inv_view_proj(cam: &Camera) -> M4 {
+    let mut ivp = [[0f32; 4]; 4];
+    // inv(P), columns as derived from P * x = e_i:
+    //   x0 = (1/m00, 0, 0, 0), x1 = (0, 1/m11, 0, 0),
+    //   x2 = (0, 0, 0, 1/m23), x3 = (0, 0, -1, m22/m23).
+    let ip = [
+        [1.0 / cam.m00, 0.0, 0.0, 0.0],
+        [0.0, 1.0 / cam.m11, 0.0, 0.0],
+        [0.0, 0.0, 0.0, -1.0],
+        [0.0, 0.0, 1.0 / cam.m23, cam.m22 / cam.m23],
+    ];
+    // inv(V) = [R^T | -R^T p]; then inv(VP) = inv(V) * inv(P). Written in plain
+    // row/column order so the product reads the way it is defined: an earlier version
+    // indexed the accumulator as ivp[i][j] while summing over the *j*th row of inv(V),
+    // which returned the transpose. tools/check_vp_inv.py caught it.
+    for i in 0..4 {
+        for j in 0..4 {
+            let mut sum = 0.0;
+            for k in 0..4 {
+                let a = match (i, k) {
+                    (3, 3) => 1.0,
+                    (3, _) => 0.0,
+                    // The translation column of inv(V) is +pos.
+                    (_, 3) => cam.pos[i],
+                    _ => cam.r[i][k],
+                };
+                sum += a * ip[k][j];
+            }
+            ivp[i][j] = sum;
+        }
+    }
+    ivp
+}
+
+/// What the resolve needs for one present.
+pub struct PresentMatrices {
+    /// Clip space of the current frame -> world space.
+    pub inv_vp_cur: M4,
+    /// World space -> clip space of the frame history was drawn with.
+    pub vp_prev: M4,
+}
+
 /// (current, previous) frame matrices for the resolve. The previous slot is the matrix
 /// of the frame presented immediately before this one, which is what history was drawn
 /// with. Set after reading, so the frame just presented becomes the next frame's previous.
-pub fn take_for_present() -> (Option<M4>, Option<M4>) {
+pub fn take_for_present() -> Option<PresentMatrices> {
     if !watch_enabled() {
-        return (None, None);
+        return None;
     }
-    let cur = CAM_VP.lock().map(|g| *g).unwrap_or(None);
-    let prev = CAM_PREV.lock().map(|g| *g).unwrap_or(None);
-    if let (Some(c), Ok(mut g)) = (cur, CAM_PREV.lock()) {
-        *g = Some(c);
+    let cam = match CAM_CUR.lock() {
+        Ok(g) => *g,
+        Err(_) => None,
+    }?;
+    let prev = match CAM_PREV.lock() {
+        Ok(g) => *g,
+        Err(_) => None,
+    };
+    let cur = build_vp(&cam);
+    if let Ok(mut g) = CAM_PREV.lock() {
+        *g = Some(cur);
     }
-    (cur, prev)
+    Some(PresentMatrices {
+        inv_vp_cur: inv_view_proj(&cam),
+        vp_prev: prev.unwrap_or(cur),
+    })
 }
 
 pub fn stats() -> (u64, u64) {
     (CAM_DECODES.load(Ordering::Relaxed), CAM_REJECTS.load(Ordering::Relaxed))
+}
+
+/// A live self-check of the decode, in the game's own numbers rather than offline.
+///
+/// `VP * (pos, 1)` must land on `(0, 0, m23, 0)`: the camera's own origin sits at the
+/// principal point, one near-plane unit down the axis, so `w = -z_view = 0` and
+/// `z = m22*0 + m23`. If the live decode disagrees with the offline one in
+/// tools/check_vp.py, the plumbing — not the math — is what broke.
+pub fn report() -> Option<String> {
+    let cam = match CAM_CUR.lock() {
+        Ok(g) => *g,
+        Err(_) => None,
+    }?;
+    let vp = build_vp(&cam);
+    let mut clip = [0f32; 4];
+    for i in 0..4 {
+        clip[i] = vp[i][0] * cam.pos[0]
+            + vp[i][1] * cam.pos[1]
+            + vp[i][2] * cam.pos[2]
+            + vp[i][3];
+    }
+    let (d, r) = stats();
+    Some(format!(
+        "cam m00={:.6} m11={:.6} m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1}) \
+         vp*pos=({:.2e},{:.2e},{:.6},{:.2e}) decodes={} rejects={}",
+        cam.m00, cam.m11, cam.m22, cam.m23, cam.pos[0], cam.pos[1], cam.pos[2],
+        clip[0], clip[1], clip[2], clip[3], d, r
+    ))
 }

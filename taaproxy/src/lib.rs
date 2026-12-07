@@ -26,6 +26,7 @@ use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod taa;
+mod camera;
 
 type HRESULT = i32;
 type UINT = u32;
@@ -1113,8 +1114,16 @@ unsafe extern "system" fn thunk_map(
     let f: MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
     let hr = f(this, p_resource, sub_resource, map_type, map_flags, pp_data);
     // Unmap needs this record to attribute a dump, so with tracing off there is
-    // nothing to record and no lock is taken at all.
+    // nothing to record and no lock is taken at all — unless the camera watch is on,
+    // which needs the mapped pointer too and must work in the shipping configuration.
     if !dump_trace() {
+        if camera::watch_enabled() && hr == 0 && !pp_data.is_null() {
+            let data = *(pp_data);
+            map_info()
+                .lock()
+                .unwrap()
+                .insert(p_resource as usize, MapRec { data: Ptr(data), map_type });
+        }
         return hr;
     }
     if hr == 0 && !pp_data.is_null() {
@@ -1141,6 +1150,32 @@ unsafe extern "system" fn thunk_unmap(
     sub_resource: u32,
 ) {
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
+    // The camera watch is deliberately independent of the dump machinery. It needs only
+    // the mapped pointer, which is still valid here because the original Unmap runs at
+    // the very end of this function — so the decode can run with tracing off, which is
+    // the configuration that has to keep full framerate.
+    // The record is peeked rather than removed when tracing is on, so the diagnostic
+    // path below still finds it.
+    if camera::watch_enabled() {
+        let rec = map_info()
+            .lock()
+            .ok()
+            .and_then(|mut m| {
+                if dump_trace() {
+                    m.get(&(p_resource as usize)).copied()
+                } else {
+                    m.remove(&(p_resource as usize))
+                }
+            });
+        if let Some(r) = rec {
+            if !r.data.0.is_null() {
+                let w = res_byte_width(p_resource).unwrap_or(0) as usize;
+                if w >= camera::MIN_LEN {
+                    camera::note(unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) });
+                }
+            }
+        }
+    }
     // Everything below is diagnostic. With tracing off this hook is a bare
     // forward, which is what restored full framerate (127.1 FPS vs 7.7).
     if !dump_trace() {
