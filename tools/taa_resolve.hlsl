@@ -124,8 +124,17 @@ float3 ReconstructView(float2 uv, float depth)
     // Behind the camera, or exactly on the far plane (zNdc + m22 -> 0): the caller's
     // off-screen handling neutralises whatever comes out.
     float w = -zView;
-    float xView = ndcX * w / gProjCur.x;
-    float yView = ndcY * w / gProjCur.y;
+    // The projection that rendered this frame carries a sub-pixel offset, so the NDC
+    // recovered from depth is offset by that same amount: clip.x/w = m00*x_view/w + Jx.
+    // Removing it here is what makes the unprojection invert the jitter instead of
+    // folding it into the view position. Left in, every reprojected pixel sits off by
+    // the jitter, which for a half-pixel offset is a whole texel of smear -- and the
+    // error grows with the jitter, so it would defeat the very thing TAA is for.
+    // gJitterCur arrives in pixels; gInvRes turns that into the NDC units ndcX is in.
+    float jxNdc = gJitterCur.x * gInvRes.x * 2.0;
+    float jyNdc = gJitterCur.y * gInvRes.y * 2.0;
+    float xView = (ndcX - jxNdc) * w / gProjCur.x;
+    float yView = (ndcY - jyNdc) * w / gProjCur.y;
     return float3(xView, yView, zView);
 }
 
