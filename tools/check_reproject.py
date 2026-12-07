@@ -23,7 +23,8 @@ def reconstruct_view(uv, depth, m00, m11, m22, m23):
     """Mirror of ReconstructView() in taa_resolve.hlsl."""
     ndc_x = uv[0] * 2.0 - 1.0
     ndc_y = 1.0 - uv[1] * 2.0
-    z_ndc = depth * 2.0 - 1.0
+    # D3D11 depth buffers hold NDC z directly; there is no [0,1] -> [-1,1] remap.
+    z_ndc = depth
     z_view = -m23 / (z_ndc + m22)
     w = -z_view
     return np.array([ndc_x * w / m00, ndc_y * w / m11, z_view])
@@ -44,7 +45,8 @@ def project(world, vp):
     clip = vp @ np.array([world[0], world[1], world[2], 1.0])
     w = clip[3]
     ndc = clip[:3] / w
-    return ((ndc[0] + 1.0) * 0.5, (1.0 - ndc[1]) * 0.5), ndc[2] * 0.5 + 0.5
+    # D3D11 window depth is NDC z unchanged.
+    return ((ndc[0] + 1.0) * 0.5, (1.0 - ndc[1]) * 0.5), ndc[2]
 
 
 def main():
@@ -62,6 +64,7 @@ def main():
 
     worst_rt = 0.0
     worst_half = 0.0
+    worst_near = 0.0
     for n, (ts, sig) in enumerate(payloads(path, res)[:limit]):
         nf = len(sig) // 4
         if nf <= POS_IDX + 3:
@@ -98,6 +101,21 @@ def main():
         worst_half = max(worst_half,
                          float(np.abs(rt - np.append(world, 1.0)).max()))
 
+        # Half 3: the near plane. This is the only check that can settle the depth
+        # convention, because it anchors on a value derived from P's own structure
+        # rather than on a conversion this script also chose. zn = -m23/m22 is where
+        # depth=0 must land. A 2d-1 conversion puts it at -m23/(m22-1), which is
+        # *not* zn -- it lands in front of the near plane, i.e. at geometry that
+        # cannot exist. Both conventions agree at depth=1, so the far plane cannot
+        # distinguish them; the near plane can.
+        zn = -m23 / m22
+        worst_near = max(worst_near, abs(reconstruct_view((0.5, 0.5), 0.0,
+                                                          m00, m11, m22, m23)[2] - zn))
+        # ... and the near plane itself has to be a plausible camera near distance.
+        if not (0.001 < abs(zn) < 10.0):
+            print(f"  WARNING: implied near plane {zn:.6f} is not a plausible camera distance")
+        worst_near = max(worst_near, 0.0 if 0.001 < abs(zn) < 10.0 else 1.0)
+
         # The old formulation, measured for scale: w forced to 1, raw depth as clip.z.
         clip_old = vp @ np.array([0.4 * 2 - 1, 1.0 - 0.6 * 2, 0.42, 1.0])
         pw = clip_old[3] if abs(clip_old[3]) > 1e-6 else 1e-6
@@ -106,6 +124,7 @@ def main():
         print(f"payload {n} ts={ts}")
         print(f"  round-trip (20 uv x depth pairs) max uv error = {worst_rt:.3e}")
         print(f"  half-checks max abs error                    = {worst_half:.3e}")
+        print(f"  near-plane (depth=0 -> zn={zn:.7f}) error    = {worst_near:.3e}")
         print(f"  OLD (w=1, raw depth as clip.z) lands at uv=({old_uv[0]:.4f},{old_uv[1]:.4f})"
               f" instead of (0.4000,0.6000)")
 
@@ -115,7 +134,12 @@ def main():
     if worst_half > 1e-3:
         print(f"FAIL: half-check error {worst_half:.3e}")
         return 1
-    print(f"PASS: round-trip stable to {worst_rt:.3e} uv; halves agree to {worst_half:.3e}")
+    if worst_near > 1e-6:
+        print(f"FAIL: depth=0 does not land on the near plane (err {worst_near:.3e}) "
+              f"-- the depth convention is wrong")
+        return 1
+    print(f"PASS: round-trip stable to {worst_rt:.3e} uv; halves agree to "
+          f"{worst_half:.3e}; near plane exact to {worst_near:.3e}")
     return 0
 
 

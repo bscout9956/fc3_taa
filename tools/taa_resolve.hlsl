@@ -113,12 +113,20 @@ VSOut MainVS(uint vid : SV_VertexID)
 //     z_ndc   =  clip.z / clip.w = (m22*z_view + m23) / (-z_view)
 // solving for z_view gives  z_view = -m23 / (z_ndc + m22),  and w = -z_view.
 // Then clip.x = m00*x_view and clip.y = m11*y_view, so x_view = ndc.x*w/m00.
+//
+// z_ndc is what the depth buffer already holds. D3D11 window depth is the NDC z
+// with no range remap, so it is used as-is -- NOT as a [-1,1] value needing a
+// 2d-1 conversion. The near plane settles which convention the game uses: with
+// m22=-1.000013, m23=-0.100001, z_view(depth=0) = -m23/m22 = -0.1000003, which is
+// the projection's own near plane. The 2d-1 variant maps depth=0 to -0.05, i.e. in
+// *front* of the near plane, so it cannot be right. Both conventions agree at
+// depth=1, which is why the far plane cannot distinguish them.
 float3 ReconstructView(float2 uv, float depth)
 {
     float ndcX = uv.x * 2.0 - 1.0;
     float ndcY = 1.0 - uv.y * 2.0;
-    // D3D window depth is [0,1]; NDC z is [-1,1].
-    float zNdc = depth * 2.0 - 1.0;
+    // The depth buffer holds NDC z directly in D3D11; no [0,1] -> [-1,1] remap.
+    float zNdc = depth;
     float m22 = gProjCur.z;
     float zView = -gProjCur.w / (zNdc + m22);
     // Behind the camera, or exactly on the far plane (zNdc + m22 -> 0): the caller's
