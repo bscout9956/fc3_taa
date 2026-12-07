@@ -31,8 +31,111 @@
 //!
 //! Gated on FC3_TAA_CAM=1 so the shipping configuration pays nothing.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+use crate::log;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateFileMappingW(
+        h_file: *mut c_void,
+        p_sa: *const c_void,
+        fl_protect: u32,
+        dw_max_high: u32,
+        dw_max_low: u32,
+        p_name: *const u16,
+    ) -> *mut c_void;
+    fn MapViewOfFile(
+        h_mapping: *mut c_void,
+        dw_access: u32,
+        dw_off_high: u32,
+        dw_off_low: u32,
+        dw_bytes: usize,
+    ) -> *mut c_void;
+}
+
+const PAGE_READWRITE: u32 = 0x04;
+const FILE_MAP_READ: u32 = 0x0004;
+const FILE_MAP_WRITE: u32 = 0x0002;
+
+/// The proxy ships as two files, `d3d11.dll` and `dxgi.dll`, and Windows loads them as
+/// two separate images — so every `static` here is private to one of them. The camera is
+/// decoded in the Map/Unmap hooks, which land in the image that saw D3D11CreateDevice,
+/// while the resolve reads it from the Present hook, which lands in the image that saw
+/// the factory. In Far Cry 3 those are *different* images, so a plain `static` hands the
+/// resolve nothing: the decode ran, and the log showed no camera line at all.
+///
+/// A named section is shared by every image in the process, so both sides reach the same
+/// bytes. The first instance creates it and the second opens the same object; it lives
+/// as long as the process because the handle is never closed.
+const SHM_NAME: &str = "Local\\FC3TAA_Cam";
+
+// Offsets into the section. seq is odd while a writer is mid-update, so a reader can
+// tell a torn read from a complete one without locking across two images.
+const OFF_SEQ: usize = 0;
+const OFF_VALID: usize = 4;
+const OFF_CAM: usize = 8; // m00, m11, m22, m23, r[9], pos[3] — 16 floats
+const OFF_DECODES: usize = 72;
+const OFF_REJECTS: usize = 80;
+/// The resource that published the camera currently in the section.
+const OFF_RES: usize = 88;
+
+unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
+    ptr::read_volatile(p.add(off) as *const u32)
+}
+
+unsafe fn write_u32(p: *mut u8, off: usize, v: u32) {
+    ptr::write_volatile(p.add(off) as *mut u32, v)
+}
+
+unsafe fn read_u64(p: *mut u8, off: usize) -> u64 {
+    ptr::read_volatile(p.add(off) as *const u64)
+}
+
+unsafe fn write_u64(p: *mut u8, off: usize, v: u64) {
+    ptr::write_volatile(p.add(off) as *mut u64, v)
+}
+
+unsafe fn read_f32(p: *mut u8, off: usize) -> f32 {
+    ptr::read_volatile(p.add(off) as *const f32)
+}
+
+unsafe fn write_f32(p: *mut u8, off: usize, v: f32) {
+    ptr::write_volatile(p.add(off) as *mut f32, v)
+}
+
+unsafe fn init_shared() -> Option<*mut u8> {
+    let name: Vec<u16> = SHM_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    let h = CreateFileMappingW(ptr::null_mut(), ptr::null(), PAGE_READWRITE, 0, 4096, name.as_ptr());
+    if h.is_null() {
+        return None;
+    }
+    let v = MapViewOfFile(h, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 4096);
+    if v.is_null() {
+        None
+    } else {
+        Some(v as *mut u8)
+    }
+}
+
+/// Wrapper so the mapped pointer can sit in a `static`. The section outlives every
+/// reader by construction: the handle is never closed, and only the process holds it.
+struct SharedPtr(*mut u8);
+unsafe impl Send for SharedPtr {}
+unsafe impl Sync for SharedPtr {}
+
+fn shared() -> Option<*mut u8> {
+    static P: OnceLock<Option<SharedPtr>> = OnceLock::new();
+    P.get_or_init(|| match unsafe { init_shared() } {
+        Some(p) => Some(SharedPtr(p)),
+        None => None,
+    })
+    .as_ref()
+    .map(|s| s.0)
+}
 
 /// Index of the camera position's `w`, which is 1 for a point.
 const POS_IDX: usize = 152;
@@ -78,16 +181,80 @@ fn dot3(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Most recent decoded camera. Set on every upload that decodes; read at present.
-static CAM_CUR: Mutex<Option<Camera>> = Mutex::new(None);
-/// The matrix of the frame presented immediately before the current one.
+/// The matrix of the frame presented immediately before the current one. Local to the
+/// image that runs the resolve, which is also the only image that reads the camera.
 static CAM_PREV: Mutex<Option<M4>> = Mutex::new(None);
-static CAM_DECODES: AtomicU64 = AtomicU64::new(0);
-static CAM_REJECTS: AtomicU64 = AtomicU64::new(0);
+
+/// Store a decoded camera for the resolve's image to pick up. Seqlock: mark the section
+/// busy, write, mark it clean. A reader that catches it busy simply skips the frame.
+unsafe fn publish(res: usize, cam: &Camera) {
+    let Some(p) = shared() else { return };
+    let seq = read_u32(p, OFF_SEQ).wrapping_add(1) | 1;
+    write_u32(p, OFF_SEQ, seq);
+    write_f32(p, OFF_CAM, cam.m00);
+    write_f32(p, OFF_CAM + 4, cam.m11);
+    write_f32(p, OFF_CAM + 8, cam.m22);
+    write_f32(p, OFF_CAM + 12, cam.m23);
+    for i in 0..3 {
+        for j in 0..3 {
+            write_f32(p, OFF_CAM + 16 + (i * 3 + j) * 4, cam.r[i][j]);
+        }
+    }
+    for i in 0..3 {
+        write_f32(p, OFF_CAM + 52 + i * 4, cam.pos[i]);
+    }
+    write_u64(p, OFF_RES, res as u64);
+    write_u32(p, OFF_VALID, 1);
+    write_u32(p, OFF_SEQ, seq.wrapping_add(1));
+    write_u64(p, OFF_DECODES, read_u64(p, OFF_DECODES) + 1);
+}
+
+/// Pick up the latest camera decoded by the other image. Returns None when nothing has
+/// been published yet, or when every attempt caught a writer mid-update.
+unsafe fn subscribe() -> Option<Camera> {
+    let p = shared()?;
+    if read_u32(p, OFF_VALID) == 0 {
+        return None;
+    }
+    for _ in 0..4 {
+        let s1 = read_u32(p, OFF_SEQ);
+        if s1 & 1 != 0 {
+            continue;
+        }
+        let mut r = [[0f32; 3]; 3];
+        let cam = Camera {
+            m00: read_f32(p, OFF_CAM),
+            m11: read_f32(p, OFF_CAM + 4),
+            m22: read_f32(p, OFF_CAM + 8),
+            m23: read_f32(p, OFF_CAM + 12),
+            r: {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        r[i][j] = read_f32(p, OFF_CAM + 16 + (i * 3 + j) * 4);
+                    }
+                }
+                r
+            },
+            pos: [
+                read_f32(p, OFF_CAM + 52),
+                read_f32(p, OFF_CAM + 56),
+                read_f32(p, OFF_CAM + 60),
+            ],
+        };
+        if read_u32(p, OFF_SEQ) == s1 {
+            return Some(cam);
+        }
+    }
+    None
+}
 
 /// Try to decode a mapped buffer. Called from the Unmap hook, where the mapped pointer
 /// is still valid; a miss costs a handful of comparisons and no allocation.
-pub fn note(data: &[u8]) {
+///
+/// `res` and `map_type` are carried in only for attribution. Keying the reject log by
+/// buffer *length* was not enough: several buffers share a size, and a zeroed one mapped
+/// for reading looks identical to a camera buffer that failed a guard.
+pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     if !watch_enabled() {
         return;
     }
@@ -98,27 +265,140 @@ pub fn note(data: &[u8]) {
     // SAFETY: `data` is a live mapped buffer of at least nf*4 bytes; f32 is Pod.
     let f = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const f32, nf) };
 
+    // Constant-buffer-shaped buffers only. The question this answers is whether such a
+    // buffer is ever written at all: the first Unmap of several 896-byte buffers reads
+    // all zeros, and a first observation cannot tell "written later" from "never".
+    // Observing the first three per resource distinguishes those.
+    if data.len() >= MIN_LEN && data.len() <= 4096 {
+        let n = observe_count().lock().map_or(0, |mut g| {
+            *g.entry(res).or_insert(0u32) += 1;
+            g[&res]
+        });
+        if n <= 3 {
+            let nf = data.len() / 4;
+            let head: Vec<String> = (0..8usize)
+                .map(|i| {
+                    let v = if i < nf { f[i].to_bits() } else { 0 };
+                    format!("{:08x}", v)
+                })
+                .collect();
+            log(format!(
+                "cam: obs #{n} res={res:#x} len={} type={map_type} data={ptr:#x} head=[{}]",
+                data.len(), head.join(" ")
+            ));
+        }
+    }
+
+    // One-shot, from the image that decodes. Without this a silent no-op is
+    // indistinguishable from a working pipeline: the resolve's own log line cannot see
+    // a decode that happened in the other image.
+    if !WATCH_LOGGED.swap(true, Ordering::Relaxed) {
+        log(format!(
+            "cam: watch active in this image, section={}, min_len={}, buf_len={}",
+            if shared().is_some() { "ok" } else { "FAILED" },
+            MIN_LEN,
+            data.len()
+        ));
+    }
+
     match decode(f) {
-        Some(cam) => {
-            CAM_DECODES.fetch_add(1, Ordering::Relaxed);
-            if let Ok(mut g) = CAM_CUR.lock() {
-                *g = Some(cam);
+        // publish() also bumps the decode counter, which lives in the section rather
+        // than in a local static: the log line that reports it is emitted by the *other*
+        // image, the one running the resolve, so a local counter would be invisible
+        // exactly where it is needed.
+        Ok(cam) => {
+            unsafe { publish(res, &cam) };
+            // Which resource published, and how many distinct ones there are. About
+            // twenty buffers per frame decode, so "last write wins" is not automatically
+            // the main camera: a shadow or reflection camera carries the same shape with
+            // a different projection. Without this the winner is anonymous.
+            if decode_res().lock().map_or(false, |mut g| g.insert(res)) {
+                log(format!(
+                    "cam: decode res={res:#x} len={} m00={:.6} m11={:.6} m22={:.6} m23={:.6}                      pos=({:.1},{:.1},{:.1})",
+                    data.len(), cam.m00, cam.m11, cam.m22, cam.m23,
+                    cam.pos[0], cam.pos[1], cam.pos[2]
+                ));
             }
         }
-        None => {
-            CAM_REJECTS.fetch_add(1, Ordering::Relaxed);
+        Err(why) => {
+            if let Some(p) = shared() {
+                unsafe { write_u64(p, OFF_REJECTS, read_u64(p, OFF_REJECTS) + 1) };
+            }
+            // The first rejection of each distinct *resource*, with the guard values and
+            // the leading bytes that decided it. This is what turns "241k rejects" into
+            // a diagnosis: it says which buffer failed, how it was mapped, and whether
+            // the bytes were ever written at all.
+            if reject_logged().lock().map_or(false, |mut g| g.insert(res)) {
+                let nf = data.len() / 4;
+                let g = |i: usize| if i < nf { f[i] } else { 0.0 };
+                let m00 = norm3(&[g(0), g(1), g(2)]);
+                let m11a = norm3(&[g(4), g(5), g(6)]);
+                let n3 = dot3(&[g(12), g(13), g(14)], &[g(12), g(13), g(14)]);
+                let head: Vec<String> = (0..8usize)
+                    .map(|i| format!("{:08x}", g(i).to_bits()))
+                    .collect();
+                log(format!(
+                    "cam: reject res={res:#x} len={} type={map_type} why={why} \
+                     pos_w={} f3={} f7={} f15={} f11={:.6} m00={:.6} m11abs={:.6} n3={:.6} \
+                     head=[{}]",
+                    data.len(), g(POS_IDX + 3), g(3), g(7), g(15), g(11), m00, m11a, n3,
+                    head.join(" ")
+                ));
+            }
         }
     }
 }
 
-fn decode(f: &[f32]) -> Option<Camera> {
+/// Resources that have decoded successfully, so each one is named once.
+fn decode_res() -> &'static Mutex<std::collections::HashSet<usize>> {
+    static D: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+    D.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Per-resource Unmap observation counts, for the `cam: obs` lines above.
+fn observe_count() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
+    static C: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Resources whose first rejection has already been logged, so a run that rejects the
+/// same buffer a hundred thousand times still says something readable.
+fn reject_logged() -> &'static Mutex<std::collections::HashSet<usize>> {
+    static R: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+static WATCH_LOGGED: AtomicBool = AtomicBool::new(false);
+static DECODE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Why the resolve sees no camera. Reported by the reading image, which otherwise has
+/// no way to tell "nothing decoded" from "the section is not shared" from "the watch
+/// never turned on in this process".
+pub fn diagnose() -> String {
+    let p = shared();
+    let (valid, d, r) = match p {
+        Some(p) => unsafe { (read_u32(p, OFF_VALID), read_u64(p, OFF_DECODES), read_u64(p, OFF_REJECTS)) },
+        None => (0u32, 0u64, 0u64),
+    };
+    format!(
+        "watch={} section={} valid={} decodes={} rejects={}",
+        watch_enabled(),
+        if p.is_some() { "ok" } else { "FAILED" },
+        valid, d, r
+    )
+}
+
+/// `Err` carries the guard that rejected the buffer, so a live rejection can be
+/// attributed instead of merely counted. Counting alone proved nothing: 241k buffers
+/// were rejected and the first one seen was 896 bytes — the camera's own size.
+fn decode(f: &[f32]) -> Result<Camera, &'static str> {
     // A point, not a direction.
     if f[POS_IDX + 3] != 1.0 {
-        return None;
+        return Err("pos_w");
     }
     // P*R carries no translation, so the matrix's w column is empty except for m23.
     if f[3] != 0.0 || f[7] != 0.0 || f[15] != 0.0 {
-        return None;
+        return Err("w_col");
     }
 
     let mut head = [[0f32; 3]; 4];
@@ -129,14 +409,14 @@ fn decode(f: &[f32]) -> Option<Camera> {
     let m11_abs = norm3(&head[1]);
     let n3 = dot3(&head[3], &head[3]);
     if !(m00 > 1e-4 && m11_abs > 1e-4 && n3 > 1e-8) {
-        return None;
+        return Err("norms");
     }
     // row2.head = -m22 * row3.head, so the dot product gives m22.
     let m22 = -dot3(&head[2], &head[3]) / n3;
     let m23 = f[11];
     // m23 is a projection term (about -zn); anything larger is not this buffer.
     if !(m23.abs() < 1.0) || !(m22.abs() > 1e-4) {
-        return None;
+        return Err("m22m23");
     }
 
     let s = m11_sign();
@@ -149,16 +429,16 @@ fn decode(f: &[f32]) -> Option<Camera> {
     // Falsifiable: the decoded rows must be orthonormal. Arbitrary buffers fail here.
     for i in 0..3 {
         if (norm3(&r[i]) - 1.0).abs() > ORTHO_TOL {
-            return None;
+            return Err("ortho_norm");
         }
         for j in (i + 1)..3 {
             if dot3(&r[i], &r[j]).abs() > ORTHO_TOL {
-                return None;
+                return Err("ortho_dot");
             }
         }
     }
 
-    Some(Camera {
+    Ok(Camera {
         m00,
         m11: s * m11_abs,
         m22,
@@ -256,10 +536,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     if !watch_enabled() {
         return None;
     }
-    let cam = match CAM_CUR.lock() {
-        Ok(g) => *g,
-        Err(_) => None,
-    }?;
+    let cam = unsafe { subscribe() }?;
     let prev = match CAM_PREV.lock() {
         Ok(g) => *g,
         Err(_) => None,
@@ -275,7 +552,10 @@ pub fn take_for_present() -> Option<PresentMatrices> {
 }
 
 pub fn stats() -> (u64, u64) {
-    (CAM_DECODES.load(Ordering::Relaxed), CAM_REJECTS.load(Ordering::Relaxed))
+    match shared() {
+        Some(p) => unsafe { (read_u64(p, OFF_DECODES), read_u64(p, OFF_REJECTS)) },
+        None => (0, 0),
+    }
 }
 
 /// A live self-check of the decode, in the game's own numbers rather than offline.
@@ -285,10 +565,7 @@ pub fn stats() -> (u64, u64) {
 /// `z = m22*0 + m23`. If the live decode disagrees with the offline one in
 /// tools/check_vp.py, the plumbing — not the math — is what broke.
 pub fn report() -> Option<String> {
-    let cam = match CAM_CUR.lock() {
-        Ok(g) => *g,
-        Err(_) => None,
-    }?;
+    let cam = unsafe { subscribe() }?;
     let vp = build_vp(&cam);
     let mut clip = [0f32; 4];
     for i in 0..4 {
@@ -297,11 +574,21 @@ pub fn report() -> Option<String> {
             + vp[i][2] * cam.pos[2]
             + vp[i][3];
     }
+    // Orientation, because it is the half of the camera that reprojection actually
+    // depends on. m00/m11 are row *norms*, so they cannot change when the camera merely
+    // rotates — a report without these cannot tell a live camera from a frozen one.
+    // Forward is -R_row2, the view axis settled by the +/-10 frustum probe.
+    let fwd = [-cam.r[2][0], -cam.r[2][1], -cam.r[2][2]];
+    let yaw = fwd[2].atan2(fwd[0]).to_degrees();
+    let pitch = (-fwd[1]).atan2((fwd[0] * fwd[0] + fwd[2] * fwd[2]).sqrt()).to_degrees();
     let (d, r) = stats();
+    let winner = shared().map_or(0, |p| unsafe { read_u64(p, OFF_RES) });
     Some(format!(
-        "cam m00={:.6} m11={:.6} m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1}) \
+        "cam res={winner:#x} m00={:.6} m11={:.6} m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1}) \
+         fwd=({:+.3},{:+.3},{:+.3}) yaw={:+.1} pitch={:+.1} \
          vp*pos=({:.2e},{:.2e},{:.6},{:.2e}) decodes={} rejects={}",
         cam.m00, cam.m11, cam.m22, cam.m23, cam.pos[0], cam.pos[1], cam.pos[2],
+        fwd[0], fwd[1], fwd[2], yaw, pitch,
         clip[0], clip[1], clip[2], clip[3], d, r
     ))
 }

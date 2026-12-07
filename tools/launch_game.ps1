@@ -31,7 +31,15 @@ param(
     # a long load spends them and an in-world capture afterwards samples nothing.
     # Set these for capture runs; 0 leaves the compiled-in default alone.
     [string]$Budget = '0',
-    [string]$UsrBudget = '0'
+    [string]$UsrBudget = '0',
+    # Decode the camera out of its per-frame upload buffer and feed the matrices into
+    # the TAA constant buffer. Costs one orthonormality check per mapped CB; the resolve
+    # itself is unaffected until history weight rises above 0.
+    [string]$Cam = '0',
+    # Sign of the projection's m11, the one bit the captured data cannot settle. It
+    # decides whether the image comes out vertically mirrored. '' leaves it unset so
+    # camera.rs applies its own default (+1).
+    [string]$M11Sign = ''
 )
 
 $env:FC3_TAA = $Taa
@@ -52,9 +60,11 @@ if ($Budget -ne '0') {
     $env:FC3_TAA_EARLY_BUDGET = '300'
 }
 if ($UsrBudget -ne '0') { $env:FC3_TAA_USR_BUDGET = $UsrBudget }
+$env:FC3_TAA_CAM = $Cam
+if ($M11Sign -ne '') { $env:FC3_TAA_M11SIGN = $M11Sign } else { Remove-Item Env:FC3_TAA_M11SIGN -ErrorAction SilentlyContinue }
 $env:DXVK_CONFIG_FILE = 'C:\vibedev\fc3_taa\dxvk.conf'
 
-Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget"
+Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget CAM=$Cam M11SIGN=$M11Sign"
 Write-Host "DXVK_CONFIG_FILE=$env:DXVK_CONFIG_FILE"
 
 $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru

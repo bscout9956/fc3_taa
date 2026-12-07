@@ -1078,3 +1078,107 @@ flipping `m11` does not change `w`. It decides whether the image is vertically m
 which would show up immediately as history sampled from the wrong half of the screen.
 `det(R)` is −1 with `m11 = −|m11|` and +1 with the opposite sign, which hints at the latter
 for a right-handed camera, but that is a hint, not a proof. One render settles it.
+
+## Session 25 — the camera is wired into TaaParams, verified in-world
+
+Stage 2b plumbing is done and proven on the live game, not just offline. `camera.rs`
+compiles, is hooked, and the resolve now receives the game's own matrices every frame.
+
+### The blocking gotcha: two DLL images, two sets of statics
+
+The first three runs decoded nothing and said nothing. The reason is the hazard
+`taa.rs` already documents for DEVICE/CTX, applied to new ground:
+
+> Map/Unmap hooks land in the image that saw `D3D11CreateDevice` — `d3d11.dll`.
+> The Present hook, and therefore the resolve, lands in the image that saw the
+> factory — `dxgi.dll`.
+
+Those are **two separate Windows images**, so a plain `static` written by the decoder is
+invisible to the reader. The decode was running the whole time; the resolve simply could
+not see it. Fixed with a named section, `Local\FC3TAA_Cam`, mapped read/write by both
+images, guarded by a seqlock (`seq` odd while a writer is mid-update). The decode
+counters live in the section too, for the same reason — the log line that reports them is
+emitted by the *other* image.
+
+`diagnose()` reports `watch / section / valid / decodes / rejects` from the reading side.
+Without it, "no camera line in the log" is ambiguous between three different failures.
+
+### Second blind spot: the camera buffer is only written in-world
+
+At the main menu the 896-byte `type=4` buffers map and unmap normally and read **all
+zeros** — mapped, never written. Every earlier "nothing found" run was watching the menu.
+Loading the Chapter 9 save is what makes the camera appear. A zero-filled buffer is
+indistinguishable from a guard failure unless the bytes themselves are logged, so `note()`
+now prints the first three observations per constant-buffer-shaped resource.
+
+### Verified in-world
+
+```
+cam res=0x4a167520 m00=0.804380 m11=1.430009 m22=-1.000013 m23=-0.100001
+    pos=(1254.9,184.9,110.6) fwd=(-0.272,-0.192,-0.943) yaw=-106.1 pitch=+11.1
+    vp*pos=(0,1.2e-4,-0.100037,0)
+```
+
+* `vp*pos` lands on `(0, 0, m23, 0)` as the algebra requires — the camera sits at the
+  origin of its own view space. The 3.6e-5 gap on `z` is float noise, see the conditioning
+  note below.
+* `pos` matches the archived in-world camera (1254.9, 184.9, 110.6).
+* **Orientation tracks motion**: a 45-step mouse sweep moved yaw −0.7° → −106.1° and
+  pitch −79.0° → +11.1°. `m00`/`m11` are row *norms*, so they cannot change under
+  rotation alone — which is why the report prints `fwd`/`yaw`/`pitch`.
+* `m11 = m00 × 1.777` — the engine's hardcoded aspect constant. Holds on both the live
+  camera and the archived one, which is structural confirmation that floats 0..15 really
+  are `P·R`.
+* ~3.2M decodes over 30k presents. `history_weight` stays 0.0, so nothing renders
+  differently yet; this round proves the plumbing only.
+
+### The analytic inverse, and two bugs it caught
+
+`inv(VP)` is built as `inv(V)·inv(P)` rather than by cofactor inversion, because V is
+rigid and P keeps the projection's sparse shape. `tools/check_vp_inv.py` reproduces the
+Rust loop exactly and compares against `numpy.linalg.inv`. It caught two real bugs before
+anything shipped:
+
+1. The accumulator was indexed `ivp[i][j]` while summing over the *j*th row of `inv(V)`,
+   returning the **transpose**.
+2. `inv(V)`'s translation column was `-R^T·pos`. It is **`+pos`**: V maps a world point to
+   `R·p − R·pos`, so its inverse maps a view point back to `R^T·x + pos`. Wrong by twice
+   the camera position — not a small error.
+
+After both fixes: `V·inv(V) = I` to 5.8e-8 and the product matches numpy to 5e-5 relative.
+
+**Conditioning caveat, and it matters for the next round.** `cond(VP) = 4.4e7`, because
+`zn=0.1` against `zf≈7993` spans world units of thousands against clip units of ~1. In
+float64 `inv·VP = I` to 7e-10, but in float32 the residual is 0.26 even for *numpy's own*
+inverse. So the composed inverse is intrinsically lossy here, and the reprojection should
+not route through it. The route that avoids the problem: keep `inv(V_cur)` (well
+conditioned — unit rotation, translation ~1254) and `inv(P_cur)` (entries ≤ 10) separate,
+and compose only inside the shader, where each intermediate stays bounded.
+
+### Open, in the order they block
+
+1. **Which camera is the main one.** About twenty buffers per frame decode, and they are
+   not all the same camera. Three projections are present: probes at `m00=1.0,
+   m23=-0.25, pos=(0,0,0)`, and **two at the identical position** (1255.0, 185.0, 110.6)
+   with different projections — `m00=1.5697` (FOVx 65.0°) and `m00=0.804380` (FOVx
+   102.4°). Both share `m23=-0.100001`, so both have the same near plane. Worse, one
+   resource (`0x4a167520`) has been observed carrying *different* projections at different
+   times, so resource identity does not identify the camera either. Last-write-wins
+   currently selects the 102.4° one. The clean test is to change the FOV in-game and see
+   which projection moves — the operator has reported FOV≈100.1, which favours 102.4°,
+   but that is a remembered number, not a measurement.
+2. **The sign of `m11`** (Session 24) — still one render away.
+3. **The shader's unprojection is wrong.** `CurrentClipFromUv` returns
+   `float4(ndcX, ndcY, depth, 1.0)` and `ProjectToPrevUv` uses only `.xy`, pushing
+   `depth` alongside. A real unprojection needs the clip position scaled by its own `w`.
+   Inert while `gResolve.w = 0`, but it must be fixed before history is enabled.
+4. **Jitter.** The game does not jitter, so real TAA needs the projection patched. Since
+   floats 0..15 are `P·R` and both are now known, the whole block can be rebuilt as
+   `P_jittered · R` and written back into the CPU-side buffer during the Unmap hook — no
+   GPU sync. Adding `ox` to `P[0][2]` gives a pure NDC x offset independent of depth.
+
+### FPS, with dumps off
+
+The menu runs 120.0 FPS with the resolve and camera watch both on and `Dump=0`, so the
+1.8–2.1 FPS seen in-world earlier is **not** attributable to hook overhead at menu state.
+The in-world figure still needs one run with dumps off to attribute it.

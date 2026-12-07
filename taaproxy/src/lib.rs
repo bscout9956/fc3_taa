@@ -1171,7 +1171,12 @@ unsafe extern "system" fn thunk_unmap(
             if !r.data.0.is_null() {
                 let w = res_byte_width(p_resource).unwrap_or(0) as usize;
                 if w >= camera::MIN_LEN {
-                    camera::note(unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) });
+                    camera::note(
+                        p_resource as usize,
+                        r.map_type,
+                        r.data.0 as usize,
+                        unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) },
+                    );
                 }
             }
         }

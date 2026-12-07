@@ -2713,8 +2713,12 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // buffer at all. Without this line a silent no-op is indistinguishable from a
     // working decode.
     if n < 3 || (n + 1) % 300 == 0 {
-        if let Some(r) = crate::camera::report() {
-            log(format!("taa: cam #{} {}", n + 1, r));
+        match crate::camera::report() {
+            Some(r) => log(format!("taa: cam #{} {}", n + 1, r)),
+            // Log the reason too. An absent line is ambiguous; this says whether the
+            // decode ran, whether the two DLL images share a section, and how many
+            // buffers were rejected on the way.
+            None => log(format!("taa: cam #{} none ({})", n + 1, crate::camera::diagnose())),
         }
     }
 }
