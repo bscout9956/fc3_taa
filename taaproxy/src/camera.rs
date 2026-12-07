@@ -698,6 +698,20 @@ pub fn patch_stats() -> (u64, u64) {
     (PATCH_OK.load(Ordering::Relaxed), PATCH_SKIP.load(Ordering::Relaxed))
 }
 
+/// The cheapest of decode()'s guards, tested before reading the whole buffer.
+///
+/// Five volatile reads reject nearly every buffer on this path: the position's `w` must
+/// be exactly 1.0, the matrix's w column must be empty, and `m23` must sit within a
+/// projection's range (about -zn). Only a buffer that passes all five pays for the full
+/// 156-float read and the orthonormality check.
+unsafe fn camera_shape_hint(p: *mut u8) -> bool {
+    read_f32(p, (POS_IDX + 3) * 4) == 1.0
+        && read_f32(p, 3 * 4) == 0.0
+        && read_f32(p, 7 * 4) == 0.0
+        && read_f32(p, 15 * 4) == 0.0
+        && read_f32(p, 11 * 4).abs() < 1.0
+}
+
 /// Add frame `k`'s jitter to a mapped camera buffer, in place. Returns true when the
 /// offset was applied.
 ///
@@ -737,6 +751,16 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     }
     let Some((jx, jy)) = jitter_ndc(k) else { return false };
     let p = ptr as *mut u8;
+    if !camera_shape_hint(p) {
+        PATCH_SKIP.fetch_add(1, Ordering::Relaxed);
+        if !SKIP_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
+            log(format!(
+                "cam: jitter patch skipped res={res:#x} len={len}: not the camera \
+                 (shape hint failed; first of many)"
+            ));
+        }
+        return false;
+    }
     let mut f = [0f32; POS_IDX + 4];
     for i in 0..f.len() {
         f[i] = read_f32(p, i * 4);
