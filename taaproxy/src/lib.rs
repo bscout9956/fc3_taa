@@ -1353,8 +1353,16 @@ unsafe extern "system" fn thunk_pscb(
         }
     }
     if cbread_enabled() {
-        let c = CTX.load(Ordering::Relaxed);
-        cbslots_write(c, c, &VS_CB_SLOTS, &PS_CB_SLOTS);
+        // Device and context are different objects. Passing the context for both
+        // made the reader call CreateBuffer through an ID3D11DeviceContext, whose
+        // slot 3 is GetDevice, so the call returned garbage and took the process
+        // down. The published dev==ctx in the log is what gave it away.
+        cbslots_write(
+            DEVICE.load(Ordering::Relaxed),
+            CTX.load(Ordering::Relaxed),
+            &VS_CB_SLOTS,
+            &PS_CB_SLOTS,
+        );
     }
     let budget = PSCB_BUDGET.load(Ordering::Relaxed);
     if budget > 0 && verbose() && !pp_cbs.is_null() {
@@ -1400,8 +1408,16 @@ unsafe extern "system" fn thunk_vscb(
         }
     }
     if cbread_enabled() {
-        let c = CTX.load(Ordering::Relaxed);
-        cbslots_write(c, c, &VS_CB_SLOTS, &PS_CB_SLOTS);
+        // Device and context are different objects. Passing the context for both
+        // made the reader call CreateBuffer through an ID3D11DeviceContext, whose
+        // slot 3 is GetDevice, so the call returned garbage and took the process
+        // down. The published dev==ctx in the log is what gave it away.
+        cbslots_write(
+            DEVICE.load(Ordering::Relaxed),
+            CTX.load(Ordering::Relaxed),
+            &VS_CB_SLOTS,
+            &PS_CB_SLOTS,
+        );
     }
     let budget = VSCB_BUDGET.load(Ordering::Relaxed);
     if budget > 0 && verbose() && !pp_cbs.is_null() {
@@ -1744,10 +1760,18 @@ unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
 
 unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     if !dev.is_null() {
-        DEVICE.store(dev, Ordering::Relaxed);
         log(format!("device={:p}", dev));
     }
+    // Store the device only alongside the context that gets hooked. Far Cry 3
+    // creates several devices, and overwriting DEVICE on each one left it
+    // pointing at a different — often already freed — object than CTX, so
+    // CreateBuffer was called through a dead vtable (slot 3 read back as
+    // 0xaaaaaa00, the freed-memory fill) and took the process down.
     if !ctx.is_null() && CTX_HOOKED.load(Ordering::Relaxed) == 0 {
+        if !dev.is_null() {
+            DEVICE.store(dev, Ordering::Relaxed);
+            log(format!("paired device for hooked context={:p}", dev));
+        }
         CTX.store(ctx, Ordering::Relaxed);
         log(format!("immediate context={:p}", ctx));
         if install_context_hooks(ctx) {
