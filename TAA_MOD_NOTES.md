@@ -1031,3 +1031,50 @@ The camera is no longer the unknown. What remains is convention and wiring:
 Note the open FOV question is now answerable rather than speculative: `m00 = 1.56969`
 implies `FOVx = 2*atan(1/1.56969) = 65.0°`, and the differential test (change FOV in game,
 re-dump, compare `m00`) is the cheapest way to confirm the buffer tracks it.
+
+### Session 24 addendum — the projection needs no hardcoding, and the view axis is settled
+
+Building `P` and `V` from the decoded buffer checks out offline (`tools/check_vp.py`), and
+two things came out stronger than expected.
+
+**The projection is readable off the data, not something to hardcode.** Because floats
+0–15 are `P·R`, the projection's own entries are recoverable per frame:
+
+```
+m00 = |row0.head|                    = 1.5696854   -> FOVx = 2*atan(1/m00) = 65.0 deg
+|m11| = |row1.head|                  = 2.7905520
+m22 = -(row2.head . row3.head)/|row3.head|^2 = -1.0000125
+m23 = float 11                       = -0.10000125
+```
+
+`m22` and `m23` together pin the far plane. With `zn = 0.1`, `zf = m22*zn/(m22+1)` gives
+**zf ≈ 7993** — finite and plausible, where the `m22 = -1` coincidence had suggested an
+infinite one. So the far plane was never actually infinite; it is just far enough that
+`m22` rounds to -1 and `m23` rounds to `-zn`. That also closes the FOV question
+analytically: `m00 = 1.56969` implies **FOVx = 65.0°**, independent of any guess about
+`FOVScaleFactor`.
+
+**The algebra verifies.** `VP*(p,1)` must be `(0, 0, m23, 0)`, since the camera sits at the
+origin of its own view space. Measured `(−1.6e−13, 0, −0.10000125, 0)` — relative error
+**1.6e−12**.
+
+**The view axis and its direction are settled, without a render.** Probing points at
+±10 along each decoded row isolates the answer:
+
+| probe | w | ndc | in frustum |
+|---|---|---|---|
+| row0 ±10 | 0 | — | image plane (correct: right/up have `z_view = 0`) |
+| row1 ±10 | 0 | — | image plane |
+| row2 **+10** | −10.0 | (0, 0, 1.0100) | no |
+| row2 **−10** | +10.0 | (0, 0, 0.9900) | **yes** |
+
+So row2 is the view axis and **forward is `−R_row2`** — the decoded row points backward.
+Rows 0 and 1 returning `w = 0` is correct behaviour, not a failure: they lie in the
+camera's image plane, where `w = −z_view = 0`.
+
+**What is still open, and it is one bit.** The sign of `m11` cannot be separated from the
+sign of `R_row1` by this data, and the frustum test does not discriminate it because
+flipping `m11` does not change `w`. It decides whether the image is vertically mirrored,
+which would show up immediately as history sampled from the wrong half of the screen.
+`det(R)` is −1 with `m11 = −|m11|` and +1 with the opposite sign, which hints at the latter
+for a right-handed camera, but that is a hint, not a proof. One render settles it.
