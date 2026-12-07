@@ -167,7 +167,15 @@ const SRV_DIM_TEXTURE2D: u32 = 4;
 const TOPOLOGY_TRIANGLELIST: u32 = 4;
 const CULL_NONE: u32 = 1;
 const FILL_SOLID: u32 = 3;
-const FILTER_POINT: u32 = 0;
+// D3D11_FILTER is a bitfield combining a minification, magnification and mip filter, not
+// a simple NONE/POINT/LINEAR/ANISOTROPIC enumeration. DXVK 3.2 rejects any value with bits
+// outside 0xFFFFFE2A set, so the shorthand-looking 2 comes back E_INVALIDARG.
+// Decoded bits: mip=0x01, magnification=0x04, minification=0x10.
+//
+// Measured against this device rather than assumed: 0x00 and 0x01 are accepted, 0x02 and
+// 0x03 are rejected, 0x15 is accepted.
+const FILTER_MIN_MAG_MIP_POINT: u32 = 0x00;
+const FILTER_MIN_MAG_MIP_LINEAR: u32 = 0x15;
 const ADDRESS_CLAMP: u32 = 3;
 // um/d3d11.idl:556 D3D11_USAGE: DEFAULT=0, IMMUTABLE=1, DYNAMIC=2, STAGING=3
 // um/d3d11.idl:574 D3D11_CPU_ACCESS_FLAG: WRITE=0x10000, READ=0x20000
@@ -577,6 +585,11 @@ static DIAG_VB_PS_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static DIAG_VB_BUF: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static DIAG_VB_IL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// Linear, for history only. The jitter pattern is a 2x2 grid at +-0.25 px, so
+/// consecutive samples sit half a pixel apart; point-sampling history at those offsets
+/// rounds each one to a single texel and throws away exactly the sub-pixel information
+/// the jitter exists to collect. Current frame and depth stay point-sampled.
+static SAMPLER_LINEAR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RS_CULL_NONE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static CB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -1116,7 +1129,7 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
 unsafe fn create_state_objects(dev: *mut c_void) -> bool {
     let fs: CreateSamplerFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SAMPLER));
     let sdesc = SamplerDesc {
-        filter: FILTER_POINT,
+        filter: FILTER_MIN_MAG_MIP_POINT,
         address_u: ADDRESS_CLAMP,
         address_v: ADDRESS_CLAMP,
         address_w: ADDRESS_CLAMP,
@@ -1134,6 +1147,26 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
         return false;
     }
     SAMPLER.store(sampler, Ordering::Relaxed);
+
+    // Same descriptor with the fully-linear filter. MinLOD becomes 0: the point sampler
+    // tolerates -FLT_MAX because it never computes an LOD, and a filtering sampler that
+    // does has no use for a negative one.
+    //
+    // Best-effort on purpose. If this fails the resolve still works -- it just samples
+    // history at the point sampler instead -- so aborting the whole init here would trade
+    // a quality regression for a dead mod. Logged loudly either way.
+    let mut ldesc = sdesc;
+    ldesc.filter = FILTER_MIN_MAG_MIP_LINEAR;
+    ldesc.min_lod = 0.0;
+    let mut sampler_lin = std::ptr::null_mut();
+    let hr = fs(dev, &ldesc, &mut sampler_lin);
+    log(format!("taa: CreateSamplerState(linear) hr={}", hr_name(hr)));
+    if hr == 0 && !sampler_lin.is_null() {
+        SAMPLER_LINEAR.store(sampler_lin, Ordering::Relaxed);
+    } else {
+        SAMPLER_LINEAR.store(sampler, Ordering::Relaxed);
+        log("taa: WARNING linear history sampler unavailable; history falls back to point");
+    }
 
     // Cull NONE: the fullscreen triangle is wound clockwise on screen, and with
     // culling on it would be back-facing and disappear.
@@ -2482,8 +2515,9 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if !diag {
         let f_set_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_SAMPLERS));
         let samp = SAMPLER.load(Ordering::Relaxed);
-        let samplers: [*mut c_void; 1] = [samp];
-        f_set_samp(ctx, 0, 1, samplers.as_ptr());
+        let samp_lin = SAMPLER_LINEAR.load(Ordering::Relaxed);
+        let samplers: [*mut c_void; 2] = [samp, samp_lin];
+        f_set_samp(ctx, 0, 2, samplers.as_ptr());
 
         let f_set_pscb: PsCbFn = std::mem::transmute(*v.add(CTX_PS_CB));
         let cb = CB.load(Ordering::Relaxed);

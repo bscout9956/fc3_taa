@@ -2,11 +2,22 @@
 // taa_resolve.hlsl -- temporal resolve pass for the Far Cry 3 TAA mod.
 //
 // This is a real temporal AA resolve: it reprojects the previous frame's color
-// buffer into the current frame's view using the actual view/projection
-// matrices (so parallax and object motion are handled by geometry, not by a
-// screen-space blur), clamps the reprojected history against a 3x3
-// neighbourhood of the current frame to kill ghosting, rejects history across
-// depth discontinuities, and then exponentially averages current + history.
+// buffer into the current frame's view using the actual view/projection matrices, so
+// parallax is handled by geometry rather than by a screen-space blur; clamps the
+// reprojected history against a 3x3 neighbourhood of the current frame to kill
+// ghosting, rejects history across depth discontinuities, and then exponentially
+// averages current + history.
+//
+// What it does NOT do, and cannot with camera reprojection alone: compensate for
+// object motion. A leaf that moved or changed alpha coverage between frames has no
+// history that matches it, so animated foliage stays soft no matter how correct the
+// camera math is. Fixing that needs motion vectors or a reactive mask, not a better
+// reprojection.
+//
+// The depth-discontinuity test below is also not yet temporal: gDepthTex is the
+// *current* frame's depth, so comparing it at prevUv compares the current frame
+// against itself at a displaced coordinate. Real rejection needs a previous-depth
+// buffer ping-ponged alongside the colour history.
 //
 // The sub-pixel jitter that makes the accumulation converge is injected into
 // the projection matrix upstream (stage 2b); this pass only assumes that the
@@ -72,7 +83,12 @@ Texture2D gHistTex : register(t1);
 Texture2D gDepthTex : register(t2);
 #endif
 
+// Point: current frame, depth, and the 3x3 neighbourhood gather.
 SamplerState gPointClamp : register(s0);
+// Linear: history only. The jitter is a 2x2 grid at +-0.25 px, so consecutive samples
+// land half a pixel apart; point-sampling history there rounds every one to a single
+// texel and discards the sub-pixel information the jitter exists to collect.
+SamplerState gLinearClamp : register(s1);
 
 struct VSOut
 {
@@ -146,17 +162,38 @@ float3 ReconstructView(float2 uv, float depth)
     return float3(xView, yView, zView);
 }
 
-float2 ProjectToPrevUv(float2 uv, float depth)
+// Reproject this pixel into the previous frame. Returns false when there is no valid
+// history to sample, and leaves prevUv untouched so the caller can fall back to the
+// current frame.
+//
+// Returning a validity flag rather than a clamped uv is the point of the change. The old
+// version clamped |w| to 1e-6 and divided regardless, then let the clamp sampler hand back
+// a border texel as if it were history -- an unrelated colour fed in as though it were
+// valid, which is what produced hard-edged patches instead of a soft edge.
+bool ProjectToPrevUv(float2 uv, float depth, out float2 prevUv)
 {
+    prevUv = uv;
+    // Sky / cleared depth. Reconstructing depth==1 puts the point at the far plane, about
+    // 7692 units out for this projection, and then the camera translation drags it across
+    // the screen -- which is what smeared the tree canopy against the sky. Sky should move
+    // as a direction with no translation; until that exists, rejecting is honest and the
+    // pixel simply keeps the current frame.
+    if (depth >= 1.0)
+    {
+        return false;
+    }
     float3 view = ReconstructView(uv, depth);
     float4 world = mul(gInvViewCur, float4(view, 1.0));
     float4 prevClip = mul(gViewProjPrev, world);
-    // Plain perspective divide. Points that land behind the previous camera
-    // (w <= 0) produce garbage uv, which the point-clamp sampler and the
-    // 3x3 clamp then neutralise -- same as any other off-screen reprojection.
-    float w = abs(prevClip.w) < 1e-6 ? 1e-6 : prevClip.w;
-    float2 ndc = prevClip.xy / w;
-    return float2((ndc.x + 1.0) * 0.5, (1.0 - ndc.y) * 0.5);
+    // Behind the previous camera: no projection exists.
+    if (prevClip.w <= 1e-5)
+    {
+        return false;
+    }
+    float2 ndc = prevClip.xy / prevClip.w;
+    prevUv = float2((ndc.x + 1.0) * 0.5, (1.0 - ndc.y) * 0.5);
+    // Outside the previous frame there is no history; clamping would sample the border.
+    return all(prevUv >= 0.0) && all(prevUv <= 1.0);
 }
 
 float4 MainPS(VSOut i) : SV_Target
@@ -171,11 +208,15 @@ float4 MainPS(VSOut i) : SV_Target
 #endif
 
     // --- Reproject current pixel into the previous frame -------------------
-    float2 prevUv;
+    // haveHist is false when the reprojection is not valid: sky, behind the previous
+    // camera, or off the edge of the previous frame. Those pixels take the current frame
+    // verbatim rather than reading a clamped border texel as history.
+    float2 prevUv = uv;
+    bool haveHist = true;
 #if DEPTH_REJECTION == 1
     if (gResolve.w > 0.5)
     {
-        prevUv = ProjectToPrevUv(uv, depth);
+        haveHist = ProjectToPrevUv(uv, depth, prevUv);
     }
     else
 #endif
@@ -188,7 +229,7 @@ float4 MainPS(VSOut i) : SV_Target
     // --- History rejection -------------------------------------------------
     bool reject = false;
 #if DEPTH_REJECTION == 1
-    if (gResolve.w > 0.5 && depth < 1.0)
+    if (haveHist && depth < 1.0)
     {
         float prevDepth = gDepthTex.Sample(gPointClamp, prevUv).r;
         if (prevDepth < 1.0)
@@ -202,14 +243,15 @@ float4 MainPS(VSOut i) : SV_Target
 #endif
 
     float3 rgb;
-    if (reject)
+    if (reject || !haveHist)
     {
-        // New surface behind an old one: take the current frame verbatim.
+        // New surface behind an old one, or no valid reprojection: take the current
+        // frame verbatim.
         rgb = cur.rgb;
     }
     else
     {
-        float4 hist = gHistTex.Sample(gPointClamp, prevUv);
+        float4 hist = gHistTex.Sample(gLinearClamp, prevUv);
 
         // 3x3 axis-aligned bounding box of the current frame's neighbourhood.
         // Clamping the reprojected history into it is what removes ghosting:
