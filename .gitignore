@@ -24,3 +24,6 @@ proxy_v38_*.dll
 proxy_v39_*.dll
 smoketest_bin/*.long-type-*.txt
 tools/*.exe
+
+# --- smoketest run transcripts ---
+smoketest_bin/smoke_*.txt

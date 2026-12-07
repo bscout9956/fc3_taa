@@ -452,3 +452,96 @@ likely have crashed — but that is not proof the release is correct.
    30-present fallback must not permanently disable discovery); add `R24_UNORM_X8_TYPELESS` (46);
    `ensure_history()` resetting `HIST_INDEX`.
 3. In-game evidence pair, then commit (42 files staged, zero commits on `master`).
+
+## Session 11 — the black frame was `Draw(0,0)`, and the "quarter coverage" was my own divisor
+
+### The root cause: the vertex count was never set
+
+`ID3D11DeviceContext::Draw` takes `(VertexCount, StartVertexLocation)`. The resolve was calling
+`f_draw(ctx, 0, 0)` — so zero vertices were requested and **nothing was ever drawn**. The fullscreen
+triangle was perfect in every state readback (viewport, scissor, IL, VB, VS, PS all verified "matches")
+while the draw painted nothing and DXVK logged no error, because requesting zero vertices is not an error.
+
+`DrawFn` was declared correctly all along (`taa.rs:451`, `fn(*mut c_void, u32, u32)`). The signature was
+never the problem.
+
+An earlier session misread this. It passed `(0, 3)`, saw `SV_VertexID` come back as 3, 4, 5, and concluded
+"the second argument is not a vertex count — DXVK adds it to the index." That observation is **ordinary,
+correct D3D11 behaviour**: `BaseVertexLocation` is *added* to the vertex index. It was evidence the second
+argument works as documented, not an anomaly. The real bug was that the count stayed 0 in both variants,
+so both drew nothing.
+
+Fixed with `const RESOLVE_VERT_COUNT: u32 = 3;` (`taa.rs:451`) and `f_draw(ctx, RESOLVE_VERT_COUNT, 0)`.
+The trace line now logs `VertexCount=… StartVertexLocation=0` so this cannot silently regress.
+
+### The green was ours, not a mystery colour
+
+`taa.rs` ~2068 does `if mode == "const" || mode == "vb" { ClearRenderTargetView(render_rtv, [0,1,0,1]) }`
+deliberately, so that two colours separate "clear works, draw doesn't" from "RT binding is broken". That
+is what made the surviving symptom legible:
+
+| build | `back` / `resolved` |
+|---|---|
+| `Draw(0,0)` | `mean=(0,63,0,63)` — green only (the clear) |
+| `Draw(3,0)` | `mean=(255,0,255,255)` — magenta |
+
+Green = our clear painted, our draw silent. Magenta = our draw writes.
+
+### The "quarter coverage" anomaly was a logging bug, not a rendering bug
+
+With the draw fixed, `mean` was exactly `max / 4` — 25% of pixels painted, 75% black. That looked like
+rasteriser scissor or a copy/stride problem, and the state getters said viewport and scissor were both
+full-screen, which contradicted it.
+
+So `readback_stats` was extended to report pixel geometry instead of only colour statistics:
+`painted=N/total (%)`, `bbox=rows a..=b cols c..=d`, and a `quads=TL: TR: BL: BR:` histogram. That
+distinguishes one quadrant (rasteriser) from a band (copy/stride) from scattered (geometry) — and it
+answered the question immediately:
+
+```
+painted=307200/307200 (100.0%) bbox=rows 0..=479 cols 0..=639
+quads=TL:76800 TR:76800 BL:76800 BR:76800
+```
+
+**Coverage was always 100%.** The quarter was the divisor: `sum[lane]` accumulates one byte per *pixel*
+for that lane, but `count` was `w*h*4` — bytes across all four lanes, exactly 4× too large. Every mean
+printed as `max/4` regardless of coverage. The earlier "verification" of the mean arithmetic checked
+stride, pitch, rows and `chunks(pitch)` — all correct — and never checked the divisor. Lesson recorded:
+when a statistic looks like a clean fraction, suspect the statistic before the renderer.
+
+Fixed to `count = w*h`. After the fix, `mean == max == (255,0,255,255)` on every lane, on all three
+Presents, for both `back` and `resolved`.
+
+### Gate status on md5 `a5a9109cbcb1af6c2c6a75062897f18f`
+
+- `FC3_TAA=1 FC3_TAA_DIAG=vb FC3_TAA_RB=1 ./smoketest.exe` → `exit=0`; `back` and `resolved` both
+  fully magenta, 100% coverage, 3 Presents.
+- `FC3_TAA=1 FC3_TAA_DIAG=const ./smoketest.exe` → `exit=0` plus
+  `SMOKE TEST PASS: full proxy -> DXVK -> Vulkan chain works, factory->CreateSwapChain->Present hook chain verified`.
+
+Both copies deployed and md5-verified identical (previous build was `d6419cdd…`, before that `9258c91d…`).
+
+**The pure passthrough is verified.** That is the gate the user set before any temporal work: no motion
+vectors, no jitter, no history — just source in, resolved out. `history_weight` stays pinned to `0.0`.
+
+### Still unverified at runtime
+
+The history-init `OMSetRenderTargets` DSV/RTV argument-order fix, `GetVbFn` taking `NumBuffers` by value,
+the staging `CPU_ACCESS_READ` retry (the log shows `cpu=0x20000`, i.e. applied — a good sign, not a pass),
+all of P1 (bounded diagnostic reads — never exercised offline, because `const`/`vb` bind no constant
+buffer and the smoketest issues no `UpdateSubresource`), and the `OwnedRef` release.
+
+The QI fallback **is** exercised offline: `legacy-orig hr=0x80004005; falling back to slot15` then
+`factory2.CreateSwapChainForHwnd hr=0x0`, twice per run — so the `IDXGIFactory2` IID and slot 15 are
+verified against DXVK 3.2 x32 without the game.
+
+### Next
+
+1. Remaining `taa.rs` review items: 8 RTVs not 2; 16 viewports/scissors not 2; VB slot 0 save/restore
+   (`DIAG=vb` overwrites it); other shader stages preserved; depth replacement/resize (separate
+   availability from validity — `note_depth_texture` returns early once `DEPTH_MODE != 0`, and the
+   30-present fallback must not permanently disable discovery); add `R24_UNORM_X8_TYPELESS` (46);
+   `ensure_history()` resetting `HIST_INDEX`; `IAGetInputLayout` null second argument.
+2. In-game evidence pair (needs the user; deploy to `bin/` first), then commit.
+3. Stage 2b jitter only after the above — viewport-shift jitter via the float `TopLeftX/Y` of
+   `RSSetViewports` is the no-matrix fallback but can cause seams.

@@ -447,6 +447,8 @@ type SetShaderFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const *m
 type PsSrvSetFn = PsSrvFn;
 type PsSamplersFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
 type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32);
+/// The resolve is one oversized fullscreen triangle: (-1,-1) (3,-1) (-1,3).
+const RESOLVE_VERT_COUNT: u32 = 3;
 // ID3D11DeviceContext::Map(This, pResource, Subresource, MapType, MapFlags,
 // pMappedResource) — six parameters. Stdcall means the callee pops the stack,
 // so an extra argument here desynchronises esp the moment Map returns.
@@ -1522,19 +1524,66 @@ unsafe fn readback_stats(
 
     let mut sum = [0u64; 4];
     let mut max = [0u8; 4];
-    for row in bytes.chunks(pitch) {
-        for px in row[..stride].chunks_exact(4) {
+    // Pixel geometry, not just colour statistics. A mean that is exactly max/4
+    // says a quarter of the pixels are painted, but not *which* quarter, and
+    // that distinction decides between rasteriser state (one quadrant), the copy
+    // chain (a band, or a stride problem) and geometry (scattered).
+    let mut nz: u64 = 0;
+    let mut min_row = h;
+    let mut max_row = 0u32;
+    let mut min_col = w;
+    let mut max_col = 0u32;
+    let mut quads = [0u64; 4]; // TL, TR, BL, BR
+    for (row_i, row) in bytes.chunks(pitch).enumerate() {
+        let r = row_i as u32;
+        for (col_i, px) in row[..stride].chunks_exact(4).enumerate() {
+            let c = col_i as u32;
+            let mut painted = false;
             for (lane, &b) in px.iter().enumerate() {
                 sum[lane] += b as u64;
                 if b > max[lane] {
                     max[lane] = b;
                 }
+                if b != 0 {
+                    painted = true;
+                }
+            }
+            if painted {
+                nz += 1;
+                if r < min_row {
+                    min_row = r;
+                }
+                if r > max_row {
+                    max_row = r;
+                }
+                if c < min_col {
+                    min_col = c;
+                }
+                if c > max_col {
+                    max_col = c;
+                }
+                let qi = if r < h / 2 {
+                    if c < w / 2 {
+                        0
+                    } else {
+                        1
+                    }
+                } else if c < w / 2 {
+                    2
+                } else {
+                    3
+                };
+                quads[qi as usize] += 1;
             }
         }
     }
     f_unmap(ctx, staging, 0);
 
-    let count = ((w as u64) * (h as u64) * 4).max(1);
+    // sum[lane] holds one byte per *pixel* for that lane, so the divisor is the
+    // pixel count. It used to be w*h*4 (bytes across all four lanes), which made
+    // every mean read as exactly max/4 and looked like only a quarter of the
+    // pixels were painted. The pixel geometry below is the ground truth.
+    let count = ((w as u64) * (h as u64)).max(1);
     let mean = [
         (sum[0] / count) as u32,
         (sum[1] / count) as u32,
@@ -1551,6 +1600,21 @@ unsafe fn readback_stats(
         fmt,
         mean[0], mean[1], mean[2], mean[3],
         max[0], max[1], max[2], max[3]
+    ));
+    let total = (w as u64) * (h as u64).max(1);
+    let bbox = if nz == 0 {
+        "none".to_string()
+    } else {
+        format!(
+            "rows {}..={} cols {}..={}",
+            min_row, max_row, min_col, max_col
+        )
+    };
+    log(format!(
+        "taa: [rb] {label} frame={frame} painted={nz}/{total} ({:.1}%) bbox={} quads=TL:{} TR:{} BL:{} BR:{}",
+        (nz as f64) * 100.0 / (total as f64),
+        bbox,
+        quads[0], quads[1], quads[2], quads[3]
     ));
 }
 
@@ -2350,17 +2414,24 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if trace {
         log("taa: [trace] state set, drawing");
     }
-    // ID3D11DeviceContext::Draw(StartIndexLocation, BaseVertexLocation). The
-    // second argument is *not* a vertex count: for a non-indexed draw DXVK adds
-    // it to the index it feeds the vertex shader, so passing 3 here made
-    // SV_VertexID read 3, 4, 5. Every diag/resolve VS keys its corners off
-    // vid == 1 and vid == 2, so all three vertices collapsed onto (-1,-1) and
-    // the triangle had zero area. That is why the context state read back
-    // perfect while the draw painted nothing and DXVK logged no error.
+    // ID3D11DeviceContext::Draw(VertexCount, StartVertexLocation). Both the
+    // diag and resolve shaders are a single oversized fullscreen triangle, so
+    // the count is 3 and there is no base offset.
+    //
+    // An earlier session passed (0, 0) after reading "SV_VertexID became 3, 4, 5"
+    // as proof that the second argument was not a vertex count. That observation
+    // is exactly correct D3D11 behaviour, not an anomaly: BaseVertexLocation is
+    // *added* to the vertex index, so (0, 3) feeds 3, 4, 5 while drawing nothing,
+    // because the count was 0. The count was simply never set, which is why the
+    // context state read back perfect while the draw painted nothing and DXVK
+    // logged no error. ClearRenderTargetView is unaffected by any of this, which
+    // is what made "clear paints, draw does not" the surviving symptom.
     let f_draw: DrawFn = std::mem::transmute(*v.add(CTX_DRAW));
-    f_draw(ctx, 0, 0);
+    f_draw(ctx, RESOLVE_VERT_COUNT, 0);
     if trace {
-        log("taa: [trace] draw returned (StartIndexLocation=0 BaseVertexLocation=0)");
+        log(format!(
+            "taa: [trace] draw returned (VertexCount={RESOLVE_VERT_COUNT} StartVertexLocation=0)"
+        ));
     }
 
     // Copy the resolved texture into the back buffer so the game's frame is
