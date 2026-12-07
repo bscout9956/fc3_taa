@@ -26,7 +26,12 @@ param(
     [string]$SkipHooks = '',
     # Map/Unmap byte tracing. Off by default because it costs ~120 FPS; turn it
     # on only for the runs that exist to dump constant-buffer bytes.
-    [string]$Dump = '0'
+    [string]$Dump = '0',
+    # Per-tier hex-dump allowances. The defaults are sized for a whole session, so
+    # a long load spends them and an in-world capture afterwards samples nothing.
+    # Set these for capture runs; 0 leaves the compiled-in default alone.
+    [string]$Budget = '0',
+    [string]$UsrBudget = '0'
 )
 
 $env:FC3_TAA = $Taa
@@ -38,9 +43,18 @@ $env:FC3_TAA_CBREAD = $CbRead
 $env:FC3_TAA_NOHOOKS = $NoHooks
 $env:FC3_TAA_SKIP_HOOKS = $SkipHooks
 $env:FC3_TAA_DUMP = $Dump
+if ($Budget -ne '0') {
+    $env:FC3_TAA_CB_BUDGET = $Budget
+    $env:FC3_TAA_CAND_BUDGET = $Budget
+    $env:FC3_TAA_HOT_BUDGET = $Budget
+    # Boot is what drains the default allowance, so keep the ungated pre-F10 window
+    # small and spend the reserve on the gameplay burst instead.
+    $env:FC3_TAA_EARLY_BUDGET = '300'
+}
+if ($UsrBudget -ne '0') { $env:FC3_TAA_USR_BUDGET = $UsrBudget }
 $env:DXVK_CONFIG_FILE = 'C:\vibedev\fc3_taa\dxvk.conf'
 
-Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump"
+Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget"
 Write-Host "DXVK_CONFIG_FILE=$env:DXVK_CONFIG_FILE"
 
 $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru

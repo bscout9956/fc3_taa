@@ -907,3 +907,127 @@ Remaining leads, in the order I would take them:
 Clean build, md5 `ebba364d9dc603cea937199ea1993069` verified identical across the target
 artifact and all four deployed copies. Both offline gates `exit=0` with `SMOKE TEST PASS`;
 readback still exact (`mean == max == (255,0,255,255)`, 100% painted).
+
+---
+
+## Session 24 — the camera is found: position *and* orientation, per frame
+
+This is the session that unblocks Stage 2b. Everything before it was hunting for a
+matrix; what is actually in the game's memory is a **camera struct**, and the matrix I
+wanted was never stored as one.
+
+### The blocker was instrumentation, not absence
+
+Two earlier "negative results" were both budget starvation, and both read as absence:
+
+- `usr_budget()` granted each destination resource **8** `UpdateSubresource` dumps, ever.
+  A long-lived CB's per-frame camera update is therefore visible only for its first eight
+  uploads — all of which land during load. A gameplay capture afterwards saw **zero** CB
+  uploads.
+- The four tier budgets (`CB`/`CAND`/`EARLY`/`HOT`, 38 000 dumps total) were drained by the
+  13-minute Chapter 9 load. A 64-second camera drive logged **0** hex payloads and only
+  `suppressed after 24 identical payloads` notices.
+
+All five budgets are now env-overridable (`FC3_TAA_CB_BUDGET`, `_CAND_`, `_EARLY_`,
+`_HOT_`, `_USR_`), applied in `init()` alongside the existing `FC3_TAA_LOGBUDGET`. A capture
+run passes `-Budget 20000 -UsrBudget 300` and keeps `EARLY` at 300 so the reserve is spent
+on the gameplay burst rather than on boot.
+
+The third blind spot was the change detector. The main-menu news carousel animates on its
+own and out-diffed a real menu transition, so a full-frame mean-difference threshold stopped
+on noise. Change detection is now confined to `MENU_BOX = (320,190,660,480)` — left of the
+carousel, right of the HUD.
+
+### Input: the click had to be split
+
+Three clicks on STORY produced nothing but a hover highlight. The same click **selected it
+immediately** once the cursor was parked on the item first:
+
+- batched `move + down + up` in one `SendInput` → hover only;
+- `move`, sleep 250 ms, then `down + up` → selects.
+
+The game samples the cursor position on its own frame, so a move and a button-down inside
+one injected batch are read as a single event at the *old* position. `ui_click.py` gained
+`--settle MS`; `get_in_game.py` now settles by default. With that, `CONTINUE` selects on a
+direct click and the `SELECT`-button fallback is no longer needed. `NEW GAME` is still the
+bottom item and is still never clicked — the Chapter 9 autosave is real.
+
+### What is actually in memory
+
+A per-frame **896-byte** buffer carries, among other fields:
+
+| float idx | byte | content |
+|---|---|---|
+| 0–15 | 0 | the linear camera/projection block (below) |
+| 108–110, 111 | 432 | small vector, then **0.090000004** |
+| 152–155 | 608 | **camera position, w = 1** |
+| 160–163 | 640 | a second copy of the camera position |
+
+The block at floats 0–15 decodes exactly as **`P · R` stored without translation**:
+
+```
+row0 = m00 * R_row0             norm = 1.5696854   (= m00)
+row1 = m11 * R_row1             norm = 2.7905520   (= |m11|, m11 negative)
+row2 = m22 * R_row2 + m23*e4    m22 = -1,  m23 = -0.10000127  (= -zn)
+row3 = -R_row2                  w entry = 0
+```
+
+Every entry checks out, and `m22 = -1` with `m23 = -zn` is precisely what a projection
+reduces to when the far plane is very distant — which is *why* the row2 and row3 heads
+coincide instead of being negatives of each other. That coincidence is the tell: it is not
+a bug in the reading, it is the far-plane limit.
+
+Decoding `R_row0 = row0/m00`, `R_row1 = -row1/|m11|`, `R_row2 = -row3[:3]` gives a set that
+is orthonormal to **1e-8** — unit norms 0.9999999x and all three pairwise dots below 4e-8.
+
+Across six consecutive samples the position barely moves (±0.06, and z exactly 0 — standing
+still, only rotating) while the orientation swings 20–75° between samples 1.6–2.4 s apart,
+which is the camera being driven. Samples recur exactly when the drive reverses, as
+`look_around.py` does by design.
+
+### Why the earlier matrix scans missed it
+
+`scan_proj_matrices.py` looks for a *complete* view matrix (w-row `[0,0,0,1]`) or a complete
+perspective projection. Neither exists here: the translation lives in a separate float4 and
+the projection's scales are folded into the rotation's rows. A structural matrix detector
+cannot match data that has been deliberately split, so the searches kept returning
+object matrices near the player instead.
+
+Two tools were written to stop guessing:
+
+- `tools/find_triple.py` — locates a known float triple (the camera position) and reports
+  which channel and resources carry it. It found the position in **14** resources on the CPU
+  upload path and in `cbread` too, so the buffer is reachable both at bind time and from
+  CPU-side dumps.
+- `tools/decode_camera.py` — applies the decode above and prints the falsifiable checks:
+  row head norms, `m23`, `pos_w`, R row norms, pairwise dots, and the per-sample rotation
+  and position deltas.
+
+`tools/scan_delta.py` was rewritten for the same reason the old one misfired: gated window
+only (boot dominates a log's timeline and comparing boot against gameplay conflates the era
+with camera motion), plausible-float band (float32 views of pointers and counters produced
+`4.19e9` and `1e-39` and topped every ranking), and per-index range instead of a midpoint
+pair comparison.
+
+### Gate state
+
+Clean build, md5 `df5e66f6246357159fb30bcd644a68fe` verified identical across the target
+artifact and all four deployed copies. Both offline gates pass: `SMOKE TEST PASS`, and two
+`hr=0x0` factory lines.
+
+### What Stage 2b needs now
+
+The camera is no longer the unknown. What remains is convention and wiring:
+
+1. **Sign / handedness.** Which decoded row is right, up and forward, and the sign of z.
+   This cannot be settled by reading alone — it is settled by rendering: a wrong sign shows
+   up as massive smearing rather than as clean AA.
+2. **Build `P` analytically.** `m00 = 1.56969`, `m11 = -2.79055`, `m22 = -1`, `m23 = -0.1`,
+   w-row `(0,0,-1,0)`. The far plane is distant enough that `zf` does not enter.
+3. **Read the buffer per frame** at bind time, decode `R` and `p`, build `VP_cur`/`VP_prev`.
+4. **Keep `history_weight = 0.0`** until reprojection is verified on screen. A correct `P`
+   against a wrong `V` is worse than nothing.
+
+Note the open FOV question is now answerable rather than speculative: `m00 = 1.56969`
+implies `FOVx = 2*atan(1/1.56969) = 65.0°`, and the differential test (change FOV in game,
+re-dump, compare `m00`) is the cheapest way to confirm the buffer tracks it.

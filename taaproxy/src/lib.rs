@@ -283,6 +283,23 @@ fn init(first_call: &str) {
                 LOG_BUDGET.store(n, Ordering::Relaxed);
             }
         }
+        // The defaults are sized for a whole session, so a long load drains them and
+        // an in-world capture afterwards samples nothing at all — which reads as a
+        // negative result rather than an empty window. Overridable so a capture run
+        // can be given a budget instead of inheriting whatever boot left behind.
+        for (name, slot) in [
+            ("FC3_TAA_CB_BUDGET", &CB_DUMP_TOTAL),
+            ("FC3_TAA_CAND_BUDGET", &CAND_DUMP_TOTAL),
+            ("FC3_TAA_EARLY_BUDGET", &EARLY_DUMP_TOTAL),
+            ("FC3_TAA_HOT_BUDGET", &HOT_DUMP_TOTAL),
+            ("FC3_TAA_USR_BUDGET", &USR_DUMP_PER_RES),
+        ] {
+            if let Ok(v) = std::env::var(name) {
+                if let Ok(n) = v.parse::<u32>() {
+                    slot.store(n, Ordering::Relaxed);
+                }
+            }
+        }
         spawn_marker_thread();
     });
 }
@@ -395,6 +412,10 @@ static EARLY_DUMP_TOTAL: AtomicU32 = AtomicU32::new(4000);
 static MAP_TYPE_SEEN: AtomicU32 = AtomicU32::new(0);
 /// Reserve for promoted ("hot") buffers — those already seen carrying matrix structure.
 static HOT_DUMP_TOTAL: AtomicU32 = AtomicU32::new(20000);
+/// UpdateSubresource dumps per destination resource. At 8 the per-frame camera
+/// update of a long-lived CB is visible only for its first eight uploads, which all
+/// land during load; a gameplay capture then sees no CB uploads whatsoever.
+static USR_DUMP_PER_RES: AtomicU32 = AtomicU32::new(8);
 /// Resources promoted to hot. Promotion is what redirects the dump budget away from
 /// one-shot buffers toward the few that can actually hold a camera matrix.
 static MATRIX_RES: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
@@ -1348,7 +1369,9 @@ unsafe extern "system" fn thunk_update_subresource(
             }
         };
         let mut budgets = usr_budget().lock().unwrap();
-        let entry = budgets.entry(p_dst_resource as usize).or_insert(8u32);
+        let entry = budgets
+            .entry(p_dst_resource as usize)
+            .or_insert_with(|| USR_DUMP_PER_RES.load(Ordering::Relaxed));
         let dump = *entry > 0;
         if dump {
             *entry -= 1;

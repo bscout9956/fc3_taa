@@ -66,8 +66,13 @@ def click_post(hwnd: int, sx: int, sy: int, cx: int, cy: int) -> str:
     return f"posted client={cx},{cy} screen={sx},{sy}"
 
 
-def click_sendinput(x: int, y: int, vw: int, vh: int) -> str:
-    """SendInput with MOUSEEVENTF_ABSOLUTE normalised over the virtual desktop."""
+def click_sendinput(x: int, y: int, vw: int, vh: int, settle_ms: int = 0) -> str:
+    """SendInput with MOUSEEVENTF_ABSOLUTE normalised over the virtual desktop.
+
+    settle_ms splits the move from the button events. Batching all three is what a
+    synthetic click wants, but FC3's menu only hovered on a batched click and selected
+    once the cursor had been left parked on the item beforehand.
+    """
 
     class MOUSEINPUT(ctypes.Structure):
         _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
@@ -85,6 +90,16 @@ def click_sendinput(x: int, y: int, vw: int, vh: int) -> str:
     def mv(flags):
         return INPUT(0, INPUT._U(mi=MOUSEINPUT(nx, ny, 0, flags | MOUSEEVENTF_ABSOLUTE
                                               | MOUSEEVENTF_VIRTUALDESK, 0, 0)))
+
+    if settle_ms > 0:
+        sent_move = ctypes.windll.user32.SendInput(
+            1, (INPUT * 1)(mv(MOUSEEVENTF_MOVE)), ctypes.sizeof(INPUT))
+        time.sleep(settle_ms / 1000.0)
+        sent = ctypes.windll.user32.SendInput(
+            2, (INPUT * 2)(mv(MOUSEEVENTF_LEFTDOWN), mv(MOUSEEVENTF_LEFTUP)),
+            ctypes.sizeof(INPUT))
+        return (f"sendinput settle={settle_ms} sent_move={sent_move} sent={sent} "
+                f"norm={nx},{ny}")
 
     arr = (INPUT * 3)(mv(MOUSEEVENTF_MOVE), mv(MOUSEEVENTF_LEFTDOWN),
                       mv(MOUSEEVENTF_LEFTUP))
@@ -154,9 +169,12 @@ def main() -> int:
     ocr_region = None
     key = None
     mode = "mouse_event"
+    settle = 0
     i = 0
     while i < len(args):
-        if args[i] == "--mode":
+        if args[i] == "--settle":
+            settle = int(args[i + 1]); i += 2
+        elif args[i] == "--mode":
             mode = args[i + 1]; i += 2
         elif args[i] == "--out":
             out = args[i + 1]; i += 2
@@ -189,7 +207,7 @@ def main() -> int:
     elif mode == "sendinput":
         vw = user32.GetSystemMetrics(78)
         vh = user32.GetSystemMetrics(79)
-        note = click_sendinput(x, y, vw, vh)
+        note = click_sendinput(x, y, vw, vh, settle)
     else:
         note = click(x, y)
 
