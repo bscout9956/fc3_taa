@@ -1820,4 +1820,49 @@ direction work is the known next item, not a regression.
 **Depth convention: not reversed.** Confirmed by the operator (near gun is black) and consistent
 with the capture. No flip was added.
 
-Deployed build: md5 `b55ca1e0bf604374dbae5ba433ac44d3`.
+Deployed build: md5 `b55ca1e0bf604374dbae5ba433ac44d3`.### Addendum: the depth data is validated against ReShade
+
+`SHOWDEPTH=4` adds a linearised depth view. It reproduces ReShade's `DisplayDepth` geometry
+distribution: near weapon black, trees and ground mid-grey, sky white.
+
+That settles the question the white screen raised. **The depth data is correct and usable.**
+The whiteness in mode 1 was the raw nonlinear hardware depth mapping, exactly as predicted —
+not a capture defect. No change to the capture mechanism was needed, and none was made.
+
+Two things worth recording.
+
+**The reference distance is the knob, and it has to be tuned.** `LINEAR_VIS_FAR = 200` world
+units, not the far plane. At `zf~7692` every surface in a typical scene collapses to near-black
+and the comparison proves nothing. The first mode-4 capture looked almost entirely black and was
+briefly read as a possible shader bug — it was not. The player was still inside the container,
+where everything is within a couple of metres, so `d/200` is ~0.01 everywhere. Stepping outside
+produced the correct image immediately. A black linearised frame is not evidence of a broken
+depth read; check where the camera is first.
+
+**The z recovery is shared with the reprojection, and that is now the suspect.** The mode-4
+branch uses the same expression `ReconstructView` uses:
+
+```
+z_view = -m23 / (depth + m22)
+```
+
+With the logged matrix (`m22=-1.000013`, `m23=-0.100001`) this gives `z_view = -7692` at
+`depth = 1.0`, which is the far plane, and `z_view = -0.1` at `depth = 0.5`.
+
+The second of those is worth a second look. For a perspective projection, depth 0.5 should
+correspond to a distance near the *harmonic* middle of the range, not to 0.1 world units — and
+0.1 is very close to the near plane. If the stored buffer is `[0,1]` while this formula expects
+NDC in `[-1,1]`, the correct mapping is `z_ndc = 2*depth - 1`, and the current expression is
+missing it. At `depth = 1.0` the two agree, which is why the far plane is right and why the
+sky rejection still behaves — so this would not show up as "depth is empty", only as geometry
+landing at the wrong distance.
+
+That is an arithmetic observation from the logged matrix, **not a verified finding**. It is
+raised here because the decode rate is still low (`decodes=3317176` against
+`rejects=11885479`, about 22%) in a scene that is mostly geometry. Depth is now proven good, so
+the reprojection is the remaining suspect, and this is the first concrete candidate.
+
+Verify before changing anything: if `z_ndc = 2*depth - 1` is right, mid-distance geometry
+should reconstruct at a plausible distance rather than near the near plane.
+
+Deployed build: md5 `e7db4ab45420b15242cd45f1c85b690c`.

@@ -2445,7 +2445,8 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     p.resolve[1] = depth_threshold();
     // Diagnostic mode, carried in the reserved gResolve.z slot so it needs no second
     // shader. FC3_TAA_SHOWDEPTH: 0 = off, 1 = depth as grayscale, 2 = reprojection
-    // validity mask, 3 = history feedback pulse. The branches live in taa_resolve.hlsl.
+    // validity mask, 3 = history feedback pulse, 4 = linearised depth. The branches
+    // live in taa_resolve.hlsl.
     // Parsed as a number rather than a bool because three modes now share the slot.
     p.resolve[2] = std::env::var("FC3_TAA_SHOWDEPTH")
         .ok()

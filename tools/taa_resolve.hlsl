@@ -77,6 +77,10 @@ cbuffer TaaParams : register(b0)
     float4 gInvRes;
 };
 
+/// Reference distance for the SHOWDEPTH=4 linearised view, in world units. Not the far
+/// plane: at zf~8000 a scene at tens of metres would render almost entirely black.
+static const float LINEAR_VIS_FAR = 200.0;
+
 Texture2D gCurTex : register(t0);
 Texture2D gHistTex : register(t1);
 #if DEPTH_REJECTION == 1
@@ -224,6 +228,29 @@ float4 MainPS(VSOut i) : SV_Target
     // The pulse frame alone only proves the shader runs; the *decay* is what proves
     // feedback. A marker that vanishes immediately means history is not being read,
     // written, or is the wrong texture.
+    // Mode 4, linearised depth. Raw hardware depth is strongly nonlinear: at the
+    // near/far this camera uses, mid-distance geometry already sits above 0.99 and reads
+    // as white. That is why the raw view looks far whiter than ReShade's DisplayDepth,
+    // which linearises before displaying. ReconstructView's z recovery gives the true
+    // view distance, so dividing by a reference distance produces something comparable.
+    //
+    // The reference is a constant, not the far plane: at zf~8000 every surface in a
+    // typical scene collapses to near-black and the comparison proves nothing. Tuning it
+    // is the whole point — it is the knob that matches ReShade.
+    if (gResolve.z > 3.5)
+    {
+#if DEPTH_REJECTION == 1
+        // Same z recovery ReconstructView uses: z_ndc = -m22 - m23/z_view, solved for z_view.
+        float z_view = -gProjCur.w / (depth + gProjCur.z);
+        float lin = saturate(-z_view / LINEAR_VIS_FAR);
+        return float4(lin, lin, lin, 1.0);
+#else
+        // No depth texture bound in this permutation; say so rather than reporting a
+        // plausible-looking screen that would read as "depth is broken".
+        return float4(0.0, 0.0, 1.0, 1.0);
+#endif
+    }
+
     if (gResolve.z > 2.5)
     {
         float4 hist = gHistTex.Sample(gLinearClamp, uv);
