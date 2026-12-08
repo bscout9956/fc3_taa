@@ -154,13 +154,27 @@ class _INPUT(ctypes.Structure):
     _fields_ = [("type", wt.DWORD), ("u", _U)]
 
 
-def press_key_scan(vk: int, hold_ms: int = 120) -> str:
-    """SendInput a key by scancode, held long enough for a polling game to see it."""
+def press_key_scan(vk: int, hold_ms: int = 120, hold: bool = False) -> str:
+    """SendInput a key by scancode.
+
+    Without `hold` the key-down and key-up go out in a single batch and the sleep happens
+    afterwards, so the key is electrically down for microseconds. That is enough for a
+    menu that latches on a message, and it is why Enter works. It is not enough for a game
+    that polls: at 120 FPS the frame budget is 8 ms and a microsecond press lands between
+    two polls and is never seen. `hold` sends key-down, sleeps for real, then key-up, which
+    is what movement needs.
+    """
     scan = SCANCODES.get(vk, 0)
     KEYUP = 0x0002
 
     def ev(flags):
         return _INPUT(1, _INPUT._U(ki=_KEYBDINPUT(vk, scan, flags, 0, 0)))
+
+    if hold:
+        sent = user32.SendInput(1, (_INPUT * 1)(ev(0)), ctypes.sizeof(_INPUT))
+        time.sleep(hold_ms / 1000.0)
+        sent += user32.SendInput(1, (_INPUT * 1)(ev(KEYUP)), ctypes.sizeof(_INPUT))
+        return f"key={hex(vk)} scan={hex(scan)} sent={sent} held={hold_ms}ms"
 
     arr = (_INPUT * 2)(ev(0), ev(KEYUP))
     sent = user32.SendInput(2, arr, ctypes.sizeof(_INPUT))
@@ -179,6 +193,7 @@ def main() -> int:
     key = None
     mode = "mouse_event"
     settle = 0
+    hold_ms = 0
     i = 0
     while i < len(args):
         if args[i] == "--settle":
@@ -193,6 +208,8 @@ def main() -> int:
             ocr_region = args[i + 1]; i += 2
         elif args[i] == "--key":
             key = int(args[i + 1], 16); i += 2
+        elif args[i] == "--hold":
+            hold_ms = int(args[i + 1]); i += 2
         else:
             i += 1
 
@@ -210,7 +227,11 @@ def main() -> int:
     cx, cy = x - o.x, y - o.y
 
     if key is not None:
-        note = press_key_scan(key) if mode == "sendinput" else press_key(key)
+        note = (
+            press_key_scan(key, hold_ms=max(hold_ms, 120), hold=hold_ms > 0)
+            if mode == "sendinput"
+            else press_key(key)
+        )
     elif mode == "post":
         note = click_post(hwnd, x, y, cx, cy)
     elif mode == "sendinput":
