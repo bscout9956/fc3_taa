@@ -536,18 +536,25 @@ fn decode(f: &[f32]) -> Result<Camera, &'static str> {
 /// P[0][2] = -jx contributes exactly +jx*w and nothing depth-dependent. Baking it into
 /// the matrix that becomes the *next* frame's vp_prev is what keeps the history chain
 /// consistent — each stored matrix already carries the offset its own frame used.
-fn build_vp(cam: &Camera, jitter: Option<(f32, f32)>) -> M4 {
+/// World -> view, built from the decoded camera. Exposed separately so the provenance
+/// diagnostic can check inv(V) against the V it claims to invert, rather than trusting
+/// that the two were built from the same rows by construction.
+fn build_v(cam: &Camera) -> M4 {
     let t = [
         -dot3(&cam.r[0], &cam.pos),
         -dot3(&cam.r[1], &cam.pos),
         -dot3(&cam.r[2], &cam.pos),
     ];
-    let v: M4 = [
+    [
         [cam.r[0][0], cam.r[0][1], cam.r[0][2], t[0]],
         [cam.r[1][0], cam.r[1][1], cam.r[1][2], t[1]],
         [cam.r[2][0], cam.r[2][1], cam.r[2][2], t[2]],
         [0.0, 0.0, 0.0, 1.0],
-    ];
+    ]
+}
+
+fn build_vp(cam: &Camera, jitter: Option<(f32, f32)>) -> M4 {
+    let v = build_v(cam);
     let (jx, jy) = jitter.unwrap_or((0.0, 0.0));
     let p: M4 = [
         [cam.m00, 0.0, -jx, 0.0],
@@ -613,6 +620,28 @@ pub struct PresentMatrices {
     /// being reprojected against each other are not adjacent. u32::MAX means "none yet".
     pub cam_frame: u32,
     pub prev_frame: u32,
+
+    // --- Provenance -------------------------------------------------------------
+    // The question these answer is not "are the matrices sane" but "are the matrices the
+    // shader consumes the same ones the decoder produced, and where did they come from".
+    // Carried on the struct rather than re-read from the shared section afterwards, so
+    // the values cannot drift between the decode and the upload.
+    /// Resource the camera bytes were decoded from.
+    pub cam_res: u64,
+    /// The decoded projection scalars (m00, m11, m22, m23), for tying the matrices back
+    /// to their source in one log line.
+    pub cam_m: [f32; 4],
+    pub cam_pos: [f32; 3],
+    /// max |V * inv(V) - I|. Near zero means inv_view really inverts the V these rows
+    /// describe; it is not tautological, because inv_view builds from r/pos while V is
+    /// composed separately.
+    pub inv_residual: f32,
+    /// VP * (pos, 1). Must be (0, 0, m23, 0): the camera origin sits at the principal
+    /// point, one near-plane unit down the axis. A nonzero x or y means the rotation and
+    /// translation do not describe the same camera.
+    pub vp_at_pos: [f32; 4],
+    /// Whether every matrix entry handed to the shader is finite.
+    pub finite: bool,
 }
 
 /// (current, previous) frame matrices for the resolve. The previous slot is the matrix
@@ -648,13 +677,65 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     // does not skip an index the patcher is still using.
     unsafe { advance_frame() };
     let (px, py) = if jitter_enabled() { jitter_px(k) } else { (0.0, 0.0) };
+    let inv = inv_view(&cam);
+
+    // inv(V) * V must be the identity. Composed here rather than assumed: inv_view builds
+    // from cam.r and cam.pos, and V is composed from the same rows by build_v, but a sign
+    // or transpose slip in either would show up as a residual and not as a crash.
+    let v = build_v(&cam);
+    let mut inv_residual = 0.0f32;
+    for i in 0..4 {
+        for j in 0..4 {
+            let prod: f32 = (0..4).map(|t| v[i][t] * inv[t][j]).sum();
+            let want = if i == j { 1.0 } else { 0.0 };
+            inv_residual = inv_residual.max((prod - want).abs());
+        }
+    }
+
+    // VP * (pos, 1) == (0, 0, m23, 0). Same check report() runs, computed on the matrix
+    // the shader is about to receive rather than on a freshly built one.
+    let mut vp_at_pos = [0.0f32; 4];
+    for i in 0..4 {
+        vp_at_pos[i] = cur[i][0] * cam.pos[0]
+            + cur[i][1] * cam.pos[1]
+            + cur[i][2] * cam.pos[2]
+            + cur[i][3];
+    }
+
+    let finite = cur.iter().chain(inv.iter()).flatten().all(|x| x.is_finite());
+    let (cam_res, cam_m, cam_pos) = shared().map_or(
+        (0u64, [0.0f32; 4], [0.0f32; 3]),
+        |p| unsafe {
+            (
+                read_u64(p, OFF_RES),
+                [
+                    read_f32(p, OFF_CAM),
+                    read_f32(p, OFF_CAM + 4),
+                    read_f32(p, OFF_CAM + 8),
+                    read_f32(p, OFF_CAM + 12),
+                ],
+                [
+                    read_f32(p, OFF_CAM + 52),
+                    read_f32(p, OFF_CAM + 56),
+                    read_f32(p, OFF_CAM + 60),
+                ],
+            )
+        },
+    );
+
     Some(PresentMatrices {
-        inv_view_cur: inv_view(&cam),
+        inv_view_cur: inv,
         vp_prev: prev.unwrap_or(cur),
         proj_cur: [cam.m00, cam.m11, cam.m22, cam.m23],
         jitter_cur: [px, py, 0.0, 0.0],
         cam_frame: k,
         prev_frame: prev_k,
+        cam_res,
+        cam_m,
+        cam_pos,
+        inv_residual,
+        vp_at_pos,
+        finite,
     })
 }
 
@@ -701,6 +782,20 @@ fn jitter_px(k: u32) -> (f32, f32) {
 pub fn jitter_enabled() -> bool {
     static V: OnceLock<bool> = OnceLock::new();
     *V.get_or_init(|| std::env::var("FC3_TAA_JITTER").map(|v| v != "0").unwrap_or(false))
+}
+
+/// Camera provenance diagnostic (`FC3_TAA_CAMPROV=1`).
+///
+/// It answers one question and no others: are the matrices the resolve shader receives
+/// the matrices the decoder produced, and which resource were they decoded from? That is
+/// a different claim from "the camera is live", which the `taa: cam` line already covers,
+/// and the two were previously conflated.
+///
+/// Rate-limited to the `taa: cam` cadence: at 120 FPS a per-frame line would bury the run
+/// in log and trip the line budget before it said anything useful.
+pub fn camprov_enabled() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("FC3_TAA_CAMPROV").map(|v| v != "0").unwrap_or(false))
 }
 
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while

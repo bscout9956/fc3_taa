@@ -9,6 +9,30 @@ The old shader pushed float4(ndcX, ndcY, depth, 1.0) through inv(VP) with w fixe
 This script reproduces that formulation too, so the size of the old error is measured
 rather than asserted — it should be large, and it should move with depth.
 
+WHAT THIS SCRIPT IS NOT — read before trusting a PASS
+-----------------------------------------------------
+It is a **mathematical unit test**, not a verification of the game's camera. Three limits:
+
+1. **It is partly self-consistent, not independent.** Reconstruction and projection share
+   the same decoded assumptions, so a convention error present in both can cancel. The
+   `VP == P @ V` check helps, but it validates internal consistency rather than
+   correspondence with the renderer. A PASS here does not establish that these matrices
+   are the ones the engine rendered with — that needs the provenance diagnostic
+   (FC3_TAA_CAMPROV), which compares the decoded camera against the constant buffer the
+   production shader actually reads.
+
+2. **The sky rotation test proves sensitivity, not correctness.** It rotates a synthetic
+   matrix and checks the screen position moves. It does not establish that the direction
+   transform matches the engine's rotation convention or its temporal camera matrices.
+
+3. **Jitter conventions are untested.** `reproject_sky` accepts jx/jy but nothing here
+   calls it with nonzero values. The production shader runs jittered projections, so the
+   "accounted for exactly once" property is not covered — a fix for translation-induced
+   sky smear could still introduce jitter-dependent ghosting.
+
+A further trap this script once fell into: it prints PASS with every figure at 0.000e+00
+when no payload was examined at all. It now counts what it tested and fails on zero.
+
 Usage: python tools/check_reproject.py LOG 0xADDR [--m11-sign -1] [--limit N]
 """
 import struct
@@ -110,6 +134,12 @@ def main():
             skipped += 1
             continue
         tested += 1
+        # Per-payload maxima, separate from the globals below. The globals are the right
+        # thing to decide PASS/FAIL on, but printing them per payload reports a cumulative
+        # worst across every payload examined so far, which reads as if payload 3 were
+        # worse than it is. Both are kept: local for diagnosis, global for the verdict.
+        loc_rt = loc_half = loc_near = 0.0
+        loc_sky_rt = loc_sky_shift = loc_sky_rot = loc_pos_shift = 0.0
         f = struct.unpack_from("<" + "f" * nf, sig, 0)
         P, V, VP, R, pos, m00, m11abs, m22, m23 = decode(f, m11_sign)
         m11 = m11_sign * m11abs
@@ -124,23 +154,27 @@ def main():
         for depth in (0.02, 0.2, 0.5, 0.9):
             for uv in [(0.5, 0.5), (0.1, 0.1), (0.9, 0.2), (0.3, 0.8), (0.75, 0.6)]:
                 back = reproject(uv, depth, inv_v, vp, m00, m11, m22, m23)
-                worst_rt = max(worst_rt, abs(back[0] - uv[0]), abs(back[1] - uv[1]))
+                e = max(abs(back[0] - uv[0]), abs(back[1] - uv[1]))
+                loc_rt = max(loc_rt, e)
+                worst_rt = max(worst_rt, e)
 
         # Half 1: depth -> view -> world -> uv must return the uv it started from.
         uv0, depth0 = (0.4, 0.6), 0.42
         view = reconstruct_view(uv0, depth0, m00, m11, m22, m23)
         world = inv_v @ np.array([view[0], view[1], view[2], 1.0])
         uv_back, depth_back = project(world, vp)
-        worst_half = max(worst_half,
-                         abs(uv_back[0] - uv0[0]), abs(uv_back[1] - uv0[1]),
-                         abs(depth_back - depth0))
+        e = max(abs(uv_back[0] - uv0[0]), abs(uv_back[1] - uv0[1]),
+                abs(depth_back - depth0))
+        loc_half = max(loc_half, e)
+        worst_half = max(worst_half, e)
 
         # Half 2: inv(V) must undo V exactly.
         world = np.array(pos) + np.array([3.0, -2.0, 7.0])
         view_true = np.array(V) @ np.array([world[0], world[1], world[2], 1.0])
         rt = inv_v @ view_true
-        worst_half = max(worst_half,
-                         float(np.abs(rt - np.append(world, 1.0)).max()))
+        e = float(np.abs(rt - np.append(world, 1.0)).max())
+        loc_half = max(loc_half, e)
+        worst_half = max(worst_half, e)
 
         # Half 3: the near plane. This is the only check that can settle the depth
         # convention, because it anchors on a value derived from P's own structure
@@ -150,9 +184,13 @@ def main():
         # cannot exist. Both conventions agree at depth=1, so the far plane cannot
         # distinguish them; the near plane can.
         zn = -m23 / m22
-        worst_near = max(worst_near, abs(reconstruct_view((0.5, 0.5), 0.0,
-                                                          m00, m11, m22, m23)[2] - zn))
+        e = abs(reconstruct_view((0.5, 0.5), 0.0, m00, m11, m22, m23)[2] - zn)
+        loc_near = max(loc_near, e)
+        worst_near = max(worst_near, e)
         # ... and the near plane itself has to be a plausible camera near distance.
+        # This is a PLAUSIBILITY heuristic, not proof: it can only say the decoded
+        # projection parameters look camera-like. It cannot establish that they belong to
+        # the game camera rather than to some other buffer that happens to decode.
         if not (0.001 < abs(zn) < 10.0):
             print(f"  WARNING: implied near plane {zn:.6f} is not a plausible camera distance")
         worst_near = max(worst_near, 0.0 if 0.001 < abs(zn) < 10.0 else 1.0)
@@ -180,23 +218,28 @@ def main():
 
         for uv in [(0.5, 0.5), (0.1, 0.1), (0.9, 0.2), (0.3, 0.8), (0.75, 0.6)]:
             base = reproject_sky(uv, inv_v, vp, m00, m11)
-            worst_sky_rt = max(worst_sky_rt, abs(base[0] - uv[0]), abs(base[1] - uv[1]))
+            e = max(abs(base[0] - uv[0]), abs(base[1] - uv[1]))
+            loc_sky_rt = max(loc_sky_rt, e)
+            worst_sky_rt = max(worst_sky_rt, e)
 
             shifted = reproject_sky(uv, inv_v, vp_shift, m00, m11)
-            worst_sky_shift = max(worst_sky_shift,
-                                  abs(shifted[0] - base[0]), abs(shifted[1] - base[1]))
+            e = max(abs(shifted[0] - base[0]), abs(shifted[1] - base[1]))
+            loc_sky_shift = max(loc_sky_shift, e)
+            worst_sky_shift = max(worst_sky_shift, e)
 
             turned = reproject_sky(uv, inv_v, vp_rot, m00, m11)
-            sky_rot_delta = max(sky_rot_delta,
-                                abs(turned[0] - base[0]), abs(turned[1] - base[1]))
+            e = max(abs(turned[0] - base[0]), abs(turned[1] - base[1]))
+            loc_sky_rot = max(loc_sky_rot, e)
+            sky_rot_delta = max(sky_rot_delta, e)
 
         # The contrast that proves test 2 is testing something: the POSITION path is
         # *not* translation-invariant. Same camera shift, same uv, real depth.
         for depth in (0.02, 0.2, 0.5, 0.9):
             base_p = reproject((0.5, 0.5), depth, inv_v, vp, m00, m11, m22, m23)
             shift_p = reproject((0.5, 0.5), depth, inv_v, vp_shift, m00, m11, m22, m23)
-            pos_shift_delta = max(pos_shift_delta,
-                                  abs(shift_p[0] - base_p[0]), abs(shift_p[1] - base_p[1]))
+            e = max(abs(shift_p[0] - base_p[0]), abs(shift_p[1] - base_p[1]))
+            loc_pos_shift = max(loc_pos_shift, e)
+            pos_shift_delta = max(pos_shift_delta, e)
 
         # Sanity: the VP field must actually be P @ V, or vp_shift/vp_rot above are
         # built from an inconsistent pair and tests 2 and 3 mean nothing.
@@ -208,14 +251,14 @@ def main():
         pw = clip_old[3] if abs(clip_old[3]) > 1e-6 else 1e-6
         old_uv = ((clip_old[0] / pw + 1.0) * 0.5, (1.0 - clip_old[1] / pw) * 0.5)
 
-        print(f"payload {n} ts={ts}")
-        print(f"  round-trip (20 uv x depth pairs) max uv error = {worst_rt:.3e}")
-        print(f"  half-checks max abs error                    = {worst_half:.3e}")
-        print(f"  near-plane (depth=0 -> zn={zn:.7f}) error    = {worst_near:.3e}")
-        print(f"  sky round-trip (prev==cur)  max uv error     = {worst_sky_rt:.3e}")
-        print(f"  sky under camera TRANSLATION {delta} drift   = {worst_sky_shift:.3e}  (must be ~0)")
-        print(f"  sky under 1deg ROTATION      moves by       = {sky_rot_delta:.3e}  (must be > 0)")
-        print(f"  POSITION path under same translation moves  = {pos_shift_delta:.3e}  (contrast)")
+        print(f"payload {n} ts={ts}  (figures below are THIS payload only)")
+        print(f"  round-trip (20 uv x depth pairs) max uv error = {loc_rt:.3e}")
+        print(f"  half-checks max abs error                    = {loc_half:.3e}")
+        print(f"  near-plane (depth=0 -> zn={zn:.7f}) error    = {loc_near:.3e}")
+        print(f"  sky round-trip (prev==cur)  max uv error     = {loc_sky_rt:.3e}")
+        print(f"  sky under camera TRANSLATION {delta} drift   = {loc_sky_shift:.3e}  (must be ~0)")
+        print(f"  sky under 1deg ROTATION      moves by       = {loc_sky_rot:.3e}  (must be > 0)")
+        print(f"  POSITION path under same translation moves  = {loc_pos_shift:.3e}  (contrast)")
         print(f"  VP == P @ V consistency                      = {vp_consistency:.3e}")
         print(f"  OLD (w=1, raw depth as clip.z) lands at uv=({old_uv[0]:.4f},{old_uv[1]:.4f})"
               f" instead of (0.4000,0.6000)")

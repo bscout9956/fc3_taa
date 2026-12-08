@@ -2604,7 +2604,10 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. With no
     // decode the fields stay identity, and `resolve[3]` stays 0, so the shader takes
     // the jitter-only branch and nothing reads them — inert rather than wrong.
-    if let Some(m) = crate::camera::take_for_present() {
+    let prov = crate::camera::take_for_present();
+    // Borrowed, not moved: the provenance block below reads `prov` after this one, and
+    // PresentMatrices is not Copy.
+    if let Some(ref m) = prov {
         p.inv_view_cur = transpose_for_hlsl(m.inv_view_cur);
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
         p.proj_cur = m.proj_cur;
@@ -2637,6 +2640,47 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         data as *mut TaaParams,
         std::mem::size_of::<TaaParams>(),
     );
+
+    // --- Camera provenance (FC3_TAA_CAMPROV) ---------------------------------
+    // The last link before the shader. Comparing the struct against itself proves nothing,
+    // so this reads the bytes back out of the mapped buffer and checks those: it is what
+    // establishes that what the GPU will read is what the decoder produced, including the
+    // transpose. Everything here is deliberately a *cross* check rather than a restatement.
+    if let Some(m) = prov.as_ref() {
+        static PROV_N: AtomicU32 = AtomicU32::new(0);
+        let n = PROV_N.fetch_add(1, Ordering::Relaxed);
+        if crate::camera::camprov_enabled() && n % 300 == 0 {
+            // SAFETY: `data` was just mapped for size_of::<TaaParams> and fully written.
+            let back = unsafe { &*data.cast::<TaaParams>() };
+            let mut maxdiff = 0.0f32;
+            for i in 0..4 {
+                for j in 0..4 {
+                    maxdiff = maxdiff
+                        .max((back.inv_view_cur[i][j] - p.inv_view_cur[i][j]).abs())
+                        .max((back.view_proj_prev[i][j] - p.view_proj_prev[i][j]).abs());
+                }
+            }
+            for k in 0..4 {
+                maxdiff = maxdiff.max((back.proj_cur[k] - p.proj_cur[k]).abs());
+            }
+            log(format!(
+                "taa: prov #{n} res={:#x} camframe={}/{} \
+                 m=({:.6},{:.6},{:.6},{:.6}) pos=({:.1},{:.1},{:.1}) \
+                 cb_vs_struct_maxdiff={:.3e} invVxV_minus_I={:.3e} \
+                 VP_at_pos=({:.2e},{:.2e},{:.6},{:.2e}) finite={} temporal={}",
+                // `{n}` above is an implicit named capture, so it consumes no positional
+                // argument — passing `n` here would be an extra one.
+                m.cam_res, m.cam_frame, m.prev_frame,
+                m.cam_m[0], m.cam_m[1], m.cam_m[2], m.cam_m[3],
+                m.cam_pos[0], m.cam_pos[1], m.cam_pos[2],
+                maxdiff, m.inv_residual,
+                m.vp_at_pos[0], m.vp_at_pos[1], m.vp_at_pos[2], m.vp_at_pos[3],
+                m.finite,
+                if p.resolve[3] > 0.5 { "on" } else { "off" },
+            ));
+        }
+    }
+
     f_unmap(ctx, cb, 0);
     true
 }

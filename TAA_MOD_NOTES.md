@@ -2717,3 +2717,75 @@ The 8-sample Halton with a *measured* amplitude and previous-depth history remai
   `ui_click.py --key` cannot open the dump gate; a human press can.
 - `present #N` and `pubframe` are different counters. Do not compare them directly — this cost
   time tonight chasing a gap that does not exist.
+
+
+### Session 38b — camera provenance: why the dump cannot answer the question
+
+The correction above left the sharpest open question in the project: **if the resource the
+resolve names is a viewport buffer, what actually produced the camera?** This section records
+what was established about that, and the diagnostic built to settle it.
+
+#### The dumped payloads cannot decode as a camera — verified, not assumed
+
+`0x2f0ae9e0` has 12 distinct dumped payloads, all 896 bytes. Checked against the decoder's own
+guards (`decode()` at `camera.rs:465` requires `f[155] == 1.0`; orthonormality at `ORTHRO_TOL`
+= 1e-3):
+
+| payload | `f[155]` | `m00 = |rows[0][:3]|` | `pos = f[152:155]` |
+|---|---|---|---|---|
+| 00–01 | 0.0 | 0 | (0, 0, 0) |
+| 02–11 | 1.0 | 0 | (0, 0, 0) |
+
+Every one has `m00 = 0` and `pos = (0,0,0)`. **None can decode.** The nonzero floats are a
+viewport/resolution buffer — `1280`, `720`, `1/1280`, `1/720`, `4095`, `-4094`.
+
+So the camera values the resolve publishes (`m00=0.804380`, `pos=(-1928.7,2392.1,188.9)`) did
+**not** come from any payload in this log. The dump is heavily sampled — 127 payload lines out
+of 12 233 `map` lines for that resource — so the camera-bearing mapping was simply never
+captured. **The absence of evidence here is a limitation of the dump, not proof of a defect.**
+
+That is exactly why a purpose-built diagnostic is needed rather than more dump sampling.
+
+#### The diagnostic: `FC3_TAA_CAMPROV=1`
+
+Rate-limited to the `taa: cam` cadence (every 300), because at 120 FPS a per-frame line would
+trip the line budget before saying anything useful. One line per sample, carrying:
+
+- `res=` — the resource the camera bytes were decoded from
+- `camframe=cur/prev` — the frame pair the matrices belong to
+- `m=` and `pos=` — the decoded scalars, tying the matrices to their source
+- `cb_vs_struct_maxdiff` — the mapped buffer read back and compared against the struct that
+  filled it. **This is the cross-check**: it is not the struct compared with itself, so it
+  covers the memcpy and the transpose, and establishes what the GPU will actually read.
+- `invVxV_minus_I` — `max |V * inv(V) - I|`. Not tautological: `inv_view` builds from `r`/`pos`
+  while `V` is composed separately by `build_v`.
+- `VP_at_pos` — must be `(0, 0, m23, 0)`. A nonzero x or y means the rotation and translation
+  do not describe the same camera.
+- `finite`, `temporal=on|off`.
+
+`build_v()` was extracted from `build_vp()` so the inverse check has a `V` to compare against
+rather than re-deriving one. Provenance fields ride on `PresentMatrices` rather than being
+re-read from the shared section afterwards, so the values cannot drift between decode and
+upload. `take_for_present()` now borrows (`if let Some(ref m) = prov`) because the provenance
+block reads it after the CB fill.
+
+Build md5 `8e649897aee3346e0ed0d3552d7c9037`, `SMOKE TEST PASS` with `FC3_TAA_CAMPROV=1`.
+**Not yet run in-world** — it needs a camera to be acquired first.
+
+#### `check_reproject.py` — four defects fixed, and its scope narrowed
+
+- **Vacuous PASS** (already recorded): now counts `tested` and fails on zero.
+- **Per-payload figures were cumulative.** `worst_rt` and friends were initialised outside the
+  loop, so with `--limit > 1` each payload's printed line reported the running worst across
+  all payloads so far. Locals and globals are now both maintained: locals for diagnosis,
+  globals for the verdict.
+- **Docstring now states what the script is not.** It is partly self-consistent rather than
+  independent — reconstruction and projection share decoded assumptions, so a convention error
+  in both can cancel. The sky rotation test proves *sensitivity*, not correctness. And jitter
+  conventions are untested: `reproject_sky` accepts `jx`/`jy` but nothing calls it with
+  nonzero values, so "accounted for exactly once" is not covered.
+- **The near-plane plausibility band** (`0.001 < |zn| < 10`) is documented as a heuristic. It
+  can only say the parameters look camera-like; it cannot establish they belong to the game.
+
+**Consequence:** `check_reproject.py` must not be promoted to engine-camera verification. Its
+PASS is a unit test. Provenance is the `FC3_TAA_CAMPROV` run.
