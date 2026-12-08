@@ -353,3 +353,173 @@ without further edits.
 **Untested convention:** `reproject_sky()` accepts `jx`/`jy` but nothing currently calls it with
 nonzero values, so "jitter accounted for exactly once" is unverified. Fixing translation-induced
 sky smearing could otherwise introduce jitter-dependent ghosting.
+
+---
+
+## 9. VERIFIED: temporal stability — no global movement, but the comparison is confounded
+
+Run: game PID 21564, `-Taa 1 -Jit 1 -Hw 0.9`, build md5 `24d90844805035aa6d2e02d1e078c9e9`.
+Tool: `tools/stability.py`. Crop 460×270 at screen (690,390) — rock, grass and path, chosen for
+static high-contrast edges and clear of the perf overlay, minimap and FPS counter.
+
+### The tool was validated before its numbers were trusted
+
+Two controls, both of which caught real bugs first:
+
+- `--selftest` is now **exact to 0.0000 px** on ±0.25 and ±0.5 shifts, the amplitudes that matter.
+  Getting there rejected three designs: an unwrapped parabolic fit read 0.25 px as **0.143**, a
+  0.2 px-grid refit overshot it to **0.436** (the correlation peak is broad and asymmetric, not
+  quadratic), and a padded-peak search was off by exactly (160, 90) because `ifftshift` had already
+  re-centred the spectrum. Final method: zero-pad the cross-spectrum ×4, which sinc-interpolates
+  the correlation to 1/4 px.
+- **Sensitivity control on real content:** `mad` was 0.039 with the camera static and **2.12** the
+  moment the camera moved — 54×. So the capture path is live and the metric responds.
+
+A first positive control *failed* and the reason was worth knowing: an injected `W` never moved the
+camera (`pos=(-1925.2,2395.2,188.9)` and `fwd` identical across cam #93600→#94500). The tool was
+not blind; the control was invalid. A real glide gave `mad` 2.12.
+
+### Result: the resolved image does not translate
+
+| burst | condition | consecutive-pair `mad` | global shift |
+|---|---|---|---|
+| A | TAA on | 0.197 | **0.0000 px on 79/79 pairs** |
+| B | TAA off (F9) | 0.246 | **0.0000 px on 79/79 pairs** |
+| C | TAA on again (F9) | — | **0.0000 px on 59/59 pairs** |
+
+**197/197 pairs, no measurable global translation in any condition.** The user's "the whole image
+jitters slightly when TAA is enabled" is **not reproduced** at this crop, this capture rate, or in
+either condition. Confidence was healthy (`conf` median 2170–2670), so this is not the estimator
+losing lock.
+
+### What this experiment cannot show
+
+The on/off comparison is **confounded by scene drift**, and the numbers say so plainly:
+
+| comparison | mean \|diff\| |
+|---|---|
+| A vs B — TAA on vs off, seconds apart | 8.28 |
+| A vs C — **same condition**, minutes apart | **12.21** |
+
+The same condition drifting over minutes differs *more* than the two conditions differ. FC3
+animates grass, water and light, so a single burst per condition cannot isolate the resolve's
+effect. High-frequency (Laplacian) energy is no better: 37.63 / 38.00 / 38.98 across A / B / C —
+it varies 3.5 % between two *TAA-on* bursts.
+
+So: **stability is established, "TAA changes the picture" is not isolated.** A design that could
+answer it would interleave the toggle within seconds rather than running one long burst per
+condition, or average over many toggles.
+
+### The F9 runtime toggle
+
+`17be45f`. Both directions verified in-world, with `taa: history buffers cleared` firing on resume.
+
+- `RUNTIME_PAUSED` gates `enabled()` on top of the env flag; `ENABLED` stays a `OnceLock` so the
+  startup log still reports how the run was launched rather than the current state.
+- Resuming *requests* a history clear rather than performing one: the toggle arrives on the marker
+  thread and `ID3D11DeviceContext` belongs to the render thread. `clear_history()` is now shared
+  by `ensure_history` and the resolve, which consumes the request before reading history.
+- Jitter follows the pause, so an off segment is the plain game image with no offset left in it.
+
+Note for future runs: `mode=off` in the `taa: resolve` line is **not** "TAA disabled". It is
+`diag_mode()` returning `"off"` for no *diagnostic isolation shader* — the real resolve. `mode=FULL`
+is the `enabled()` log line. Reading `mode=off` as disabled briefly sent this work down a wrong path.
+---
+
+## 10. THE RESOLVE IS A VISUAL NO-OP — the headline finding, and it reframes everything after it
+
+§9 ended by saying the on/off question needed an interleaved design. `tools/ab_probe.py` is that
+design, and it produced the single most important result of this session: **turning the resolve on
+and off produces no detectable change to the picture.**
+
+Run: game PID 20420, `-Taa 1 -Dump 0 -Cam 1 -Hw 0.9 -Jit 1 -Rb 0 -CbRead 0`, build md5
+`7bc9aa92bcfcb28d792e44b70af03e47`. 10 interleaved on/off cycles, crop 460×270 at (690,390).
+
+### The measurement
+
+| comparison | median \|diff\| | n |
+|---|---|---|
+| **same state** (on-vs-on, off-vs-off) | **6.4425** | 20 |
+| **opposite state** (on-vs-off) | **5.9936** | 25 |
+
+The difference *between* conditions is **smaller** than the drift *within* one condition. Ratio
+0.93×. Mean luminance is identical to three decimal places: **ON 120.449, OFF 120.428**.
+`systematic |ON-OFF|` (difference after removing per-pair drift) mean **1.5010**, max **73.4713**.
+
+Read plainly: two frames from the same TAA state are *more* different from each other than a frame
+from each state is. Whatever the resolve computes, it is not changing the image.
+
+### The user confirmed it independently, without any tooling
+
+> "I've pressed f9 a few times and saw no difference only a small hitch"
+
+and earlier, on the previous build: *"toggling them I see absolutely no visual difference."*
+
+Two instruments, one instrumented and one human, same conclusion. The only artefact is the "small
+hitch" — the history clear requested on resume, which is expected.
+
+### The toggle itself is verified working — do not reopen this
+
+Everything above rests on the gate actually stopping the resolve, so it was tested three ways:
+
+1. One F9 press → exactly **one** log line (`taa: runtime toggle -> TAA OFF (F9) [dxgi.dll]`) and
+   one beep. Before `cc3d528` each press flipped two independent per-image flags; they now share
+   `RUNTIME_PAUSED`.
+2. `tools/taa_toggle.py get` reads and writes the section from outside; readback confirmed every
+   write.
+3. **The gate really stops the resolve**: the counter froze at `#16200` across 6 s while paused
+   (`before: resolve #16200` / `after 6s: resolve #16200`), and the last resolve line was 77 s
+   stale.
+
+Point 3 matters because resolving numbers *kept advancing* during the ON cycles interleaved with
+OFF ones, which looked like a bug and is not one — the resolve legitimately runs in the ON segments
+and stops in the OFF segments.
+
+### Capture-path caveat, answered
+
+The capture is `mss` on the **desktop**, i.e. downstream of DXVK and DWM. It is the final presented
+image, not an intermediate buffer, and no earlier tap exists without a GPU readback. The crop sits
+clear of the DXVK overlay (top-left), the frametimes graph and the minimap (both bottom-left). The
+numbers corroborate this: a crop containing the per-frame graph would show a large, jittery
+`same-state` median; it shows 6.44.
+
+### The leading hypothesis, and why it fits
+
+**The jitter is not reaching the constant buffers the game actually draws with.** If every frame is
+rasterised on the same pixel grid, accumulating N identical frames averages to the *same image* —
+so TAA ON would be exactly TAA OFF, which is what is measured here to within 4 %.
+
+The supporting evidence is `patch=ok:7422` from an earlier run. But "ok" has only ever meant *the
+buffer matched the camera shape*, never *the game drew the scene with this buffer*. That is the same
+"is this the rendering camera?" gap that has been open since the provenance work (§3c) — provenance
+proved resource → decode → publish → CB is lossless, which is a claim about *our* pipeline, not about
+which CB the renderer consumes.
+
+This hypothesis fits the no-op result well. It fits the user's older "soft but still has jaggies"
+observation **less** well, and that tension is unresolved rather than explained.
+
+### The next experiment: separate "inert" from "nothing to add"
+
+Two distinct failure modes, and they are separable:
+
+- **Inert** — the resolve output never reaches the presented back buffer.
+- **Nothing to add** — it runs, reprojects correctly, and the blend is a no-op because the history
+  is the same frame or because there is no subpixel offset to average.
+
+A working resolve with correct reprojection should produce **visible trailing or ghosting when the
+camera moves**. None was measured. The user glided on the microlight and reported nothing unusual,
+but that was never instrumented — and injected input does not move the camera in this game (an
+injected `W` left `pos` and `fwd` identical across cam #93600→#94500), so the glide required the
+user, not a script.
+
+Concretely, the decisive check is on the jitter itself: dump the patched CB bytes on `Unmap` and
+confirm the `row0[j] += jx*R_row2[j]` offset is present in the buffer that renders the scene, not
+merely in a buffer that resembles the camera. Note that `patch_jitter` (`camera.rs:900`) runs on
+`Unmap` inside the **d3d11.dll** image while the resolve runs in **dxgi.dll** — the two meet only
+through the shared section, so a patch landing in one image says nothing about the other.
+
+### Still parked, and correctly so
+
+8-sample Halton(2,3) and previous-depth history stay parked. Sky reprojection (`ReprojectSky()` in
+`tools/taa_resolve.hlsl`) is built but unvalidated. Reconstructing quality is not the problem any
+more — there is nothing visible to reconstruct.
