@@ -656,6 +656,21 @@ static BACK_H: AtomicU32 = AtomicU32::new(0);
 // every resize cannot grow this forever.
 static DEPTH_SEEN: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
 const DEPTH_SEEN_CAP: usize = 64;
+// Every depth-bound texture the game creates, with the descriptor it was created
+// with: (pointer, format, width, height).
+//
+// This exists because "newest 1280x720 candidate wins" is a guess, not a measurement.
+// One in-world run created nine 1280x720 single-sample D24S8 textures and the held one
+// read 0xFFFFFF from both the SRV and the raw bytes, so the world's depth is either a
+// different candidate or nowhere in this list. The raw probe reports every candidate
+// rather than the one we happened to keep, which turns that guess into a measurement.
+// The second field is a reference WE hold, taken with QueryInterface. It has to be
+// there: the raw pointer from CreateTexture2D is borrowed, and the game frees these
+// textures. CopyResource from a freed resource is an access violation, and it took the
+// game down mid-probe — the log simply stops at "[rb] staging texture ... fmt=44".
+type DepthCand = (usize, SyncPtr, u32, u32, u32);
+static DEPTH_ALL: OnceLock<Mutex<Vec<DepthCand>>> = OnceLock::new();
+const DEPTH_ALL_CAP: usize = 32;
 static DEPTH_PROBE_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 static DEPTH_REFUSE_LOGGED: AtomicU32 = AtomicU32::new(0);
 
@@ -712,8 +727,20 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
         }
     }
 
-    let mut seen = DEPTH_SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+    let mut all = DEPTH_ALL.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
     let key = tex as usize;
+    if !all.iter().any(|c| c.0 == key) {
+        if all.len() >= DEPTH_ALL_CAP {
+            for c in all.drain(..) {
+                release(c.1.0);
+            }
+        }
+        // Borrowed pointer for identity, owned reference for the probe to dereference.
+        all.push((key, SyncPtr(qi(tex, &IID_ID3D11_RESOURCE)), desc.format, desc.width, desc.height));
+    }
+    drop(all);
+
+    let mut seen = DEPTH_SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
     if !seen.contains(&key) {
         if seen.len() >= DEPTH_SEEN_CAP {
             seen.clear();
@@ -942,6 +969,15 @@ pub(crate) unsafe fn release(p: *mut c_void) {
 /// holds the reference until the function returns: the copies that read and write
 /// the surface must all happen while it is alive.
 struct OwnedRef(*mut c_void);
+
+/// A COM reference that is allowed to live in a `static`. Raw pointers are not
+/// `Sync`, so the depth enumeration list needs an explicit wrapper to say that
+/// this particular pointer is only ever touched under its mutex.
+#[derive(Clone, Copy)]
+struct SyncPtr(*mut c_void);
+
+unsafe impl Send for SyncPtr {}
+unsafe impl Sync for SyncPtr {}
 
 impl Drop for OwnedRef {
     fn drop(&mut self) {
@@ -2506,16 +2542,36 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // than as R/G/B. A cleared D24S8 gives 0xFF in every depth byte; a buffer the game
     // actually wrote has structure and lower means.
     if diag_rawdepth() && diag_readback() && rb_wanted(n) {
-        let dtex = DEPTH_TEX.load(Ordering::Relaxed);
-        let (dw, dh) = (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed));
-        if dtex.is_null() || dw == 0 || dh == 0 {
-            log(format!("taa: [rawdepth] frame={n} no depth candidate held"));
-        } else {
-            log(format!(
-                "taa: [rawdepth] frame={n} tex={:p} {}x{} fmt={} (via SRV the same frame reads 1.0)",
-                dtex, dw, dh, DEPTH_FMT.load(Ordering::Relaxed)
-            ));
-            readback_stats(dev, ctx, dtex, dw, dh, DEPTH_FMT.load(Ordering::Relaxed), "depthraw", n);
+        // Every candidate, not just the held one. The held candidate is what the resolve
+        // actually reads, but "newest wins" is a guess; the rest answer the question that
+        // guess cannot: is there *any* buffer here the game writes scene depth into?
+        //
+        // Only back-buffer-sized ones are reported. A depth buffer of another size cannot
+        // reproject onto the frame, so its contents are interesting but not actionable.
+        let bw = BACK_W.load(Ordering::Relaxed);
+        let bh = BACK_H.load(Ordering::Relaxed);
+        let cands: Vec<DepthCand> = DEPTH_ALL
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .unwrap()
+            .clone();
+        let matching: Vec<&DepthCand> =
+            cands.iter().filter(|c| !c.1.0.is_null() && c.3 == bw && c.4 == bh).collect();
+        log(format!(
+            "taa: [rawdepth] frame={n} held={:?} fmt={} candidates={} matching {}x{} = {}",
+            DEPTH_TEX.load(Ordering::Relaxed),
+            DEPTH_FMT.load(Ordering::Relaxed),
+            cands.len(),
+            bw,
+            bh,
+            matching.len()
+        ));
+        for (i, c) in matching.iter().enumerate() {
+            // The pointer is in the label so a lane can be tied back to the
+            // `depth-bound texture` line that introduced it; without it, "which
+            // candidate is the held one" is only inferable from insertion order.
+            let label = format!("depthraw{i}_{:p}", c.1.0);
+            readback_stats(dev, ctx, c.1.0, c.3, c.4, c.2, &label, n);
         }
     }
 

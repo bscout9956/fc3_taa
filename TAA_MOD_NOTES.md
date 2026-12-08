@@ -1644,3 +1644,82 @@ ReShade's log also pins down two assumptions the proxy had been making implicitl
 **Not yet verified:** this is a prediction from ReShade's enumeration, not a measurement of our own
 depth read. The proxy is not in `bin/` right now, so the in-world confirmation — depth returns real
 values and the image actually accumulates — still needs a run with the proxy restored.
+## Session 34 — every depth texture is empty; the before-clear lead
+
+### Correction to the Session 33 addendum
+
+The addendum "Confirmation: MSAA off moves the world into the buffer we select" stated, as a
+*prediction*, that turning MSAA off would make the depth readable. **That prediction is now
+disproven.** MSAA is confirmed off — every depth-bound texture logged `samples=1` — and depth
+still reads cleared. Do not rely on that addendum; it overstated what was known.
+
+### The enumeration result
+
+The probe was extended to hold *every* depth-stencil texture the game creates (each `AddRef`'d,
+which is what stopped the crash the previous run hit) and to read back each back-buffer-sized
+one independently of the SRV path.
+
+In-world, at both frame 5000 and frame 15000, of 8 candidates:
+
+| lanes | mean | painted |
+|---|---|---|
+| 0, 2, 4, 6 | `(0,0,0,0)` | 0.0% |
+| 1, 3, 5, 7 | `(255,255,255,0)` | 100.0% |
+
+Both groups are perfectly uniform across all 921,600 pixels. `(255,255,255,0)` is a cleared
+`D24S8` at depth 1.0 with stencil 0; `(0,0,0,0)` is depth 0.0. Neither has structure, and a
+written depth map cannot be uniform — sky sits at the far plane and near geometry is low.
+
+**Conclusion: at the D3D11 level, at present time, no 1280x720 depth-stencil texture holds
+scene depth.** This is not a view, format or binding problem; the raw-byte `CopyResource` probe
+agrees with the SRV path independently.
+
+The game ran to present #33120 with no crash, so the `AddRef` fix holds.
+
+### The contradiction
+
+ReShade, on the Vulkan side and *after* DXVK, does see a usable depth buffer — the operator's
+capture shows trees, a flag and a weapon. ReShade lists a `1280x720 D24S8` with 341 draw calls
+and 700,530 vertices. World depth therefore exists and is readable; it is simply unreachable
+from D3D11 at present time. The gap is about *when* the snapshot is taken.
+
+A second, unexplained clue: ReShade lists 640x360, 512x512 and 256x256 depth buffers, while our
+D3D11 enumeration found only 1280x720 ones. The two views disagree on the inventory.
+
+### The lead: copy depth before the game clears it
+
+ReShade's Generic Depth exposes "Copy depth buffer **before clear operations**", which exists
+precisely for engines that clear or reuse the depth buffer after rendering. If the engine
+renders scene depth and then clears the buffer for a later pass, a present-time copy sees only
+the cleared value — which is what was measured.
+
+**Hypothesis, untested.** The experiment is to hook `ID3D11DeviceContext::ClearDepthStencilView`
+and snapshot the bound depth resource immediately before forwarding the clear.
+
+The vtable slot is **53**, counted from the shipped SDK header rather than guessed:
+`ClearDepthStencilView` is the 46th declared method of `ID3D11DeviceContext` (0-based), plus 7
+inherited slots (3 `IUnknown` + 4 `ID3D11DeviceChild`). Two anchors already in the codebase
+confirm the counting: `CopyResource` 40+7 = `CTX_COPY_RESOURCE = 47`, and `ClearRenderTargetView`
+43+7 = `CTX_CLEAR_RT = 50`.
+
+No clear or DSV hook exists in the codebase today, so tracking the currently-bound DSV has to be
+added alongside it. Snapshotting only back-buffer-sized resources, once per frame, keeps the log
+and frame budget sane.
+
+Worth noting: if the engine clears depth at the *start* of a frame, a before-clear snapshot yields
+the *previous* frame's depth — which is exactly what the previous-depth history buffer needs. The
+experiment doubles as the fix if it works.
+
+### Still open
+
+- Whether the before-clear snapshot contains structure (the deciding experiment).
+- Whether DXVK renders into a transient Vulkan depth image that never lands in the D3D11
+  texture. If it does, no D3D11-side copy can ever see it and the approach must change.
+- The original early exit (`logs/proxy_s32_depthfail.log`) remains unexplained and is a
+  different failure from the probe crash.
+- The lane→texture-pointer mapping was only inferable from insertion order until this session's
+  one-line fix put the pointer in the `depthraw<i>` label.
+
+A standalone briefing for an outside reviewer was written to `DIAG_FOR_GPT6.md`.
+
+Deployed build after this session: md5 `1855b95e9617e8d93291c558b51976aa`.
