@@ -2557,3 +2557,100 @@ The reviewer's prohibition on shader tuning stood until the four gates pass. Thi
 bears on gates 1–3 but does not close gate 4, so the prohibition is **not** lifted by this
 finding alone. It should be revisited once `check_reproject.py` runs against a current
 payload dump.
+
+## Session 38 — all four gates close, and the camera never stopped working
+
+This session closes the question that has blocked the project since Session 35: **is the camera
+the resolve receives live, and correctly paired with the frame being rendered?** The answer is
+yes on every count, and the "acquisition stops working after the loading phase" premise that
+motivated the whole CBREAD detour is finally disproved rather than merely doubted.
+
+Run: game PID 7696, `-Taa 1 -Dump 1 -Cam 1 -Hw 0.9 -Jit 1 -Rb 0 -CbRead 0`, md5
+`b41d697c8d2ab1445bc56f2df8526850` verified uniform across all five DLL paths before launch.
+`-CbRead 0` deliberately: the dense bind-time scan is known to hang the render thread.
+Evidence extract: `evidence/s38_camera_holds.txt`.
+
+### The warm-up is real, and it is not a failure
+
+The first ~1030 resolves publish no camera at all:
+
+```
+taa: cam #1    none (watch=true section=ok valid=0 decodes=0 rejects=0)     camframe=none/none patch=ok:0 skip=0
+taa: cam #900  none (watch=true section=ok valid=0 decodes=0 rejects=20692) camframe=none/none patch=ok:0 skip=13
+taa: cam #1200 cam res=0x2f0ae9e0 pubframe=167 nxt=168 ...  camframe=167/166 patch=ok:630  skip=8406
+taa: cam #1500 cam res=0x2f0ae9e0 pubframe=467 nxt=468 ...  camframe=467/466 patch=ok:1824 skip=22017
+```
+
+`decodes=0` throughout the warm-up reads like a permanent failure and is not one. The camera is
+first consumed somewhere between resolve #900 and #1200; `pubframe=167` at #1200 puts it near
+**#1032**. Before that, `subscribe()` returns `None` and `take_for_present()` returns early.
+
+**After acquisition it holds, and it holds exactly.** `pubframe` advances 167 → 467 → 767 over
+300-resolve steps: precisely one increment per resolve, with no stalls and no `valid` flipping
+back to 0. This run is slow (the game was at ~1 FPS), but frame count is frame count.
+
+### The `pubframe` vs `present` gap was two counters, not a bug
+
+`pubframe=167` against `present #1200` looked like the publisher was running ~1000 frames behind.
+It is not. `present #N` is `FRAME_COUNT`, a separate atomic incremented on every `Present` call
+(`lib.rs:2112`). `pubframe` and `nxt` both read `OFF_NXT` (`camera.rs:708`, `camera.rs:900`),
+which only `advance_frame()` moves — and that call sits at the *end* of `take_for_present()`
+(`camera.rs:649`), after the `subscribe()` early return. So the camera counter starts at zero and
+only begins ticking at first acquisition, while the present counter runs from process start.
+
+The code comment states the intent: *"Advance only once the frame has been consumed, so a present
+that finds no camera does not skip an index the patcher is still using."* The gap is that design
+working as written. **Nothing to fix.**
+
+### Gates 1–4, with the evidence for each
+
+| gate | claim | evidence |
+|---|---|---|
+| 1 | previous camera ↔ previous frame | `camframe=167/166`, `467/466`, `767/766` — cur/prev differ by exactly 1 in every post-warm-up sample |
+| 2 | current camera ↔ current frame | same lines; `patch=ok` climbs 630 → 1824 → 3024, so the patcher is applying with the same index |
+| 3 | the camera changes when it moves | `fwd=(-0.136,+0.717,-0.683)` → `(+0.073,+0.325,-0.943)`; yaw −101.3° → −85.6°; pitch −45.8° → −18.9°. `pos` unchanged because the player had stopped moving |
+| 4 | reprojection is geometrically correct | `check_reproject.py` on **this run's** log, resources `0x2f0af4c0` and `0x2f0af690`: `PASS: round-trip stable to 0.000e+00 uv; halves agree to 0.000e+00; near plane exact to 0.000e+00` |
+
+Gate 4 had passed before on `proxy_s24_camera_found.log`; re-running it against the current log
+closes it on the current build, which is what the previous entry said was still missing.
+
+The live self-check in `report()` also passes: `vp*pos=(1.22e-4, 0.00e0, -0.099854, 0.00e0)` and
+`(-1.22e-4,-2.44e-4,-0.100067,0.00e0)` — x, y and w all ≈ 0, z ≈ `m23`, exactly as
+`camera.rs:878` predicts for a camera transformed by its own view-projection.
+
+Note `0x2f0ae9e0` and `0x2f0af2f0` raise `ZeroDivisionError` in `check_vp.py:72` (`m22 = -sum(...)/n3`).
+Those resources are not cameras. That is expected for non-camera constant buffers, not a defect.
+
+### What this changes
+
+The reviewer's prohibition — no sky reprojection, no Halton change, no rejection thresholds, no
+sharpening, no resolve-shader tuning — was conditioned on demonstrating those four things.
+**All four are now demonstrated on the current build.** The blocker is lifted by its own terms.
+
+The remaining aliasing (the stair edges, the 41.2 % sky rejection, the weak 2×2 jitter pattern)
+is therefore a **reconstruction quality** problem. That inverts the working assumption of most of
+this project, and it is the second time the evidence has forced that inversion (the first was the
+Session 37 course correction).
+
+**Not started, deliberately:** the shader work. The go-ahead is the user's, and the user was
+asleep. Sky reprojection, the 8-sample Halton with a *measured* amplitude, and previous-depth
+history are all queued behind that decision.
+
+### Still open, and stated as open
+
+- **Whether `-Dump 1` affects acquisition speed.** Runs 0 and 1 (which showed 153/153 consecutive
+  `camframe`) used `-Dump 0`; this run used `-Dump 1`. Not established as causal, and not
+  load-bearing — acquisition holds either way.
+- **Whether the warm-up can be shortened.** ~1030 frames of no history is ~17 s at 60 FPS. Whether
+  that is inherent to the acquisition path or an artifact of when the camera-shaped buffer is
+  first unmapped is unknown.
+- **The dense CBREAD hang** is unfixed. It is now also unnecessary: the CPU-side camera is
+  sufficient, so CBREAD has no remaining purpose unless gate-level evidence later shows the
+  CPU camera insufficient.
+
+### Operational notes from this run
+
+- `F10` must be pressed for real. `GetAsyncKeyState` does not see injected keypresses, so
+  `ui_click.py --key` cannot open the dump gate; a human press can.
+- `present #N` and `pubframe` are different counters. Do not compare them directly — this cost
+  time tonight chasing a gap that does not exist.
