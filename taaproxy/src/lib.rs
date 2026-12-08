@@ -74,6 +74,9 @@ fn spawn_marker_thread() {
                     .map(|d| d.as_millis())
                     .unwrap_or(0);
                 log(format!("### MARKER key=F10 ts_ms={ms}"));
+                if taa::diag_clear() {
+                    taa::arm_clear_burst();
+                }
                 if dump_gate_enabled() && !DUMP_OPEN.swap(true, Ordering::Relaxed) {
                     log("### DUMP GATE OPEN — CB dumps now sampling");
                 }
@@ -1907,6 +1910,30 @@ unsafe fn hook_factory(factory: *mut c_void) {
     }
 }
 
+static ORIG_CLEAR_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static CLEAR_HOOKED: AtomicU32 = AtomicU32::new(0);
+
+// void ID3D11DeviceContext::ClearDepthStencilView(This, ID3D11DepthStencilView*,
+//   UINT, FLOAT, UINT8) — slot 53.
+//
+// The snapshot has to be taken before the original call. On the same immediate
+// context a copy issued here is ordered ahead of the clear, so it preserves the scene
+// depth the clear is about to destroy; the clear does not retroactively change it.
+// UINT8 occupies a full slot under the x86 ABI, so it is carried as u32 to keep the
+// pass-through bit-identical to whatever the game passed.
+unsafe extern "system" fn thunk_clear_dsv(
+    this: *mut c_void,
+    dsv: *mut c_void,
+    clear_flags: u32,
+    depth: f32,
+    stencil: u32,
+) {
+    taa::note_clear_dsv(this, dsv, clear_flags, depth, stencil);
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
+        std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
+    f(this, dsv, clear_flags, depth, stencil);
+}
+
 /// Patch the context slots we observe. Returns true only if every slot is hooked,
 /// so the caller's guard is left unset when any patch failed and a later attempt
 /// can retry them.
@@ -1951,6 +1978,21 @@ unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
         log(format!("immediate context={:p}", ctx));
         if install_context_hooks(ctx) {
             CTX_HOOKED.store(1, Ordering::Relaxed);
+        }
+        // Kept out of install_context_hooks on purpose: that function is all-or-nothing
+        // and its guard is unset when any slot fails, which would make the next device
+        // creation retry and double-hook the slots that already succeeded. A separate
+        // guard means this one slot can fail without disturbing the rest.
+        if CLEAR_HOOKED.load(Ordering::Relaxed) == 0
+            && hook_slot(
+                "ClearDepthStencilView",
+                ctx,
+                53,
+                thunk_clear_dsv as *mut c_void,
+                &ORIG_CLEAR_DSV,
+            )
+        {
+            CLEAR_HOOKED.store(1, Ordering::Relaxed);
         }
     }
     ensure_device_hooks(dev);

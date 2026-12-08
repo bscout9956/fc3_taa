@@ -1722,4 +1722,56 @@ experiment doubles as the fix if it works.
 
 A standalone briefing for an outside reviewer was written to `DIAG_FOR_GPT6.md`.
 
-Deployed build after this session: md5 `1855b95e9617e8d93291c558b51976aa`.
+Deployed build after this session: md5 `1855b95e9617e8d93291c558b51976aa`.### Addendum: the before-clear experiment succeeded — depth IS reachable
+
+The prediction in `DIAG_FOR_GPT6.md` §5 is **confirmed by measurement**.
+
+A `ClearDepthStencilView` hook was added at vtable slot 53, verified with the project's own
+`tools/vtslot.py` against the SDK header rather than counted by hand. Two further slots were
+verified the same way: `ID3D11View::GetResource` = 7 (which is how a DSV is traced back to its
+texture) and `ID3D11Texture2D::GetDesc` = 10. There is no `OMSetDepthStencilView` in D3D11, and
+`OMGetDepthStencilState` returns the state object rather than the view, so the clear's own DSV
+argument is the only handle needed — no binding hook.
+
+**The result.** The 1280x720 depth texture `0x4b9ff1f8` is cleared twice per frame, and the two
+pre-clear snapshots are completely different:
+
+| point in frame | pre-clear snapshot mean |
+|---|---|
+| before clear #1 | `(255,255,255,0)` — cleared |
+| before clear #2 | `(160,166,245,82)` — **structured, non-zero stencil** |
+
+The engine clears depth, renders the scene into it, then clears it again. Every present-time
+probe was therefore reading the state *after* the scene depth had already been destroyed, which
+is why all eight candidates looked uniform. The depth was never inaccessible — it was only ever
+unreadable at the one moment we had been sampling.
+
+The smaller buffers show structure as well, and their inventory now matches ReShade's exactly:
+640x360 `(163,170,245,5)`, 512x512 `(235,247,255,19)`, 256x256 `(128,126,242,0)`. That also
+resolves the discrepancy noted in Session 34: the `CreateTexture2D` enumeration missed the
+smaller buffers, while the clear path sees them.
+
+**The deferred-context question is closed.** The hook logs `ctx` alongside `CTX` and they are
+identical (`ctx=0xa774040 immediate=0xa774040`), so the clear is issued on the immediate context
+and command ordering holds.
+
+**Two implementation notes worth keeping.**
+
+Snapshots are armed by the existing F10 marker rather than by frame number. The first attempt
+gated on `FC3_TAA_RBFRAMES` and produced nothing: `RESOLVES` is stored as `n+1` when present `#n`
+completes, so during frame `n+1` it already reads `n+1` and the extra `+1` I added pushed the
+gate one frame past the target. Frame arithmetic is the wrong tool here anyway — the operator
+cannot time a press to a frame. `arm_clear_burst()` sets a countdown instead, so F10 means
+"capture the next N clears".
+
+The clear hook is installed under its own guard, deliberately outside `install_context_hooks`.
+That function is all-or-nothing and leaves its guard unset when any slot fails, which would make
+the next device creation retry and double-hook the slots that already succeeded.
+
+**Next step.** Copy the depth into a persistent texture of our own before each clear of a
+back-buffer-sized depth resource, and point the resolve's depth SRV at that copy. Since the last
+clear of the 1280x720 buffer each frame is the one whose pre-state holds scene depth, "copy before
+every clear, last one wins" leaves the persistent buffer holding the current frame's world depth
+by the time Present runs — no clear-index heuristic required.
+
+Deployed build: md5 `60081de602488e685229f737505c3b47`.

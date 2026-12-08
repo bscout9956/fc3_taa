@@ -68,6 +68,7 @@ const CTX_RS_VIEWPORTS: usize = 44;
 const CTX_RS_SCISSORS: usize = 45;
 const CTX_COPY_RESOURCE: usize = 47;
 const CTX_CLEAR_RT: usize = 50;
+const CTX_CLEAR_DSV: usize = 53;
 const CTX_VS_GET_CB: usize = 72;
 const CTX_PS_GET_SRV: usize = 73;
 const CTX_PS_GET_SHADER: usize = 74;
@@ -116,6 +117,10 @@ const SC_GET_BUFFER: usize = 9;
 
 // ID3D11Texture2D (11 slots)
 const TEX_GET_DESC: usize = 10;
+
+// ID3D11View (8 slots). ID3D11DepthStencilView inherits it, and GetResource is
+// how a clear target is traced back to the texture it belongs to.
+const DSV_GET_RESOURCE: usize = 7;
 
 const OBJ_RELEASE: usize = 2;
 
@@ -680,12 +685,116 @@ static DEV_CTX_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 const DEPTH_PROBE_BUDGET: u32 = 30;
 
+// Before-clear capture. Distinct clear targets are logged once each, so the full
+// inventory of what gets cleared is visible without flooding the log every frame.
+static CLEAR_SEEN: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+const CLEAR_SEEN_CAP: usize = 64;
+static CLEAR_NO_RES_LOGGED: AtomicU32 = AtomicU32::new(0);
+static CLEAR_NOT_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
+static CLEAR_EVENTS: AtomicU32 = AtomicU32::new(0);
+
 /// Record a texture the game created with the depth-stencil bind flag. Called from
 /// the ID3D11Device::CreateTexture2D thunk in the parent module.
 ///
 /// A depth texture is only readable as an SRV if it was created TYPELESS, so the
 /// format is logged rather than assumed; we keep the most recent single-sample
 /// candidate and let `probe_depth` find out whether it works.
+/// Snapshot depth immediately before the game clears it.
+///
+/// Every present-time probe found the depth resources uniform. That establishes the
+/// depth is gone by the time Present runs; it does not establish that it was never
+/// alive. On the immediate context a copy issued here is ordered ahead of the clear,
+/// so the staging copy keeps whatever the scene draws wrote even after the original
+/// is cleared.
+///
+/// The DSV arrives as the clear's own argument, so the target is known without a
+/// binding hook — there is no OMSetDepthStencilView in D3D11 to hook, and
+/// OMGetDepthStencilState returns the state object rather than the view.
+///
+/// GetResource and QueryInterface each AddRef, so both owned references are held by
+/// guards and released on every path out of this function.
+pub unsafe fn note_clear_dsv(
+    ctx: *mut c_void,
+    dsv: *mut c_void,
+    flags: u32,
+    depth: f32,
+    stencil: u32,
+) {
+    if !diag_clear() || dsv.is_null() {
+        return;
+    }
+    let mut res: *mut c_void = std::ptr::null_mut();
+    let f_res: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
+        std::mem::transmute(*vt(dsv).add(DSV_GET_RESOURCE));
+    f_res(dsv, &mut res);
+    if res.is_null() {
+        if CLEAR_NO_RES_LOGGED.swap(1, Ordering::Relaxed) == 0 {
+            log("taa: [clear] GetResource returned null");
+        }
+        return;
+    }
+    let _res = OwnedRef(res);
+    let tex = qi(res, &IID_ID3D11_TEXTURE2D);
+    if tex.is_null() {
+        if CLEAR_NOT_TEX_LOGGED.swap(1, Ordering::Relaxed) == 0 {
+            log("taa: [clear] clear target is not ID3D11Texture2D");
+        }
+        return;
+    }
+    let _tex = OwnedRef(tex);
+
+    let mut desc = Tex2DDesc::default();
+    let f_desc: unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc) =
+        std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
+    f_desc(tex, &mut desc);
+
+    let key = tex as usize;
+    let mut seen = CLEAR_SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+    let fresh = !seen.contains(&key);
+    if fresh {
+        if seen.len() >= CLEAR_SEEN_CAP {
+            seen.clear();
+        }
+        seen.push(key);
+    }
+    drop(seen);
+
+    // RESOLVES is stored as n+1 when present #n completes, so during frame n+1 it
+    // already reads n+1. It needs no adjustment.
+    let frame = RESOLVES.load(Ordering::Relaxed);
+
+    if fresh {
+        // Logging the context alongside CTX answers whether this is the immediate
+        // context: a deferred context would record for later execution and its
+        // staging readback would need different handling.
+        log(format!(
+            "taa: [clear] target tex={:p} fmt={} {}x{} samples={} bind={:#x} ctx={:p} immediate={:?}",
+            tex, desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags,
+            ctx, crate::CTX.load(Ordering::Relaxed)
+        ));
+    }
+
+    if CLEAR_BURST.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    CLEAR_BURST.fetch_sub(1, Ordering::Relaxed);
+    let ev = CLEAR_EVENTS.fetch_add(1, Ordering::Relaxed);
+    let label = format!(
+        "clear{}_ev{} {}x{} tex={:p} flags={:#x} d={} s={}",
+        frame, ev, desc.width, desc.height, tex, flags, depth, stencil
+    );
+    readback_stats(
+        crate::DEVICE.load(Ordering::Relaxed),
+        ctx,
+        tex,
+        desc.width,
+        desc.height,
+        desc.format,
+        &label,
+        frame,
+    );
+}
+
 pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     // Depth *availability* is not the same question as depth *resource validity*.
     // Returning early once DEPTH_MODE is decided used to mean three separate
@@ -833,6 +942,33 @@ fn diag_readback() -> bool {
 fn diag_rawdepth() -> bool {
     static V: OnceLock<bool> = OnceLock::new();
     *V.get_or_init(|| env_flag("FC3_TAA_RAWDEPTH"))
+}
+
+/// Snapshot depth immediately before the game clears it.
+///
+/// Every present-time probe found the depth resources uniform. That says the depth
+/// is gone by the time Present runs; it does not say it was never alive. This is the
+/// interception point that separates the two.
+pub fn diag_clear() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| env_flag("FC3_TAA_CLEARDEPTH"))
+}
+
+/// Pre-clear snapshots are armed by F10 rather than by frame number. The operator
+/// cannot reliably time a press to a frame, and the frame arithmetic needed to align
+/// a clear with a present is easy to get off by one. Arming a countdown instead means
+/// "capture the next N clears", which is what the question actually needs.
+pub(crate) static CLEAR_BURST: AtomicU32 = AtomicU32::new(0);
+const CLEAR_BURST_LEN: u32 = 40;
+
+/// Called from the F10 marker thread. Each press re-arms, so several bursts can be
+/// taken across a session.
+pub fn arm_clear_burst() {
+    CLEAR_BURST.store(CLEAR_BURST_LEN, Ordering::Relaxed);
+    log(format!(
+        "### CLEAR BURST ARMED — next {} depth clears snapshotted",
+        CLEAR_BURST_LEN
+    ));
 }
 
 /// Depth-rejection threshold, `gResolve.y`. The shader rejects history whose depth
