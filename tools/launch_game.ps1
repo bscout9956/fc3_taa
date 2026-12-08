@@ -53,6 +53,14 @@ param(
     # the TAA constant buffer. Costs one orthonormality check per mapped CB; the resolve
     # itself is unaffected until history weight rises above 0.
     [string]$Cam = '0',
+    # Restrict camera publication to buffers the driver actually bound to a hooked
+    # shader stage, instead of last-Unmap-wins. Off by default; needs -Cam 1.
+    [string]$Camsel = '0',
+    # Tolerance on the camera guard's position-row w (float 155), which the guard wants
+    # to be exactly 1.0. That field is not a w component: it varies every sample
+    # (~1.0859), and the exact test rejected the real per-frame camera 6.3M times. 0
+    # keeps the original exact comparison.
+    [string]$Posw = '0',
     # Sign of the projection's m11, the one bit the captured data cannot settle. It
     # decides whether the image comes out vertically mirrored. '' leaves it unset so
     # camera.rs applies its own default (+1).
@@ -95,13 +103,15 @@ if ($Budget -ne '0') {
 }
 if ($UsrBudget -ne '0') { $env:FC3_TAA_USR_BUDGET = $UsrBudget }
 $env:FC3_TAA_CAM = $Cam
+if ($Camsel -ne '0') { $env:FC3_TAA_CAMSEL = $Camsel } else { Remove-Item Env:FC3_TAA_CAMSEL -ErrorAction SilentlyContinue }
+if ($Posw -ne '0') { $env:FC3_TAA_POSW = $Posw } else { Remove-Item Env:FC3_TAA_POSW -ErrorAction SilentlyContinue }
 if ($M11Sign -ne '') { $env:FC3_TAA_M11SIGN = $M11Sign } else { Remove-Item Env:FC3_TAA_M11SIGN -ErrorAction SilentlyContinue }
 if ($Hw -ne '') { $env:FC3_TAA_HW = $Hw } else { Remove-Item Env:FC3_TAA_HW -ErrorAction SilentlyContinue }
 if ($Dt -ne '') { $env:FC3_TAA_DT = $Dt } else { Remove-Item Env:FC3_TAA_DT -ErrorAction SilentlyContinue }
 $env:FC3_TAA_JITTER = $Jit
 $env:DXVK_CONFIG_FILE = 'C:\vibedev\fc3_taa\dxvk.conf'
 
-Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget CAM=$Cam M11SIGN=$M11Sign HW=$Hw DT=$Dt JITTER=$Jit"
+Write-Host "FC3_TAA=$env:FC3_TAA PASS=$Pass BLIT=$Blit RB=$Rb DIAG=$Diag CBREAD=$CbRead NOHOOKS=$NoHooks SKIP=$SkipHooks DUMP=$Dump BUDGET=$Budget USRBUDGET=$UsrBudget CAM=$Cam CAMSEL=$Camsel POSW=$Posw M11SIGN=$M11Sign HW=$Hw DT=$Dt JITTER=$Jit"
 Write-Host "DXVK_CONFIG_FILE=$env:DXVK_CONFIG_FILE"
 
 $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru

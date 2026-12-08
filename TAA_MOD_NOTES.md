@@ -2899,3 +2899,587 @@ jitter *every* decoded camera CB (harmless for culling/reflection), or select by
 interactive engine (warm session ~0 s/repeat query; heap honors `GHIDRA_HEADLESS_MAXMEM`) but it
 imports into a *temporary* project and cannot attach to the `fc3` DB, so the headless pipeline is
 cheaper for bulk work. Outputs: `logs/ghidra_{iat,decomp,strings,phase_e,phase_f}.txt`.
+### Session 40 — gated camera-selection experiment built (`FC3_TAA_CAMSEL`)
+
+Following the Ghidra session, the one change GHIDRA_FINDINGS.md §6 calls for that was *not*
+already true of the proxy: **which camera the resolve reprojects against**. Jitter already covers
+every decoded camera CB (`patch_jitter` is per-resource), so selection was the only open question.
+
+**Change (`taaproxy/src/camera.rs`, gated, default off):**
+- `cam_select_enabled()` reads `FC3_TAA_CAMSEL` (any value other than `0`; unset = off), mirroring
+  `watch_enabled()`.
+- In `note()`'s `Ok(cam)` branch the bound flag and the per-resource decode count are now computed
+  *before* the publish decision. With the gate on, `publish()` runs **only** for resources where
+  `crate::res_bound_at_stage(res)` is true — i.e. the driver bound the buffer to a hooked VS/PS
+  constant-buffer stage — instead of every decode winning by arrival order. Off: unchanged, still
+  last-write-wins.
+- `camsel_skip_logged()`: one `cam: camsel skip res=…` line per distinct never-bound buffer, so a
+  run names the candidates the filter discards instead of silently dropping them.
+- `camsel_account()` / `CAMSEL_FRAME`: per-frame tally of decodes vs bound publishes. A frame that
+  decoded cameras but published none logs `cam: camsel frame N …, published none — the scene camera
+  may not be bound to a hooked stage`, at most 3 times. This is the hedge for the unverified
+  assumption that the scene camera is in `CB_SEEN`; a last-write fallback would just reintroduce
+  the ambiguity the gate exists to remove, so the warning is preferred.
+- No tiebreak added. The decode count `n` is logged precisely so a "highest count among bound
+  candidates" policy can be added later *with data*, if more than one bound candidate remains.
+
+**Build/deploy:** `cargo clean`, then `RUSTFLAGS="-C target-feature=+crt-static" cargo build
+--release --target i686-pc-windows-msvc`. Artifact md5 `85281b4283808bb7dbe05eb121469e24`, all
+four deployed copies equal to it (previous build was `be76f2b8…`): game
+`bin/d3d11.dll` + `bin/dxgi.dll` and `smoketest_bin/d3d11.dll` + `dxgi.dll`. Game closed before
+and after; no game run performed for this deploy. No new compiler warnings (the 4 remaining are
+pre-existing: `taa.rs:71,750`, `lib.rs:187,270`).
+
+**Verified:** clean build; offline gate `smoketest_bin/smoketest.exe` → `SMOKE TEST PASS`,
+`exit=0`, both plain and with `FC3_TAA_CAM=1 FC3_TAA_CAMSEL=1 FC3_TAA_JITTER=1`.
+
+**Not verified — the gate's own path.** The smoketest never Unmaps a camera-shaped buffer (no
+`cam:` line appears even with `FC3_TAA_CAM=1`), so the bound-filter branch is compiled and the
+surrounding path is unchanged, but the branch itself has never executed. It needs an in-world run,
+and that run only means something if §2b yields `decodes>0` — the last recorded run had
+`decodes=0` with `rejects≈32.9M`. **Do not read a null result from this experiment as evidence
+about camera selection until a run actually decodes.**
+
+**Test recipe for the user:** set `FC3_TAA_CAM=1`, `FC3_TAA_CAMSEL=1`, `FC3_TAA_JITTER=1`, do one
+short in-world run, then read `logs/proxy.log` for (a) `decodes>0`, (b) which resources are marked
+`bound=1`, (c) whether any `camsel … published none` warning fires.
+
+#### Session 40 run results (`logs/proxy_s40.log` → re-grepped from `logs/proxy.log`)
+
+Run: `-Taa 1 -Cam 1 -Camsel 1 -Hw 0.9 -Jit 1`, ~102 s wall (first log line 1796759158728, last
+1796759261205). Resolve ran 6300+ times, `depth=true`, `history_w=0.9`, `mode=off` (= the real
+resolve; `mode` here is `diag_mode()`, not an on/off switch — `off` is the normal state).
+
+**§2b is answered for this run: `decodes=20328`, `rejects=5154156`.** Acquisition is not dead.
+But every decode happened in a **single 1.1 s burst** (1796759199566 → 1796759200669, i.e. ~41 s
+after launch), and **nothing decoded again** for the remaining ~60 s, while `probe: unmap` kept
+running to the end and `rejects` climbed ~68 k/s.
+
+**The camera went stale, and that is decisive on its own.** The last resolve line reads
+`pubframe=57 nxt=4013`: the camera the resolve reprojects against was published at frame 57 and
+never replaced, for the other ~98% of the run. `pos=(-1928.0,2398.6,188.3)` is the **only** camera
+position in the entire log — it never moved. A reprojection against a 4000-frame-old camera cannot
+do anything but reproduce the current frame, which is §2a's no-op, independent of *which* camera
+it is.
+
+**The bound filter did not discriminate — design flaw, not a result.** Every resource logs
+`bound=0` on decode #1 and `bound=1` on decode #2, because `CB_SEEN` is a **lifetime** `HashSet`
+("ever bound"), not a per-frame signal. `FC3_TAA_CAMSEL` therefore filtered exactly 4 events — the
+first upload of each of 4 buffers (`0x4ab6d648`, `0x4aa65850`, `0x4aa65f90`, `0x4ab6cff0`) — and
+published everything else. As built it cannot separate the three projections. The fix is a
+per-resource **last-bind frame** stamp written at the two `cb_seen()` insert sites
+(`lib.rs:1953`, `lib.rs:2050`) and compared against `frame_index()`; `CB_SEEN` itself must stay a
+lifetime set, since six other call sites use it that way for dump gating.
+
+**The winner was `m00=0.804380`, not the widest `1.569685`** — so the "culling camera wins by
+arrival order" worry did not materialise here; the winner is simply the last publisher of the boot
+burst. No `camsel … published none` warning fired. `patch=ok:173 skip=226533`: jitter was applied
+173 times, all in that burst.
+
+**Open, and it decides the next step:** whether the run was actually in-world. The decode burst
+coincides with a scene-init window (512×512 and 1280×720 depth textures created at
+1796759199530–1796759200795), and session 39 *did* see a moving camera while holding W — so
+"the camera never uploads after init" is only true if this run never reached gameplay. If it did,
+then the per-frame camera is **not** delivered through a decodable `Unmap` after scene init, and
+the acquisition path itself needs rethinking rather than tuning.
+
+#### Session 40b — per-frame bind stamp + recurring reject log (built, not yet run)
+
+The user confirmed the run **was** in-world (walked around, pressed F9 several times, no visible
+change), so "the camera stopped uploading after scene init" is a real observation, not a menu
+artifact. Two changes follow from that, both built and deployed, neither runtime-verified.
+
+**1. The bound filter is now per-frame.** `CB_SEEN` answered "ever bound", which every
+camera-shaped buffer stops answering no after its second upload — the run proved it: every resource
+logged `bound=0` on decode #1 and `bound=1` on decode #2. Added `CB_BIND_FRAME`
+(`lib.rs`), stamped at the two `cb_seen()` insert sites in the PS/VS `SetConstantBuffers` hooks
+with `frame_index()`, exposed as `res_bound_frame(res) -> Option<u32>`. `CB_SEEN` itself is
+unchanged — six other call sites gate dump budgets on the lifetime question. Under
+`FC3_TAA_CAMSEL=1`, `publish()` now requires the last bind to be within one frame of
+`frame_index()`; the decode log line gained `bindf=`/`now=` beside the lifetime `bound=`, and the
+camsel skip line now says whether a buffer was "ever bound, not this frame" or "never bound".
+
+**2. Rejects are attributable now.** 5.15M rejects were spread over 315 resources with only
+first-rejections logged, so the run could not say what was being rejected *during gameplay* — and
+a buffer that decodes at scene init and starts failing in-world is precisely what a first-only log
+hides, since the resource is already in the set. `REJECT_LOG_EVERY = 4096` re-logs each resource's
+rejection with its current guard values and a `#{rn}` counter; bounded at ~1.3k lines for a run of
+this size.
+
+**Lead this surfaced, unverified:** two 896-byte type=4 buffers *were* rejected during steady
+gameplay at 1796759222234, carrying camera-shaped content — `m00=1.569685` and `m00=0.804380`, the
+same two projections as the decoded cameras — but failing `why=pos_w` with `pos_w=1.0698775` where
+the accepted cameras have `1.0000299`. If the in-world camera buffer trips that guard, the guard
+is wrong, not the buffer. The recurring reject log is what will confirm or kill this.
+
+**Build/deploy:** clean rebuild, md5 `35e9f673a966c26447bad15f32286c50`, all five copies equal
+(artifact + game `bin/d3d11.dll` + `bin/dxgi.dll` + both `smoketest_bin` copies); previous build
+was `85281b42…`. No new compiler warnings. Both offline gates pass: `SMOKE TEST PASS`, `exit=0`,
+plain and with `FC3_TAA_CAM=1 FC3_TAA_CAMSEL=1`. Game closed.
+
+### Session 41 — root cause of the stale camera: the `pos_w` guard (VERIFIED, fixed behind `FC3_TAA_POSW`)
+
+**The bug.** `decode()` opened with `if f[POS_IDX + 3] != 1.0 { return Err("pos_w") }`
+(`camera.rs:595`) — an *exact* float equality. The recurring reject log added in session 40b
+attributed 6.3M rejects to a single 896-byte `type=4` buffer (`res=0xf1c0af0`, then `0xef95690`
+in the next run), failing **only** that test, while carrying exactly the scene camera's projection
+scalars (`m00=0.804380 m11=1.430009`, `n3=1.0`, `f11=-0.100001`).
+
+**Proof that the field is not a `w` component.** The reject line now prints `posrow=` (floats
+152..156). Decoded:
+
+```
+c4f0b988 -> -1925.7979   } exactly the camera position
+4516072e ->  2400.4487   } (-1925.9, 2400.5, 188.2)
+433c2eec ->   188.1833   }
+3f8afebe ->     1.08590   <- the "w" the guard demands be exactly 1.0
+3f77d3a8 ->     0.96807
+```
+
+Floats 152..154 **are** the position. Float 155 is not a `w`: it *changes every sample*
+(1.0858991, 1.0859094, …, differing in the last mantissa bit), and the buffer that decoded during
+scene init had it at exactly 1.0 only by coincidence. The guard was passing on a coincidence and
+failing on the real camera. `pos_w_tol()` (`FC3_TAA_POSW`, default `0` = the original exact test)
+replaces it.
+
+**Verified result — `FC3_TAA_POSW=0.25`, in-world, camera driven:**
+
+| | before | after |
+|---|---|---|
+| `decodes` | 15,933 (one burst, then nothing) | **1,464,711 and climbing** |
+| `pubframe` / `nxt` | `45` / `6451` — 4000 frames stale | **`6327` / `6328` — fresh every frame** |
+| camera on drive | frozen at `pos=(-1925.9,2400.5,188.2)` | `yaw -72.9 -> -0.3`, `pitch -89.9 -> +66.3`, pos moved |
+
+The camera is live and tracks the player for the first time. This is the explanation for §2a: the
+resolve had been reprojecting against a scene-init camera for ~98% of every run.
+
+**Second bug, same root.** `camera_shape_hint()` (`camera.rs:1083`) carried the identical
+`== 1.0` test, so `patch_jitter` logged `jitter patch skipped … shape hint failed` **on the very
+buffer that decodes** and `patch=ok:0` every run — the sub-pixel offset was never written to the
+camera at all. Fixed to honour the same tolerance. **Not yet runtime-verified**: the run after the
+fix decoded nothing (below), so `patch=ok` is still 0.
+
+**New, unexplained — camera upload is intermittent per run.** With `FC3_TAA_POSW=0.25` one run
+uploaded the camera every frame (above); two others uploaded **nothing at all** — `decodes=0`, and
+their rejects are dominated by a buffer whose position row is entirely zeros (`why=norms`, an
+unwritten CB), not by `pos_w`. Same build, same env, same in-world state, different outcome. So
+the `pos_w` fix removed one blocker and there is a **second, separate** cause of "the camera stops
+updating", still unidentified. Do not treat the fix as finished.
+
+**Reproducibility:** `-Posw` added to `tools/launch_game.ps1` (echoes `POSW=`); the run that
+worked was `-Taa 1 -Cam 1 -Camsel 1 -Posw 0.25 -Hw 0.9 -Jit 1`.
+
+**Builds this session:** `35e9f673` (per-frame bind stamp + recurring reject log) →
+`2486bbf5` (`pos_w` tolerance + `posrow=` in the reject line) → `38f54ff4` (shape-hint fix,
+current, deployed to all four copies, smoketest `PASS`). Logs: `proxy_s40.log` (user run),
+`proxy_s40c.log`, `proxy_s40d.log` (**the run that worked**), `proxy_s40e_posw.log`.
+
+### Session 42 — the scene camera is identified: it tracks the FOV setting (VERIFIED)
+
+The user changed `X:\Documents\My Games\Far Cry 3\GamerProfile.xml`
+(`RenderProfile`, 1280×720, `UseWidescreenFOV="1"`) from `FOVScaleFactor` giving **100.1** to
+**0.9975** ≈ **73.15**, and relaunched. Every projection reported before this session was
+measured at FOV 100.1, which invalidates the "widest FOV = culling camera" reading.
+
+| FOV setting | m00 | m11 | fov_x | fov_y |
+|---|---|---|---|---|
+| 100.1 | 0.804380 | 1.430009 | 102.4° | 69.9° |
+| 0.9975 (73.15) | **1.307650** | **2.324711** | **74.8°** | 46.6° |
+| unchanged in both | 1.569685 | 2.790552 | 65.0° | 39.4° |
+
+**The projection that moves with the setting is the one we publish.** Ratio of measured `fov_x`
+to the setting is **1.0230** and **1.0226** — consistent to 0.04%, i.e. a constant convention
+offset, not a coincidence. The 102.4° camera was never a culling camera; it was simply the
+player's FOV set to 100.1.
+
+**Consequences:**
+- `GHIDRA_FINDINGS.md` §6's leading explanation for §2a — *"the widest runtime FOV (102.4°) is
+  almost certainly the culling camera"* — is **wrong** and should not be used to justify FOV-based
+  selection. The width was the user's own setting.
+- The 65.0° projection did **not** move when the setting changed, so it is a fixed-FOV camera:
+  culling, shadow, or reflection. It is not the player camera.
+- **Camera selection was never the problem.** The buffer we publish is the scene camera. Whatever
+  makes the resolve a no-op — and whatever makes distant mountains jitter — has another cause.
+- The stale camera (session 41's `pos_w` fix) remains the one real defect found so far, and it is
+  fixed: this run shows `pubframe=6732 nxt=6733`, `decodes=834063`, `patch=ok=16095`.
+
+**Still open:** the orientation decode. The same driven camera reported `pitch=-79.4` in one run
+while the screen showed a level horizon, and `pitch=+40.2` here after a horizontal-only turn.
+Rows 0/1 of this buffer are projection scales, so treating row 2 as the view axis is an unverified
+assumption; if the orientation is wrong, reprojection is displaced off-centre and grows with
+distance — which is the shape of the mountain artifact. **Unverified.**
+
+**Run:** `-Taa 1 -Cam 1 -Camsel 1 -Posw 0.25 -Hw 0.9 -Jit 1`, automated (STORY click, Enter ×2,
+`look_around.py` horizontal turn). Log `logs/proxy.log`; the FOV-100.1 run is `proxy_s41_fov100.log`.
+
+### Session 43 — every observable gate passes, yet the resolve still does not cancel the jitter
+
+With the session-41 fixes in, the mod has a visible effect for the first time: the user sees
+distant mountains jitter and **F9 toggles that jitter**. §2a ("visual no-op") is obsolete. The
+jitter is ours and uncancelled, so the question is now *why the accumulation does not cancel it*.
+Five gates tested, all passing:
+
+| gate | test | result |
+|---|---|---|
+| resolve output reaches the screen | `-Diag const` (solid magenta) | **screen goes magenta** — the draw path works |
+| depth rejection is the blocker | `-Dt 100` (rejection disabled) | **no visual change** — not the blocker |
+| depth SRV holds geometry | `FC3_TAA_SHOWDEPTH=2` validity mask | **green over all terrain, magenta only in the sky** — healthy; the "almost entirely magenta" failure the shader comment warns about is NOT happening |
+| reprojection rejects the geometry | `FC3_TAA_SHOWDEPTH=5` reason map | **geometry green = accepted**, sky rejected — the reprojection is NOT discarding geometry |
+| bindings | `[trace] PS slots after bind` | `n_srvs=3 wanted=(cur,hist,depth) bound=(1,1,1)`; CB bound at PS slot 0 under `if !diag`; `upload_params` never logs a `Map(cb) hr` failure |
+
+**Correction to an earlier claim in this session:** the `-Rb 1` readback showed `in` / `resolved` /
+`back` with identical byte means and maxima — but it only sampled frames 0, 1, 49 and 299, all
+**menu** frames taken before the in-world click sequence. It says nothing about gameplay and must
+not be read as "the output equals the input".
+
+**Leading remaining hypothesis — `vp_prev` does not carry the jitter the frame actually used.**
+In the Unmap hook `note()` decodes the buffer *before* `patch_jitter()` writes the offset into it.
+If the camera stored for the resolve is therefore the **un-jittered** one, while the frame was
+rendered **with** the offset, every history sample is misplaced by ~0.25 px — the accumulation
+adds jitter instead of cancelling it. `taa.rs`'s own comment states the intent ("each stored matrix
+already carries the offset its own frame used"), so this is a checkable mismatch rather than a
+design gap.
+
+**Not yet tested:** whether the jitter actually reaches the *scene* pass's constant buffer rather
+than only a probe/culling copy, and the `gJitterPrev`-stays-zero assumption
+(`taa_resolve.hlsl:218`).
+
+---
+
+## Session 43 — the jitter bookkeeping is correct, and history simply never comes back
+
+Two questions were asked of this session: whether `vp_prev` carries the jitter its frame used, and
+why the resolve cancels nothing. The first is answered **no bug**; the second is answered
+**one link, and it is history**.
+
+### The `vp_prev` hypothesis is dead — do not revisit
+
+`take_for_present()` (`camera.rs:807`) reads the frame index, builds `cur = build_vp(cam,
+jitter_ndc(k))` and stores it as `CAM_PREV`, so the next frame's `vp_prev` does carry the offset its
+own frame was rendered with. The patch sign agrees with it: `patch_jitter` writes
+`row0[j] -= jx*r2[j]`, which yields `ndc.x += jx`, and `build_vp`'s `P[0][2] = -jx` yields the same
+`ndc.x += jx`. Both were checked by hand against the buffer's actual `P*R` layout (w column zero,
+position stored separately at float 152), so they describe the same transform. The shader's undo
+(`taa_resolve.hlsl:162`) uses the same NDC quantity, the ping-pong parity is correct, and the resolve
+draws *before* the real `Present` (`lib.rs:2208`), so what is drawn is what is presented. No change
+was made here.
+
+### What the logs say about the jitter patch
+
+Patch rate per resolve, from the last two `taa: cam #` lines of five runs: **exactly 4.0** in every
+one (`proxy_s41_fov100`, `proxy_s42_fov73`, `proxy_s42_dt100`, `proxy_s42_depthmask`,
+`proxy_s42_reasonmap`). Four distinct camera-shaped buffers are jittered every frame; the dedup is
+per-resource-per-frame, so these are four resources, not one buffer twice. Which of the four drives
+the scene pass is still unknown, but all four move together, so this is not obviously the defect.
+`proxy_s40d` (`patch=ok` frozen at 101 over 3300 resolves) and `proxy_s40e_posw` (`patch=ok:0`,
+jitter off) say nothing about the current build.
+
+### History does not feed — measured three ways
+
+The mode-3 pulse had never been measured at a rate that could see it. This time a single-process
+capture loop ran at 55 captures/s against a ~85 resolves/s game, so the 45-frame pulse period was
+resolved rather than aliased:
+
+- **220 captures, `w=0.9`** — pulses at captures 2, 31, 60, 88, 118, 147, 175, 204; spacing 28–30,
+  i.e. exactly `PULSE_PERIOD`. Every other frame is pure scene with **zero** magenta residue. At
+  `w=0.9` a pulse leaves `0.1*cur + 0.9*magenta`, which should hold magenta for ~45 frames
+  (~28 captures). It holds for ~1.5.
+- **`w=1.0`** — `lerp(cur,hist,1) = hist`, so the screen *is* history. It still showed the live
+  current view through a continuous pan. A feeding loop at `w=1.0` cannot do that; it would freeze.
+- **Pan during capture, `w=0.9`** — no ghost, no trail. Identical-UV history sampling at 0.9 would
+  smear the entire frame.
+
+`-Rb 1` with `FC3_TAA_RBFRAMES` spread across the in-world window backs this up at the byte level:
+on the pulse frame `resolved` reads `(255,0,255)` while `hist` reads the scene; on every other
+sampled frame `in` == `resolved` == `hist` == `back`, identical means *and* maxima. The camera did
+rotate during that window (yaw −0.1 … −179.9), so the readbacks were not all landing on one view.
+
+### Ruled out by direct measurement — do not re-investigate
+
+| candidate | how it was ruled out |
+|---|---|
+| resource aliasing | new `[ident]` line: `render_tex != hist_tex`, `hist_tex != src_tex`, all four distinct |
+| SRV binding | `bound=(1,1,1)`, and `hist_srv` alternates between the two parity slots frame to frame |
+| double run per frame | `present #28560` vs `resolve #28500` — 1:1; one swapchain, one image |
+| cbuffer layout | `TaaParams` matches the HLSL order exactly, and `gResolve.z` demonstrably lands (every SHOWDEPTH mode renders), so `gResolve.x` cannot be zero alone |
+| draw state | `rt=(matches)`, shaders/vp/scissor all match, `Draw(3,0)` returns |
+| stale bytecode | `.cso` 11:51 predates the deployed DLL 17:06 |
+| history weight | log prints `history_w` from the same variable assigned to `p.resolve[0]` |
+
+### What is left
+
+The history texture's contents equal the current frame, and nothing in the proxy writes them except
+the resolve draw — which is self-consistent only if it started that way. Two candidates survive and
+no existing instrument separates them: `ClearRenderTargetView` (`CTX_CLEAR_RT`, slot 50) has never
+been verified (`clear_history()` logging "cleared" only proves it ran past the null-`CTX` guard), so
+the textures may be holding VRAM that aliases memory the game previously rendered into; or an
+RT-write → SRV-read transition is not being resolved.
+
+Build `56e29cf2` carries the `[ident]` line and the `hist` readback. Nothing else changed.
+
+**Not yet tested:** whether the jitter reaches the *scene* pass's CB rather than only a probe/culling
+copy, and the `gJitterPrev`-stays-zero assumption at `taa_resolve.hlsl:218`.
+
+---
+
+## Session 44 — the `FC3_TAA_HISTCOPY` role-separation fix: built, run, **did not work**
+
+Build `9bf0e8b3` (gate on) then `11288c10` (instrumentation cleanup). Both deployed to all five
+names and smoketested (`SMOKE TEST PASS`, `exit=0`).
+
+### What was built
+
+`FC3_TAA_HISTCOPY=1` gives history its own texture with a single role: created with
+`BIND_SHADER_RESOURCE` only (`taa.rs`, `ensure_hist_copy`), never bound as a render target, written
+once per frame by `CopyResource(histcopy <- render_tex)` after the resolve draw, and bound as the
+history SRV instead of a ping-pong slot. Rationale: the ping-pong textures are each written and read
+as the same resource across frames, so if an RT-write → SRV-read transition were not being resolved,
+the sample would hand back the current frame.
+
+### The measurement
+
+Game running in-world at ~97 fps, `SHOWDEPTH=3`, `w=0.9`. Capture loop cropped to the **game window**
+(rect `(0,0)-(1286,749)`, interior 386,225 560x300), 220 grabs:
+
+```
+mag>0.001 at: [(80, 0.9936), (81, 0.9936), (159, 0.9936)]
+```
+
+Magenta reaches 99.4% coverage on the pulse, then is **gone the next frame**. Pulse spacing 79–80
+grabs ≈ 45 game frames at 97 fps, so the injector is firing correctly. At `w=0.9` a retained marker
+should decay as `0.9^n` and stay above the detector for ~20–45 frames. It holds ~1.
+
+**The fix did not change the behaviour.** The copy executes (it logged), the texture is created once
+and not recreated per frame, and the SRV matches the texture — so the transition hypothesis is dead
+too. Do not re-try role separation.
+
+### Two real defects found while verifying
+
+1. **`CopyResource` returns `void`, not `HRESULT`.** Declaring it `-> HRESULT` reads whatever the
+   callee leaves in EAX, so every copy logged a pointer-shaped "failure" (`hr=0x2ea4d670`). That
+   looked like a wall of errors and meant nothing. Reverted to `()`. `ClearRenderTargetView` really
+   does return `HRESULT` and stays as-is.
+2. **The `hist` readback read the wrong texture** when the gate was on — it reported `HIST_TEX[other]`
+   while the shader sampled `HIST_COPY_TEX`. Now follows the gate.
+
+### The finding that matters most: `SHOWDEPTH=3` disables real TAA entirely
+
+`taa_resolve.hlsl:424` — the mode-3 branch **returns before the reprojection and history logic at
+line 462+**. While `FC3_TAA_SHOWDEPTH=3` is set, the resolve is a passthrough plus a magenta pulse
+every 45 frames; none of the real temporal machinery runs.
+
+Consequences:
+
+- **The mountains jittering during a `SHOWDEPTH=3` run is expected, not evidence of a regression.**
+  There is no TAA in that configuration to cancel the jitter.
+- The pulse test is still a valid test of *history feedback* (mode 3 samples `gHistTex` at identical
+  UVs and blends by `gResolve.x`), and it says feedback does not happen.
+- **Every run in sessions 42–44 used `SHOWDEPTH=3`.** The real TAA path has never been observed with
+  the current build.
+
+### What the two surviving hypotheses now predict
+
+`gResolve.x` is assigned `history_weight` (`taa.rs:2726`) and the log prints 0.9, but the log prints
+the Rust variable, not the buffer.
+
+- **A — history never holds the previous frame.** Then the scene would be visibly contaminated by
+  stale/blank history at `w=0.9`. It is not: the frame looks like a clean normal render.
+- **B — `gResolve.x` does not reach the shader.** Then the resolve is a pure copy of the current
+  frame, which matches the clean image, the single-frame pulse, and the jitter, with no contradictions.
+
+B is the better-supported hypothesis. The cheapest discriminator is a run at `w=1.0` with
+`SHOWDEPTH=3`: a working feedback loop at `w=1.0` outputs the previous frame and the image freezes;
+a pure copy stays live. **Not run** — the user reserved this as their last test.
+
+The next run should drop `FC3_TAA_SHOWDEPTH` entirely so the real path at line 462+ executes.
+
+### Session 44b — two ABI/init defects fixed on review (build `ec831b8a`)
+
+1. **`ClearRenderTargetView` also returns `void`.** The session-44 comment claimed it returned
+   `HRESULT` and `ClearRtvFn` was declared that way. Confirmed against `d3d11.h`: `CopyResource`
+   (line 6398) and `ClearRenderTargetView` (line 6415) are both `virtual void STDMETHODCALLTYPE`.
+   No practical effect — the single call site (`taa.rs`, the `const`/`vb` diag green clear) ignores
+   the return — but the declaration and the comment were wrong. Both types now return `()`.
+2. **`HIST_COPY_TEX` was undefined before its first sample.** `ensure_history` clears only the two
+   ping-pong RTVs; `ensure_hist_copy` creates the SRV-only texture afterwards, so the first resolve
+   sampled whatever VRAM the allocation reused. `clear_history()` likewise never reset it, so a
+   pause/reset could leave stale history in the texture the shader reads.
+
+   Fixed by adding `seed_hist_copy(ctx)`, which `CopyResource`s the freshly-cleared ping-pong slot 0
+   into `HIST_COPY_TEX`. It is called at the end of `ensure_hist_copy` (after `ensure_history` has
+   cleared, so it seeds zeros) and at the end of `clear_history`. The copy texture carries
+   `BIND_SHADER_RESOURCE` only and so cannot be cleared through a render target — copying from the
+   cleared ping-pong is the equivalent that keeps the two roles separate. Both calls no-op when
+   either texture is absent.
+
+No behavioural change was expected or measured: the gate was already shown not to fix the feedback
+problem. This is correctness of the instrument, not a new candidate fix.
+
+---
+
+## Session 45 — the jitter is introduced by the resolve, not by the game (MEASURED)
+
+Build `57cad560` (comment correction only). Run with **`SHOWDEPTH` unset**, so the real TAA path at
+`taa_resolve.hlsl:462+` executed for the first time — `mode=off`, `depth=true`, `history_w=0.9`.
+
+**Camera acquisition is solid this run**, which it was not in sessions 42–44:
+`decodes=1339089`, `pubframe=6623` tracking `nxt=6624` every frame, `camframe=6623/6622`,
+`patch=ok:26459`. So a null result would have been meaningless here; this one is not.
+
+### The measurement
+
+Region 350,120 450x130 (mountains + sky), mean absolute difference between consecutive captures,
+game window static:
+
+| resolve pass | mean consecutive MAD |
+|---|---|
+| **ON** | **0.388** (measured twice, independently) |
+| **OFF** | **0.045** |
+
+A continuous 48-window trace showed two clean plateaus — 0.32–0.41 for 4.5 s, then 0.038–0.056 for
+2 s, then back to 0.29–0.33 — consistent with two F9 presses during it. The ON level was then
+confirmed twice more by checking the log showed resolves still running before each measurement.
+
+### What this means
+
+**The game's own render is stable.** With the resolve off, consecutive frames differ by 0.045 —
+essentially nothing. With the resolve on, they differ by 0.388, roughly **8x more**.
+
+So the sub-pixel shimmer the operator sees is **produced by the resolve pass and is not being
+cancelled by it**. Turning the resolve off removes it. That is consistent with history never
+feeding: each frame emits the current jittered sample verbatim, so the 2x2 jitter grid makes
+consecutive frames land on different sub-pixel offsets and the image shimmers instead of averaging.
+
+It also means the earlier framing was wrong in an important way: *"the mountains jitter"* was never
+evidence that the game lacked TAA. It is evidence that our resolve pass oscillates.
+
+### Two corrections to earlier assumptions
+
+1. **F9 toggles the resolve pass, not the jitter** (`lib.rs:65` `TOGGLE_VK = 0x78`, `lib.rs:138`).
+   Resolve off exposes the raw game render; resolve on applies our resolve. From the operator's seat
+   that reads as "F9 toggles the jitter", which is why it was recorded that way.
+2. **Injected keypresses do not register.** `lib.rs:139` polls `GetAsyncKeyState`; the comment says
+   to drive it from a real keyboard. An early `SendInput` F9 in this session did nothing, which is
+   why no toggle appeared in the log and why the first two measurements were both taken with the
+   resolve on. The A/B only became valid once the operator pressed it physically.
+
+### Not yet established
+
+Whether the injected jitter reaches the scene pass at all. The raw render being stable at 0.045
+suggests the jitter patch may not be affecting the scene geometry — consistent with the open
+question in §12 about the four camera-shaped buffers being patched. The decisive cheap run is
+**`JITTER=0` with the resolve on**: if the shimmer disappears, the jitter injection is the source
+and the resolve is failing to average it away; if it persists, the resolve is oscillating on its own.
+
+---
+
+## Session 46 — three temporal-accumulation defects fixed (build `e96b4a50`)
+
+All three were real and are now addressed. **None of them is the cause of the shimmer.**
+
+### 1. Stale cameras accepted as current (`camera.rs`)
+
+`take_for_present()` rebuilt `inv_view_cur` from the last published camera on every Present whether
+or not a new upload had arrived, and `cam_frame`/`prev_frame` could not see it because both advance
+from `frame_index()` rather than from the publication.
+
+Added `cam_pub_stamp()` (reads `OFF_DECODES`, the counter `publish()` increments) and
+`LAST_PUB_STAMP`, so `PresentMatrices` now carries `stale: bool` — true when the publication count
+is unchanged since the previous Present. `upload_params` then forces `resolve[0] = 0` for that frame
+and re-arms the weight-0 gate, so a stale camera stops accumulating instead of blending history
+reprojected against a camera the game never rendered with. Reported as `stale=yes|no` on the cam line.
+
+**Verified in the run:** `stale=no` throughout, with `decodes=1043984` and `pubframe` tracking `nxt`.
+The camera is genuinely fresh every frame this run, so the guard is live and correctly not firing —
+it is not silently always-true or always-false.
+
+### 2. Cleared history blended as valid (`taa.rs`)
+
+`clear_history()` fills black and the shader blends it as soon as reprojection succeeds, so startup,
+resize and resume rendered at roughly `(1 - history_weight)` brightness and converged over frames.
+
+Added `HIST_VALID`. `upload_params` uses `swap(true)`: the first resolve after any clear or
+(re)creation gets weight 0, the next uses the real weight. `clear_history()` re-arms it.
+
+The ordering works out correctly rather than by luck: `upload_params` runs before the deferred clear,
+so frame 1 is weight 0, the clear then re-arms, frame 2 samples the freshly-cleared texture and is
+also weight 0, and frame 3 blends a real resolve. **Verified indirectly:** the frame is neither dark
+nor dimmed in the screenshot.
+
+### 3. `clear_history()` leaked OM state (`taa.rs`)
+
+It binds its own render targets and leaves the OM target null, and both call sites ran before
+`save_state()` — so the snapshot captured the nulled OM and `restore_state` put it back over the
+game's.
+
+Deferred the clear via `HIST_CLEAR_PENDING`, performed immediately after `save_state`. This works
+because `save_state` really does capture the OM (`OMGetRenderTargets`, slot **89**, line 2540) and
+`restore_state` really does put it back (line 2668). Worth recording that the slot is 89 — guessing
+from the `OMSetRenderTargets`-adjacent numbering would have produced 39 and a wrong pointer read.
+
+**Verified:** `history buffers cleared` appears exactly once per run, after the snapshot.
+
+### Result
+
+Jitter re-measured with the same instrument and region as session 45: **MAD 0.3745**, against
+**0.388** before. Unchanged within noise.
+
+So these are correctness fixes to the accumulation path, and they do not touch the symptom. The
+session-45 finding stands and is now the primary question: **the resolve ON produces ~8x more
+frame-to-frame change than the game's own render (0.045), so the resolve is not averaging the jitter
+it is given.** The decisive next run is `JITTER=0` with the resolve on — if the shimmer disappears
+the injection is the source; if it persists the resolve oscillates on its own.
+
+### Known diagnostic gap
+
+The resolve line prints `history_w` from the Rust variable, which is now sometimes overridden to 0
+by the valid-gate or the stale guard. It does not print the *effective* weight, so a run cannot tell
+from the log which of the two overrides fired.
+
+---
+
+## Session 47 — correction: TAA is applying, and the MAD argument that said otherwise was confounded
+
+The operator supplied a labelled pair — 1280x720, resolve on vs off, same scene — and measured
+gradient energy per region:
+
+| region | resolve ON | resolve OFF | ON/OFF |
+|---|---|---|---|
+| ridge | 5.26 | 5.70 | 0.92 |
+| grass right | 2.72 | 4.10 | 0.66 |
+| HUD text | 44.2 | 47.9 | 0.92 |
+| rock | 1.83 | 5.94 | 0.31 (outlier, framing) |
+
+**TAA is applying.** ON is softer than OFF in every region. A pure passthrough cannot produce that.
+
+### The MAD comparison is withdrawn
+
+Session 45 reported "resolve ON changes the image ~8x more than OFF" (MAD 0.3745 vs 0.045) and it was
+used to argue the resolve oscillates without cancelling the jitter. **That argument does not hold:**
+
+- The resolve costs about 10 fps (operator's HUD reads ~50 fps on, ~60 fps off), so consecutive
+  captures span a *different number of game frames* in each arm. MAD measures capture cadence as much
+  as image change.
+- The MAD regions came from 1286x749 window captures while the operator's pair is 1280x720, so the
+  coordinates were not comparable across the two measurements either.
+
+The measurement was not clean enough to carry that conclusion. Do not re-run it as an A/B without
+first equalising frame rate and capture geometry.
+
+### The behavioural check is what actually settles it
+
+Operator observation on a slow pan: **no smearing on the scene**, a little ghosting on the gun (the
+nearest, highest-contrast geometry), and nothing else. Misaligned reprojection blurs *and* trails;
+there is no trail. Ghosting on near high-contrast geometry is ordinary TAA behaviour.
+
+Read together: history is being read (the blur proves it) and the reprojection is landing where it
+should (no trail). The session 43-44 conclusion "history never feeds" rested on the mode-3 pulse,
+which samples history at identical UVs and bypasses reprojection — it does not describe the real path
+at `taa_resolve.hlsl:462+`, which is demonstrably blending.
+
+### Still open
+
+- Whether the mountains still jitter at all. Nothing has been re-measured since the session 46 fixes.
+- The UI is inside the resolve (full-target scissor, `taa.rs:3413-3420`). Blending a *static* HUD
+  against its own history is identity, so this should be benign; it only matters if static HUD text
+  visibly degrades.

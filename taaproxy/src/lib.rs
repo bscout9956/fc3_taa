@@ -449,6 +449,27 @@ fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
 pub fn res_bound_at_stage(res: usize) -> bool {
     cb_seen().lock().map_or(false, |g| g.contains(&res))
 }
+
+// Frame each resource was last bound at a hooked shader stage. `CB_SEEN` answers "ever
+// bound", which every camera-shaped buffer stops answering no after its second upload —
+// useless for telling apart the cameras that are bound *this* frame from ones that were
+// bound once during scene init. Same reason `CB_SEEN` stays a set: six other call sites
+// gate dump budgets on it and mean the lifetime question.
+static CB_BIND_FRAME: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+fn cb_bind_frame() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
+    CB_BIND_FRAME.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cb_note_bind(res: usize) {
+    if let Ok(mut g) = cb_bind_frame().lock() {
+        g.insert(res, unsafe { crate::camera::frame_index() });
+    }
+}
+
+/// The frame this resource was last bound at a hooked stage, if ever.
+pub fn res_bound_frame(res: usize) -> Option<u32> {
+    cb_bind_frame().lock().map_or(None, |g| g.get(&res).copied())
+}
 // Per-res hex-dump budget for CB uploads (content changes every frame; caps log size).
 static CB_DUMP_COUNT: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 fn cb_dump_count() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
@@ -1951,6 +1972,7 @@ unsafe extern "system" fn thunk_pscb(
             let cb = unsafe { *pp_cbs.add(i as usize) };
             if !cb.is_null() {
                 cb_seen().lock().unwrap().insert(cb as usize);
+                cb_note_bind(cb as usize);
                 let slot = (start_slot + i) as usize;
                 unsafe { ml_bind(cb as usize, 2, slot as u32) };
                 if slot < 16 {
@@ -2048,6 +2070,7 @@ unsafe extern "system" fn thunk_vscb(
             let cb = unsafe { *pp_cbs.add(i as usize) };
             if !cb.is_null() {
                 cb_seen().lock().unwrap().insert(cb as usize);
+                cb_note_bind(cb as usize);
                 let slot = (start_slot + i) as usize;
                 unsafe { ml_bind(cb as usize, 1, slot as u32) };
                 if slot < 16 {

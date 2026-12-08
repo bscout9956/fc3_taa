@@ -21,7 +21,7 @@
 //!   below), so the game never loads d3dcompiler_47.dll at runtime.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::log;
@@ -550,6 +550,14 @@ type OmBlendFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32,
 type OmDsFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 type RsStateFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
 type ViewportsFn = unsafe extern "system" fn(*mut c_void, u32, *const Viewport);
+// CopyResource and ClearRenderTargetView both return void. Declaring either as HRESULT reads
+// whatever the callee happened to leave in EAX and logs it as a failure code: session 44 did
+// exactly that and printed pointer-shaped "hr" values on every CopyResource, which looked like
+// a wall of errors and meant nothing.
+//
+// Not every context method here is void — Map returns HRESULT and Unmap does not — so check the
+// header per method rather than generalising. d3d11.h: CopyResource 6398 (void),
+// ClearRenderTargetView 6415 (void), Map 6236 (HRESULT), Unmap 6243 (void).
 type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
 type ClearRtvFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32);
 // VSGetShader / PSGetShader take (This, ppShader, ppClassInstances,
@@ -618,6 +626,41 @@ static HIST_W: AtomicU32 = AtomicU32::new(0);
 static HIST_H: AtomicU32 = AtomicU32::new(0);
 static HIST_FMT: AtomicU32 = AtomicU32::new(0);
 static HIST_INDEX: AtomicU32 = AtomicU32::new(0);
+/// Whether the history texture holds a real resolve. False after every clear or
+/// (re)creation, which is what holds the next frame at weight 0 instead of blending
+/// the cleared black. See the `HIST_VALID` use in `upload_params`.
+static HIST_VALID: AtomicBool = AtomicBool::new(false);
+/// Set when history needs clearing; performed after `save_state` so the clear's own
+/// render-target binding is repaired by the ordinary restore.
+static HIST_CLEAR_PENDING: AtomicBool = AtomicBool::new(false);
+/// Whether the last Present found no new camera publication. Reported in the cam line,
+/// which previously could not distinguish a live camera from a re-labelled stale one.
+static CAM_STALE: AtomicBool = AtomicBool::new(false);
+/// One-shot guard for the [ident] resource-identity line in the resolve.
+static IDENT_LOGGED: AtomicBool = AtomicBool::new(false);
+
+
+// --- History role separation (FC3_TAA_HISTCOPY) -----------------------------
+// The ping-pong textures are each bound as a render target on one frame and read back
+// as an SRV on the next. Every other link in the chain is verified working and the
+// history sample still returns the current frame, so that RT-write -> SRV-read handoff
+// across frames is the mechanism left standing. This gate gives the two roles to
+// different objects instead: the resolve keeps drawing into HIST_TEX (never sampled),
+// and a dedicated SRV-only texture carries history, bridged by an explicit
+// CopyResource after the draw. Nothing is ever written and sampled as two views.
+// Default off: unset leaves the previous behaviour as the reference.
+static HIST_COPY_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static HIST_COPY_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static HIST_COPY_W: AtomicU32 = AtomicU32::new(0);
+static HIST_COPY_H: AtomicU32 = AtomicU32::new(0);
+static HIST_COPY_FMT: AtomicU32 = AtomicU32::new(0);
+/// One-shot guard for the history-copy creation line.
+static HIST_COPY_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn histcopy_enabled() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("FC3_TAA_HISTCOPY").map(|v| v != "0").unwrap_or(false))
+}
 
 // Source cache: a texture WE own that mirrors the swapchain's current back
 // buffer, plus the SRV we made of it. The back buffer cannot be sampled
@@ -1760,7 +1803,12 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     HIST_H.store(h, Ordering::Relaxed);
     HIST_FMT.store(fmt, Ordering::Relaxed);
 
-    clear_history();
+    // Deferred, not done here. `clear_history` binds its own render targets and leaves the
+    // OM target null, and `ensure_history` runs before `save_state` in `on_present`, so
+    // clearing here would have `save_state` snapshot the nulled OM and `restore_state`
+    // put the nulled state back over the game's. Requested instead, and performed after
+    // the snapshot so the ordinary restore repairs it.
+    HIST_CLEAR_PENDING.store(true, Ordering::Relaxed);
     true
 }
 
@@ -1786,7 +1834,30 @@ unsafe fn clear_history() {
     }
     let null_rt: [*mut c_void; 1] = [std::ptr::null_mut()];
     fset_rt(ctx, 1, null_rt.as_ptr(), std::ptr::null_mut());
+    // HIST_COPY_TEX is SRV-only, so it cannot be cleared through a render target. Propagate
+    // the clear into it by copying from the slot just cleared above, or a pause/reset would
+    // leave the history the shader samples holding the pre-pause frame.
+    seed_hist_copy(ctx);
+    // The buffers now hold cleared black, which is not history. `upload_params` holds the
+    // next frame at weight 0 rather than blending it in.
+    HIST_VALID.store(false, Ordering::Relaxed);
     log("taa: history buffers cleared");
+}
+
+/// Copy the freshly-cleared ping-pong slot 0 into the SRV-only history texture. Render thread
+/// only. No-op when either texture is absent, which is the case before the gate's texture
+/// exists and after a release.
+unsafe fn seed_hist_copy(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let dst = HIST_COPY_TEX.load(Ordering::Relaxed);
+    let src = HIST_TEX[0].load(Ordering::Relaxed);
+    if dst.is_null() || src.is_null() {
+        return;
+    }
+    let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+    f_copy(ctx, dst, src);
 }
 
 /// Make sure we have an SRV-able mirror of the swapchain's back buffer and
@@ -1857,6 +1928,76 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     SRC_H.store(h, Ordering::Relaxed);
     SRC_FMT.store(fmt, Ordering::Relaxed);
     log(format!("taa: source mirror {}x{} fmt={}", w, h, fmt));
+    true
+}
+
+/// The SRV-only texture that carries history when `FC3_TAA_HISTCOPY` is on. Created
+/// with BIND_SHADER_RESOURCE alone, so it can never be bound as a render target and the
+/// driver never has to reconcile a write with a read of the same resource.
+unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
+    let tex = HIST_COPY_TEX.load(Ordering::Relaxed);
+    if !tex.is_null()
+        && HIST_COPY_W.load(Ordering::Relaxed) == w
+        && HIST_COPY_H.load(Ordering::Relaxed) == h
+        && HIST_COPY_FMT.load(Ordering::Relaxed) == fmt
+        && !HIST_COPY_SRV.load(Ordering::Relaxed).is_null()
+    {
+        return true;
+    }
+
+    release(HIST_COPY_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
+    release(HIST_COPY_TEX.swap(std::ptr::null_mut(), Ordering::Relaxed));
+
+    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+    let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
+
+    let desc = Tex2DDesc {
+        width: w,
+        height: h,
+        mip_levels: 1,
+        array_size: 1,
+        format: fmt,
+        sample_count: 1,
+        sample_quality: 0,
+        usage: USAGE_DEFAULT,
+        bind_flags: BIND_SHADER_RESOURCE,
+        cpu_access_flags: 0,
+        misc_flags: 0,
+    };
+    let mut new_tex = std::ptr::null_mut();
+    let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    if hr != 0 || new_tex.is_null() {
+        log(format!("taa: CreateTexture2D(histcopy) hr={}", hr_name(hr)));
+        return false;
+    }
+    HIST_COPY_TEX.store(new_tex, Ordering::Relaxed);
+
+    let mut sdesc = SrvDesc::default();
+    sdesc.format = FMT_UNKNOWN;
+    sdesc.view_dimension = SRV_DIM_TEXTURE2D;
+    sdesc.most_detailed_mip = 0;
+    sdesc.mip_levels = u32::MAX;
+    let mut srv = std::ptr::null_mut();
+    let hr = fsrv(dev, new_tex, &sdesc, &mut srv);
+    if hr != 0 || srv.is_null() {
+        log(format!("taa: CreateSRV(histcopy) hr={}", hr_name(hr)));
+        return false;
+    }
+    HIST_COPY_SRV.store(srv, Ordering::Relaxed);
+    // Defined contents before the first resolve samples it. The ping-pong pair was
+    // cleared by ensure_history earlier in this same resolve, so this seeds zeros
+    // rather than whatever VRAM the allocation happened to reuse.
+    seed_hist_copy(crate::CTX.load(Ordering::Relaxed));
+
+    HIST_COPY_W.store(w, Ordering::Relaxed);
+    HIST_COPY_H.store(h, Ordering::Relaxed);
+    HIST_COPY_FMT.store(fmt, Ordering::Relaxed);
+    if !HIST_COPY_LOGGED.swap(true, Ordering::Relaxed) {
+        log(format!(
+            "taa: histcopy SRV-only history {}x{} fmt={} tex={:p} srv={:p}",
+            w, h, fmt, new_tex, srv
+        ));
+    }
     true
 }
 
@@ -2628,7 +2769,16 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     // description, so the render size travels through the section. It is what turns a
     // pixel offset into the NDC offset the projection matrix works in.
     crate::camera::set_size_shared(w, h);
-    p.resolve[0] = history_weight;
+    // A cleared history is black, and the shader blends whatever it samples as soon as
+    // reprojection succeeds. Blending that black on the first frame after a clear,
+    // resize or resume renders geometry at roughly (1 - history_weight) brightness and
+    // then converges over several frames. Spend exactly one frame at weight 0 so the
+    // first sample written after a clear is a real resolve, and let the next frame blend.
+    if HIST_VALID.swap(true, Ordering::Relaxed) {
+        p.resolve[0] = history_weight;
+    } else {
+        p.resolve[0] = 0.0;
+    }
     p.resolve[1] = depth_threshold();
     // Diagnostic mode, carried in the reserved gResolve.z slot so it needs no second
     // shader. FC3_TAA_SHOWDEPTH: 0 = off, 1 = depth as grayscale, 2 = reprojection
@@ -2660,6 +2810,15 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         // The shader reads the reprojection matrices only when gResolve.w > 0.5, so this
         // is what actually turns the temporal path on. Inert while the weight is 0.
         p.resolve[3] = 1.0;
+        // No new camera since the previous Present: `vp_prev` then describes a camera the
+        // game has not rendered with, and reprojecting against it blends history from a
+        // frame this camera does not describe. Drop accumulation for this frame and force
+        // the next one back through the weight-0 gate too.
+        CAM_STALE.store(m.stale, Ordering::Relaxed);
+        if m.stale {
+            p.resolve[0] = 0.0;
+            HIST_VALID.store(false, Ordering::Relaxed);
+        }
     }
     // History feedback pulse (mode 3). The flag rides in jitter_cur.z, which the shader
     // never reads — only .xy reach the jitter maths.
@@ -2847,12 +3006,15 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         return;
     }
     // A pause lifted while the pass was off left history holding a pre-pause
-    // rendering. Drop it here, on the thread that owns the context, before the
-    // first resolve reads it.
+    // rendering. Requested here and performed after `save_state`, on the thread that
+    // owns the context, still before the first resolve reads it.
     if CLEAR_REQUESTED.swap(0, Ordering::Relaxed) != 0 {
-        clear_history();
+        HIST_CLEAR_PENDING.store(true, Ordering::Relaxed);
     }
     if !ensure_source(dev, desc.width, desc.height, desc.format) {
+        return;
+    }
+    if histcopy_enabled() && !ensure_hist_copy(dev, desc.width, desc.height, desc.format) {
         return;
     }
 
@@ -2900,7 +3062,13 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let other = 1 - idx;
     let render_tex = HIST_TEX[idx].load(Ordering::Relaxed);
     let render_rtv = HIST_RTV[idx].load(Ordering::Relaxed);
-    let history_srv = HIST_SRV[other].load(Ordering::Relaxed);
+    // With the gate on, history comes from the SRV-only texture and the ping-pong
+    // pair is never sampled — `other` then only selects which texture to draw into.
+    let history_srv = if histcopy_enabled() {
+        HIST_COPY_SRV.load(Ordering::Relaxed)
+    } else {
+        HIST_SRV[other].load(Ordering::Relaxed)
+    };
     let src_tex = SRC_TEX.load(Ordering::Relaxed);
     let cur_srv = SRC_SRV.load(Ordering::Relaxed);
     if render_tex.is_null()
@@ -2918,6 +3086,26 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let f_copy_in: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
     f_copy_in(ctx, src_tex, surface);
     let n = RESOLVES.load(Ordering::Relaxed);
+
+    // Identity of the resources the temporal path depends on, logged once. The
+    // mode-3 pulse proved the history sample hands back the current frame while every
+    // other gate checks out (SRV bind readback, ping-pong parity, cbuffer layout, draw
+    // state), so what is left is whether these are actually distinct objects. Pointers
+    // settle it without another instrument.
+    if !IDENT_LOGGED.swap(true, Ordering::Relaxed) {
+        let hist_tex = HIST_TEX[other].load(Ordering::Relaxed);
+        log(format!(
+            "taa: [ident] render_tex={:p} hist_tex={:p} src_tex={:p} cur_srv={:p} hist_srv={:p} \
+             render_ne_hist={} hist_eq_src={}",
+            render_tex,
+            hist_tex,
+            src_tex,
+            cur_srv,
+            history_srv,
+            render_tex != hist_tex,
+            hist_tex == src_tex,
+        ));
+    }
 
     if diag_readback() && rb_wanted(n) {
         readback_stats(dev, ctx, src_tex, desc.width, desc.height, desc.format, "in", n);
@@ -2978,6 +3166,12 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     eprintln!("[trace] save_state returned");
     if n < 3 {
         log("taa: [trace] state saved");
+    }
+    // History clear, deferred from earlier in this Present. It binds its own render
+    // targets and leaves the OM target null; running it after the snapshot means the
+    // restore below puts the game's own OM state back over it.
+    if HIST_CLEAR_PENDING.swap(false, Ordering::Relaxed) {
+        clear_history();
     }
     let v = vt(ctx);
 
@@ -3398,9 +3592,23 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         ));
     }
 
+    let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
+
+    // With the gate on, hand this frame's result to the SRV-only history texture now,
+    // before anything samples it. This is the whole of the fix: the resolve keeps
+    // drawing into HIST_TEX, which is never sampled, and the next frame reads a texture
+    // that was only ever written by CopyResource and only ever sampled as an SRV.
+    if histcopy_enabled() {
+        let hist_tex = HIST_COPY_TEX.load(Ordering::Relaxed);
+        if hist_tex.is_null() {
+            log("taa: histcopy enabled but the history texture is missing — resolve skipped");
+        } else {
+            f_copy(ctx, hist_tex, render_tex);
+        }
+    }
+
     // Copy the resolved texture into the back buffer so the game's frame is
     // what actually gets presented.
-    let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
     f_copy(ctx, surface, render_tex);
     if trace {
         log("taa: [trace] copied back");
@@ -3427,6 +3635,20 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             readback_reason_hist(dev, ctx, render_tex, desc.width, desc.height, desc.format, n);
         } else {
             readback_stats(dev, ctx, render_tex, desc.width, desc.height, desc.format, "resolved", n);
+            // The texture the shader actually sampled for history. Comparing this line
+            // against "in" and "resolved" separates the three stories the pulse test
+            // cannot: history holding the current frame (aliasing), holding nothing
+            // (never written), or holding a genuine previous resolve (feeding).
+            // Read back the texture the shader actually sampled. With the gate on that is
+            // the SRV-only copy, not the ping-pong slot, or this line reports a resource
+            // nothing ever looked at.
+            let hist_rb = if histcopy_enabled() {
+                HIST_COPY_TEX.load(Ordering::Relaxed)
+            } else {
+                HIST_TEX[other]
+                    .load(Ordering::Relaxed)
+            };
+            readback_stats(dev, ctx, hist_rb, desc.width, desc.height, desc.format, "hist", n);
         }
     }
 
@@ -3449,9 +3671,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         // pair. u32::MAX prints as none: no camera decode yet, so no matrices either.
         let camf = |v: u32| if v == u32::MAX { "none".to_string() } else { v.to_string() };
         let frames = format!(
-            " camframe={}/{} (cur/prev)",
+            " camframe={}/{} (cur/prev) stale={}",
             camf(CAMF_CUR.load(Ordering::Relaxed)),
-            camf(CAMF_PREV.load(Ordering::Relaxed))
+            camf(CAMF_PREV.load(Ordering::Relaxed)),
+            if CAM_STALE.load(Ordering::Relaxed) { "yes" } else { "no" }
         );
         // Jitter patch outcomes, counted in the section by the image that hooks Unmap.
         // The rate between two of these lines is the answer to "is the offset actually

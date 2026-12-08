@@ -36,7 +36,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::log;
@@ -218,6 +218,15 @@ pub fn watch_enabled() -> bool {
     *V.get_or_init(|| std::env::var("FC3_TAA_CAM").map(|v| v != "0").unwrap_or(false))
 }
 
+/// `FC3_TAA_CAMSEL=1` publishes only cameras the driver actually bound to a hooked
+/// shader stage, instead of letting the last Unmap of the frame win. Off by default:
+/// nothing yet proves the scene camera is among the bound candidates, so the bound
+/// filter is an experiment rather than a fix.
+pub fn cam_select_enabled() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("FC3_TAA_CAMSEL").map(|v| v != "0").unwrap_or(false))
+}
+
 fn m11_sign() -> f32 {
     static V: OnceLock<f32> = OnceLock::new();
     *V.get_or_init(|| match std::env::var("FC3_TAA_M11SIGN").ok().as_deref() {
@@ -250,6 +259,20 @@ struct PrevFrame {
 }
 
 static CAM_PREV: Mutex<Option<PrevFrame>> = Mutex::new(None);
+
+/// Publication count at the previous Present. Compared against the current count to
+/// tell "a new camera arrived" from "the same camera is being re-labelled every frame".
+/// u64::MAX so the first Present is never reported as stale.
+static LAST_PUB_STAMP: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Monotonic count of camera publications. `publish()` increments it, so two consecutive
+/// Presents reading the same value had no new camera upload between them.
+pub unsafe fn cam_pub_stamp() -> u64 {
+    match shared() {
+        Some(p) => read_u64(p, OFF_DECODES),
+        None => 0,
+    }
+}
 
 /// Store a decoded camera for the resolve's image to pick up. Seqlock: mark the section
 /// busy, write, mark it clean. A reader that catches it busy simply skips the frame.
@@ -397,7 +420,6 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
         // image, the one running the resolve, so a local counter would be invisible
         // exactly where it is needed.
         Ok(cam) => {
-            unsafe { publish(res, &cam) };
             // Which resource published, and how many distinct ones there are. About
             // twenty buffers per frame decode, so "last write wins" is not automatically
             // the main camera: a shadow or reflection camera carries the same shape with
@@ -408,14 +430,39 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // projection at the same position may belong to a pass we do not care about.
             // Counting separates "once at startup" from "once per frame".
             let bound = crate::res_bound_at_stage(res);
+            // "Ever bound" is true for every camera-shaped buffer after its second upload,
+            // so the gate has to ask *when* it was bound. One frame of slack: the bind and
+            // the Unmap both happen inside the frame being rendered, but the two images
+            // advance the shared frame counter on their own sides.
+            let bindf = crate::res_bound_frame(res);
+            let now = unsafe { frame_index() };
+            let bound_now = bindf.map_or(false, |f| now.wrapping_sub(f) <= 1);
             let n = decode_counts().lock().map_or(0, |mut g| {
                 *g.entry(res).or_insert(0u64) += 1;
                 g[&res]
             });
+            if cam_select_enabled() {
+                if bound_now {
+                    unsafe { publish(res, &cam) };
+                } else if camsel_skip_logged().lock().map_or(false, |mut g| g.insert(res)) {
+                    // One line per distinct buffer the filter throws away, so the run says
+                    // which candidates were rejected and why.
+                    log(format!(
+                        "cam: camsel skip res={res:#x} len={} decodes #{n} bound={} bindf={} now={} {}",
+                        data.len(), if bound { 1 } else { 0 },
+                        bindf.map_or(String::from("-"), |f| f.to_string()), now,
+                        if bound { "(ever bound, not this frame)" } else { "(never bound)" }
+                    ));
+                }
+                camsel_account(bound_now);
+            } else {
+                unsafe { publish(res, &cam) };
+            }
             if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 {
                 log(format!(
-                    "cam: decode #{n} res={res:#x} len={} bound={} m00={:.6} m11={:.6}                      m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
+                    "cam: decode #{n} res={res:#x} len={} bound={} bindf={} now={} m00={:.6} m11={:.6}                      m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
                     data.len(), if bound { 1 } else { 0 },
+                    bindf.map_or(String::from("-"), |f| f.to_string()), now,
                     cam.m00, cam.m11, cam.m22, cam.m23,
                     cam.pos[0], cam.pos[1], cam.pos[2]
                 ));
@@ -425,11 +472,22 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             if let Some(p) = shared() {
                 unsafe { write_u64(p, OFF_REJECTS, read_u64(p, OFF_REJECTS) + 1) };
             }
-            // The first rejection of each distinct *resource*, with the guard values and
-            // the leading bytes that decided it. This is what turns "241k rejects" into
-            // a diagnosis: it says which buffer failed, how it was mapped, and whether
-            // the bytes were ever written at all.
-            if reject_logged().lock().map_or(false, |mut g| g.insert(res)) {
+            // The first rejection of each distinct *resource*, then every REJECT_LOG_EVERYth
+            // one, with the guard values and the leading bytes that decided it. This is what
+            // turns "241k rejects" into a diagnosis: it says which buffer failed, how it was
+            // mapped, and whether the bytes were ever written at all.
+            //
+            // The repeat matters. A session that logged only first-rejections had 5.15M
+            // rejects spread over 315 resources and could not say what was being rejected
+            // *now* — and a buffer that decoded during scene init and starts failing in
+            // gameplay is exactly the case a first-only log hides, because the resource was
+            // already in the set.
+            let rn = reject_counts().lock().map_or(0, |mut g| {
+                *g.entry(res).or_insert(0u64) += 1;
+                g[&res]
+            });
+            if reject_logged().lock().map_or(false, |mut g| g.insert(res)) || rn % REJECT_LOG_EVERY == 0
+            {
                 let nf = data.len() / 4;
                 let g = |i: usize| if i < nf { f[i] } else { 0.0 };
                 let m00 = norm3(&[g(0), g(1), g(2)]);
@@ -438,14 +496,63 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                 let head: Vec<String> = (0..8usize)
                     .map(|i| format!("{:08x}", g(i).to_bits()))
                     .collect();
+                // The position row itself, and the float after it. `head` stops at float 7
+                // and the position lives at 152, so a rejection could not say whether the
+                // buffer holds a real position there or a different field altogether.
+                let posrow: Vec<String> = (POS_IDX..POS_IDX + 5)
+                    .map(|i| format!("{:08x}", g(i).to_bits()))
+                    .collect();
                 log(format!(
-                    "cam: reject res={res:#x} len={} type={map_type} why={why} \
+                    "cam: reject #{rn} res={res:#x} len={} type={map_type} why={why} \
                      pos_w={} f3={} f7={} f15={} f11={:.6} m00={:.6} m11abs={:.6} n3={:.6} \
-                     head=[{}]",
+                     head=[{}] posrow=[{}]",
                     data.len(), g(POS_IDX + 3), g(3), g(7), g(15), g(11), m00, m11a, n3,
-                    head.join(" ")
+                    head.join(" "), posrow.join(" ")
                 ));
             }
+        }
+    }
+}
+
+/// Unbound resources whose camsel skip has already been logged, so a probe buffer that
+/// Unmaps every frame still says something readable.
+fn camsel_skip_logged() -> &'static Mutex<std::collections::HashSet<usize>> {
+    static S: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Per-frame tally of decodes and bound publishes under camsel.
+struct CamselFrame {
+    frame: u32,
+    decodes: u64,
+    bound: u64,
+    logged: u32,
+}
+
+static CAMSEL_FRAME: Mutex<Option<CamselFrame>> = Mutex::new(None);
+
+/// A frame that decoded cameras but published none means the bound filter threw away
+/// everything — including, possibly, the scene camera, which would leave the resolve
+/// running on a stale or absent camera. Say so, for the first few frames only.
+fn camsel_account(bound: bool) {
+    let f = unsafe { frame_index() };
+    if let Ok(mut g) = CAMSEL_FRAME.lock() {
+        let st = g.get_or_insert(CamselFrame { frame: f, decodes: 0, bound: 0, logged: 0 });
+        if st.frame != f {
+            if st.decodes > 0 && st.bound == 0 && st.logged < 3 {
+                st.logged += 1;
+                log(format!(
+                    "cam: camsel frame {} decoded {} camera(s), published none — the scene camera may not be bound to a hooked stage",
+                    st.frame, st.decodes
+                ));
+            }
+            st.frame = f;
+            st.decodes = 0;
+            st.bound = 0;
+        }
+        st.decodes += 1;
+        if bound {
+            st.bound += 1;
         }
     }
 }
@@ -460,6 +567,17 @@ fn decode_counts() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
 /// Per-resource Unmap observation counts, for the `cam: obs` lines above.
 fn observe_count() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
     static C: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Re-log a resource's rejection this often, so a buffer that decodes during scene init
+/// and starts failing in gameplay is still attributable. Bounded: 5.15M rejects over ~315
+/// resources is ~1.3k lines at this spacing.
+const REJECT_LOG_EVERY: u64 = 4096;
+
+/// Per-resource rejection counts, for the periodic re-log above.
+fn reject_counts() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
+    static C: OnceLock<Mutex<std::collections::HashMap<usize, u64>>> = OnceLock::new();
     C.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -492,9 +610,30 @@ pub fn diagnose() -> String {
 /// `Err` carries the guard that rejected the buffer, so a live rejection can be
 /// attributed instead of merely counted. Counting alone proved nothing: 241k buffers
 /// were rejected and the first one seen was 896 bytes — the camera's own size.
+/// Tolerance on the position row's w, which the guard wants to be 1.0. `0` (the default)
+/// keeps the original exact comparison.
+///
+/// One in-world buffer accounted for 6.3M rejects and failed *only* this test, at
+/// `pos_w=1.0548656`, while carrying exactly the scene camera's projection scalars
+/// (`m00=0.804380 m11=1.430009`, unit row 3). So either that field is legitimately not 1
+/// and the guard is wrong, or the buffer is not the camera. Setting this admits it; the
+/// `posrow=` bytes in the reject line are what decides which.
+fn pos_w_tol() -> f32 {
+    static V: OnceLock<f32> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("FC3_TAA_POSW").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
+    })
+}
+
 fn decode(f: &[f32]) -> Result<Camera, &'static str> {
     // A point, not a direction.
-    if f[POS_IDX + 3] != 1.0 {
+    let pw = f[POS_IDX + 3];
+    let tol = pos_w_tol();
+    if tol > 0.0 {
+        if !((pw - 1.0).abs() <= tol) {
+            return Err("pos_w");
+        }
+    } else if pw != 1.0 {
         return Err("pos_w");
     }
     // P*R carries no translation, so the matrix's w column is empty except for m23.
@@ -652,6 +791,13 @@ pub struct PresentMatrices {
     /// being reprojected against each other are not adjacent. u32::MAX means "none yet".
     pub cam_frame: u32,
     pub prev_frame: u32,
+    /// True when no new camera was published between this Present and the previous one.
+    /// `take_for_present` rebuilds `inv_view_cur` from the last published camera every
+    /// Present regardless, so without this the matrices are labelled current while
+    /// describing a camera the game has not rendered with — and `cam_frame`/`prev_frame`
+    /// cannot see it, because both advance from `frame_index()` rather than from the
+    /// publication.
+    pub stale: bool,
 
     // --- Provenance -------------------------------------------------------------
     // The question these answer is not "are the matrices sane" but "are the matrices the
@@ -734,6 +880,12 @@ pub fn take_for_present() -> Option<PresentMatrices> {
             + cur[i][3];
     }
 
+    // Staleness: the publication count is read before this Present advances it, so a value
+    // identical to the previous Present's means the decoder published nothing in between
+    // and `cur` was rebuilt from a camera the game has not rendered with.
+    let stamp = unsafe { cam_pub_stamp() };
+    let stale = LAST_PUB_STAMP.swap(stamp, Ordering::Relaxed) == stamp;
+
     let finite = cur.iter().chain(inv.iter()).flatten().all(|x| x.is_finite());
     let (cam_res, cam_m, cam_pos) = shared().map_or(
         (0u64, [0.0f32; 4], [0.0f32; 3]),
@@ -762,6 +914,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
         jitter_cur: [px, py, 0.0, 0.0],
         cam_frame: k,
         prev_frame: prev_k,
+        stale,
         cam_res,
         cam_m,
         cam_pos,
@@ -955,8 +1108,15 @@ fn log_patch_signature(cam: &Camera, res: usize) {
 /// be exactly 1.0, the matrix's w column must be empty, and `m23` must sit within a
 /// projection's range (about -zn). Only a buffer that passes all five pays for the full
 /// 156-float read and the orthonormality check.
+/// Cheap pre-filter, so it has to agree with `decode()` about the position row's w. It
+/// did not: the hint kept the exact `== 1.0` test while `decode()` had been given a
+/// tolerance, and the result was `jitter patch skipped … shape hint failed` on the very
+/// buffer that decodes — the offset was never written to the camera at all.
 unsafe fn camera_shape_hint(p: *mut u8) -> bool {
-    read_f32(p, (POS_IDX + 3) * 4) == 1.0
+    let pw = read_f32(p, (POS_IDX + 3) * 4);
+    let tol = pos_w_tol();
+    let pw_ok = if tol > 0.0 { (pw - 1.0).abs() <= tol } else { pw == 1.0 };
+    pw_ok
         && read_f32(p, 3 * 4) == 0.0
         && read_f32(p, 7 * 4) == 0.0
         && read_f32(p, 15 * 4) == 0.0
