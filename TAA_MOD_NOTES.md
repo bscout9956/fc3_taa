@@ -2728,7 +2728,7 @@ what was established about that, and the diagnostic built to settle it.
 #### The dumped payloads cannot decode as a camera — verified, not assumed
 
 `0x2f0ae9e0` has 12 distinct dumped payloads, all 896 bytes. Checked against the decoder's own
-guards (`decode()` at `camera.rs:465` requires `f[155] == 1.0`; orthonormality at `ORTHRO_TOL`
+guards (`decode()` at `camera.rs:465` requires `f[155] == 1.0`; orthonormality at `ORTHO_TOL`
 = 1e-3):
 
 | payload | `f[155]` | `m00 = |rows[0][:3]|` | `pos = f[152:155]` |
