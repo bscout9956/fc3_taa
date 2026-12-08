@@ -36,7 +36,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::log;
@@ -103,6 +103,38 @@ const OFF_WH: usize = 104;
 /// read zero exactly where it is needed — the same trap as BACK_W.
 const OFF_PATCH_OK: usize = 112;
 const OFF_PATCH_SKIP: usize = 120;
+/// Runtime TAA pause, shared between the two images.
+///
+/// It has to live here for the same reason OFF_PATCH_OK does: the jitter patcher runs
+/// in one image (`[d3d11.dll]`) and the resolve in the other (`[dxgi.dll]`). A
+/// per-image `static` let them disagree, which is the failure mode camera.rs:667 warns
+/// about from the other direction -- jitter left in the image while the resolve is
+/// stopped, or a resolve running against an un-jittered frame.
+///
+/// Only ONE image polls the key (lib.rs gates it on `dxgi.dll`), because two pollers
+/// flipping one shared flag would cancel each other out and the toggle would do nothing.
+const OFF_TAA_OFF: usize = 128;
+
+static LOCAL_PAUSED: AtomicU32 = AtomicU32::new(0);
+
+/// Whether TAA is paused right now. Falls back to a per-image flag when there is no
+/// section yet, so an early press before the camera exists still registers.
+pub fn taa_paused() -> bool {
+    match shared() {
+        Some(p) => unsafe { read_u32(p, OFF_TAA_OFF) != 0 },
+        None => LOCAL_PAUSED.load(Ordering::Relaxed) != 0,
+    }
+}
+
+/// Flip the pause. Returns the new paused state.
+pub fn toggle_taa_paused() -> bool {
+    let now = !taa_paused();
+    match shared() {
+        Some(p) => unsafe { write_u32(p, OFF_TAA_OFF, now as u32) },
+        None => LOCAL_PAUSED.store(now as u32, Ordering::Relaxed),
+    }
+    now
+}
 
 unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
     ptr::read_volatile(p.add(off) as *const u32)

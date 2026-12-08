@@ -137,12 +137,20 @@ fn spawn_marker_thread() {
 
             // F9 toggles the resolve at runtime. Same polling as F10, so an injected
             // keypress will not register here either -- drive it from a real keyboard.
-            let tog = (unsafe { GetAsyncKeyState(TOGGLE_VK) } as u16 & 0x8000) != 0;
-            if tog && !was_toggled {
-                let paused = taa::toggle_runtime();
-                unsafe { MessageBeep(if paused { 0x1001 } else { 0x1000 }) };
+            //
+            // Only the resolve image polls it. The pause is shared, so a press has to
+            // be counted once: two pollers flipping one flag would cancel out and the
+            // toggle would silently do nothing. [dxgi.dll] is the image that publishes
+            // the camera and runs the resolve; [d3d11.dll] only patches jitter and
+            // reads the shared flag.
+            if inst_tag() == "dxgi.dll" {
+                let tog = (unsafe { GetAsyncKeyState(TOGGLE_VK) } as u16 & 0x8000) != 0;
+                if tog && !was_toggled {
+                    let paused = taa::toggle_runtime();
+                    unsafe { MessageBeep(if paused { 0x1001 } else { 0x1000 }) };
+                }
+                was_toggled = tog;
             }
-            was_toggled = tog;
 
             unsafe { Sleep(20) };
         }

@@ -1172,32 +1172,32 @@ fn note_swapchain(swapchain: *mut c_void) {
     }
 }
 
-/// Runtime TAA pause (F9). The environment decides whether the pass is *allowed at
-/// all*; this decides whether it is running *right now*. Kept separate from ENABLED
-/// because ENABLED is a OnceLock whose value is also what the startup log line
-/// reports, and rewriting it would make the log lie about how the run was launched.
-static RUNTIME_PAUSED: AtomicU32 = AtomicU32::new(0);
-/// Set when the pause is lifted, and consumed by the next resolve. The clear has to
-/// happen on the render thread: the device context belongs to it, while the toggle
-/// arrives from the marker thread, and ID3D11DeviceContext is not thread-safe.
+/// The pause state itself lives in the shared section (camera.rs OFF_TAA_OFF), because
+/// the two DLL images play different roles and must not disagree about it. Kept apart
+/// from ENABLED, whose value is also what the startup log reports, so that line cannot
+/// come to lie about how the run was launched.
+///
+/// What stays local is the request to clear history on resume: the clear has to happen
+/// on the render thread, and only this image runs the resolve, so a local flag is the
+/// right scope for it.
 static CLEAR_REQUESTED: AtomicU32 = AtomicU32::new(0);
 
 pub fn runtime_paused() -> bool {
-    RUNTIME_PAUSED.load(Ordering::Relaxed) != 0
+    crate::camera::taa_paused()
 }
 
 /// Flip the runtime pause. Returns the new paused state.
 pub fn toggle_runtime() -> bool {
-    let paused = !runtime_paused();
-    RUNTIME_PAUSED.store(paused as u32, Ordering::Relaxed);
+    let paused = crate::camera::toggle_taa_paused();
     // Resuming onto history written before the pause would blend two different
     // renderings, so ask for a clear rather than letting it converge from stale data.
     if !paused {
         CLEAR_REQUESTED.store(1, Ordering::Relaxed);
     }
     log(format!(
-        "taa: runtime toggle -> TAA {}",
-        if paused { "OFF (F9)" } else { "ON (F9)" }
+        "taa: runtime toggle -> TAA {} [{}]",
+        if paused { "OFF (F9)" } else { "ON (F9)" },
+        crate::inst_tag()
     ));
     paused
 }
