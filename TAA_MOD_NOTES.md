@@ -1481,3 +1481,122 @@ exactly the offsets it exists to collect); rejecting invalid `prevUv` instead of
 clamp sampler feed an edge texel; sky/`depth==1` pixels, which are still reprojected as far-
 plane points and dragged by the camera translation; and a previous-depth buffer, since the
 current rejection compares the current frame against itself.
+
+---
+
+## Session 33 — temporal accumulation was never the problem; the depth buffer was empty
+
+Two questions were open at the start of this session, and both got settled with measurements
+rather than argument: **does the previous resolved frame actually reach the next resolve**, and
+**is the "sharp but aliased" image weak AA or zero accumulation**.
+
+The answers were "yes, exactly" and "zero accumulation, because depth is empty".
+
+### 1. History feedback works, to within one byte
+
+The review's recommended first move was a one-frame history pulse, and the reason it is the
+right first move is that it isolates feedback from everything else: no camera motion, no jitter,
+no matrix precision, no depth. It samples history at *identical* UVs and bypasses the
+reprojection, the depth rejection and the neighbourhood clamp, so the only thing under test is
+whether the resolved output becomes the next frame's history.
+
+`gResolve.z` became a diagnostic *mode* rather than a boolean, so no second shader or constant
+buffer was needed:
+
+| `FC3_TAA_SHOWDEPTH` | mode |
+|---|---|
+| `0` | off |
+| `1` | depth painted to the output as grayscale |
+| `2` | reprojection validity mask (green = geometry, magenta = rejected as sky) |
+| `3` | history feedback pulse |
+
+The pulse repeats every 45 frames rather than firing once. **At 120 FPS a single pulse decays
+over roughly 17 frames, about 0.14 s — shorter than a screenshot round trip**, so a one-shot
+marker would be missed and "no marker seen" would prove nothing.
+
+It did not need the game at all. The existing readback already samples frames `[0, 1, 2, 9, 49,
+299]`, and the pulse fires on frame 0, so the offline smoketest answered the question with exact
+numbers. The current frame is black there (`mean=(0,0,0,0)`, 0% painted), which is what makes the
+test non-vacuous — any nonzero result can only have come from history:
+
+| frame | resolved mean | observed | expected `0.9^n` |
+|---|---|---|---|
+| 0 | `(255,0,255,0)` | 1.0000 | 1.0000 |
+| 1 | `(229,0,229,0)` | 0.8980 | 0.9000 |
+| 2 | `(206,0,206,0)` | 0.8078 | 0.8100 |
+
+**History feedback is proven.** That eliminated one of the two hypotheses the review offered and
+left depth validity as the only explanation for the symptom.
+
+The readback frame list only reached frame 299 — a couple of seconds into boot, the splash screen,
+never the world — so `FC3_TAA_RBFRAMES` now overrides it with a list. Guessing one exact frame
+number is fragile because boot length varies; a spread covers splash and world in one run.
+
+### 2. Depth reads 1.0 everywhere, and ReShade explains why
+
+Mode 1 in-world gave a uniformly white screen, and the readback made it numeric instead of
+subjective: `mean=(255,255,255,255)` at frames 300, 1500, 4000, 7000 and 10000, with
+`depth=true` — so the depth permutation was active and `gDepthTex` really was returning 1.0.
+653 draw calls and audible gameplay confirmed it was the world, not a menu.
+
+That is the whole symptom. `ProjectToPrevUv` rejects `depth >= 1.0` as sky, so **every pixel in
+the frame is rejected and nothing ever accumulates** — which is pixel-for-pixel what "sharp and
+un-antialiased" looks like. A depth buffer that reads 1.0 everywhere is indistinguishable from a
+working resolve once invalid reprojections are rejected instead of clamped into garbage.
+
+Two things were ruled out before the cause was found, both by reading the SDK rather than
+guessing:
+
+* **The format pairing is correct.** `dxgiformat.h` confirms 44 = `R24G8_TYPELESS`, 46 =
+  `R24_UNORM_X8_TYPELESS`. DXVK's own log agrees: it rejects the probe at view format 41
+  (`R32_FLOAT`) and accepts 46.
+* **The texture is a genuine typeless depth buffer.** `bind=0x48` is `DEPTH_STENCIL|SHADER_RESOURCE`
+  per `D3D11_BIND_FLAG`, and the depth-stencil is unbound before the resolve draws, so this is not
+  the DSV/SRV hazard.
+
+The cause came from the operator running ReShade, whose Generic Depth add-on enumerates the
+game's D24S8 buffers independently:
+
+| buffer | size | draw calls | vertices | note |
+|---|---|---|---|---|
+| `0x2327d078` | 1280×720 | ~42 | ~486 | **pure white** — the buffer our proxy reads |
+| `0x25ff5f78` | 1280×720 | ~787 | ~1.2 M | **Multisampled** — the actual world |
+| `0x23411478` | 640×360 | ~44 | ~68 k | half-res helper |
+| `0x25ff3778` | 512×512 | ~365 | ~720 k | |
+| `0x229f0a78` | 256×256 | ~67 | ~11 k | |
+
+**MSAA was on.** The world renders into the *multisampled* depth, and D3D11 cannot put a shader
+resource view on a multisampled resource, so the probe could only ever find the plain 1280×720
+buffer — which a post/UI pass clears and never writes scene depth into. It stays at 1.0 forever.
+The operator set MSAA to 0, which is also the configuration a TAA mod wants anyway.
+
+Two independent instruments, two different vantage points, one cause. **The reusable rule: when a
+resource reads as a constant, check whether anything ever writes it before checking whether the
+view is correct** — an empty buffer and a broken view look identical from the consumer side.
+
+### 3. What this session got wrong
+
+The `Hw=1.0` test run earlier was worthless and nearly produced a conclusion: with a static
+camera the previous frame is nearly identical to the current one, so it looks the same whether
+accumulation works or not. **Any accumulation test needs camera motion or an injected marker.**
+
+And a run was reported as "deployed" when the game had never run: `proxy_s32_depthfail.log` is
+114 lines, ends immediately after `source mirror`, and contains **zero `resolve #` lines** — the
+game went away before its first present, so the resolve never had a chance. Verbose was off, so
+nothing localised it. That is still open, and it has now blocked runs more than once.
+
+### State after this session
+
+Committed: `d6d4c6c` (depth visualisation), `7f6d8f9` (diagnostic modes + `RBFRAMES`). The
+raw-depth probe — `FC3_TAA_RAWDEPTH=1`, which copies the depth resource through a staging texture
+and reads the bytes, bypassing the SRV, the sampler and the shader — is built and committed but
+has only been exercised offline, where no depth candidate is held.
+
+`bin/` currently holds **pure DXVK**, not the proxy: `d3d11.dll`/`dxgi.dll` are byte-identical
+copies of `dxvk_d3d11.dll`/`dxvk_dxgi.dll`. The proxy was removed so nothing could interfere with
+ReShade's Vulkan layer. Restoring it is one copy from `taaproxy/target/i686-pc-windows-msvc/
+release/taaproxy.dll` to all four destinations.
+
+Next: confirm in-world that with MSAA off the depth read returns real values and the image
+actually accumulates. Only then is the remaining list meaningful — sky as a direction rather than
+a far-plane point, a previous-depth buffer for real temporal rejection, and foliage.

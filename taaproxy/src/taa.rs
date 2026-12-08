@@ -643,6 +643,9 @@ static DEPTH_MODE: AtomicU32 = AtomicU32::new(0);
 // than trusted once.
 static DEPTH_W: AtomicU32 = AtomicU32::new(0);
 static DEPTH_H: AtomicU32 = AtomicU32::new(0);
+// The depth candidate's format, for the raw-byte probe: CopyResource requires an
+// identical format, so the staging copy has to be made with whatever the game used.
+static DEPTH_FMT: AtomicU32 = AtomicU32::new(0);
 // Back-buffer size, refreshed every present. Depth candidate selection needs it:
 // FC3 creates a 640x360 helper depth buffer *after* the real 1280x720 one, so a
 // "newest candidate wins" policy latches the wrong texture and throws away a probe
@@ -736,6 +739,7 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     release(DEPTH_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
     DEPTH_W.store(desc.width, Ordering::Relaxed);
     DEPTH_H.store(desc.height, Ordering::Relaxed);
+    DEPTH_FMT.store(desc.format, Ordering::Relaxed);
     // A fresh texture means the old probe result no longer applies.
     DEPTH_MODE.store(0, Ordering::Relaxed);
     DEPTH_PROBE_ATTEMPTS.store(0, Ordering::Relaxed);
@@ -790,6 +794,18 @@ fn nostate() -> bool {
 fn diag_readback() -> bool {
     static V: OnceLock<bool> = OnceLock::new();
     *V.get_or_init(|| env_flag("FC3_TAA_RB"))
+}
+
+/// Dump the depth resource's raw bytes instead of reading it through the SRV.
+///
+/// The grayscale diagnostic showed the SRV reads 1.0 across the whole in-world frame,
+/// which has two causes that call for opposite fixes: the resource genuinely holds the
+/// cleared value and is never written, or it is written and the typeless view does not
+/// expose the depth bits. CopyResource into a staging texture of the same format and
+/// reading the bytes bypasses the SRV, the sampler and the shader, so it separates them.
+fn diag_rawdepth() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| env_flag("FC3_TAA_RAWDEPTH"))
 }
 
 /// Depth-rejection threshold, `gResolve.y`. The shader rejects history whose depth
@@ -2481,6 +2497,27 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // Depth test off: we are writing colour into our own texture.
     let f_ds: OmDsFn = std::mem::transmute(*v.add(CTX_OM_DS));
     f_ds(ctx, std::ptr::null_mut(), 0);
+
+    // Raw depth dump. Placed here because the depth-stencil is unbound at this point,
+    // so the copy is not reading a resource that is simultaneously bound for writing.
+    //
+    // The lane means are not per-channel colour: R24G8_TYPELESS has an
+    // implementation-defined byte layout, so read them as "is any of this 0xFF" rather
+    // than as R/G/B. A cleared D24S8 gives 0xFF in every depth byte; a buffer the game
+    // actually wrote has structure and lower means.
+    if diag_rawdepth() && diag_readback() && rb_wanted(n) {
+        let dtex = DEPTH_TEX.load(Ordering::Relaxed);
+        let (dw, dh) = (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed));
+        if dtex.is_null() || dw == 0 || dh == 0 {
+            log(format!("taa: [rawdepth] frame={n} no depth candidate held"));
+        } else {
+            log(format!(
+                "taa: [rawdepth] frame={n} tex={:p} {}x{} fmt={} (via SRV the same frame reads 1.0)",
+                dtex, dw, dh, DEPTH_FMT.load(Ordering::Relaxed)
+            ));
+            readback_stats(dev, ctx, dtex, dw, dh, DEPTH_FMT.load(Ordering::Relaxed), "depthraw", n);
+        }
+    }
 
     let f_rs: RsStateFn = std::mem::transmute(*v.add(CTX_RS_STATE));
     f_rs(ctx, RS_CULL_NONE.load(Ordering::Relaxed));
