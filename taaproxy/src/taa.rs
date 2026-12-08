@@ -843,8 +843,30 @@ fn diag_mode() -> &'static str {
 /// ones show whether it survives accumulation.
 const RB_FRAMES: [u32; 6] = [0, 1, 2, 9, 49, 299];
 
+static RB_FRAME_LIST: OnceLock<Vec<u32>> = OnceLock::new();
+
+/// The frames to read back, from FC3_TAA_RBFRAMES (comma-separated) or the default.
+///
+/// The default list only reaches frame 299, which in-game is a couple of seconds in —
+/// the splash screen, not the world. A diagnostic that asks about in-world state needs
+/// frames thousands of presents out, and guessing one exact frame number is fragile
+/// because boot length varies. A spread covers splash and world in a single run.
+fn rb_frames() -> &'static [u32] {
+    RB_FRAME_LIST
+        .get_or_init(|| {
+            match std::env::var("FC3_TAA_RBFRAMES") {
+                Ok(v) => v
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<u32>().ok())
+                    .collect(),
+                Err(_) => RB_FRAMES.to_vec(),
+            }
+        })
+        .as_slice()
+}
+
 fn rb_wanted(n: u32) -> bool {
-    RB_FRAMES.contains(&n)
+    rb_frames().contains(&n)
 }
 
 /// Log every distinct swapchain pointer that reaches us. If the game creates more
@@ -2129,6 +2151,19 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         // The shader reads the reprojection matrices only when gResolve.w > 0.5, so this
         // is what actually turns the temporal path on. Inert while the weight is 0.
         p.resolve[3] = 1.0;
+    }
+    // History feedback pulse (mode 3). The flag rides in jitter_cur.z, which the shader
+    // never reads — only .xy reach the jitter maths.
+    //
+    // It repeats rather than firing once. At 120 FPS a single pulse decays over roughly
+    // 17 frames, about 0.14 s: shorter than a screenshot round trip, so a one-shot marker
+    // would be missed and "no marker seen" would prove nothing. Every 45 frames (~0.37 s)
+    // gives a fresh pulse often enough to catch the fade across a burst of captures.
+    static PULSE_N: AtomicU32 = AtomicU32::new(0);
+    const PULSE_PERIOD: u32 = 45;
+    if p.resolve[2] > 2.5 {
+        let n = PULSE_N.fetch_add(1, Ordering::Relaxed);
+        p.jitter_cur[2] = if n % PULSE_PERIOD == 0 { 1.0 } else { 0.0 };
     }
     std::ptr::copy_nonoverlapping(
         &p as *const TaaParams,

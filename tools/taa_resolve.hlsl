@@ -207,12 +207,56 @@ float4 MainPS(VSOut i) : SV_Target
     float depth = 1.0;
 #endif
 
-    // Diagnostic (FC3_TAA_SHOWDEPTH=1, via gResolve.z): paint the depth buffer straight to
-    // the output. Everything downstream -- the reprojection and the sky rejection -- assumes
-    // depth is sane, and a depth buffer that reads 1.0 everywhere is indistinguishable from
-    // a working resolve once invalid reprojections are rejected instead of clamped into
-    // garbage: the image comes out sharp and simply never accumulates. Near should be dark
-    // and far white; a uniformly white screen means the depth read is broken.
+    // --- Diagnostics, selected by gResolve.z (FC3_TAA_SHOWDEPTH) ---------------
+    // Three questions, in the order they have to be answered. Each returns before any
+    // history logic, so the resolved output for that frame is the marker itself and the
+    // ping-pong then feeds that marker back as history -- which is what makes mode 3 work
+    // without any extra plumbing.
+    //
+    // Mode 3, history feedback pulse. The decisive test: does the previous resolved frame
+    // actually reach the next resolve? It bypasses reprojection, depth rejection and the
+    // neighbourhood clamp and samples history at identical UVs, so nothing but feedback is
+    // under test -- no camera motion, no jitter, no matrix precision, no depth.
+    // jitter_cur.z carries the pulse flag from the proxy.
+    //
+    // Expected: the pulse frame is solid magenta, then the marker decays as w^n --
+    // 100%, 90%, 81%, 65.6%, 53.1%, 43.1%, 34.9%, 20.6%, 12.2% at frames 0/1/2/4/6/8/10/15/20.
+    // The pulse frame alone only proves the shader runs; the *decay* is what proves
+    // feedback. A marker that vanishes immediately means history is not being read,
+    // written, or is the wrong texture.
+    if (gResolve.z > 2.5)
+    {
+        float4 hist = gHistTex.Sample(gLinearClamp, uv);
+        float3 rgb = lerp(cur.rgb, hist.rgb, gResolve.x);
+        if (gJitterCur.z > 0.5)
+        {
+            rgb = float3(1.0, 0.0, 1.0);
+        }
+        return float4(rgb, cur.a);
+    }
+
+    // Mode 2, depth validity mask. Green where the depth buffer holds geometry, magenta
+    // where it reads the cleared/far value that ProjectToPrevUv rejects as sky.
+    //
+    // This is the second gate. If it comes back almost entirely magenta, the SRV is handing
+    // back cleared values and the sky rejection is discarding every pixel -- which produces
+    // exactly the observed symptom: a sharp image that never accumulates. Note the mask
+    // tests depth only, not the full reprojection, so an off-screen prevUv is still green
+    // here; that conflation is deliberate, this gate is about whether depth is usable at all.
+    if (gResolve.z > 1.5)
+    {
+#if DEPTH_REJECTION == 1
+        return (depth >= 1.0) ? float4(1.0, 0.0, 1.0, 1.0) : float4(0.0, 1.0, 0.0, 1.0);
+#else
+        // No depth texture bound in this permutation; say so rather than reporting a
+        // plausible-looking all-magenta screen that would read as "depth is broken".
+        return float4(0.0, 0.0, 1.0, 1.0);
+#endif
+    }
+
+    // Mode 1, depth as grayscale. Near dark, far white; a uniformly white screen means the
+    // depth read is broken. Kept as the coarser companion to mode 2: it shows *how* depth
+    // varies, not just whether it clears to 1.0.
     if (gResolve.z > 0.5)
     {
         return float4(depth, depth, depth, 1.0);
