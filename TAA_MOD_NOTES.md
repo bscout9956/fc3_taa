@@ -1600,3 +1600,20 @@ release/taaproxy.dll` to all four destinations.
 Next: confirm in-world that with MSAA off the depth read returns real values and the image
 actually accumulates. Only then is the remaining list meaningful — sky as a direction rather than
 a far-plane point, a previous-depth buffer for real temporal rejection, and foliage.
+
+### Addendum: the raw-depth probe cannot be tested offline
+
+The smoketest logged `[rawdepth] frame=N no depth candidate held` on every frame, which is not a
+bug in the probe. The proxy ships as **two** files, `d3d11.dll` and `dxgi.dll`, and Windows loads
+them as two separate images, so **every `static` in `taa.rs` is private to one of them**.
+
+The depth candidate is recorded by the `CreateTexture2D` thunk. In the smoketest the device comes
+from `D3D11CreateDevice` (the `d3d11.dll` image) and the swapchain from the factory (the `dxgi.dll`
+image), so only `d3d11.dll` ever sees `CreateTexture2D` — verified by which image logs
+`depth-bound texture`: `d3d11.dll` alone offline, **both** images in-game. The resolve runs in the
+`dxgi.dll` image, whose `DEPTH_TEX` is therefore null.
+
+In-game FC3 builds its swapchain through `D3D11CreateDeviceAndSwapChain`, so one image sees both
+the device and the swapchain and the probe works — which is also why `depth=true` appears in the
+in-game `resolve #N` lines and `depth=false` in every offline run. **Anything that depends on the
+depth candidate is in-game-only; the smoketest can exercise the code path but not its result.**
