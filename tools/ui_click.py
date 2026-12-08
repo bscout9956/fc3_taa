@@ -125,6 +125,15 @@ SCANCODES = {
     0x1B: 0x01,  # escape
     0x20: 0x29,  # space
     0x09: 0x0F,  # tab
+    # Movement. These were missing, so a W press fell through .get() to scancode 0
+    # and the game never saw a usable key event.
+    0x57: 0x11,  # W
+    0x41: 0x1E,  # A
+    0x53: 0x1F,  # S
+    0x44: 0x20,  # D
+    0x51: 0x10,  # Q
+    0x45: 0x12,  # E
+    0x79: 0x65,  # F10 — the proxy's dump gate, polled via GetAsyncKeyState
 }
 
 

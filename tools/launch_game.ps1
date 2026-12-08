@@ -18,6 +18,23 @@ param(
     # VS/PS into a CPU-readable buffer and logs their bytes. Armed when the F10
     # dump gate opens, then samples a fixed number of frames.
     [string]$CbRead = '0',
+    # Dense constant-buffer scan. Drops the CBREAD throttle for a bounded window so
+    # every bind is read and logged, which is what "does any bound buffer decode as a
+    # camera, every frame" needs. Requires -CbRead 1.
+    #
+    # The window is bounded by -CbCanBinds and -CbCanMs, whichever lands first. It used
+    # to be bounded by a frame count read from the shared frame counter, which Present
+    # advances; that counter stalled and the window never closed, so the throttle came
+    # off and 1914 forced GPU syncs landed in half a second.
+    [string]$CbCan = '0',
+    [string]$CbCanBinds = '4000',
+    [string]$CbCanMs = '2000',
+    # Arm the dump gate this many ms after load instead of waiting for F10. Injected
+    # keypresses do not register with the F10 poll, so unattended runs need this.
+    [string]$DumpArmMs = '0',
+    # Read ceiling for the CBREAD burst. The compiled default is spent entirely during
+    # the menu phase, which leaves an in-world run with nothing to sample.
+    [string]$CbReadMax = '0',
     # Framerate bisect: load and forward the proxy but install no vtable hooks.
     # Separates "a hooked call is expensive" from "the proxy's presence is expensive".
     [string]$NoHooks = '0',
@@ -60,6 +77,11 @@ $env:FC3_TAA_BLIT = $Blit
 $env:FC3_TAA_RB = $Rb
 if ($Diag -ne '') { $env:FC3_TAA_DIAG = $Diag } else { Remove-Item Env:FC3_TAA_DIAG -ErrorAction SilentlyContinue }
 $env:FC3_TAA_CBREAD = $CbRead
+if ($CbCan -ne '0') { $env:FC3_TAA_CBCAN = $CbCan } else { Remove-Item Env:FC3_TAA_CBCAN -ErrorAction SilentlyContinue }
+if ($CbCan -ne '0') { $env:FC3_TAA_CBCAN_BINDS = $CbCanBinds } else { Remove-Item Env:FC3_TAA_CBCAN_BINDS -ErrorAction SilentlyContinue }
+if ($CbCan -ne '0') { $env:FC3_TAA_CBCAN_MS = $CbCanMs } else { Remove-Item Env:FC3_TAA_CBCAN_MS -ErrorAction SilentlyContinue }
+if ($DumpArmMs -ne '0') { $env:FC3_TAA_DUMPARM_MS = $DumpArmMs } else { Remove-Item Env:FC3_TAA_DUMPARM_MS -ErrorAction SilentlyContinue }
+if ($CbReadMax -ne '0') { $env:FC3_TAA_CBREAD_MAX = $CbReadMax } else { Remove-Item Env:FC3_TAA_CBREAD_MAX -ErrorAction SilentlyContinue }
 $env:FC3_TAA_NOHOOKS = $NoHooks
 $env:FC3_TAA_SKIP_HOOKS = $SkipHooks
 $env:FC3_TAA_DUMP = $Dump

@@ -63,47 +63,69 @@ extern "system" {
 // of which window has focus.
 const MARKER_VK: i32 = 0x79; // VK_F10
 
+/// Arm the dump gate and the CB readback burst. Shared by the F10 press and the timed
+/// arm below: the two paths must do exactly the same thing, or a run that cannot
+/// deliver a keypress is instrumented differently from one that can.
+fn arm_dump_burst(why: &str) {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    log(format!("### MARKER {why} ts_ms={ms}"));
+    if taa::diag_clear() {
+        taa::arm_clear_burst();
+    }
+    if dump_gate_enabled() && !DUMP_OPEN.swap(true, Ordering::Relaxed) {
+        log("### DUMP GATE OPEN — CB dumps now sampling");
+    }
+    // Re-arm on every call, not only the first: the gate is one-way, so a second burst
+    // is otherwise unreachable. Arming here rather than at load because Map(READ) forces
+    // a GPU sync, so it must only run once the world is on screen.
+    if cbread_enabled() {
+        let burst = CBREAD_BURST.fetch_add(1, Ordering::Relaxed) + 1;
+        CBREAD_FRAMES.store(CBREAD_SAMPLE_FRAMES, Ordering::Relaxed);
+        CBREAD_HOOK_READS.store(0, Ordering::Relaxed);
+        let slots = |a: &[std::sync::atomic::AtomicPtr<c_void>]| -> String {
+            a.iter()
+                .enumerate()
+                .filter(|(_, s)| !s.load(Ordering::Relaxed).is_null())
+                .map(|(i, _)| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        log(format!(
+            "### CB readback burst #{burst} armed for {CBREAD_SAMPLE_FRAMES} frames \
+             vs_slots=[{}] ps_slots=[{}]",
+            slots(&VS_CB_SLOTS),
+            slots(&PS_CB_SLOTS)
+        ));
+    }
+}
+
+/// Milliseconds after load at which to arm the dump gate without a keypress. Injected
+/// keypresses do not register with the F10 poll (verified: an injected 0x79 produced no
+/// MARKER line), so a run driven without a person at the keyboard would otherwise be
+/// impossible to instrument at all.
+fn dump_arm_ms() -> Option<u64> {
+    static V: OnceLock<Option<u64>> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("FC3_TAA_DUMPARM_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    })
+}
+
 fn spawn_marker_thread() {
     std::thread::spawn(|| {
+        if let Some(ms) = dump_arm_ms() {
+            unsafe { Sleep(ms.min(u32::MAX as u64) as u32) };
+            arm_dump_burst("timed");
+        }
         let mut was_down = false;
         loop {
             let pressed = (unsafe { GetAsyncKeyState(MARKER_VK) } as u16 & 0x8000) != 0;
             if pressed && !was_down {
-                let ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                log(format!("### MARKER key=F10 ts_ms={ms}"));
-                if taa::diag_clear() {
-                    taa::arm_clear_burst();
-                }
-                if dump_gate_enabled() && !DUMP_OPEN.swap(true, Ordering::Relaxed) {
-                    log("### DUMP GATE OPEN — CB dumps now sampling");
-                }
-                // Re-arm on every press, not only the first: the gate is one-way, so
-                // a second burst is otherwise unreachable. Two bursts let the operator
-                // change a setting (e.g. FOV) between them and diff the result. Arming
-                // here rather than at load because Map(READ) forces a GPU sync, so it
-                // must only run once the world is on screen.
-                if cbread_enabled() {
-                    let burst = CBREAD_BURST.fetch_add(1, Ordering::Relaxed) + 1;
-                    CBREAD_FRAMES.store(CBREAD_SAMPLE_FRAMES, Ordering::Relaxed);
-                    CBREAD_HOOK_READS.store(0, Ordering::Relaxed);
-                    let slots = |a: &[std::sync::atomic::AtomicPtr<c_void>]| -> String {
-                        a.iter()
-                            .enumerate()
-                            .filter(|(_, s)| !s.load(Ordering::Relaxed).is_null())
-                            .map(|(i, _)| i.to_string())
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    };
-                    log(format!(
-                        "### CB readback burst #{burst} armed for {CBREAD_SAMPLE_FRAMES} frames \
-                         vs_slots=[{}] ps_slots=[{}]",
-                        slots(&VS_CB_SLOTS),
-                        slots(&PS_CB_SLOTS)
-                    ));
-                }
+                arm_dump_burst("key=F10");
                 // Audible confirmation: the operator cannot read the log, so the
                 // beep is what tells them the marker thread is alive and the press
                 // registered. MB_OK = 0.
@@ -694,11 +716,29 @@ static PS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
 /// at Present the game has already moved on to UI buffers — every one of which
 /// read back as all zeros.
 static CBREAD_HOOK_READS: AtomicU32 = AtomicU32::new(0);
+/// Monotonic readback counter, stamped on every logged payload as `seq=`.
+///
+/// `frame=` alone cannot order reads: `camera::frame_index()` is advanced by Present and
+/// stalled at 9933 for a whole 715-second run, which left 1914 readbacks carrying only
+/// two distinct stamps. `seq=` is a plain local counter, so the reads stay orderable and
+/// their spacing measurable even when that counter does not move.
+static CBREAD_SEQ: AtomicU32 = AtomicU32::new(0);
 /// Hard ceiling on reads per burst. The binding constraint used to be this: the
 /// world binds six slots on each stage, so a count-based cap was exhausted inside
 /// a couple of frames and the burst never spanned enough frames to show a matrix
 /// changing. Rate limiting (below) now spreads the reads; this only bounds damage.
-const CBREAD_HOOK_MAX: u32 = 4000;
+/// Hard ceiling on reads per burst. A menu-phase run burns the whole allowance before
+/// the world loads, which leaves an in-world run sampling nothing — so it is settable
+/// rather than fixed.
+fn cbread_hook_max() -> u32 {
+    static V: OnceLock<u32> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("FC3_TAA_CBREAD_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4000)
+    })
+}
 /// Minimum milliseconds between two reads. Map(READ) forces a GPU sync, so the
 /// throttle, not the count, is what keeps the cost sane. At the world's ~5 FPS a
 /// 120 ms gap lands roughly one read per frame, which is exactly what spotting a
@@ -790,7 +830,13 @@ static CBREAD_ON: OnceLock<bool> = OnceLock::new();
 const CBSLOTS_PATH: &str = "C:/vibedev/fc3_taa/logs/cbslots.bin";
 const CBSLOTS_MAGIC: usize = 0x43425331; // "CBS1"
 /// magic, dev, ctx, then 16 VS pointers and 16 PS pointers.
-const CBSLOTS_SIZE: usize = 4 + 2 * 4 + 32 * 4;
+// Trailing 4 bytes hold the PID of the image that wrote the table. The file outlives
+// the process, and a reader that trusted it would hand CopyResource and Map pointers
+// belonging to a dead process — which is what ended two CBCAN runs about a second
+// after the dump gate opened. Growing the record also rejects old 140-byte files on
+// the length check alone.
+const CBSLOTS_PID_OFF: usize = 4 + 2 * 4 + 32 * 4;
+const CBSLOTS_SIZE: usize = CBSLOTS_PID_OFF + 4;
 
 /// The CB slot table serialises pointers as u32. That is lossless only on the i686
 /// target this crate ships as; a 64-bit build would silently truncate every pointer it
@@ -818,6 +864,7 @@ fn cbslots_write(
     for i in 0..16 {
         w(12 + 64 + i * 4, ps[i].load(Ordering::Relaxed) as usize as u32);
     }
+    w(CBSLOTS_PID_OFF, std::process::id());
     let _ = std::fs::write(CBSLOTS_PATH, b);
 }
 
@@ -830,6 +877,12 @@ fn cbslots_read() -> Option<(*mut c_void, *mut c_void, [*mut c_void; 16], [*mut 
     }
     let g = |off: usize| u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]) as usize;
     if g(0) != CBSLOTS_MAGIC {
+        return None;
+    }
+    // Both copies of the crate live in this process, so the writer's PID must be ours.
+    // A table from an earlier run passes the magic and length checks and would otherwise
+    // hand this process pointers into memory it no longer owns.
+    if g(CBSLOTS_PID_OFF) != std::process::id() as usize {
         return None;
     }
     let mut vs = [std::ptr::null_mut(); 16];
@@ -849,6 +902,95 @@ fn cbread_enabled() -> bool {
             .map(|v| v == "1")
             .unwrap_or(false)
     })
+}
+
+/// Dense per-frame constant-buffer scan.
+///
+/// The throttled CBREAD path allows roughly one read per fourteen frames at 120 FPS
+/// (CBREAD_MIN_GAP_MS=120 against an 8.3 ms frame), which is far too sparse to answer
+/// "does any bound buffer decode as a camera, every frame". This mode drops the
+/// throttle for a bounded window so every bind is read and logged, and
+/// tools/camdecode.py decodes the payloads offline. Every read is still a forced GPU
+/// sync, so the window is fixed-length rather than open-ended.
+fn cbcscan_enabled() -> bool {
+    *CBCAN_ON.get_or_init(|| {
+        std::env::var("FC3_TAA_CBCAN").map(|v| v == "1").unwrap_or(false)
+    })
+}
+
+static CBCAN_ON: OnceLock<bool> = OnceLock::new();
+
+fn cbcan_binds() -> u32 {
+    static V: OnceLock<u32> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("FC3_TAA_CBCAN_BINDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4000)
+    })
+}
+
+fn cbcan_window_ms() -> u64 {
+    static V: OnceLock<u64> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("FC3_TAA_CBCAN_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2000)
+    })
+}
+
+static CBCAN_CLOSED: AtomicBool = AtomicBool::new(false);
+/// Reads taken while the dense window is open, so a negative result is attributable.
+static CBCAN_READS: AtomicU32 = AtomicU32::new(0);
+/// Hook-site calls seen while the window is open. Both the VS and the PS site ask the
+/// gate for the same bind, so this runs about twice per bind; it is a bound, not a count.
+static CBCAN_BINDS: AtomicU32 = AtomicU32::new(0);
+static CBCAN_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
+static CBCAN_OPENED_MS: AtomicU64 = AtomicU64::new(0);
+
+/// True while the dense scan window is open. The window opens on the first hook-site
+/// call after the dump gate armed and closes on a bind budget or a wall-clock deadline,
+/// whichever lands first.
+///
+/// It used to close on `camera::frame_index()`, which Present advances through
+/// `advance_frame()`. That counter stalled at 9933 for a whole 715-second run, so the
+/// window never closed and the throttle was silently off: 1914 readbacks in half a
+/// second, every one a forced GPU sync. A window has to be bounded by something that
+/// cannot stall, so it is bounded here by a local bind counter and the clock instead.
+/// `frame_index()` is still logged on both edges, because a stalled counter is itself
+/// worth seeing and the old design hid it.
+fn cbcan_gate() -> bool {
+    if !cbcscan_enabled() || CBCAN_CLOSED.load(Ordering::Relaxed) {
+        return false;
+    }
+    let binds = CBCAN_BINDS.fetch_add(1, Ordering::Relaxed);
+    let now = now_ms();
+    if binds == 0 {
+        CBCAN_OPENED_MS.store(now, Ordering::Relaxed);
+        CBCAN_DEADLINE_MS.store(now + cbcan_window_ms(), Ordering::Relaxed);
+        log(format!(
+            "taa: [cbcan] window open for {} binds / {} ms at frame={}",
+            cbcan_binds(),
+            cbcan_window_ms(),
+            unsafe { camera::frame_index() }
+        ));
+    }
+    let budget = cbcan_binds();
+    if binds >= budget || now >= CBCAN_DEADLINE_MS.load(Ordering::Relaxed) {
+        if !CBCAN_CLOSED.swap(true, Ordering::Relaxed) {
+            let reason = if binds >= budget { "binds" } else { "deadline" };
+            log(format!(
+                "taa: [cbcan] window closed after {} binds / {} ms at frame={} reads={} reason={reason}",
+                binds,
+                now - CBCAN_OPENED_MS.load(Ordering::Relaxed),
+                unsafe { camera::frame_index() },
+                CBCAN_READS.load(Ordering::Relaxed)
+            ));
+        }
+        return false;
+    }
+    true
 }
 
 /// Bisect switch for the framerate regression: load and forward the proxy but
@@ -927,6 +1069,10 @@ unsafe fn readback_cb(
     }
     let staging = CBREAD_STAGING.load(Ordering::Relaxed);
     let v = taa::vt(ctx);
+    // Map(READ) on a staging buffer is a full sync point, so wall time across the copy
+    // and the map is the real cost of one readback. The camera work's next phase is a
+    // cost measurement and this is where that number comes from.
+    let t0 = now_ms();
     let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
     f_copy(ctx, staging, cb);
 
@@ -942,6 +1088,7 @@ unsafe fn readback_cb(
         log(format!("taa: [cbread] {label} Map(READ) failed hr={hr} — CopyResource into a CPU-readable buffer may be rejected"));
         return false;
     }
+    let elapsed = now_ms().saturating_sub(t0);
     let n = width as usize;
     // Log a slot only when its bytes actually differ from the last logged payload.
     // A buffer that never changes is noise; a buffer that changes every frame is
@@ -962,7 +1109,14 @@ unsafe fn readback_cb(
     };
     if changed {
         let hex = hexn(mb.data as *const u8, n);
-        log(format!("taa: [cbread] {label} bytes={n} hex={hex}"));
+        // frame= says which frame this bind belongs to. Without it a readback cannot be
+        // tied to the image it was taken for, which is the actual question. seq= orders
+        // the reads independently, because frame= can stall.
+        let fr = unsafe { camera::frame_index() };
+        let seq = CBREAD_SEQ.fetch_add(1, Ordering::Relaxed);
+        log(format!(
+            "taa: [cbread] {label} frame={fr} seq={seq} ms={elapsed} bytes={n} hex={hex}"
+        ));
     }
     f_unmap(ctx, staging, 0);
     true
@@ -1788,29 +1942,45 @@ unsafe extern "system" fn thunk_pscb(
                 // matrix would hide if the world shaders own it.
                 // 512+ keeps these keys clear of the VS range at 256+.
                 let key = 512 + slot;
+                let dump_open = DUMP_OPEN.load(Ordering::Relaxed);
+                // Only ask the gate once the dump gate is open. It counts frames, and
+                // asking it first burns the entire window on binds that read nothing —
+                // which is exactly what happened on the first CBCAN run: window open and
+                // closed, 0 reads.
+                let scan = dump_open && cbcan_gate();
                 if cbread_enabled()
-                    && DUMP_OPEN.load(Ordering::Relaxed)
-                    && CBREAD_HOOK_READS.load(Ordering::Relaxed) < CBREAD_HOOK_MAX
-                    && cbread_throttle_ok(key)
+                    && dump_open
+                    && CBREAD_HOOK_READS.load(Ordering::Relaxed) < cbread_hook_max()
+                    && (scan || cbread_throttle_ok(key))
                 {
                     let hd = DEVICE.load(Ordering::Relaxed);
                     let hc = CTX.load(Ordering::Relaxed);
                     if !hd.is_null() && !hc.is_null() {
                         CBREAD_HOOK_READS.fetch_add(1, Ordering::Relaxed);
+                        if scan {
+                            CBCAN_READS.fetch_add(1, Ordering::Relaxed);
+                        }
                         let hb = CBREAD_BURST.load(Ordering::Relaxed);
                         readback_cb(
                             hd,
                             hc,
                             cb,
                             &format!("b{hb} hook psslot{slot} cb={:p}", cb),
-                            Some(key),
+                            // The dense scan needs per-frame coverage, so it skips dedup:
+                            // a buffer that never changes still has to be seen each frame.
+                            if scan { None } else { Some(key) },
                         );
                     }
                 }
             }
         }
     }
-    if cbread_enabled() {
+    // Gated on the dump gate, not merely on CBREAD being enabled. cbslots_write does a
+    // full file create-and-write, and this runs once per bind: with CBREAD on and the
+    // gate closed it was dozens of disk writes per frame, which alone held the game at
+    // about 1 FPS. The comment on CBSLOTS_PATH has always claimed the I/O stays bounded
+    // to the burst; until now nothing enforced it.
+    if cbread_enabled() && DUMP_OPEN.load(Ordering::Relaxed) {
         // Device and context are different objects. Passing the context for both
         // made the reader call CreateBuffer through an ID3D11DeviceContext, whose
         // slot 3 is GetDevice, so the call returned garbage and took the process
@@ -1867,29 +2037,41 @@ unsafe extern "system" fn thunk_vscb(
                 // than at Present is the only way to see them; at Present the game
                 // has rebound UI buffers and every one read back as zeros.
                 let key = 256 + slot;
+                let dump_open = DUMP_OPEN.load(Ordering::Relaxed);
+                // See the PS hook: the gate counts frames and must not be asked before
+                // the dump gate is open, or the window is spent without a single read.
+                let scan = dump_open && cbcan_gate();
                 if cbread_enabled()
-                    && DUMP_OPEN.load(Ordering::Relaxed)
-                    && CBREAD_HOOK_READS.load(Ordering::Relaxed) < CBREAD_HOOK_MAX
-                    && cbread_throttle_ok(key)
+                    && dump_open
+                    && CBREAD_HOOK_READS.load(Ordering::Relaxed) < cbread_hook_max()
+                    && (scan || cbread_throttle_ok(key))
                 {
                     let hd = DEVICE.load(Ordering::Relaxed);
                     let hc = CTX.load(Ordering::Relaxed);
                     if !hd.is_null() && !hc.is_null() {
                         CBREAD_HOOK_READS.fetch_add(1, Ordering::Relaxed);
+                        if scan {
+                            CBCAN_READS.fetch_add(1, Ordering::Relaxed);
+                        }
                         let hb = CBREAD_BURST.load(Ordering::Relaxed);
                         readback_cb(
                             hd,
                             hc,
                             cb,
                             &format!("b{hb} hook vsslot{slot} cb={:p}", cb),
-                            Some(key),
+                            if scan { None } else { Some(key) },
                         );
                     }
                 }
             }
         }
     }
-    if cbread_enabled() {
+    // Gated on the dump gate, not merely on CBREAD being enabled. cbslots_write does a
+    // full file create-and-write, and this runs once per bind: with CBREAD on and the
+    // gate closed it was dozens of disk writes per frame, which alone held the game at
+    // about 1 FPS. The comment on CBSLOTS_PATH has always claimed the I/O stays bounded
+    // to the burst; until now nothing enforced it.
+    if cbread_enabled() && DUMP_OPEN.load(Ordering::Relaxed) {
         // Device and context are different objects. Passing the context for both
         // made the reader call CreateBuffer through an ID3D11DeviceContext, whose
         // slot 3 is GetDevice, so the call returned garbage and took the process
