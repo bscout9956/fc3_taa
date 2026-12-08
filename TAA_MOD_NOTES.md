@@ -2789,3 +2789,57 @@ Build md5 `8e649897aee3346e0ed0d3552d7c9037`, `SMOKE TEST PASS` with `FC3_TAA_CA
 
 **Consequence:** `check_reproject.py` must not be promoted to engine-camera verification. Its
 PASS is a unit test. Provenance is the `FC3_TAA_CAMPROV` run.
+
+
+### Session 38c — provenance CLOSED: the shader consumes exactly the decoded camera
+
+Run: game PID 19748, build md5 `8e649897aee3346e0ed0d3552d7c9037`, `FC3_TAA_CAMPROV=1`,
+`-Taa 1 -Dump 0 -Cam 1 -Hw 0.9 -Jit 1 -Rb 0`. Evidence: `evidence/s38c_provenance.txt`.
+
+The question Session 38b left open was whether the matrices the production shader consumes are
+the ones the decoder produced. **They are, exactly.** 59 samples, and every one of them:
+
+```
+taa: prov #15000 res=0xf05ac70 camframe=15000/14999 \
+     m=(0.804380,1.430009,-1.000013,-0.100001) pos=(-1926.6,2391.2,188.9) \
+     cb_vs_struct_maxdiff=0.000e0 invVxV_minus_I=1.192e-7 \
+     VP_at_pos=(0.00e0,0.00e0,-0.100098,0.00e0) finite=true temporal=on
+```
+
+| check | result across 59 samples | what it rules out |
+|---|---|---|
+| `cb_vs_struct_maxdiff` | **0.000e0, 59/59** | a transpose, memcpy or ordering slip between the decoder and the buffer the GPU reads |
+| `invVxV_minus_I` | **1.192e-7, 59/59** | a sign or transpose error in `inv_view`; this is float32 epsilon |
+| `VP_at_pos` | **(0, 0, −0.100098, 0)** | rotation and translation describing *different* cameras |
+| `finite` | true, 59/59 | NaN/Inf reaching the shader |
+| `temporal` | on, 59/59 | the shader silently taking the jitter-only fallback |
+| `res` | `0xf05ac70`, 59/59 | the winner changing between frames |
+
+`cb_vs_struct_maxdiff` is the one that answers the question. It reads the mapped buffer **back
+out** and compares it against the struct that filled it, so it covers the transpose and the
+copy — it is not the struct compared with itself. Zero means what the GPU reads is byte-for-byte
+what the decoder produced.
+
+`VP_at_pos` landing on `(0, 0, m23, 0)` with x and y *exactly* zero is the strongest single
+number here: it says the rotation matrix and the translation are mutually consistent, which a
+mismatched pair would not produce.
+
+**The camera is live in this run as well**, independently re-checked rather than inherited from
+the earlier runs: holding W moved `pos` from `(-1926.6,2391.2,188.9)` to `(-1927.2,2393.8,189.0)`.
+
+#### What this resolves, and what it does not
+
+**Resolved:** the decoded camera matrices *are* the matrices the production resolve consumes.
+The chain `resource -> decode -> publish -> constant buffer` is intact and lossless.
+
+**Not resolved:** whether those matrices are the ones the *game* rendered the frame with.
+Provenance proves the pipeline is faithful; it cannot prove the source is the rendering camera.
+That is the remaining gap, and it is a different claim — the same distinction the reviewer drew
+between "acquisition working" and "camera data being fresh".
+
+**Also still open:** gate 4. `check_reproject.py` remains a unit test and still has no payload
+that decodes, so the geometric round-trip is unverified on real matrices.
+
+Note `res=0xf05ac70` differs from the `0x2f0ae9e0` of the previous run. That is ASLR across
+processes, not a different buffer — the projection scalars are identical
+(`m00=0.804380 m11=1.430009 m22=-1.000013 m23=-0.100001`).
