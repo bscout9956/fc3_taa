@@ -36,7 +36,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::log;
@@ -89,6 +89,12 @@ const OFF_RES: usize = 88;
 const OFF_NXT: usize = 96;
 /// Render size as two f32, written by whichever side knows the swapchain description.
 const OFF_WH: usize = 104;
+/// Jitter patch outcomes. These have to live in the section rather than in a `static`
+/// because only ONE image hooks Unmap (`[d3d11.dll]`, confirmed from the hook log), while
+/// the `cam #N` line that reports them is emitted by the other one. A local counter would
+/// read zero exactly where it is needed — the same trap as BACK_W.
+const OFF_PATCH_OK: usize = 112;
+const OFF_PATCH_SKIP: usize = 120;
 
 unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
     ptr::read_volatile(p.add(off) as *const u32)
@@ -265,6 +271,25 @@ unsafe fn subscribe() -> Option<Camera> {
 /// `res` and `map_type` are carried in only for attribution. Keying the reject log by
 /// buffer *length* was not enough: several buffers share a size, and a zeroed one mapped
 /// for reading looks identical to a camera buffer that failed a guard.
+/// Why a candidate buffer did or did not decode, with the leading floats that decided it.
+/// `note()` only logs a rejection once per resource, so a resource that already has a
+/// reject on file reports nothing on later attempts — which is exactly the case the
+/// persistent-mapping probe runs into.
+pub unsafe fn explain(data: &[u8]) -> String {
+    let nf = data.len() / 4;
+    let f = std::slice::from_raw_parts(data.as_ptr() as *const f32, nf);
+    let head: Vec<String> = (0..8.min(nf))
+        .map(|i| format!("{:08x}", f[i].to_bits()))
+        .collect();
+    match decode(f) {
+        Ok(c) => format!(
+            "OK pos=({:.1},{:.1},{:.1}) m00={:.6} m11={:.6} head=[{}]",
+            c.pos[0], c.pos[1], c.pos[2], c.m00, c.m11, head.join(" ")
+        ),
+        Err(w) => format!("ERR {w} head=[{}]", head.join(" ")),
+    }
+}
+
 pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     if !watch_enabled() {
         return;
@@ -703,13 +728,25 @@ fn patched_frames() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
 /// accepted them. The second counter is the interesting one: every one of those was a
 /// buffer the old guard admitted and the decode rejects, i.e. something that is not the
 /// camera and must not be touched.
-static PATCH_OK: AtomicU64 = AtomicU64::new(0);
-static PATCH_SKIP: AtomicU64 = AtomicU64::new(0);
 static PATCH_FIRST_LOGGED: AtomicBool = AtomicBool::new(false);
 static SKIP_FIRST_LOGGED: AtomicBool = AtomicBool::new(false);
 
+/// Count a jitter patch outcome. Written to the shared section so the image that runs
+/// the resolve — and logs it — can see what the image that hooks Unmap did.
+unsafe fn bump_patch(skip: bool) {
+    if let Some(p) = shared() {
+        let off = if skip { OFF_PATCH_SKIP } else { OFF_PATCH_OK };
+        write_u64(p, off, read_u64(p, off) + 1);
+    }
+}
+
+/// (patched, skipped) so far. Read by the resolve image, which cannot see the local
+/// state of the image that hooks Unmap.
 pub fn patch_stats() -> (u64, u64) {
-    (PATCH_OK.load(Ordering::Relaxed), PATCH_SKIP.load(Ordering::Relaxed))
+    match shared() {
+        Some(p) => unsafe { (read_u64(p, OFF_PATCH_OK), read_u64(p, OFF_PATCH_SKIP)) },
+        None => (0, 0),
+    }
 }
 
 /// The cheapest of decode()'s guards, tested before reading the whole buffer.
@@ -766,7 +803,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     let Some((jx, jy)) = jitter_ndc(k) else { return false };
     let p = ptr as *mut u8;
     if !camera_shape_hint(p) {
-        PATCH_SKIP.fetch_add(1, Ordering::Relaxed);
+        bump_patch(true);
         if !SKIP_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
             log(format!(
                 "cam: jitter patch skipped res={res:#x} len={len}: not the camera \
@@ -780,7 +817,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
         f[i] = read_f32(p, i * 4);
     }
     if decode(&f).is_err() {
-        PATCH_SKIP.fetch_add(1, Ordering::Relaxed);
+        bump_patch(true);
         if !SKIP_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
             log(format!(
                 "cam: jitter patch skipped res={res:#x} len={len}: not the camera \
@@ -789,7 +826,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
         }
         return false;
     }
-    PATCH_OK.fetch_add(1, Ordering::Relaxed);
+    bump_patch(false);
     if !PATCH_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
         log(format!(
             "cam: jitter patch applied res={res:#x} jx={jx:.3e} jy={jy:.3e} frame={k}"

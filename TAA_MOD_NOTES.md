@@ -2009,3 +2009,105 @@ What was deliberately kept, and why:
 `tools/cap_rect.py` was added: the capture script had been living only in `%TEMP%` and would
 have been lost. It grabs the game window rect to a PNG; it needs the harness venv
 (`./harness/.venv/Scripts/python.exe`) because bare `python` has no `mss`.
+
+---
+
+## Session 35 — the jitter instrumentation found a broken pipeline, not a tuning problem
+
+### What step 1 was for
+
+The reviewer's plan opened with "instrument jitter patch success — log PATCH_OK and
+PATCH_SKIP alongside the camera frame information. This closes the last unverified link."
+That link did not close. It broke.
+
+`PATCH_OK`/`PATCH_SKIP` had to move out of `static` atomics into the shared section
+(`camera.rs`, `OFF_PATCH_OK = 112`, `OFF_PATCH_SKIP = 120`, via `bump_patch`). Reason:
+`hook Unmap` is installed in only one image, while the `cam #N` line that reports the
+counters is emitted by the other one. A local counter would read zero exactly where it
+is needed — the same trap as `BACK_W`.
+
+### The finding
+
+Two counters froze and never moved again, in four independent runs:
+
+| counter | run A | run B | run C | run D |
+|---|---|---|---|---|
+| `decodes` (camera publishes) | 131432 | 102275 | 137268 | 127105 |
+| `patch=ok` (jitter applied) | 1923 | 1316 | 2085 | 1898 |
+| `rejects` | climbing | climbing | climbing | climbing |
+
+Every camera decode milestone in the log lands at **present <= 2280** — roughly 19
+seconds in, the menu/loading phase. `decodes` increments only inside `publish()`
+(`camera.rs:226`), so the engine stops producing anything that decodes as a camera.
+
+This is not a static-camera artifact. The player walked out of the container and took the
+wing suit high over the ocean — a large amount of camera motion — and the published camera
+never budged:
+
+```
+pos=(-1925.5,2396.4,188.9) fwd=(-0.272,+0.962,-0.007) yaw=-178.5 pitch=-74.2
+```
+
+identical at present 8400 and present 81300, while the captured frame showed a completely
+different view.
+
+**Consequence: the resolve has been reprojecting against a loading-screen camera for the
+entire session.** Every quality judgement made before this — the 57.8% acceptance histogram,
+the soft-but-aliased images, the whole-image jitter — was produced with a stale
+view-projection matrix.
+
+### Two corrections to earlier notes in this file
+
+1. **"Camera frame adjacency confirmed, stale-matrix pairing ruled out" was wrong.**
+   `cam_frame` is a local present counter (`camera.rs:592`, advanced by `advance_frame()`
+   once per present), not an upload counter. Its adjacency was true by construction and
+   proved nothing about buffer freshness.
+2. **The rejection histogram does not certify reprojection.** It was measured with a camera
+   that was neither moving nor matching the scene, so low failure rates there mean nothing
+   about correctness.
+
+### What the probes ruled out
+
+Three narrow probes were added to `lib.rs`, each budget-limited:
+
+- **UpdateSubresource** (`PROBE_USR`, filtered to CB-sized sources bound to a shader stage
+  by `cb_seen()`): fired — `probe: usr candidate` lines appear — but produced **zero** camera
+  decodes. The camera does not arrive here.
+- **Width-unknown skips in Unmap** (`PROBE_NOSIZE`): the first twelve all landed before the
+  first present, so a plain budget hid every in-world skip. Switched to reporting the running
+  count: **7,924,000 skips, all `type=4`**. `res_byte_width` returns `None` only when the
+  QueryInterface for `ID3D11_BUFFER` fails, i.e. these are textures, not the camera CB.
+- **Persistent-mapped records** (`probe_persistent`, scanning `map_info()` every 20000
+  unmaps): found the camera resource itself (`cam res=0x28815230`) surviving in the map
+  table, with a **different data pointer on every scan** — so the engine does call `Map`
+  repeatedly in-world. But 511 of 517 scans returned `ERR pos_w`; the six `OK` results are
+  all at present 2040-2280, the menu. `camera::explain()` was added to `camera.rs` to report
+  the guard that rejected a buffer, because `note()` logs a rejection only once per resource
+  and a resource with a reject on file is otherwise silent.
+
+So: `Map` fires in-world, `Unmap` — the only trigger `note()` hangs off — does not, and by
+the time anything reads the mapped pointer the contents are no longer a camera.
+
+### Open lead: the Cheat Engine table
+
+`FarCry3_Screenshooting.CT` contains an Auto-Assembler script whose scan targets are
+**`FC3_d3d11.dll`**, the game's own DX11 wrapper in `bin/`, not the exe:
+
+```
+aobscanmodule(INJECT,FC3_d3d11.dll,F3 0F 10 40 10 F3 0F 11 85 48)
+aobscanmodule(FOV,FC3_d3d11.dll,F3 0F 10 4F 28 F3 0F 10 46)
+```
+
+`INJECT` captures the camera object in `eax` (`mov [pCamera],eax`, then reads `[eax+0x10]`);
+`FOV` captures it in `edi` and reads `[edi+0x28]`. That is a version-checkable AOB into the
+game's own camera code and does not depend on the constant-buffer upload path at all. The
+`pCamera`/`fov` entries in the table are registered symbols from that script, not concrete
+addresses, so the table cannot be used directly — but the two signatures can.
+
+### State after this session
+
+Depth acquisition, linearisation and the rejection classifier are all still good and
+committed. Camera acquisition is **not**, and everything downstream of it is currently
+measuring nothing. Sky reprojection and the 8-sample Halton are on hold until the camera
+is live again, because tuning either against a stale matrix produces numbers that mean
+nothing.

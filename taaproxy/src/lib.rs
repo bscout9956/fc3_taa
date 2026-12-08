@@ -1158,12 +1158,50 @@ unsafe extern "system" fn thunk_map(
     hr
 }
 
+/// Budget for the "mapped buffer we could not size" probe in thunk_unmap.
+static PROBE_NOSIZE: AtomicU64 = AtomicU64::new(0);
+/// Budget for the UpdateSubresource camera probe in thunk_update_subresource.
+static PROBE_USR: AtomicU64 = AtomicU64::new(0);
+/// Proof the UpdateSubresource probe's filter is actually reached.
+static PROBE_USR_SEEN: AtomicU64 = AtomicU64::new(0);
+/// Unmap calls since the last persistent-mapping scan.
+static PROBE_SCAN: AtomicU64 = AtomicU64::new(0);
+
+/// A constant buffer that is mapped once and never unmapped never reaches `note()`, so
+/// the decode counter would freeze exactly as observed while the camera keeps moving.
+/// Those records survive in `map_info()`; scan them and see whether one is the camera.
+unsafe fn probe_persistent() {
+    let Ok(g) = map_info().lock() else { return };
+    let mut shown = 0usize;
+    for (&res, r) in g.iter() {
+        if r.data.0.is_null() || shown >= 8 {
+            continue;
+        }
+        let w = res_byte_width(res as *mut c_void).unwrap_or(0) as usize;
+        if w < camera::MIN_LEN || w > 4096 {
+            continue;
+        }
+        shown += 1;
+        let slice: &[u8] = unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
+        log(format!(
+            "probe: persistent res={res:#x} len={w} type={} data={:p} {}",
+            r.map_type, r.data.0, camera::explain(slice)
+        ));
+        camera::note(res, r.map_type, r.data.0 as usize, unsafe {
+            std::slice::from_raw_parts(r.data.0 as *const u8, w)
+        });
+    }
+}
+
 unsafe extern "system" fn thunk_unmap(
     this: *mut c_void,
     p_resource: *mut c_void,
     sub_resource: u32,
 ) {
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
+    if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed) % 20000 == 0 {
+        unsafe { probe_persistent() };
+    }
     // The camera watch is deliberately independent of the dump machinery. It needs only
     // the mapped pointer, which is still valid here because the original Unmap runs at
     // the very end of this function — so the decode can run with tracing off, which is
@@ -1182,8 +1220,22 @@ unsafe extern "system" fn thunk_unmap(
                 }
             });
         if let Some(r) = rec {
+            let w = res_byte_width(p_resource).unwrap_or(0) as usize;
+            // A mapped buffer whose size we never learned is dropped here without a word.
+            // The camera freeze has exactly this shape if the in-world camera CB is a
+            // resource this image never registered, so make the drop visible rather than
+            // leaving it as an unexplained silence.
+            // The first twelve all landed before the first present, so a plain budget
+            // hides every in-world skip. Report the running count instead: the rate says
+            // whether this path is carrying anything once the game is up.
+            let n = PROBE_NOSIZE.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 12 || n % 500 == 0 {
+                log(format!(
+                    "probe: unmap res={:p} type={} skipped, width unknown, skip #{}",
+                    p_resource, r.map_type, n
+                ));
+            }
             if !r.data.0.is_null() {
-                let w = res_byte_width(p_resource).unwrap_or(0) as usize;
                 if w >= camera::MIN_LEN {
                     camera::note(
                         p_resource as usize,
@@ -1435,6 +1487,38 @@ unsafe extern "system" fn thunk_update_subresource(
             *entry -= 1;
         }
         drop(budgets);
+        // Probe: once in-world the camera stops arriving through Map/Unmap (the decode
+        // counter froze around present 2040 while the view kept moving), so UpdateSubresource
+        // is the remaining candidate for how the camera reaches the GPU. Restricted to
+        // CB-sized sources that are actually bound to a shader stage, which keeps this a
+        // narrow scan instead of a decode of every upload in the frame.
+        if camera::watch_enabled()
+            && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
+        {
+            // A probe that never fires proves nothing, so record that it ran.
+            if PROBE_USR_SEEN.fetch_add(1, Ordering::Relaxed) < 6 {
+                log(format!(
+                    "probe: usr candidate res={:p} bound={:?} row={}",
+                    p_dst_resource, bound, src_row_pitch
+                ));
+            }
+        }
+        if camera::watch_enabled()
+            && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
+            && PROBE_USR.fetch_add(1, Ordering::Relaxed) < 4096
+        {
+            if let Some(b) = bound {
+                let n = b.min(4096);
+                if n >= camera::MIN_LEN {
+                    camera::note(
+                        p_dst_resource as usize,
+                        4,
+                        p_src_data as usize,
+                        unsafe { std::slice::from_raw_parts(p_src_data, n) },
+                    );
+                }
+            }
+        }
         if dump {
             match bound {
                 Some(b) => {

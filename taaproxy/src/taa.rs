@@ -3360,14 +3360,20 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             camf(CAMF_CUR.load(Ordering::Relaxed)),
             camf(CAMF_PREV.load(Ordering::Relaxed))
         );
+        // Jitter patch outcomes, counted in the section by the image that hooks Unmap.
+        // The rate between two of these lines is the answer to "is the offset actually
+        // changing every frame": ~1 per present is right, ~0 means the sequence is stuck,
+        // ~2 means it is applied twice.
+        let (pok, pskip) = crate::camera::patch_stats();
+        let patches = format!(" patch=ok:{} skip={}", pok, pskip);
         match crate::camera::report() {
-            Some(r) => log(format!("taa: cam #{} {}{}", n + 1, r, frames)),
+            Some(r) => log(format!("taa: cam #{} {}{}{}", n + 1, r, frames, patches)),
             // Log the reason too. An absent line is ambiguous; this says whether the
             // decode ran, whether the two DLL images share a section, and how many
             // buffers were rejected on the way.
             None => log(format!(
-                "taa: cam #{} none ({}){}",
-                n + 1, crate::camera::diagnose(), frames
+                "taa: cam #{} none ({}){}{}",
+                n + 1, crate::camera::diagnose(), frames, patches
             )),
         }
     }
