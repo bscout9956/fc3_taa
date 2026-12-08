@@ -2579,15 +2579,19 @@ taa: cam #1    none (watch=true section=ok valid=0 decodes=0 rejects=0)     camf
 taa: cam #900  none (watch=true section=ok valid=0 decodes=0 rejects=20692) camframe=none/none patch=ok:0 skip=13
 taa: cam #1200 cam res=0x2f0ae9e0 pubframe=167 nxt=168 ...  camframe=167/166 patch=ok:630  skip=8406
 taa: cam #1500 cam res=0x2f0ae9e0 pubframe=467 nxt=468 ...  camframe=467/466 patch=ok:1824 skip=22017
+taa: cam #1800 cam res=0x2f0ae9e0 pubframe=767 nxt=768 ...  camframe=767/766 patch=ok:3024 skip=34665
+taa: cam #2100 cam res=0x2f0ae9e0 pubframe=1067 nxt=1068 ...
+taa: cam #2400 cam res=0x2f0ae9e0 pubframe=1367 nxt=1368 ...
 ```
 
 `decodes=0` throughout the warm-up reads like a permanent failure and is not one. The camera is
 first consumed somewhere between resolve #900 and #1200; `pubframe=167` at #1200 puts it near
 **#1032**. Before that, `subscribe()` returns `None` and `take_for_present()` returns early.
 
-**After acquisition it holds, and it holds exactly.** `pubframe` advances 167 → 467 → 767 over
-300-resolve steps: precisely one increment per resolve, with no stalls and no `valid` flipping
-back to 0. This run is slow (the game was at ~1 FPS), but frame count is frame count.
+**After acquisition it holds, and it holds exactly.** `pubframe` advances
+167 → 467 → 767 → 1067 → 1367: **+300 per 300-resolve step across five consecutive samples**,
+precisely one increment per resolve, with no stalls and no `valid` flipping back to 0. This run
+is slow (the game was at ~1 FPS), but frame count is frame count.
 
 ### The `pubframe` vs `present` gap was two counters, not a bug
 
