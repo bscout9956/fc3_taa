@@ -2231,8 +2231,10 @@ unsafe fn readback_reason_hist(
     };
 
     // Reason colours, from ReasonColor in taa_resolve.hlsl, as (r, g, b).
-    const NAMES: [&str; 7] = ["accept", "sky", "recon", "prevw", "oob", "prevsky", "depth"];
-    const COLORS: [(u8, u8, u8); 7] = [
+    const NAMES: [&str; 9] = [
+        "accept", "sky", "recon", "prevw", "oob", "prevsky", "depth", "skydir", "skyhit",
+    ];
+    const COLORS: [(u8, u8, u8); 9] = [
         (0, 255, 0),     // accept  green
         (0, 0, 0),       // sky     black
         (255, 0, 255),   // recon   magenta
@@ -2240,8 +2242,10 @@ unsafe fn readback_reason_hist(
         (0, 0, 255),     // oob     blue
         (0, 255, 255),   // prevsky cyan
         (255, 255, 0),   // depth   yellow
+        (255, 255, 255), // skydir  white   -- sky accumulated, not rejected
+        (255, 102, 0),   // skyhit  orange  -- sky direction landed on geometry
     ];
-    let mut counts = [0u64; 7];
+    let mut counts = [0u64; 9];
     let mut unmatched = 0u64;
     let mut first_other = [0u8; 3];
     let mut other_n = 0u64;

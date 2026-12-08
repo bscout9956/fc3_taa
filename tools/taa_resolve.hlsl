@@ -178,12 +178,80 @@ float3 ReconstructView(float2 uv, float depth)
 // R_RECON is an explicit check added here to make that case attributable rather than
 // invisible.
 #define R_ACCEPT  0u
-#define R_SKY     1u  // depth >= 1: cleared or sky, nothing to reproject
+#define R_SKY     1u  // depth >= 1 and no depth texture to reproject the direction with
 #define R_RECON   2u  // depth + m22 == 0, or a non-finite view position
 #define R_PREVW   3u  // prevClip.w <= 1e-5: behind the previous camera
 #define R_OOB     4u  // reprojected uv outside the previous frame
 #define R_PREVSKY 5u  // history sample is itself sky -- NOT a rejection
 #define R_DEPTH   6u  // relative depth mismatch above gResolve.y
+// Sky is no longer a rejection: a sky pixel is reprojected as a direction rather than a
+// position (ReprojectSky). These two split the old R_SKY bucket so the histogram keeps
+// sky separable from both the accepted population and the geometry rejections.
+#define R_SKYDIR  7u  // sky direction lands on sky -- accumulates, NOT a rejection
+#define R_SKYHIT  8u  // sky direction lands on geometry: something moved out from behind it
+
+// Guarded rather than merely unreferenced in the nodepth permutation: the body reads
+// gDepthTex, which that permutation does not declare at all, so an unguarded definition
+// fails to compile even though ClassifyReason never calls it there.
+#if DEPTH_REJECTION == 1
+// Reproject a SKY pixel, which has no depth and therefore no position to move.
+//
+// The distinction that matters: a position carries w=1, so every translation in the
+// matrix applies to it. A direction carries w=0, so the translation column contributes
+// nothing and only rotation survives. That is exactly what sky needs -- it is infinitely
+// far, so moving the camera shifts where its rays land by rotation alone. Reprojecting a
+// sky *position* (what happens if depth==1 is fed to ReconstructView) puts the point on
+// the far plane, ~7692 units out for this projection, and then camera translation drags
+// it across the screen: that is the canopy-against-sky smear the old code rejected sky
+// to avoid.
+//
+// Direction construction. ReconstructView gives
+//     x_view = (ndc.x - Jx) * w / m00,  y_view = (ndc.y - Jy) * w / m11,
+//     z_view = -m23 / (zNdc + m22),     w      = -z_view.
+// A direction is invariant under scaling, so pick w = 1 and z_view = -1; the result is
+// proportional to the true ray and normalisation removes the rest. For depth == 1 this
+// is exactly the far-plane ray, so the two paths agree on direction.
+//
+// Jitter is removed from the current NDC for the same reason ReconstructView removes it:
+// a sky pixel's screen position carries the same sub-pixel offset as any other. The
+// previous side needs no correction -- gViewProjPrev already has the previous frame's
+// offset baked in, which is why gJitterPrev stays zero.
+uint ReprojectSky(float2 uv, out float2 prevUv)
+{
+    prevUv = uv;
+    float jxNdc = gJitterCur.x * gInvRes.x * 2.0;
+    float jyNdc = gJitterCur.y * gInvRes.y * 2.0;
+    float3 dirView = float3((uv.x * 2.0 - 1.0 - jxNdc) / gProjCur.x,
+                            (1.0 - uv.y * 2.0 - jyNdc) / gProjCur.y,
+                            -1.0);
+    if (!all(isfinite(dirView)))
+    {
+        return R_RECON;
+    }
+    // w = 0 on both transforms: this is a direction, not a point. dirWorld already
+    // carries w = 0, so it feeds the previous projection unchanged.
+    float3 dirN = normalize(dirView);
+    float4 dirWorld = mul(gInvViewCur, float4(dirN.x, dirN.y, dirN.z, 0.0));
+    float4 prevClip = mul(gViewProjPrev, dirWorld);
+    // prevClip.w = -z_prev_view. A ray pointing away from the camera has z_view < 0, so
+    // w > 0; w <= 0 means the ray points behind the previous camera.
+    if (prevClip.w <= 1e-5)
+    {
+        return R_PREVW;
+    }
+    float2 ndc = prevClip.xy / prevClip.w;
+    prevUv = float2((ndc.x + 1.0) * 0.5, (1.0 - ndc.y) * 0.5);
+    if (!(all(prevUv >= 0.0) && all(prevUv <= 1.0)))
+    {
+        return R_OOB;
+    }
+    // Sky onto sky is the case worth accumulating: the ray still misses everything, and
+    // the sky is static in world space. If it lands on geometry instead, something moved
+    // out from behind this ray and the history colour there is stale.
+    float prevDepth = gDepthTex.Sample(gPointClamp, prevUv).r;
+    return (prevDepth >= 1.0) ? R_SKYDIR : R_SKYHIT;
+}
+#endif
 
 // Reproject this pixel into the previous frame and report why it did or did not work.
 // prevUv is left at uv whenever the reprojection fails, so the caller can fall back to
@@ -197,14 +265,19 @@ float3 ReconstructView(float2 uv, float depth)
 uint ClassifyReason(float2 uv, float depth, out float2 prevUv)
 {
     prevUv = uv;
-    // Sky / cleared depth. Reconstructing depth==1 puts the point at the far plane, about
-    // 7692 units out for this projection, and then the camera translation drags it across
-    // the screen -- which is what smeared the tree canopy against the sky. Sky should move
-    // as a direction with no translation; until that exists, rejecting is honest and the
-    // pixel simply keeps the current frame.
+    // Sky / cleared depth. Reprojected as a direction, not a position: see ReprojectSky.
+    // This used to return R_SKY unconditionally, which threw away every sky pixel -- the
+    // 41.2% of the frame that never accumulated history.
     if (depth >= 1.0)
     {
+#if DEPTH_REJECTION == 1
+        return ReprojectSky(uv, prevUv);
+#else
+        // No depth texture in this permutation, so there is nothing to reproject the
+        // direction against and no way to tell sky from a cleared buffer. Say so by
+        // rejecting, rather than blending a history sample we cannot validate.
         return R_SKY;
+#endif
     }
     // Explicit reconstruction guard. ReconstructView divides by (depth + m22); at that
     // zero the view position is infinite and every downstream comparison is NaN, which
@@ -267,6 +340,11 @@ float4 ReasonColor(uint reason)
         case R_OOB:     return float4(0.000, 0.000, 1.000, 1.0); // blue
         case R_PREVSKY: return float4(0.000, 1.000, 1.000, 1.0); // cyan
         case R_DEPTH:   return float4(1.000, 1.000, 0.000, 1.0); // yellow
+        case R_SKYDIR:  return float4(1.000, 1.000, 1.000, 1.0); // white = accepted sky
+        // Orange, at 0.4 rather than 0.5: 0.5 * 255 = 127.5, which an 8-bit target may
+        // round to either 127 or 128. 0.4 lands on exactly 102, so the proxy's decoder
+        // can match the byte exactly instead of guessing.
+        case R_SKYHIT:  return float4(1.000, 0.400, 0.000, 1.0); // orange
         default:        return float4(0.000, 1.000, 0.000, 1.0); // green = accepted
     }
 }
@@ -401,11 +479,13 @@ float4 MainPS(VSOut i) : SV_Target
     }
 
     // --- History rejection -------------------------------------------------
-    // Everything except R_PREVSKY has no valid history to blend. R_PREVSKY is a bucket
-    // the classifier reports but the original code did not reject, so it stays accepted
-    // here: this change measures the path, it does not alter it.
+    // Two buckets are reported but not rejected. R_PREVSKY is one the original code did
+    // not reject, so it stays accepted here: that change would be a reprojection change
+    // disguised as a measurement. R_SKYDIR is the new sky-onto-sky case, and it is
+    // accepted on the merits -- the sky is static in world space, so its history is valid
+    // and accumulating it is the entire point of reprojection here.
 #if DEPTH_REJECTION == 1
-    bool reject = (reason != R_ACCEPT) && (reason != R_PREVSKY);
+    bool reject = (reason != R_ACCEPT) && (reason != R_PREVSKY) && (reason != R_SKYDIR);
 #else
     bool reject = false;
 #endif

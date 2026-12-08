@@ -40,6 +40,38 @@ def reproject(uv, depth, inv_v, vp, m00, m11, m22, m23):
     return ((ndc[0] + 1.0) * 0.5, (1.0 - ndc[1]) * 0.5)
 
 
+def reproject_sky(uv, inv_v, vp, m00, m11, jx=0.0, jy=0.0):
+    """Mirror of ReprojectSky(): a sky pixel is a DIRECTION, not a position.
+
+    The difference that matters is the w component. A position carries w=1, so every
+    translation in the matrix applies to it. A direction carries w=0, so the translation
+    column contributes nothing and only rotation survives -- which is what an infinitely
+    distant ray should do when the camera moves.
+
+    Direction construction: a direction is scale-invariant, so pick w=1 and z=-1. For
+    depth==1 that is exactly proportional to the far-plane ray ReconstructView would
+    produce, so the two paths agree on direction.
+    """
+    ndc_x = uv[0] * 2.0 - 1.0 - jx
+    ndc_y = 1.0 - uv[1] * 2.0 - jy
+    d = np.array([ndc_x / m00, ndc_y / m11, -1.0])
+    d = d / np.linalg.norm(d)
+    world = inv_v @ np.array([d[0], d[1], d[2], 0.0])
+    clip = vp @ world
+    ndc = clip[:2] / clip[3]
+    return ((ndc[0] + 1.0) * 0.5, (1.0 - ndc[1]) * 0.5)
+
+
+def shifted_vp(P, V, R, delta):
+    """VP of a camera with the SAME rotation but a position moved by `delta`.
+
+    V's translation column is -R@pos, so moving pos by delta subtracts R@delta from it.
+    """
+    v = np.array(V, dtype=float)
+    v[:3, 3] = v[:3, 3] - np.array(R, dtype=float) @ np.array(delta, dtype=float)
+    return np.array(P, dtype=float) @ v
+
+
 def project(world, vp):
     """world -> (uv, depth) the way the renderer would, given VP."""
     clip = vp @ np.array([world[0], world[1], world[2], 1.0])
@@ -65,10 +97,19 @@ def main():
     worst_rt = 0.0
     worst_half = 0.0
     worst_near = 0.0
+    worst_sky_rt = 0.0
+    worst_sky_shift = 0.0
+    sky_rot_delta = 0.0
+    pos_shift_delta = 0.0
+    tested = 0
+    skipped = 0
+    available = len(payloads(path, res))
     for n, (ts, sig) in enumerate(payloads(path, res)[:limit]):
         nf = len(sig) // 4
         if nf <= POS_IDX + 3:
+            skipped += 1
             continue
+        tested += 1
         f = struct.unpack_from("<" + "f" * nf, sig, 0)
         P, V, VP, R, pos, m00, m11abs, m22, m23 = decode(f, m11_sign)
         m11 = m11_sign * m11abs
@@ -116,6 +157,52 @@ def main():
             print(f"  WARNING: implied near plane {zn:.6f} is not a plausible camera distance")
         worst_near = max(worst_near, 0.0 if 0.001 < abs(zn) < 10.0 else 1.0)
 
+        # --- Sky reprojection ---------------------------------------------------
+        # "It compiles" is not a sky test. Three properties are, and the middle one is
+        # the entire reason this path exists.
+        #
+        # 1. prev == cur: a sky ray must come back to its own uv.
+        # 2. TRANSLATION INVARIANCE. Move the camera, keep its rotation: sky uv must not
+        #    move at all. This is what feeding depth==1 through the position path got
+        #    wrong -- it put the point on the far plane (~7692 units out here) and then
+        #    dragged it across the screen, which is the canopy-against-sky smear.
+        # 3. ROTATION SENSITIVITY. Sky must move when the camera turns. If it did not, it
+        #    would be pinned to the screen and would not be reprojection at all.
+        delta = (37.0, -11.0, 5.0)
+        vp_shift = shifted_vp(P, V, R, delta)
+        a = np.deg2rad(1.0)
+        ry = np.array([[np.cos(a), 0.0, np.sin(a)],
+                       [0.0, 1.0, 0.0],
+                       [-np.sin(a), 0.0, np.cos(a)]])
+        v_rot = np.array(V, dtype=float)
+        v_rot[:3, :3] = ry @ v_rot[:3, :3]
+        vp_rot = np.array(P, dtype=float) @ v_rot
+
+        for uv in [(0.5, 0.5), (0.1, 0.1), (0.9, 0.2), (0.3, 0.8), (0.75, 0.6)]:
+            base = reproject_sky(uv, inv_v, vp, m00, m11)
+            worst_sky_rt = max(worst_sky_rt, abs(base[0] - uv[0]), abs(base[1] - uv[1]))
+
+            shifted = reproject_sky(uv, inv_v, vp_shift, m00, m11)
+            worst_sky_shift = max(worst_sky_shift,
+                                  abs(shifted[0] - base[0]), abs(shifted[1] - base[1]))
+
+            turned = reproject_sky(uv, inv_v, vp_rot, m00, m11)
+            sky_rot_delta = max(sky_rot_delta,
+                                abs(turned[0] - base[0]), abs(turned[1] - base[1]))
+
+        # The contrast that proves test 2 is testing something: the POSITION path is
+        # *not* translation-invariant. Same camera shift, same uv, real depth.
+        for depth in (0.02, 0.2, 0.5, 0.9):
+            base_p = reproject((0.5, 0.5), depth, inv_v, vp, m00, m11, m22, m23)
+            shift_p = reproject((0.5, 0.5), depth, inv_v, vp_shift, m00, m11, m22, m23)
+            pos_shift_delta = max(pos_shift_delta,
+                                  abs(shift_p[0] - base_p[0]), abs(shift_p[1] - base_p[1]))
+
+        # Sanity: the VP field must actually be P @ V, or vp_shift/vp_rot above are
+        # built from an inconsistent pair and tests 2 and 3 mean nothing.
+        vp_consistency = float(np.abs(np.array(P, dtype=float) @ np.array(V, dtype=float)
+                                      - np.array(VP, dtype=float)).max())
+
         # The old formulation, measured for scale: w forced to 1, raw depth as clip.z.
         clip_old = vp @ np.array([0.4 * 2 - 1, 1.0 - 0.6 * 2, 0.42, 1.0])
         pw = clip_old[3] if abs(clip_old[3]) > 1e-6 else 1e-6
@@ -125,9 +212,25 @@ def main():
         print(f"  round-trip (20 uv x depth pairs) max uv error = {worst_rt:.3e}")
         print(f"  half-checks max abs error                    = {worst_half:.3e}")
         print(f"  near-plane (depth=0 -> zn={zn:.7f}) error    = {worst_near:.3e}")
+        print(f"  sky round-trip (prev==cur)  max uv error     = {worst_sky_rt:.3e}")
+        print(f"  sky under camera TRANSLATION {delta} drift   = {worst_sky_shift:.3e}  (must be ~0)")
+        print(f"  sky under 1deg ROTATION      moves by       = {sky_rot_delta:.3e}  (must be > 0)")
+        print(f"  POSITION path under same translation moves  = {pos_shift_delta:.3e}  (contrast)")
+        print(f"  VP == P @ V consistency                      = {vp_consistency:.3e}")
         print(f"  OLD (w=1, raw depth as clip.z) lands at uv=({old_uv[0]:.4f},{old_uv[1]:.4f})"
               f" instead of (0.4000,0.6000)")
 
+    # A vacuous pass is worse than a failure. Every accumulator above starts at 0.0, so
+    # a run that examined no payload reports "stable to 0.000e+00" for a test that never
+    # ran. That happened: the payloads for 0x2f0af4c0 are 608 bytes and the decoder needs
+    # POS_IDX+4 = 156 floats = 624, so all of them were skipped and the tool still said
+    # PASS. Count what was actually tested and refuse to pass on nothing.
+    if tested == 0:
+        print(f"FAIL: no payload was tested — {available} found for {res}, "
+              f"{skipped} skipped as too short (need > {POS_IDX + 3} floats = "
+              f">{(POS_IDX + 4) * 4} bytes). The PASS this would otherwise print "
+              f"would be vacuous.")
+        return 1
     if worst_rt > 1e-4:
         print(f"FAIL: round-trip error {worst_rt:.3e} — reprojection is wrong")
         return 1
@@ -138,8 +241,25 @@ def main():
         print(f"FAIL: depth=0 does not land on the near plane (err {worst_near:.3e}) "
               f"-- the depth convention is wrong")
         return 1
+    if worst_sky_rt > 1e-5:
+        print(f"FAIL: sky does not reproject onto itself (err {worst_sky_rt:.3e})")
+        return 1
+    if worst_sky_shift > 1e-5:
+        print(f"FAIL: sky MOVES under camera translation (drift {worst_sky_shift:.3e}) -- "
+              f"the direction path is not translation-invariant, so it is not sky reprojection")
+        return 1
+    if sky_rot_delta < 1e-4:
+        print(f"FAIL: sky does not move under rotation (only {sky_rot_delta:.3e}) -- "
+              f"it would be pinned to the screen, not reprojected")
+        return 1
+    if vp_consistency > 1e-3:
+        print(f"FAIL: VP field is not P @ V (err {vp_consistency:.3e}) -- the translation "
+              f"and rotation tests above are built on an inconsistent matrix pair")
+        return 1
     print(f"PASS: round-trip stable to {worst_rt:.3e} uv; halves agree to "
           f"{worst_half:.3e}; near plane exact to {worst_near:.3e}")
+    print(f"      sky: self {worst_sky_rt:.3e}, translation-invariant to "
+          f"{worst_sky_shift:.3e}, rotation-sensitive by {sky_rot_delta:.3e}")
     return 0
 
 

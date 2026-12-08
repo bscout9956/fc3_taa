@@ -12,12 +12,14 @@ that archive only for the negative results in §4 below, which still stand.
 
 ## 1. The headline
 
-**The camera is live, it is correctly paired with the frame being rendered, and reprojection is
-geometrically exact. The reviewer's four gates all pass on the current build.**
+**The camera is live and correctly paired — gates 1–3 pass. Gate 4 does not, and its earlier
+"PASS" was vacuous (§3b).** The blocker that consumed Sessions 35–37 — "acquisition stops
+working after the loading phase" — does not exist. What actually happens is a **warm-up of
+roughly 1030 frames** before the camera is first consumed, after which acquisition holds
+indefinitely.
 
-The blocker that consumed Sessions 35–37 — "acquisition stops working after the loading phase" —
-does not exist. What actually happens is a **warm-up of roughly 1030 frames** before the camera
-is first consumed, after which acquisition holds indefinitely.
+**Read §3b before trusting anything in §3.** It retracts a verification claim this briefing
+originally made.
 
 ---
 
@@ -67,13 +69,47 @@ Do not compare these two counters directly; it cost time.
 | 1 | previous camera ↔ previous frame | `camframe=167/166`, `467/466`, `767/766` — differ by exactly 1 in every post-warm-up sample |
 | 2 | current camera ↔ current frame | same lines; `patch=ok` climbs 630 → 1824 → 3024, so the patcher applies with the same index |
 | 3 | the camera changes when it moves | `fwd=(-0.136,+0.717,-0.683)` → `(+0.073,+0.325,-0.943)`; yaw −101.3° → −85.6°; pitch −45.8° → −18.9° |
-| 4 | reprojection is geometrically correct | `check_reproject.py` on **this run's** log, resources `0x2f0af4c0` and `0x2f0af690` |
+| 4 | reprojection is geometrically correct | **NOT ESTABLISHED — the PASS reported here was vacuous. See §3b.** |
 
-Gate 4 output, verbatim:
+### 3b. CORRECTION: gate 4 was never verified
+
+An earlier draft of this briefing reported gate 4 as passing with
+`PASS: round-trip stable to 0.000e+00`. **That pass tested nothing**, and the claim is retracted.
+
+`tools/check_reproject.py` guards each payload with `if nf <= POS_IDX + 3: continue`
+(`POS_IDX = 152`, so a payload needs more than 155 floats = 624 bytes). Measured sizes:
+
+| resource | payload size | verdict |
+|---|---|---|
+| `0x2f0af4c0` | 608 bytes | skipped — too short |
+| `0x2f0af690` | 128 bytes | skipped — too short |
+| `0x2f0ae9e0` | 896 bytes | long enough, but not a camera matrix |
+
+Every payload was skipped, the loop never ran, and every accumulator stayed at its `0.0`
+initialiser — so the tool printed a PASS made entirely of zeros. **The tool has been fixed** to
+count what it tested and refuse to pass on zero payloads.
+
+`0x2f0ae9e0` is the resource the resolve *publishes as the camera* (`cam res=0x2f0ae9e0`). It is
+long enough to decode but is not one. Its 224 floats hold only 21 nonzero values, and they are a
+**viewport/resolution buffer**:
 
 ```
-PASS: round-trip stable to 0.000e+00 uv; halves agree to 0.000e+00; near plane exact to 0.000e+00
+f[148] = 1280        f[149] = 720        f[150] = 0.00078125 (= 1/1280)
+f[151] = 0.00138889 (= 1/720)           f[104] = 4095       f[105] = -4094
 ```
+
+`check_vp.py:72` raises `ZeroDivisionError` on it (`n3 = 0`). That was previously read as
+"not a camera, expected for a non-camera buffer" — the reading was correct, but the consequence
+was missed: the resolve is naming a viewport buffer as its camera.
+
+**What still stands:** gates 1–3, which rest on `camframe` adjacency, climbing `patch=ok`, and
+the camera's orientation changing (`fwd` −0.136,+0.717,−0.683 → +0.073,+0.325,−0.943). None of
+that depends on `check_reproject.py`. Camera *decodes* are still happening (`decodes` reaches
+154 645), so the CPU-side path produces camera values — there is simply no offline payload from
+this run containing a full camera matrix to test them against.
+
+**This is the sharpest open question in the project:** if the resource being published is a
+viewport buffer, what is actually being decoded as the camera, and from where?
 
 The live self-check in `report()` also passes: `vp*pos=(1.22e-4, 0.00e0, -0.099854, 0.00e0)` and
 `(-1.22e-4,-2.44e-4,-0.100067,0.00e0)` — x, y and w ≈ 0, z ≈ `m23`, exactly as `camera.rs:878`

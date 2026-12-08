@@ -2613,10 +2613,62 @@ working as written. **Nothing to fix.**
 | 1 | previous camera ↔ previous frame | `camframe=167/166`, `467/466`, `767/766` — cur/prev differ by exactly 1 in every post-warm-up sample |
 | 2 | current camera ↔ current frame | same lines; `patch=ok` climbs 630 → 1824 → 3024, so the patcher is applying with the same index |
 | 3 | the camera changes when it moves | `fwd=(-0.136,+0.717,-0.683)` → `(+0.073,+0.325,-0.943)`; yaw −101.3° → −85.6°; pitch −45.8° → −18.9°. `pos` unchanged because the player had stopped moving |
-| 4 | reprojection is geometrically correct | `check_reproject.py` on **this run's** log, resources `0x2f0af4c0` and `0x2f0af690`: `PASS: round-trip stable to 0.000e+00 uv; halves agree to 0.000e+00; near plane exact to 0.000e+00` |
+| 4 | reprojection is geometrically correct | **NOT ESTABLISHED — see the correction below.** The `PASS` reported for this was vacuous. |
 
-Gate 4 had passed before on `proxy_s24_camera_found.log`; re-running it against the current log
-closes it on the current build, which is what the previous entry said was still missing.
+### CORRECTION — gate 4 was never verified, and the PASS above was vacuous
+
+Written later in the same session, after adding a sky round-trip test to
+`tools/check_reproject.py`. **This supersedes the gate-4 row and the claims built on it.**
+
+The tool printed `PASS: round-trip stable to 0.000e+00` for `0x2f0af4c0` and `0x2f0af690`.
+It had tested **nothing**. Every accumulator in the script starts at `0.0`, and the loop body
+is guarded by:
+
+```python
+if nf <= POS_IDX + 3:   # POS_IDX = 152, so a payload needs > 155 floats = > 624 bytes
+    continue
+```
+
+Measured payload sizes for the resources used:
+
+| resource | payload size | verdict |
+|---|---|---|
+| `0x2f0af4c0` | 608 bytes (152 floats) | **skipped** — too short |
+| `0x2f0af690` | 128 bytes | **skipped** — too short |
+| `0x2f0ae9e0` | 896 bytes (224 floats) | long enough, but see below |
+
+So all payloads were skipped, the loop never ran, and the script printed a PASS composed
+entirely of initial zeros. **A vacuous pass is worse than a failure**, and this one was
+reported as verification of a gate.
+
+`0x2f0ae9e0` is the resource the resolve names as the camera (`cam res=0x2f0ae9e0`), and it is
+long enough to decode — but it does not decode, and the reason is more interesting than a
+truncation. Its 224 floats contain only 21 nonzero values, and they are not a matrix:
+
+```
+f[144] = 0.25          f[148] = 1280        f[150] = 0.00078125   (= 1/1280)
+f[145] = 1024          f[149] = 720         f[151] = 0.00138889   (= 1/720)
+f[146] = 1023.75       f[104] = 4095        f[105] = -4094
+```
+
+`1280`, `720`, `1/1280` and `1/720` are the render resolution and its inverse. **That buffer
+is a viewport/resolution constant buffer, not a camera.** `check_vp.py:72` raises
+`ZeroDivisionError` on it (`n3 = 0` because floats 12–14 are zero), which had been read as
+"not a camera" — that reading was right, but the consequence was missed: it is the resource
+the resolve is *publishing as the camera*.
+
+**Fixed:** `check_reproject.py` now counts what it tested and refuses to pass on zero payloads,
+reporting how many were found and skipped instead.
+
+**What this does and does not undo.**
+
+- Gates 1–3 stand. They rest on `camframe` adjacency, the climbing `patch=ok`, and the camera's
+  orientation changing (`fwd` −0.136,+0.717,−0.683 → +0.073,+0.325,−0.943) — none of which
+  depends on `check_reproject.py`.
+- Gate 4 does **not** stand. There is no dumped payload from this run that contains a full
+  camera matrix, so the geometric round-trip has never been exercised on the current build.
+- The camera *decodes* are still happening — `decodes` climbs to 154 645 — so the CPU-side path
+  is producing camera values. What is missing is an offline payload to test them against.
 
 The live self-check in `report()` also passes: `vp*pos=(1.22e-4, 0.00e0, -0.099854, 0.00e0)` and
 `(-1.22e-4,-2.44e-4,-0.100067,0.00e0)` — x, y and w all ≈ 0, z ≈ `m23`, exactly as
@@ -2629,16 +2681,23 @@ Those resources are not cameras. That is expected for non-camera constant buffer
 
 The reviewer's prohibition — no sky reprojection, no Halton change, no rejection thresholds, no
 sharpening, no resolve-shader tuning — was conditioned on demonstrating those four things.
-**All four are now demonstrated on the current build.** The blocker is lifted by its own terms.
+~~All four are now demonstrated on the current build.~~ **Corrected above: gates 1–3 are
+demonstrated, gate 4 is not.** The user was asked and chose sky reprojection as the next
+milestone, so that work proceeded on the strength of gates 1–3.
 
 The remaining aliasing (the stair edges, the 41.2 % sky rejection, the weak 2×2 jitter pattern)
 is therefore a **reconstruction quality** problem. That inverts the working assumption of most of
 this project, and it is the second time the evidence has forced that inversion (the first was the
 Session 37 course correction).
 
-**Not started, deliberately:** the shader work. The go-ahead is the user's, and the user was
-asleep. Sky reprojection, the 8-sample Halton with a *measured* amplitude, and previous-depth
-history are all queued behind that decision.
+**Sky reprojection has since been implemented** (user chose it from the options offered):
+`ReprojectSky()` in `tools/taa_resolve.hlsl` reprojects a sky pixel as a *direction* with
+`w = 0`, so the translation column of the matrix contributes nothing and only rotation moves
+it. New reason codes `R_SKYDIR` (white, accumulates) and `R_SKYHIT` (orange, sky ray landing on
+geometry) split the old unconditional `R_SKY`, so the histogram keeps sky separable. Build
+md5 `53977a289438e32f0e93bf6c9797cf7c`, `SMOKE TEST PASS`. **Not yet validated in-world.**
+
+The 8-sample Halton with a *measured* amplitude and previous-depth history remain queued.
 
 ### Still open, and stated as open
 
