@@ -2510,4 +2510,50 @@ that looks like a quiet one.
 
 **Operational rule this forces:** when a run goes silent, check whether the game is actually still
 rendering before interpreting the log. Two screenshots three seconds apart is cheap and decisive.
-A silent log from a hung process is not evidence about anything.
+A silent log from a hung process is not evidence about anything.### Course correction — the CPU-side camera is live, so the CBREAD detour may be unnecessary
+
+This is the most consequential finding of the session and it **reopens the project's direction.**
+
+The entire CBREAD investigation exists to answer one premise: that the camera acquisition
+"stops working after the loading phase", so nothing publishes in-world and the resolve is
+reprojecting against a frozen camera. That premise was the stated reason for hunting a camera
+at draw time instead of using the CPU-side one.
+
+**The premise does not hold in the current build.** Parsing every `taa: cam` line in
+`logs/proxy.log`:
+
+| run | in-world span | cam lines | `camframe` cur/prev consecutive | `pubframe` advance |
+|---|---|---|---|---|
+| 0 | 608 s | 130 | **130 / 130 — zero gaps** | 214 → 38914 |
+| 1 | 106 s | 23 | **23 / 23 — zero gaps** | 279 → 6879 |
+
+Not one gap in 153 samples across nearly eleven minutes of in-world rendering. The camera is
+published every frame, and the cur/prev stamps are consecutive throughout. `patch=ok` reaches
+220 743 in run 0, so the jitter patch is being applied, not skipped.
+
+Gate 3 was verified separately by driving the game: idle holds position exactly while
+`pubframe` advances, W moves it Δ=(-1.7,+4.7,0), S moves it Δ=(+2.0,−7.7,0) — opposite sign,
+and position returns to stable after each. So the camera **changes when the player moves**,
+which is what gate 3 asks.
+
+What this means, stated carefully:
+
+- Gates 1 and 2 have strong evidence at the level of the *frame stamps*. Consecutive
+  cur/prev across 153 samples is not proof that the matrix *values* belong to the right
+  frames, but it removes the "the camera stopped updating" hypothesis that motivated CBREAD.
+- Gate 4 — whether reprojection is geometrically correct — is **not** established by this.
+  `tools/check_reproject.py` is the test for it: with the previous matrices equal to the
+  current ones, a pixel must reproject onto exactly itself. It needs a `-Dump 1` payload log,
+  which has not been generated for this build.
+- The CBREAD hang found earlier is a real defect and is still worth fixing, but it is a defect
+  in a subsystem whose necessity is now in doubt. Fixing it does not unblock anything until
+  someone establishes that the CPU camera is insufficient.
+
+**Consequence.** The remaining aliasing — the stair edges, the 41.2 % sky rejection, the weak
+2×2 jitter pattern — is now more likely a *reconstruction quality* problem than a camera
+problem. That is the opposite of the working assumption for most of this project.
+
+The reviewer's prohibition on shader tuning stood until the four gates pass. This evidence
+bears on gates 1–3 but does not close gate 4, so the prohibition is **not** lifted by this
+finding alone. It should be revisited once `check_reproject.py` runs against a current
+payload dump.
