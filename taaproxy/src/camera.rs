@@ -907,6 +907,48 @@ pub fn patch_stats() -> (u64, u64) {
     }
 }
 
+/// One line per *distinct* camera the patch accepts, ever, plus a count of how many
+/// distinct resources have carried it.
+///
+/// This exists to answer the question the resolve cannot answer for itself. The
+/// publisher settles on whichever camera-shaped buffer arrives first, and one run showed
+/// three distinct `(m00, m11)` pairs sharing an identical position — different FOV or
+/// aspect, i.e. genuinely different cameras, not one camera measured three ways. The
+/// resolve reprojects against the camera it publishes; the jitter patch offsets whatever
+/// `Unmap` hands it. If those two are not the same camera, then the subpixel offset is
+/// baked into a projection the scene is not drawn with, the renderer sees an unshifted
+/// grid every frame, and accumulating it changes nothing — which is what the A/B probe
+/// measures. So the signatures have to be comparable on one page, and this is the half
+/// the resolve side has no way to produce.
+///
+/// `m00`/`m11` are row *norms*, so they identify the projection's scale and are unchanged
+/// by rotation. `pos` disambiguates cameras that differ only in where they sit.
+fn log_patch_signature(cam: &Camera, res: usize) {
+    static SEEN: OnceLock<Mutex<std::collections::HashMap<(u32, u32), (u64, std::collections::HashSet<usize>)>>> =
+        OnceLock::new();
+    let key = (cam.m00.to_bits(), cam.m11.to_bits());
+    let (n, nres) = SEEN
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .map_or((0, 0), |mut g| {
+            let e = g.entry(key).or_insert((0, std::collections::HashSet::new()));
+            e.0 += 1;
+            e.1.insert(res);
+            (e.0, e.1.len())
+        });
+    if n == 1 {
+        log(format!(
+            "cam: jitter signature m00={:.6} m11={:.6} m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
+            cam.m00, cam.m11, cam.m22, cam.m23, cam.pos[0], cam.pos[1], cam.pos[2]
+        ));
+    } else if n % 1000 == 0 {
+        log(format!(
+            "cam: jitter signature m00={:.6} m11={:.6} seen={} times over {} resources",
+            cam.m00, cam.m11, n, nres
+        ));
+    }
+}
+
 /// The cheapest of decode()'s guards, tested before reading the whole buffer.
 ///
 /// Five volatile reads reject nearly every buffer on this path: the position's `w` must
@@ -974,7 +1016,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     for i in 0..f.len() {
         f[i] = read_f32(p, i * 4);
     }
-    if decode(&f).is_err() {
+    let Ok(cam) = decode(&f) else {
         bump_patch(true);
         if !SKIP_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
             log(format!(
@@ -983,13 +1025,14 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
             ));
         }
         return false;
-    }
+    };
     bump_patch(false);
     if !PATCH_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
         log(format!(
             "cam: jitter patch applied res={res:#x} jx={jx:.3e} jy={jy:.3e} frame={k}"
         ));
     }
+    log_patch_signature(&cam, res);
     let get = |i: usize| -> f32 { f[i] };
     // row3.head is the negated view axis.
     let r2 = [-get(12), -get(13), -get(14)];
