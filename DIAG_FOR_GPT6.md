@@ -18,8 +18,17 @@ working after the loading phase" — does not exist. What actually happens is a 
 roughly 1030 frames** before the camera is first consumed, after which acquisition holds
 indefinitely.
 
+**And the provenance question that §3b called the sharpest open question is now CLOSED (§3c):**
+the matrices the resolve shader consumes are byte-identical to the matrices the CPU-side decoder
+produced — `cb_vs_struct_maxdiff = 0.000e0` across 68/68 samples over 20 100 frames. The
+pipeline from resource → decode → publish → constant buffer is lossless.
+
 **Read §3b before trusting anything in §3.** It retracts a verification claim this briefing
 originally made.
+
+**Keep one distinction alive.** Provenance proves the *pipeline is faithful*. It does **not**
+prove the source matrices are the ones the game used to render the frame. Those are two claims
+and only the first is established (§3c, "what this does not prove").
 
 ---
 
@@ -108,8 +117,10 @@ that depends on `check_reproject.py`. Camera *decodes* are still happening (`dec
 154 645), so the CPU-side path produces camera values — there is simply no offline payload from
 this run containing a full camera matrix to test them against.
 
-**This is the sharpest open question in the project:** if the resource being published is a
-viewport buffer, what is actually being decoded as the camera, and from where?
+This *was* the sharpest open question in the project — if the resource being published is a
+viewport buffer, what is actually being decoded as the camera, and from where? **It is answered
+in §3c: nothing more was sampled from the dump; a purpose-built diagnostic read the mapped
+constant buffer directly instead.**
 
 The live self-check in `report()` also passes: `vp*pos=(1.22e-4, 0.00e0, -0.099854, 0.00e0)` and
 `(-1.22e-4,-2.44e-4,-0.100067,0.00e0)` — x, y and w ≈ 0, z ≈ `m23`, exactly as `camera.rs:878`
@@ -137,6 +148,46 @@ to two different adjacent frames. Freshness rests on §3's orientation argument,
 
 `0x2f0ae9e0` and `0x2f0af2f0` raise `ZeroDivisionError` in `check_vp.py:72` (`m22 = -sum(...)/n3`).
 Those are not cameras. Expected for non-camera constant buffers, not a defect.
+
+### 3c. VERIFIED: camera provenance is closed (`FC3_TAA_CAMPROV`)
+
+Run: game PID 19748, `-Taa 1 -Dump 0 -Cam 1 -Hw 0.9 -Jit 1 -Rb 0`, `FC3_TAA_CAMPROV=1`.
+Build md5 `8e649897aee3346e0ed0d3552d7c9037`, uniform across all five DLL paths before launch.
+Evidence: `evidence/s38c_provenance.txt` — 68 samples, every 300 frames, `prov #0` → `#20100`.
+
+Why this diagnostic instead of more dump sampling: the `-Dump` path records 127 payload lines out
+of 12 233 `map` lines, so it never captured the camera-bearing mapping (§3b). `CAMPROV` instead
+hooks the resolve's own constant buffer and reads it back.
+
+```
+taa: prov #15000 res=0xf05ac70 camframe=15000/14999 \
+     m=(0.804380,1.430009,-1.000013,-0.100001) pos=(-1926.6,2391.2,188.9) \
+     cb_vs_struct_maxdiff=0.000e0 invVxV_minus_I=1.192e-7 \
+     VP_at_pos=(0.00e0,0.00e0,-0.100098,0.00e0) finite=true temporal=on
+```
+
+Every field is identical across all 68 samples except `camframe` (advancing 1 per resolve) and
+`VP_at_pos.y` flipping between `0.00e0` and `3.05e-5` (float noise).
+
+| field | value | what it proves |
+|---|---|---|
+| `cb_vs_struct_maxdiff` | `0.000e0`, 68/68 | **The load-bearing one.** Reads the *mapped* constant buffer back out and compares it against the struct that filled it, so it covers the transpose and the memcpy. Zero means what the GPU reads is byte-identical to what the decoder produced. |
+| `invVxV_minus_I` | `1.192e-7` | inverse view × view = identity to float32 epsilon |
+| `VP_at_pos` | `(0, 0, m23, 0)` | the camera transformed by its own view-projection lands exactly where `camera.rs:878` predicts |
+| `finite` / `temporal` | `true` / `on` | no NaN, temporal resolve active in every sample |
+| `res` | `0xf05ac70` | constant. `0x2f0ae9e0` in §2/§3b is the *same* buffer at a different address — ASLR across processes, not a different buffer. The projection scalars are identical. |
+
+Camera re-checked live in the same run: holding W (`ui_click.py --key 0x57 --hold 1200`) moved
+`pos` from `(-1926.6,2391.2,188.9)` to `(-1927.2,2393.8,189.0)`, so this is a real camera and not
+a frozen one.
+
+**What this does not prove.** Resource → decode → publish → CB is faithful; it says nothing about
+whether the *source* of that resource is the view the renderer used for the frame. That remains
+the one foundational gap, and it is a different question from everything in §3b.
+
+**Gate 4 is still UNVERIFIED.** `check_reproject.py` has no payload that decodes to a camera, so
+it still cannot test these matrices. It is now documented as a *unit test* of the reprojection
+math, and must not be promoted to engine verification.
 
 ---
 
@@ -179,6 +230,8 @@ Do not redo any of these.
   not per-pixel. `tools/jitter_check.py`: shipping sign reproj error `3.553e-15`, inverted
   `2.342e-03` (~3 px of smear at 1280 wide). Current jitter is **2×2 at ±0.25 px, not Halton**.
 - **No double-patching:** the `Unmap` hook is installed in only one image.
+- **Camera provenance: closed** — `cb_vs_struct_maxdiff = 0.000e0` over 68/68 samples (§3c). The
+  GPU reads exactly what the decoder produced.
 - **`patch_jitter` no longer writes into read-only mappings** — gated on a writable
   `D3D11_MAP` with `D3D11_MAP_FLAG_DO_NOT_WAIT` (0x100000) masked off first. The `skip=` counter
   above is that guard firing correctly, not a failure.
@@ -228,6 +281,15 @@ Camera status:
 grep -a "taa: cam" logs/proxy.log | sed 's/.*taa: cam/taa: cam/' | cut -c1-140 | tail -8
 ```
 
+Provenance (needs `FC3_TAA_CAMPROV=1` in the environment at launch):
+
+```bash
+grep -a "taa: prov" logs/proxy.log | sed 's/.*taa: prov/taa: prov/' | tail -3
+```
+
+`logs/proxy.log` **appends across runs** (~26 MB after two runs). Slice by timestamp or by the
+`res=` value, not by whole-file greps, when only one run's data is wanted.
+
 Gate 4:
 
 ```bash
@@ -238,9 +300,9 @@ cd tools && ../harness/.venv/Scripts/python.exe check_reproject.py ../logs/proxy
 
 ## 8. The question for the reviewer
 
-The camera is no longer the prime suspect, so the remaining aliasing — the stair edges, the
-41.2 % sky rejection, the weak 2×2 jitter pattern — is a **reconstruction quality** problem.
-The proposed order, one independently measurable change at a time:
+The camera is no longer the prime suspect, and provenance is now closed (§3c), so the remaining
+aliasing — the stair edges, the sky rejection, the weak 2×2 jitter pattern — is a **reconstruction
+quality** problem. One independently measurable change at a time:
 
 1. **Sky reprojection.** Reproject *directions*, not positions: reconstruct the current
    view-space direction, transform by the inverse current view rotation only, project with the
@@ -257,10 +319,37 @@ The proposed order, one independently measurable change at a time:
 Two things worth the reviewer's attention before any of that:
 
 - **Re-measure the rejection histogram.** The 57.8 %/41.2 % figures predate the live-camera
-  confirmation and may not describe the current build.
+  confirmation and may not describe the current build. Do not read 41.2 % sky as proof that sky
+  reprojection is the biggest remaining win — some of those pixels are disoccluded or otherwise
+  unsuitable for history reuse.
 - **Temporal stability is unmeasured.** "The whole image jitters slightly when TAA is enabled"
   has never been separated into (a) expected raw-frame sampling jitter, (b) correct temporal
   reconstruction, (c) genuine history-accumulation instability. A fixed-camera sequence compared
   frame-to-frame with TAA on and off would settle it.
 
-**Deliberately not started:** all three items above. The go-ahead is the user's.
+### What §3c changed about the ordering
+
+Provenance was the blocker sitting in front of all three items above, and it is now closed. That
+leaves exactly one foundational question and one measurement outstanding:
+
+1. **Is the source matrix the game's rendering camera?** The pipeline is faithful; the *origin* of
+   the data is still asserted, not demonstrated. This is the last foundational gap, and it is a
+   fresh investigation — it should be scoped, not assumed.
+2. **Temporal stability**, above. It needs a game run with captures, so it is a user decision.
+
+**Deliberately not started:** sky-reprojection validation in-world, the Halton change, and
+previous-depth history. All three are parked behind items 1–2.
+
+**Sky reprojection is implemented, built, and deliberately unvalidated.** `ReprojectSky()` in
+`tools/taa_resolve.hlsl` reprojects a sky pixel as a *direction with `w = 0`*, so the translation
+column contributes nothing and only rotation moves it. Two new reason codes split the old
+unconditional `R_SKY`: `R_SKYDIR` (white — accumulates) and `R_SKYHIT` (orange — the sky ray
+lands on geometry). `R_SKY` survives only in the `DEPTH_REJECTION == 0` permutation, and the
+function is wrapped in `#if DEPTH_REJECTION == 1` because its body reads `gDepthTex`, which that
+permutation does not declare. The decoder carries 9 entries (`taa.rs` `NAMES`/`COLORS`,
+`counts = [0u64; 9]`), and the histogram print is generic over the arrays so it flows through
+without further edits.
+
+**Untested convention:** `reproject_sky()` accepts `jx`/`jy` but nothing currently calls it with
+nonzero values, so "jitter accounted for exactly once" is unverified. Fixing translation-induced
+sky smearing could otherwise introduce jitter-dependent ghosting.
