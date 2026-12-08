@@ -7,6 +7,30 @@ without re-opening leads that are closed.
 Read `DIAG_FOR_GPT6.md` for the full experimental history. This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-08 update — Ghidra session COMPLETE.** Targeted RE of `FC3_d3d11.dll`
+> finished (Ghidra 12.2 headless, project `C:\vibedev\ghidra_fc3\fc3`; phases A–F).
+> Full results, verified-vs-inferred marks, and the Q1–Q4 answers are in
+> **`GHIDRA_FINDINGS.md`**. Headlines:
+> - **Q3 settled — the game never jitters.** AA is spatial FXAA only
+>   (`CAARendererParameterProvider`); previous-frame matrices feed **motion blur**,
+>   not TAA; no temporal/jitter parameter surface exists. The proxy's `Unmap` patch
+>   is the only jitter source — no double-application risk.
+> - **Q1 largely settled — the camera CB is the `CViewportShaderParameterProvider`
+>   block** (constructor `FUN_11a20f80`, registration `FUN_101aa240`), which holds
+>   `ViewProjectionMatrix`@0x090, `ViewRotProjectionMatrix`@0x220, the camera basis
+>   vectors, **and `CullingViewProjectionMatrix`@0x740** in one ~2 KB block. The
+>   proxy's 896-byte CB is a packed upload subset. The exact `Map`/`UpdateSubresource`/
+>   `VSSetConstantBuffers` site is **not statically traceable** (all D3D11 calls are
+>   COM vtable invocations; the only direct imports are `D3D11CreateDevice` +
+>   `CreateDXGIFactory1`).
+> - **Q2/Q4 construction & depth-clear chains are not xref-traceable** for the same
+>   reason; the runtime proxy is the instrument for those.
+> - **Three-cameras (§4) explained:** scene VP + culling VP (+ a Direct variant and a
+>   water/reflection provider) exist by design. The widest runtime FOV (102.4°) is
+>   almost certainly the **culling** camera, not the scene camera. See
+>   `GHIDRA_FINDINGS.md` §6 for the proxy recommendation (jitter every decoded
+>   camera CB, or pick by gameplay FOV and exclude the widest).
+
 ---
 
 ## 1. The one-sentence version
@@ -143,6 +167,12 @@ Which one wins is decided by **arrival order**, not by any policy.
 This is directly relevant to 2a: the jitter patch offsets whatever `Unmap` hands it, and the
 resolve reprojects against whichever camera was published. **If those are two different cameras
 out of these three, neither can work**, and no amount of shader fixing helps.
+
+> **2026-12-08 Ghidra update:** the static RE explains all three — the viewport provider holds
+> scene VP + culling VP by design (plus a Direct variant and a water/reflection provider), and the
+> widest runtime FOV (102.4°) is almost certainly the **culling** camera, not the scene camera.
+> See `GHIDRA_FINDINGS.md` §6 for the discrimination and the proxy recommendation (jitter every
+> decoded camera CB, or pick by gameplay FOV and exclude the widest).
 
 ---
 
@@ -356,9 +386,20 @@ before launching.
 ## 11. Immediate next steps, in order
 
 1. **Resolve §2b first.** Is camera acquisition flaky-per-run, or did something regress? Run once
-   more and check whether `decodes` stays 0. This gates everything else — a Ghidra finding cannot
-   be validated against a runtime that publishes no camera.
-2. **Then Q1 / Q3 in Ghidra**, starting at the CB upload in `FC3_d3d11.dll`.
-3. Cross-check the three-cameras problem (§4) against whatever Q1 finds.
+   more and check whether `decodes` stays 0. This gates everything else — the Ghidra findings
+   (GHIDRA_FINDINGS.md) cannot be validated against a runtime that publishes no camera.
+2. **Apply the camera-selection fix from GHIDRA_FINDINGS.md §6.** The static RE shows the engine
+   uploads scene VP + culling VP (+ Direct/water variants) by design, and the widest runtime FOV
+   (102.4°) is the culling camera. Either jitter **every** decoded camera CB (harmless for culling/
+   reflection) or select by gameplay FOV (~65°) and exclude the widest. This is the leading
+   candidate explanation for §2a (jitter landing on a non-scene CB).
+3. **Re-test §2a end-to-end** once §2b publishes a camera and the selection fix is in: does the
+   resolve stop being a visual no-op?
 4. Only once camera identity is settled: revisit sky reprojection and the Halton sequence. Both
    are parked.
+
+> Ghidra Q1–Q4 are answered in **GHIDRA_FINDINGS.md** (§5). Q2 (matrix construction) and Q4
+> (depth creation/clear chain) are **not statically traceable** — all D3D11 calls are COM vtable
+> invocations and the fill function is reached via the provider object, not the block global — so
+> the runtime proxy remains the instrument for those. Do not re-attempt static xref tracing of the
+> upload/fill path; it is a verified dead end (§4 of GHIDRA_FINDINGS.md).

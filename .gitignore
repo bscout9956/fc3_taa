@@ -21,3 +21,6 @@ smoketest_bin/*.log
 
 # capture artifacts
 evidence/
+
+# REA MCP daemon runtime mailbox
+rea_mbox/
