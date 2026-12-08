@@ -1982,3 +1982,30 @@ Read together with the histogram, this locates what is still wrong:
 So the remaining work is coverage, not correctness: reproject sky as a direction (inverse
 view rotation, no translation) so those 41% can accumulate, and keep a previous-depth buffer
 so the depth test becomes a real current-vs-history comparison instead of a local gradient.
+
+### Housekeeping: the camera-discovery scanners are gone
+
+Fourteen one-off scripts were removed once the camera decode was verified in-game:
+`find_camera.py`, `find_known_values.py`, `find_triple.py`'s siblings
+`scan_cbread.py`, `scan_relaxed.py`, `scan_unmap_matrices.py`, `scan_delta.py`,
+`scan_proj_matrices.py`, `inspect_cb.py`, `inspect_vp.py`, `dump_cb_layout.py`,
+`dump_res.py`, `join_cb_bind.py`, `join_pscb_unmap.py`, `decode_camera.py`.
+
+Every mention of them earlier in this file is **history, not a live tool**. They existed to
+answer "where is the camera in the per-frame buffer", and that question is closed: the decode
+now runs every frame and self-checks via the `cam #N ... vp*pos=` line, with `check_vp.py` and
+`check_vp_inv.py` as the offline gates.
+
+What was deliberately kept, and why:
+
+- `vtslot.py` and `sigcheck.py` — the crate hand-declares its FFI with no `winapi` crate, and
+  a wrong signature or vtable index has taken the game down more than once. These are guards,
+  not history.
+- `check_vp.py`, `check_vp_inv.py`, `check_reproject.py`, `jitter_check.py` — the four
+  verification gates.
+- `compile_hlsl`, `launch_game.ps1`, `ui_click.py`, `smoketest.rs` — the build and run recipe.
+- `bin_backup_d3d11.dll` / `bin_backup_dxgi.dll` — the pristine game DLLs, the restore path.
+
+`tools/cap_rect.py` was added: the capture script had been living only in `%TEMP%` and would
+have been lost. It grabs the game window rect to a PNG; it needs the harness venv
+(`./harness/.venv/Scripts/python.exe`) because bare `python` has no `mss`.
