@@ -1774,4 +1774,50 @@ clear of the 1280x720 buffer each frame is the one whose pre-state holds scene d
 every clear, last one wins" leaves the persistent buffer holding the current frame's world depth
 by the time Present runs — no clear-index heuristic required.
 
-Deployed build: md5 `60081de602488e685229f737505c3b47`.
+Deployed build: md5 `60081de602488e685229f737505c3b47`.### Addendum: depth capture works — SHOWDEPTH shows a scene
+
+The pre-clear capture is wired up and **verified visually**. `FC3_TAA_SHOWDEPTH=1` in-world now
+renders the near weapon as a dark silhouette in the lower right, with foliage structure faintly
+visible, over a white sky. Near is dark and far is white, which is the expected non-reversed
+convention the operator described from the gun being black.
+
+This is the first time the depth visualisation has shown anything other than uniform white.
+
+**The bug that stopped it working the first time, and why it is worth writing down.**
+
+The first build after the capture was added produced zero `[capture]` lines and still rendered
+white. The code was correct; the *image* was wrong. The hook attribution in the log gave it away:
+
+```
+immediate context=0xa4318c0
+hook ClearDepthStencilView slot=53 obj=0xa4318c0   <- image A only
+hook CreateTexture2D slot=5 obj=0xe820088          <- twice, different old= values
+hook Present(factory) slot=8 ...                   <- image B
+```
+
+The proxy is loaded twice, as `d3d11.dll` and `dxgi.dll`, and **each copy has its own statics**.
+`CreateTexture2D` is hooked by both images because `ensure_device_hooks` is deliberately called
+from two places. The clear hook was installed only from `on_device_created`, which runs in the
+image that saw `D3D11CreateDevice` — image A. But `BACK_W`/`BACK_H` are set in `on_present`, which
+runs in the image that hooked Present — image B. So image A's size gate compared against
+`BACK_W == 0` and silently rejected every clear, and even if it had not, the capture texture
+would have lived in image A's statics where image B's resolve cannot see it.
+
+Fix: `ensure_clear_hook(ctx)` is now called from `device_and_context` as well, so the image that
+runs the resolve hooks the clear too. Hooking the same context twice chains through, so each
+image captures once. The log now shows both hooks, and `[capture] 1280x720 depth capture ready`.
+
+This is exactly the failure `AGENTS.md` rule 13 (tag log lines with the emitting instance) exists
+to make visible. It is still not implemented, and the diagnosis here needed the two `CreateTexture2D`
+lines' differing `old=` values as the only clue that two images were involved.
+
+**Where the numbers stand.** Decode rate went from 0.4% (`decodes=145259 rejects=25188368`) to
+8.5% (`decodes=292279 rejects=3160295`) at this camera angle. That is a large improvement but
+still mostly rejects, and it should not be over-read: the camera is looking at a wide outdoor
+scene where much of the frame is sky, and sky reads 1.0 and is rejected by design. The sky-as-
+direction work is the known next item, not a regression.
+
+**Depth convention: not reversed.** Confirmed by the operator (near gun is black) and consistent
+with the capture. No flip was added.
+
+Deployed build: md5 `b55ca1e0bf604374dbae5ba433ac44d3`.

@@ -21,7 +21,7 @@
 //!   below), so the game never loads d3dcompiler_47.dll at runtime.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::log;
@@ -149,6 +149,8 @@ const FMT_D24_UNORM_S8_UINT: u32 = 45;
 // itself is *not* a shader-resource format, so probing it never works; this is the
 // one that does when the game created the buffer typeless.
 const FMT_R24_UNORM_X8_TYPELESS: u32 = 46;
+/// The typeless shape the game's depth-stencil textures are actually created in.
+const FMT_R24G8_TYPELESS: u32 = 44;
 // shared/dxgiformat.h:29 — 16, not 10 (10 is R16G16B16A16_FLOAT).
 const FMT_R32G32_FLOAT: u32 = 16;
 
@@ -693,6 +695,24 @@ static CLEAR_NO_RES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CLEAR_NOT_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CLEAR_EVENTS: AtomicU32 = AtomicU32::new(0);
 
+// The persistent depth capture the resolve actually reads.
+//
+// The engine clears the scene depth twice per frame and only the second clear's
+// pre-state holds it, so the copy has to be issued inside the clear hook — by the
+// time Present runs the buffer has been wiped. Same typeless format as the source,
+// so CopyResource is a same-format copy, with an SRV in the compatible view format.
+static CAPTURE_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static CAPTURE_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static CAPTURE_W: AtomicU32 = AtomicU32::new(0);
+static CAPTURE_H: AtomicU32 = AtomicU32::new(0);
+static CAPTURE_SRC: AtomicU64 = AtomicU64::new(0);
+static CAPTURE_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
+/// Set once a capture has been issued for the frame now being presented, and cleared
+/// by on_present. Without it the resolve would quietly consume the previous frame's
+/// depth, which reprojects against the wrong camera and presents as a subtle
+/// smearing bug rather than as a missing capture.
+static CAPTURED: AtomicU32 = AtomicU32::new(0);
+
 /// Record a texture the game created with the depth-stencil bind flag. Called from
 /// the ID3D11Device::CreateTexture2D thunk in the parent module.
 ///
@@ -713,6 +733,82 @@ static CLEAR_EVENTS: AtomicU32 = AtomicU32::new(0);
 ///
 /// GetResource and QueryInterface each AddRef, so both owned references are held by
 /// guards and released on every path out of this function.
+/// Create the GPU-resident depth capture and its SRV, once, at back-buffer size.
+unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
+    let tex = CAPTURE_TEX.load(Ordering::Relaxed);
+    if !tex.is_null()
+        && CAPTURE_W.load(Ordering::Relaxed) == w
+        && CAPTURE_H.load(Ordering::Relaxed) == h
+    {
+        return true;
+    }
+    // The SRV belongs to the texture it describes, so both go together.
+    release(CAPTURE_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
+    release(CAPTURE_TEX.swap(std::ptr::null_mut(), Ordering::Relaxed));
+
+    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+    let mut desc = Tex2DDesc {
+        width: w,
+        height: h,
+        mip_levels: 1,
+        array_size: 1,
+        format: FMT_R24G8_TYPELESS,
+        sample_count: 1,
+        sample_quality: 0,
+        usage: USAGE_DEFAULT,
+        bind_flags: BIND_SHADER_RESOURCE,
+        cpu_access_flags: 0,
+        misc_flags: 0,
+    };
+    let mut new_tex = std::ptr::null_mut();
+    let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    if hr != 0 || new_tex.is_null() {
+        log(format!("taa: [capture] CreateTexture2D hr={}", hr_name(hr)));
+        return false;
+    }
+
+    let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
+    let mut sdesc = SrvDesc::default();
+    sdesc.format = FMT_R24_UNORM_X8_TYPELESS;
+    sdesc.view_dimension = SRV_DIM_TEXTURE2D;
+    sdesc.most_detailed_mip = 0;
+    sdesc.mip_levels = u32::MAX;
+    let mut srv = std::ptr::null_mut();
+    let hr2 = fsrv(dev, new_tex, &sdesc, &mut srv);
+    if hr2 != 0 || srv.is_null() {
+        log(format!("taa: [capture] CreateSRV hr={}", hr_name(hr2)));
+        release(new_tex);
+        return false;
+    }
+
+    CAPTURE_TEX.store(new_tex, Ordering::Relaxed);
+    CAPTURE_SRV.store(srv, Ordering::Relaxed);
+    CAPTURE_W.store(w, Ordering::Relaxed);
+    CAPTURE_H.store(h, Ordering::Relaxed);
+    log(format!("taa: [capture] {}x{} depth capture ready", w, h));
+    true
+}
+
+/// Copy the scene depth into the capture, ordered ahead of the clear that is about
+/// to destroy it. No mapping, no readback, no CPU work: the copy is queued on the
+/// same immediate context and therefore lands before the clear.
+unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
+    let dev = crate::DEVICE.load(Ordering::Relaxed);
+    if dev.is_null() || ctx.is_null() {
+        return;
+    }
+    if !ensure_capture(dev, w, h) {
+        if CAPTURE_FAIL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
+            log("taa: [capture] setup failed; depth stays unavailable");
+        }
+        return;
+    }
+    let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+    f_copy(ctx, CAPTURE_TEX.load(Ordering::Relaxed), tex);
+    CAPTURE_SRC.store(tex as usize as u64, Ordering::Relaxed);
+    CAPTURED.store(1, Ordering::Relaxed);
+}
+
 pub unsafe fn note_clear_dsv(
     ctx: *mut c_void,
     dsv: *mut c_void,
@@ -720,7 +816,7 @@ pub unsafe fn note_clear_dsv(
     depth: f32,
     stencil: u32,
 ) {
-    if !diag_clear() || dsv.is_null() {
+    if dsv.is_null() {
         return;
     }
     let mut res: *mut c_void = std::ptr::null_mut();
@@ -747,6 +843,21 @@ pub unsafe fn note_clear_dsv(
     let f_desc: unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc) =
         std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
     f_desc(tex, &mut desc);
+
+    // Production path. Only a typeless, single-sample, back-buffer-sized depth
+    // texture can serve as a reprojection source, so everything else is ignored
+    // rather than copied into the capture.
+    if desc.sample_count == 1
+        && desc.format == FMT_R24G8_TYPELESS
+        && desc.width == BACK_W.load(Ordering::Relaxed)
+        && desc.height == BACK_H.load(Ordering::Relaxed)
+    {
+        capture_depth(ctx, tex, desc.width, desc.height);
+    }
+
+    if !diag_clear() {
+        return;
+    }
 
     let key = tex as usize;
     let mut seen = CLEAR_SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
@@ -1429,7 +1540,16 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
     if DEPTH_MODE.load(Ordering::Relaxed) != 0 {
         return;
     }
-    let tex = DEPTH_TEX.load(Ordering::Relaxed);
+    // The pre-clear capture is preferred: the game's own depth texture reads cleared
+    // by the time Present runs, because the engine clears it a second time after the
+    // scene has written to it.
+    let using_capture =
+        CAPTURED.load(Ordering::Relaxed) != 0 && !CAPTURE_TEX.load(Ordering::Relaxed).is_null();
+    let tex = if using_capture {
+        CAPTURE_TEX.load(Ordering::Relaxed)
+    } else {
+        DEPTH_TEX.load(Ordering::Relaxed)
+    };
     if tex.is_null() {
         // The game has not created a depth texture yet (menu screens often do
         // not). Try again on a later present, up to a bounded budget.
@@ -1444,8 +1564,11 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
     // A depth buffer that is not the size of the back buffer cannot reproject onto
     // it. Note that this does NOT latch DEPTH_MODE: the game may still be creating
     // the real one, and note_depth_texture resets the mode when it does.
-    let dw = DEPTH_W.load(Ordering::Relaxed);
-    let dh = DEPTH_H.load(Ordering::Relaxed);
+    let (dw, dh) = if using_capture {
+        (CAPTURE_W.load(Ordering::Relaxed), CAPTURE_H.load(Ordering::Relaxed))
+    } else {
+        (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed))
+    };
     if dw != bw || dh != bh {
         if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
             log(format!(
@@ -2415,6 +2538,9 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         }
         crate::CTX.store(ctx, Ordering::Relaxed);
     }
+    // This image runs the resolve, so it needs its own clear hook: the depth capture
+    // is only usable here, where BACK_W is known and the SRV can be bound.
+    crate::ensure_clear_hook(ctx);
     (dev, ctx)
 }
 
@@ -2473,6 +2599,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     BACK_W.store(desc.width, Ordering::Relaxed);
     BACK_H.store(desc.height, Ordering::Relaxed);
     probe_depth(dev, desc.width, desc.height);
+    // The capture described this frame and has now been consumed. Clearing it here
+    // rather than at the end keeps every early return below from leaving a stale
+    // frame's depth available to the next present.
+    CAPTURED.store(0, Ordering::Relaxed);
 
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;

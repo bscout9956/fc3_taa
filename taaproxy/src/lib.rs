@@ -1934,6 +1934,32 @@ unsafe extern "system" fn thunk_clear_dsv(
     f(this, dsv, clear_flags, depth, stencil);
 }
 
+/// Install the ClearDepthStencilView hook on `ctx`.
+///
+/// Both proxy images need this, not only the one that saw D3D11CreateDevice. The
+/// resolve runs in the image that hooked Present, and that is the image whose BACK_W
+/// gets set; a capture taken in the other image has no back-buffer size to validate
+/// against, and its capture texture would be invisible to the resolve regardless.
+/// Hooking the same context twice chains through, so each image captures once.
+///
+/// Kept out of install_context_hooks on purpose: that function is all-or-nothing and
+/// leaves its guard unset when any slot fails, which would make the next device
+/// creation retry and double-hook the slots that already succeeded.
+pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
+    if ctx.is_null() || CLEAR_HOOKED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if hook_slot(
+        "ClearDepthStencilView",
+        ctx,
+        53,
+        thunk_clear_dsv as *mut c_void,
+        &ORIG_CLEAR_DSV,
+    ) {
+        CLEAR_HOOKED.store(1, Ordering::Relaxed);
+    }
+}
+
 /// Patch the context slots we observe. Returns true only if every slot is hooked,
 /// so the caller's guard is left unset when any patch failed and a later attempt
 /// can retry them.
@@ -1979,21 +2005,7 @@ unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
         if install_context_hooks(ctx) {
             CTX_HOOKED.store(1, Ordering::Relaxed);
         }
-        // Kept out of install_context_hooks on purpose: that function is all-or-nothing
-        // and its guard is unset when any slot fails, which would make the next device
-        // creation retry and double-hook the slots that already succeeded. A separate
-        // guard means this one slot can fail without disturbing the rest.
-        if CLEAR_HOOKED.load(Ordering::Relaxed) == 0
-            && hook_slot(
-                "ClearDepthStencilView",
-                ctx,
-                53,
-                thunk_clear_dsv as *mut c_void,
-                &ORIG_CLEAR_DSV,
-            )
-        {
-            CLEAR_HOOKED.store(1, Ordering::Relaxed);
-        }
+        ensure_clear_hook(ctx);
     }
     ensure_device_hooks(dev);
 }
