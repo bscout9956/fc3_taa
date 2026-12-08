@@ -2111,3 +2111,29 @@ committed. Camera acquisition is **not**, and everything downstream of it is cur
 measuring nothing. Sky reprojection and the 8-sample Halton are on hold until the camera
 is live again, because tuning either against a stale matrix produces numbers that mean
 nothing.
+
+### Session 35 addendum — the Cheat Engine signatures do not exist in this build
+
+Step 1 of the reviewer's option 1 was to scan the DLL. Done, and it is a clean negative.
+
+Search sanity-checked first: `55 8B EC` matches 99,663 times in `FC3_d3d11.dll`, so the
+search itself works. The PE has a normal 29 MB `.text` and is not packed.
+
+| pattern | FC3_d3d11.dll | FC3.dll | farcry3.exe |
+|---|---|---|---|
+| `F3 0F 10 40 10 F3 0F 11 85 48` (INJECT, 10 B) | **0** | 0 | 0 |
+| `F3 0F 10 4F 28 F3 0F 10 46` (FOV, 9 B) | **0** | 0 | 0 |
+| `F3 0F 10 40 10` (INJECT prefix, 5 B) | 273 | 273 | 0 |
+| `F3 0F 10 4F 28` (FOV prefix, 5 B) | 29 | 29 | 0 |
+
+The 5-byte prefixes are abundant, but the bytes that follow are unrelated — the most common
+continuation after `F3 0F 10 4F 28` is `0F 2E C1 9F F6 C4 44 7B` (a `comiss`), and nothing
+is followed by the `F3 0F` the table expects. There is no near-miss to relax toward.
+
+**Conclusion: the table targets a different build of Far Cry 3.** The idea behind option 1 is
+not wrong; the byte patterns simply are not present in this install. Only one copy of
+`FC3_d3d11.dll` exists in `bin/`, dated with the rest of the 2026-12-06 install.
+
+Option 1 is therefore exhausted as written. The reviewer's stated fallback is option 3 —
+the CBREAD machinery, reading the constants at draw time rather than recovering the upload
+path.
