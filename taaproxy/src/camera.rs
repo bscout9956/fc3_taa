@@ -780,6 +780,12 @@ fn jitter_px(k: u32) -> (f32, f32) {
 }
 
 pub fn jitter_enabled() -> bool {
+    // Jitter follows the TAA pause. An "off" segment has to be the plain game image:
+    // leave the offset in and the raw frames stay sub-pixel shifted with nothing to
+    // resolve them, so there is no stable baseline to compare the resolved ones to.
+    if crate::taa::runtime_paused() {
+        return false;
+    }
     static V: OnceLock<bool> = OnceLock::new();
     *V.get_or_init(|| std::env::var("FC3_TAA_JITTER").map(|v| v != "0").unwrap_or(false))
 }

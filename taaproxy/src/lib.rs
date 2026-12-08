@@ -62,6 +62,7 @@ extern "system" {
 // rather than hotkey-registered: no message loop needed, and it works regardless
 // of which window has focus.
 const MARKER_VK: i32 = 0x79; // VK_F10
+const TOGGLE_VK: i32 = 0x78; // VK_F9
 
 /// Arm the dump gate and the CB readback burst. Shared by the F10 press and the timed
 /// arm below: the two paths must do exactly the same thing, or a run that cannot
@@ -122,6 +123,7 @@ fn spawn_marker_thread() {
             arm_dump_burst("timed");
         }
         let mut was_down = false;
+        let mut was_toggled = false;
         loop {
             let pressed = (unsafe { GetAsyncKeyState(MARKER_VK) } as u16 & 0x8000) != 0;
             if pressed && !was_down {
@@ -132,6 +134,16 @@ fn spawn_marker_thread() {
                 unsafe { MessageBeep(0) };
             }
             was_down = pressed;
+
+            // F9 toggles the resolve at runtime. Same polling as F10, so an injected
+            // keypress will not register here either -- drive it from a real keyboard.
+            let tog = (unsafe { GetAsyncKeyState(TOGGLE_VK) } as u16 & 0x8000) != 0;
+            if tog && !was_toggled {
+                let paused = taa::toggle_runtime();
+                unsafe { MessageBeep(if paused { 0x1001 } else { 0x1000 }) };
+            }
+            was_toggled = tog;
+
             unsafe { Sleep(20) };
         }
     });

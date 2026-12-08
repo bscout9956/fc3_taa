@@ -1172,7 +1172,41 @@ fn note_swapchain(swapchain: *mut c_void) {
     }
 }
 
+/// Runtime TAA pause (F9). The environment decides whether the pass is *allowed at
+/// all*; this decides whether it is running *right now*. Kept separate from ENABLED
+/// because ENABLED is a OnceLock whose value is also what the startup log line
+/// reports, and rewriting it would make the log lie about how the run was launched.
+static RUNTIME_PAUSED: AtomicU32 = AtomicU32::new(0);
+/// Set when the pause is lifted, and consumed by the next resolve. The clear has to
+/// happen on the render thread: the device context belongs to it, while the toggle
+/// arrives from the marker thread, and ID3D11DeviceContext is not thread-safe.
+static CLEAR_REQUESTED: AtomicU32 = AtomicU32::new(0);
+
+pub fn runtime_paused() -> bool {
+    RUNTIME_PAUSED.load(Ordering::Relaxed) != 0
+}
+
+/// Flip the runtime pause. Returns the new paused state.
+pub fn toggle_runtime() -> bool {
+    let paused = !runtime_paused();
+    RUNTIME_PAUSED.store(paused as u32, Ordering::Relaxed);
+    // Resuming onto history written before the pause would blend two different
+    // renderings, so ask for a clear rather than letting it converge from stale data.
+    if !paused {
+        CLEAR_REQUESTED.store(1, Ordering::Relaxed);
+    }
+    log(format!(
+        "taa: runtime toggle -> TAA {}",
+        if paused { "OFF (F9)" } else { "ON (F9)" }
+    ));
+    paused
+}
+
 pub fn enabled() -> bool {
+    env_enabled() && !runtime_paused()
+}
+
+fn env_enabled() -> bool {
     *ENABLED.get_or_init(|| {
         let on = std::env::var("FC3_TAA").map(|v| v == "1").unwrap_or(false);
         let mode = if diag_blit() {
@@ -1726,28 +1760,33 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     HIST_H.store(h, Ordering::Relaxed);
     HIST_FMT.store(fmt, Ordering::Relaxed);
 
-    // Clear both buffers so the first resolve does not blend uninitialised memory.
-    let ctx = crate::CTX.load(Ordering::Relaxed);
-    if !ctx.is_null() {
-        let fclear: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32) =
-            std::mem::transmute(*vt(ctx).add(50));
-        let fset_rt: OmRtFn = std::mem::transmute(*vt(ctx).add(CTX_OM_RT));
-        let zero = [0.0f32; 4];
-        // RTV goes in the render-target array, not the depth-stencil argument:
-        // OMSetRenderTargets(NumViewports, ppRenderTargetViews, pDepthStencilView).
-        // An earlier version passed the history RTV as the DSV, which briefly
-        // bound a colour view where a depth view belongs while it was cleared.
-        for i in 0..2 {
-            let rtv = HIST_RTV[i].load(Ordering::Relaxed);
-            let rtvs: [*mut c_void; 1] = [rtv];
-            fset_rt(ctx, 1, rtvs.as_ptr(), std::ptr::null_mut());
-            fclear(ctx, rtv, zero.as_ptr());
-        }
-        let null_rt: [*mut c_void; 1] = [std::ptr::null_mut()];
-        fset_rt(ctx, 1, null_rt.as_ptr(), std::ptr::null_mut());
-    }
-    log("taa: history buffers cleared");
+    clear_history();
     true
+}
+
+/// Clear both history buffers. Render thread only.
+unsafe fn clear_history() {
+    let ctx = crate::CTX.load(Ordering::Relaxed);
+    if ctx.is_null() {
+        return;
+    }
+    let fclear: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32) =
+        std::mem::transmute(*vt(ctx).add(50));
+    let fset_rt: OmRtFn = std::mem::transmute(*vt(ctx).add(CTX_OM_RT));
+    let zero = [0.0f32; 4];
+    // RTV goes in the render-target array, not the depth-stencil argument:
+    // OMSetRenderTargets(NumViewports, ppRenderTargetViews, pDepthStencilView).
+    // An earlier version passed the history RTV as the DSV, which briefly
+    // bound a colour view where a depth view belongs while it was cleared.
+    for i in 0..2 {
+        let rtv = HIST_RTV[i].load(Ordering::Relaxed);
+        let rtvs: [*mut c_void; 1] = [rtv];
+        fset_rt(ctx, 1, rtvs.as_ptr(), std::ptr::null_mut());
+        fclear(ctx, rtv, zero.as_ptr());
+    }
+    let null_rt: [*mut c_void; 1] = [std::ptr::null_mut()];
+    fset_rt(ctx, 1, null_rt.as_ptr(), std::ptr::null_mut());
+    log("taa: history buffers cleared");
 }
 
 /// Make sure we have an SRV-able mirror of the swapchain's back buffer and
@@ -2806,6 +2845,12 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
 
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;
+    }
+    // A pause lifted while the pass was off left history holding a pre-pause
+    // rendering. Drop it here, on the thread that owns the context, before the
+    // first resolve reads it.
+    if CLEAR_REQUESTED.swap(0, Ordering::Relaxed) != 0 {
+        clear_history();
     }
     if !ensure_source(dev, desc.width, desc.height, desc.format) {
         return;
