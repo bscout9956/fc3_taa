@@ -2305,3 +2305,161 @@ Two review items are left alone rather than fixed blind:
   cheap hint would let a later Unmap in the same frame retry, but the hint would then run on
   every Unmap — and the 7× framerate regression (110 → 15.6 FPS) came from exactly this kind
   of per-Unmap cost. Not worth it without a measurement.
+## Session 37 — the camera is reachable at draw time, and the window that never closed
+
+Two results. The first is the most important finding of the project so far: **a camera-shaped
+constant buffer was read back in-world, and its contents agree with the camera the resolve was
+publishing at the same instant.** The second is that the run which produced it was measuring
+itself badly, for a reason that took a while to see.
+
+### The breakthrough, and what it does not prove
+
+In-world, inside Dr. Earnhardt's Mansion, a dense bind-time CBREAD run produced 526 payloads of
+which 24 decoded as a valid camera:
+
+```
+frame=9933 b1 hook vsslot1  cb=0x288688f8 m00=0.804380 m11=1.430009
+  m22=-1.000013 m23=-0.100001 pos=(-1926.6,2391.2,188.9)
+```
+
+Slot `vsslot1` on the same buffer `cb=0x288688f8` carried 19 OK of 46 reads; `psslot1` 3 of 90.
+Rejections were `short: 409`, `pos_w: 92`, `w_col: 1` — no `norms` or `ortho` rejections among
+the ones that passed. The decoded position `(-1926.6, 2391.2, 188.9)` **matches the CPU-side
+camera the resolve published in the same run**, which is an independent cross-check: a garbage
+payload does not reproduce another subsystem's camera position to one decimal place.
+
+Three distinct projections were published at that one position (`m00/m11` = 0.804380/1.430009,
+1.303225/2.316845, 1.569685/2.790552), all sharing `m22=-1.000013`, `m23=-0.100001`. They differ
+only in the diagonal, so they are different FOV or aspect — genuinely different cameras, not
+corruption. Which one the resolve receives is decided by arrival order. That selection problem is
+real and separately recorded, but it is **not** the frozen camera: nothing publishes after
+present ~2280, so no selection policy rescues a camera that never arrives.
+
+**What this does not prove.** Every one of the 26 decodes carries the *same* position, and every
+read in the burst carries the same frame stamp. So this run establishes that a camera is
+reachable at draw time and that its contents are consistent with the CPU camera. It does **not**
+establish whether that buffer is updated per frame, because the measurement could not tell
+"updates to the same value" from "never updates". That distinction is the whole question, and it
+is still open.
+
+### The window that never closed
+
+`tools/camdecode.py` (a faithful Python port of `camera.rs::decode`, self-tested by reproducing
+173 logged decodes with zero mismatches) found the run's structure:
+
+| burst | reads | span | distinct `frame=` |
+|---|---|---|---|
+| 0 | 526 | 140 ms | 1 (9933) |
+| 1 | 1388 | 325 ms | 2 (9933, 9934) |
+
+1914 readbacks in half a second, every one a forced GPU sync. The reason is visible in the log:
+
+```
+taa: [cbcan] window open from frame=9933 for 40 frames
+```
+
+and **no `window closed` line anywhere in a 715-second log.** `cbcan_gate()` bounded the dense
+window with `camera::frame_index()`, which reads `OFF_NXT` from the shared section and is advanced
+by `advance_frame()` in Present. That counter stalled. With it stalled, `cur.wrapping_sub(start)`
+never reached 40, the window stayed open, `scan` stayed true, and the throttle was silently off —
+every bind read, with no dedup, for the rest of the run.
+
+So the dense scan's own termination condition depended on the one counter that was broken. A
+bounded window has to be bounded by something that cannot stall.
+
+**Fix.** The window is now bounded by a local bind counter (`FC3_TAA_CBCAN_BINDS`, default 4000)
+and a wall-clock deadline (`FC3_TAA_CBCAN_MS`, default 2000), whichever lands first. Both edges
+log the reason, and both still log `frame_index()` — because a stalled counter is itself worth
+seeing, and the old design hid it behind a window that never closed. `frame_index()` is no longer
+a *bound*, only an observation.
+
+**Second fix.** Every logged payload now carries `seq=`, a plain monotonic readback counter.
+`frame=` alone cannot order reads, as the table above shows. With `seq=` the reads stay orderable
+and their spacing measurable even when `frame_index()` does not move, which is exactly the
+measurement needed to answer "does this buffer change per frame" without depending on the
+resolve's counter. `tools/camdecode.py`'s parser treats `frame=`, `seq=` and `ms=` as three
+independent optional groups so old and new logs both parse.
+
+### A measurement trap, recorded so it is not repeated
+
+The tail of the log looked like byte-identical payloads across different `cb` pointers at
+different sizes (608/624/672/736/752/896 bytes sharing a prefix), with `ms=0`. That reads like a
+stale staging buffer being re-mapped, which would have invalidated everything downstream.
+
+It was an artifact of how I looked. Comparing the *last* payload retained per size shows the
+sizes genuinely differ — 896 begins `a2d14a3f…`, 624 begins `053a293f…`. The identical-looking
+tail lines were repeated reads of the *same* buffer at the same instant. `readback_cb` copies
+`CopyResource(staging, cb)` in the right direction and `Map(READ)` on a staging buffer is a sync
+point, so there is no staleness bug here. The conclusion: **do not judge payload identity from a
+tail; compute it.**
+
+### Four defects fixed earlier in the session
+
+**1. `cbslots_write` did a full `std::fs::write` on every `SetConstantBuffers` bind, unguarded by
+`DUMP_OPEN`.** With CBREAD enabled and the gate closed that was dozens of disk writes per frame
+and held the game at about **1 FPS**. The comment on `CBSLOTS_PATH` had always claimed the I/O was
+"bounded to the burst"; nothing enforced it. Both hook sites are now gated on
+`cbread_enabled() && DUMP_OPEN`. Verified: the menu returned to 120 FPS after the fix.
+
+*Measurement trap:* `present #` is logged only **every 120th** present, so 1000 ms between those
+lines means 120 FPS, not 1 FPS. My first FPS estimate from that was wrong by two orders of
+magnitude.
+
+**2. `cbcan_gate()` was called before the `DUMP_OPEN` check**, so it burned its whole frame
+window on binds that read nothing. The first CBCAN run logged `window open from frame=0` then
+`window closed at frame=25 after 0 reads`. The gate is now asked only once the dump gate is open.
+
+**3. Injected keypresses do not register with the F10 poll.** `GetAsyncKeyState(VK_F10)` did not
+see an injected `0x79`; no `MARKER` line appeared. Added a timed arm, `FC3_TAA_DUMPARM_MS`, with
+`arm_dump_burst(why)` shared by the F10 path and the marker thread, preserving the
+`### MARKER {why} ts_ms=…` format so existing greps still match.
+
+**4. CRASH from a stale `logs/cbslots.bin`.** The record was 140 bytes with no ownership stamp and
+the file outlives the process, so a later run's dxgi image read `dev`/`ctx` pointers belonging to
+a *previous* process and called `CopyResource`/`Map` on them. Two runs died about a second after
+the gate opened, right after `taa: [cbread] took published slots dev=… ctx=…`. Fixed by writing
+`std::process::id()` at `CBSLOTS_PID_OFF = 140`, raising `CBSLOTS_SIZE` to 144, and rejecting on
+mismatch. Growing the record also rejects old files on length. Verified: the next run survived
+and produced the 526 payloads.
+
+`CBREAD_HOOK_MAX` is now configurable via `FC3_TAA_CBREAD_MAX` (default 4000). The compiled-in
+4000 was entirely spent during the menu phase, leaving an in-world run with nothing to sample.
+
+### Menu navigation — solved, use this exact sequence
+
+Clicking SELECT by coordinate failed twice. **Enter-twice worked.**
+
+```bash
+P=./harness/.venv/Scripts/python.exe
+$P tools/ui_click.py $PID 707 292 --settle 600   # STORY
+sleep 2; $P tools/ui_click.py $PID 0 0 --key 0x0D --mode sendinput
+sleep 3; $P tools/ui_click.py $PID 662 293 --settle 600   # CONTINUE -> save dialog
+sleep 2; Enter ; sleep 3; Enter ; sleep 3; Enter
+```
+
+Loading takes about 2–3 minutes; in-world by roughly 150–175 s. The save dialog reads
+SAVE 3 / CHAPTER 9 / 19:37 / DR. EARNHARDT'S MANSION / SURVIVOR. **Never click NEW GAME** — it
+is visible on that menu. SELECT is at screen (1037,683), CANCEL at (1162,681).
+
+### Still open
+
+- **Is `cb=0x288688f8` live or frozen?** The central question. Needs the `seq=` stamp plus actual
+  camera movement. Neither exists yet.
+- **Why does `frame_index()` stall?** Not investigated. The bind/count fix removes the symptom's
+  consequences but not the cause, and the cause may matter for the resolve's own frame pairing.
+- **Do the WASD scancodes move the camera?** `ui_click.py` gained W/A/S/D/Q/E scancodes; they are
+  untested. If injection does not work, the user has to move — that is what produced the decisive
+  stale-camera evidence in the wing-suit run.
+- The reviewer's four gates still stand, so sky reprojection, the Halton change, rejection
+  thresholds and sharpening all remain blocked behind camera acquisition.
+
+### Tooling added
+
+`tools/camdecode.py` (decode port + CBREAD log parsing, `--selftest` reproduces 173 logged
+decodes exactly), `tools/cbfingerprint.py` (projection-signature search; on s24 it returned 0 hits, which
+correctly ruled out that buffer pair but would not rule out a view matrix — `camdecode.py` is the
+better instrument), and `tools/cap_rect.py` now defaults to the primary monitor rather than a
+hardcoded rectangle, because the desktop geometry changed when a monitor was switched off.
+
+Built and verified: md5 `b41d697c8d2ab1445bc56f2df8526850` across all four DLL copies,
+`SMOKE TEST PASS` on that exact binary.
