@@ -2200,3 +2200,108 @@ at all.
 This is the point at which the reviewer's step 3 — draw-time CBREAD acquisition, reading the
 constants where the GPU consumes them — becomes the strongest remaining option, since it does
 not depend on recovering the upload path.
+
+---
+
+## Session 36 — code review of camera.rs and lib.rs: three real defects fixed
+
+An outside review of `camera.rs` and `lib.rs` was triaged claim by claim against the source and,
+where possible, against the SDK header and MSDN. Most claims did not survive contact with the
+build; three did, and are fixed.
+
+### Fixed — confirmed real
+
+**1. `subresource_byte_bound` overread a row and a slice.** `lib.rs` computed
+`rows = bottom - top + 1` and `depth = back - front + 1`. MSDN is explicit that D3D11_BOX
+right/bottom/back are *exclusive*: "the values for right, bottom, and back are each one pixel
+past the end of the pixels that are included in the box region." The `+1` therefore
+overestimated, and this value sizes a slice built straight from `p_src_data` — so it could read
+past the caller's array. Both are now plain differences. Diagnostic path only, but a genuine
+memory-safety defect.
+
+**2. The jitter patch wrote into read-only mappings.** `patch_jitter` was called on every
+camera-shaped Unmap with no check of how the buffer was mapped. D3D11_MAP (d3d11.h:1273) is
+READ=1, WRITE=2, READ_WRITE=3, WRITE_DISCARD=4, WRITE_NO_OVERWRITE=5, and
+`D3D11_MAP_FLAG_DO_NOT_WAIT=0x100000` is OR'd in as a *flag*, not a type — so the flag must be
+masked off before comparing. The patch is now gated on a writable kind.
+
+This is not theoretical. The verification run logged `jitter patch refused res=0x4b4ef178
+type=1` — a real read-only mapping reaching the patch path. Map-type census over one run:
+`type=4` ×34838, `type=1` ×199, `type=5` ×94, `type=2` ×30. Previously all of those would have
+been written to.
+
+**3. Two comments described code that no longer exists.**
+- `lib.rs` claimed the CB readback "stays at Present" because copying from inside a
+  SetConstantBuffers hook faulted. The logs disprove it: several runs carry thousands of
+  successful `hook vsslot`/`hook psslot` reads with no fault. Bind-time readback is live.
+- A comment gave `WRITE_NO_OVERWRITE` as 8 and `DO_NOT_WAIT` as 1. Both are wrong; 5 and
+  0x100000 respectively.
+
+### Added — cheap, and answers a question on the reviewer's P0 list
+
+**Publication frame stamp (`OFF_PUBFRAME`, offset 100).** `cam_frame` reports the frame the
+resolve consumed the camera *for*; nothing reported the frame it was captured *during*. Publish
+now stamps `frame_index()`, and the `cam #N` line carries `pubframe=` beside `nxt=`. A frozen
+`pubframe` under a running `nxt` is a stale camera, visible on one line. Occupies padding
+between `OFF_NXT` (96..100) and `OFF_WH` (104), so the section layout is unchanged.
+
+**`CAM_PREV` and its frame index are now one structure under one lock.** They were a
+`Mutex<Option<M4>>` beside an independent `AtomicU32`, so a reader could pair a matrix from one
+frame with an index from another. Present is serialised in practice, but that was an assumption
+the code did not enforce.
+
+**Compile-time 32-bit assertion** next to `cbslots_write`, whose u32 pointer serialisation is
+only lossless on the i686 target this ships as.
+
+### Claims checked and rejected
+
+| claim | verdict |
+|---|---|
+| `CreateFileMappingW` needs `INVALID_HANDLE_VALUE`, not NULL | **Wrong.** MSDN: a NULL `hFile` means the section is backed by the system paging file — legal. Empirically the section works: `section=ok`, and `decodes`/`patch=ok` are non-zero and read across both images. |
+| CB slot pointers truncated to u32 | **Not a bug here.** Target is i686; `usize as u32` is lossless. Guarded with a compile-time assert so it stays true. |
+| `OFF_VALID` never reset | **Harmless.** A fresh pagefile-backed section is zeroed by the OS. |
+| `patched_frames` grows without bound | **Bounded in practice.** Keyed by resource address, and addresses are recycled. |
+
+### Evidence for the reviewer's camera-selection concern
+
+The review's biggest structural point — that `publish()` is last-write-wins across roughly
+twenty decoding buffers per frame, so shadow and reflection cameras can win — is **confirmed by
+this run**. Three distinct projections published at the same camera position:
+
+```
+m00=0.804380 m11=1.430009
+m00=1.303225 m11=2.316845
+m00=1.569685 m11=2.790552
+```
+
+All three share `m22=-1.000013`, `m23=-0.100001` and the same position, and differ only in
+`m00`/`m11` — different FOV or aspect, i.e. genuinely different cameras, not noise. Which one
+the resolve gets is decided by arrival order. `res_bound_at_stage` is already collected but is
+diagnostic only; it does not influence selection.
+
+This is a real correctness risk, but it is **not** the cause of the frozen camera: nothing
+publishes after present ~2280 at all, so no selection policy can rescue it.
+
+### Verification
+
+Clean `cargo clean` build, deployed to all four DLL names (md5 `4d631c03…` identical across
+source, `smoketest_bin/d3d11.dll`, `smoketest_bin/dxgi.dll`, and both game copies), smoketest
+PASS. In-game run (`logs/proxy_codefix_verify.log`) confirmed all three new paths:
+
+- `pubframe=115 nxt=116` then `pubframe=415 nxt=416` — coherent, one behind as expected.
+- `jitter patch applied res=0x4bad1fc8 jx=-3.906e-4 jy=-6.944e-4`, `patch=ok:1451` — the
+  writable guard does **not** block the real camera.
+- `jitter patch refused … type=1` — the guard fires on a genuine read-only mapping.
+
+### Not done, deliberately
+
+Two review items are left alone rather than fixed blind:
+
+- **Jitter accumulation on a reused buffer.** Real risk, but whether FC3 rewrites the projection
+  before every patch is unmeasured. Note the decode's own orthonormality check is accidentally
+  self-limiting here: a second application puts `row0·row2` at ~7.8e-4, still under
+  `ORTHO_TOL = 1e-3`, but a third exceeds it and the buffer is rejected. Measurement first.
+- **Dedup consumes a resource before the shape check passes.** Moving the `insert` after the
+  cheap hint would let a later Unmap in the same frame retry, but the hint would then run on
+  every Unmap — and the 7× framerate regression (110 → 15.6 FPS) came from exactly this kind
+  of per-Unmap cost. Not worth it without a measurement.

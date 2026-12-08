@@ -36,7 +36,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::log;
@@ -87,6 +87,14 @@ const OFF_REJECTS: usize = 80;
 const OFF_RES: usize = 88;
 /// Index of the frame that is about to be rendered.
 const OFF_NXT: usize = 96;
+/// Index of the frame that *produced* the camera currently in the section.
+///
+/// This is not the same claim as `OFF_NXT` read at present time. `cam_frame` reports the
+/// frame the resolve consumed the camera *for*; this reports the frame it was captured
+/// *during*. A frozen value here under a running `OFF_NXT` is a stale camera, and nothing
+/// else in the log could tell that apart from a correctly advancing one. Occupies the
+/// padding between OFF_NXT (96..100) and OFF_WH (104), so the layout is unchanged.
+const OFF_PUBFRAME: usize = 100;
 /// Render size as two f32, written by whichever side knows the swapchain description.
 const OFF_WH: usize = 104;
 /// Jitter patch outcomes. These have to live in the section rather than in a `static`
@@ -194,13 +202,22 @@ fn dot3(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// The matrix of the frame presented immediately before the current one. Local to the
-/// image that runs the resolve, which is also the only image that reads the camera.
-static CAM_PREV: Mutex<Option<M4>> = Mutex::new(None);
+/// The matrix of the frame presented immediately before the current one, and the frame
+/// index it was stored under. Local to the image that runs the resolve, which is also the
+/// only image that reads the camera.
+///
+/// One structure under one lock. These were previously a `Mutex<Option<M4>>` beside an
+/// independent `AtomicU32`, updated separately, so a reader could pair a matrix from one
+/// frame with an index from another. Present is serialised in practice, but that was an
+/// assumption the code did not enforce — and the frame index is the whole point of the
+/// pairing diagnostic, so it has to be atomic with the matrix it describes.
+#[derive(Clone, Copy)]
+struct PrevFrame {
+    vp: M4,
+    frame: u32,
+}
 
-/// The frame index CAM_PREV was stored under. Kept beside it so the resolve can report
-/// which two frames it is reprojecting between, instead of assuming they are adjacent.
-static CAM_PREV_K: AtomicU32 = AtomicU32::new(u32::MAX);
+static CAM_PREV: Mutex<Option<PrevFrame>> = Mutex::new(None);
 
 /// Store a decoded camera for the resolve's image to pick up. Seqlock: mark the section
 /// busy, write, mark it clean. A reader that catches it busy simply skips the frame.
@@ -222,6 +239,11 @@ unsafe fn publish(res: usize, cam: &Camera) {
     }
     write_u64(p, OFF_RES, res as u64);
     write_u32(p, OFF_VALID, 1);
+    // Stamp the frame this camera belongs to. Unmap runs while the frame is being drawn
+    // and Present is the only thing that advances OFF_NXT, so this is the frame being
+    // rendered right now — which is exactly the frame the depth buffer about to be
+    // resolved was drawn with.
+    write_u32(p, OFF_PUBFRAME, frame_index());
     write_u32(p, OFF_SEQ, seq.wrapping_add(1));
     write_u64(p, OFF_DECODES, read_u64(p, OFF_DECODES) + 1);
 }
@@ -601,11 +623,15 @@ pub fn take_for_present() -> Option<PresentMatrices> {
         return None;
     }
     let cam = unsafe { subscribe() }?;
-    let prev = match CAM_PREV.lock() {
-        Ok(g) => *g,
-        Err(_) => None,
+    // Matrix and frame index are read under one lock, so they cannot describe different
+    // frames. A poisoned lock drops the history rather than inventing one.
+    let (prev, prev_k) = match CAM_PREV.lock() {
+        Ok(g) => match *g {
+            Some(p) => (Some(p.vp), p.frame),
+            None => (None, u32::MAX),
+        },
+        Err(_) => (None, u32::MAX),
     };
-    let prev_k = CAM_PREV_K.load(Ordering::Relaxed);
     // The frame index is read here, before advancing: d3d11 patched this frame's buffer
     // with the same index, so both sides agree on which offset was rendered.
     let k = unsafe { frame_index() };
@@ -616,9 +642,8 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     let jit = if jitter_enabled() { unsafe { jitter_ndc(k) } } else { None };
     let cur = build_vp(&cam, jit);
     if let Ok(mut g) = CAM_PREV.lock() {
-        *g = Some(cur);
+        *g = Some(PrevFrame { vp: cur, frame: k });
     }
-    CAM_PREV_K.store(k, Ordering::Relaxed);
     // Advance only once the frame has been consumed, so a present that finds no camera
     // does not skip an index the patcher is still using.
     unsafe { advance_frame() };
@@ -872,9 +897,14 @@ pub fn report() -> Option<String> {
     let yaw = fwd[2].atan2(fwd[0]).to_degrees();
     let pitch = (-fwd[1]).atan2((fwd[0] * fwd[0] + fwd[2] * fwd[2]).sqrt()).to_degrees();
     let (d, r) = stats();
-    let winner = shared().map_or(0, |p| unsafe { read_u64(p, OFF_RES) });
+    let (winner, pubframe) = shared().map_or((0u64, 0u32), |p| unsafe {
+        (read_u64(p, OFF_RES), read_u32(p, OFF_PUBFRAME))
+    });
+    // pubframe beside nxt is the stale-camera test on one line: if pubframe is frozen
+    // while nxt keeps running, the camera being reprojected against is not this frame's.
+    let nxt = unsafe { frame_index() };
     Some(format!(
-        "cam res={winner:#x} m00={:.6} m11={:.6} m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1}) \
+        "cam res={winner:#x} pubframe={pubframe} nxt={nxt} m00={:.6} m11={:.6} m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1}) \
          fwd=({:+.3},{:+.3},{:+.3}) yaw={:+.1} pitch={:+.1} \
          vp*pos=({:.2e},{:.2e},{:.6},{:.2e}) decodes={} rejects={}",
         cam.m00, cam.m11, cam.m22, cam.m23, cam.pos[0], cam.pos[1], cam.pos[2],

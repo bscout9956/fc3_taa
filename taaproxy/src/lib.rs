@@ -666,6 +666,11 @@ const CTX_UNMAP: usize = 15;
 const USAGE_STAGING: u32 = 3;
 const CPU_ACCESS_READ: u32 = 0x0002_0000;
 const MAP_READ: u32 = 1;
+/// d3d11.h:1283 D3D11_MAP_FLAG_DO_NOT_WAIT. A flag OR'd into the map type, not a type
+/// of its own, so it has to be masked off before comparing against D3D11_MAP values.
+const D3D11_MAP_DO_NOT_WAIT: u32 = 0x0010_0000;
+/// One-shot log for a camera-shaped buffer that arrived through a read-only mapping.
+static READMAP_LOGGED: AtomicBool = AtomicBool::new(false);
 
 type CreateBufferFn =
     unsafe extern "system" fn(*mut c_void, *const BufferDesc, *const c_void, *mut *mut c_void) -> HRESULT;
@@ -775,14 +780,23 @@ static CBREAD_ON: OnceLock<bool> = OnceLock::new();
 /// lookup entirely, and because both sides only touch it while the F10 burst is
 /// armed, the I/O stays bounded to the burst rather than every frame.
 ///
-/// The readback itself stays at Present. Copying and Map(READ) from inside a
-/// SetConstantBuffers hook re-enters the context mid-state and took an access
-/// violation in the game's render thread, while taa.rs does the same copy at
-/// Present without trouble.
+/// Bind-time readback is live, not deferred to Present: the two SetConstantBuffers
+/// thunks call `readback_cb` directly (thunk_vscb / thunk_pscb). This paragraph used to
+/// claim the readback stays at Present because copying from inside the hook re-entered
+/// the context and faulted; that is no longer true and the logs disprove it — several
+/// runs carry thousands of successful `hook vsslot`/`hook psslot` reads with no fault.
+/// The Present-side pass still exists and is kept as a cross-check, but it reads
+/// whatever was bound last, which is UI buffers.
 const CBSLOTS_PATH: &str = "C:/vibedev/fc3_taa/logs/cbslots.bin";
 const CBSLOTS_MAGIC: usize = 0x43425331; // "CBS1"
 /// magic, dev, ctx, then 16 VS pointers and 16 PS pointers.
 const CBSLOTS_SIZE: usize = 4 + 2 * 4 + 32 * 4;
+
+/// The CB slot table serialises pointers as u32. That is lossless only on the i686
+/// target this crate ships as; a 64-bit build would silently truncate every pointer it
+/// publishes and hand the other image a set of addresses that mean nothing. Fail at
+/// compile time rather than debugging it as garbage pointers at runtime.
+const _: () = assert!(std::mem::size_of::<usize>() == 4);
 
 fn cbslots_write(
     dev: *mut c_void,
@@ -1023,8 +1037,13 @@ fn subresource_byte_bound(p_dst_box: *const c_void, row_pitch: u32) -> Option<us
         return None;
     }
     let b = unsafe { *(p_dst_box as *const D3D11Box) };
-    let rows = b.bottom.saturating_sub(b.top).saturating_add(1);
-    let depth = b.back.saturating_sub(b.front).saturating_add(1);
+    // D3D11_BOX right/bottom/back are EXCLUSIVE, not inclusive: MSDN states "the values
+    // for right, bottom, and back are each one pixel past the end of the pixels that are
+    // included in the box region". The +1 here therefore overestimated by a row and a
+    // depth slice, and this value sizes a slice built straight from p_src_data — so it
+    // could read past the caller's array.
+    let rows = b.bottom.saturating_sub(b.top);
+    let depth = b.back.saturating_sub(b.front);
     if rows == 0 || depth == 0 {
         return None;
     }
@@ -1425,7 +1444,26 @@ unsafe extern "system" fn thunk_unmap(
                     // Jitter goes in after the decode, so the camera the resolve is
                     // handed is the unjittered one and the offset cannot leak into the
                     // reprojection's own matrices. No-op unless FC3_TAA_JITTER is set.
-                    camera::patch_jitter(p_resource as usize, r.data.0 as usize, w);
+                    //
+                    // Only a writable mapping may be modified in place. D3D11_MAP
+                    // (d3d11.h:1273) is READ=1 WRITE=2 READ_WRITE=3 WRITE_DISCARD=4
+                    // WRITE_NO_OVERWRITE=5, and D3D11_MAP_FLAG_DO_NOT_WAIT=0x100000 is
+                    // OR'd in as a flag rather than a type, so the flag has to be masked
+                    // off before the comparison — a WRITE_DISCARD|DO_NOT_WAIT mapping is
+                    // writable and must not be mistaken for a read-only one.
+                    let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
+                    if matches!(map_kind, 2 | 3 | 4 | 5) {
+                        camera::patch_jitter(p_resource as usize, r.data.0 as usize, w);
+                    } else if !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
+                        // A camera arriving through a read-only map would be silently
+                        // un-jittered, so make that visible rather than leaving it as a
+                        // puzzle about why the offset never lands.
+                        log(format!(
+                            "cam: jitter patch refused res={:p} type={} — not a writable \
+                             mapping (first of many)",
+                            p_resource, r.map_type
+                        ));
+                    }
                 }
             }
         }
@@ -1446,13 +1484,14 @@ unsafe extern "system" fn thunk_unmap(
     // leaving it behind grows the map with pointers into an unmapped buffer.
     let rec = map_info().lock().unwrap().remove(&(p_resource as usize));
     if let Some(r) = rec {
-        // D3D11_MAP: 2=WRITE 3=READ_WRITE 4=WRITE_DISCARD 5=WRITE_NO_OVERWRITE.
+        // D3D11_MAP (d3d11.h:1273): 1=READ 2=WRITE 3=READ_WRITE 4=WRITE_DISCARD
+        // 5=WRITE_NO_OVERWRITE. DO_NOT_WAIT is a separate flag (0x100000), not a type.
         // No map-type filter. Type 4 (WRITE_DISCARD) is the verified CB upload path, but
         // the 2/3/4/5 whitelist was chosen without any evidence about which other types
         // occur — the `map res=` line that would show it is verbose-gated and the game run
-        // does not set FC3_TAA_VERBOSE. A camera CB mapped WRITE_NO_OVERWRITE (8) or
-        // DO_NOT_WAIT (1) would have been invisible. The CB-shaped/gate/budget checks below
-        // are what bound the volume, not the type.
+        // does not set FC3_TAA_VERBOSE. A camera CB mapped WRITE_NO_OVERWRITE (5), or
+        // WRITE_DISCARD with the DO_NOT_WAIT flag set, would have been invisible.
+        // The CB-shaped/gate/budget checks below are what bound the volume, not the type.
         let cb_upload = true;
         let type_bit = 1u32 << r.map_type.min(31);
         if type_bit != 0 && MAP_TYPE_SEEN.fetch_or(type_bit, Ordering::Relaxed) & type_bit == 0 {
