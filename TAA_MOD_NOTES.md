@@ -1617,3 +1617,30 @@ In-game FC3 builds its swapchain through `D3D11CreateDeviceAndSwapChain`, so one
 the device and the swapchain and the probe works — which is also why `depth=true` appears in the
 in-game `resolve #N` lines and `depth=false` in every offline run. **Anything that depends on the
 depth candidate is in-game-only; the smoketest can exercise the code path but not its result.**
+
+### Confirmation: MSAA off moves the world into the buffer we select
+
+ReShade's Generic Depth buffer list, before and after:
+
+| buffer | MSAA on | MSAA off |
+|---|---|---|
+| 1280×720 draw calls | ~42 | **341** |
+| 1280×720 vertices | ~486 | **700,530** |
+| multisampled 1280×720 | present, ~787 calls / 1.2 M verts | **absent** |
+
+The world geometry moved into the plain 1280×720 D24S8 buffer, which is precisely the one
+`note_depth_texture` selects — `sample_count == 1`, dimensions equal to the back buffer. With MSAA
+on that buffer was a post/UI pass that never receives scene depth, so it read 1.0 forever.
+
+ReShade's log also pins down two assumptions the proxy had been making implicitly:
+
+* Swapchain `VK_FORMAT_R8G8B8A8_UNORM`, `imageExtent 1280×720`, `minImageCount 3`,
+  `presentMode 0` (immediate). That is the `fmt=87` the history and mirror buffers are created
+  with, so the back-buffer format assumption is confirmed rather than assumed.
+* `A depth-stencil resource was destroyed while still in use`, three times. ReShade is reporting a
+  lifetime problem, not a correctness one, but it is the same family as the unexplained early exit
+  and is recorded here rather than dismissed.
+
+**Not yet verified:** this is a prediction from ReShade's enumeration, not a measurement of our own
+depth read. The proxy is not in `bin/` right now, so the in-world confirmation — depth returns real
+values and the image actually accumulates — still needs a run with the proxy restored.
