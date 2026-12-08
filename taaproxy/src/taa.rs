@@ -2156,6 +2156,150 @@ unsafe fn readback_stats(
     ));
 }
 
+/// Count the rejection-reason map (SHOWDEPTH=5) and log the histogram.
+///
+/// The shader paints every pixel with the colour of its first rejection reason, so the
+/// buckets are mutually exclusive and reconcile against the pixel count. That is the
+/// whole point: an accept/reject tally cannot tell "no depth" from "off screen", and
+/// those two need opposite fixes.
+///
+/// Byte-exact matching against pure primaries, not a nearest-colour search: the resolve
+/// runs with blending disabled (OMSetBlendState is passed a null state), so a written
+/// pixel is exactly the colour the shader returned and 8-bit rounding cannot merge two
+/// reasons. Anything matching no reason is reported as `unmatched` rather than folded
+/// into a bucket, which is what keeps an undrawn render target from being misread as
+/// "every pixel is sky".
+///
+/// Reads `tex` (the resolve's render target, after the copy-back has already read it)
+/// through a same-format staging copy. Same bounded, delayed, mapped-once readback the
+/// other diagnostics use -- no synchronous per-pixel work in the render path.
+unsafe fn readback_reason_hist(
+    dev: *mut c_void,
+    ctx: *mut c_void,
+    tex: *mut c_void,
+    w: u32,
+    h: u32,
+    fmt: u32,
+    frame: u32,
+) {
+    if !ensure_staging(dev, w, h, fmt) {
+        return;
+    }
+    let staging = STAGING_TEX.load(Ordering::Relaxed);
+    let v = vt(ctx);
+    let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
+    f_copy(ctx, staging, tex);
+
+    let mut msr = MappedSubresource {
+        data: std::ptr::null_mut(),
+        row_pitch: 0,
+        depth_pitch: 0,
+    };
+    let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
+    let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
+    let hr = f_map(
+        ctx,
+        staging,
+        0,
+        MAP_READ,
+        0,
+        &mut msr as *mut MappedSubresource as *mut c_void,
+    );
+    if hr != 0 || msr.data.is_null() {
+        log(format!("taa: [hist] frame={frame} Map(READ) hr={} — no histogram", hr_name(hr)));
+        return;
+    }
+
+    let stride = (w as usize) * 4;
+    let pitch = msr.row_pitch as usize;
+    let rows = h as usize;
+    if pitch < stride {
+        log(format!(
+            "taa: [hist] frame={frame} unusable pitch={pitch} stride={stride}"
+        ));
+        f_unmap(ctx, staging, 0);
+        return;
+    }
+    let bytes = std::slice::from_raw_parts(msr.data as *const u8, pitch * rows);
+
+    // Byte order follows the format: 87 is B8G8R8A8_UNORM so lane 0 is blue, 28 is
+    // R8G8B8A8_UNORM so lane 0 is red. Guessing either way would swap red and blue,
+    // which is exactly the pair that separates R_PREVW from R_OOB.
+    let (b_idx, r_idx) = match fmt {
+        28 => (0usize, 2usize),
+        _ => (2usize, 0usize),
+    };
+
+    // Reason colours, from ReasonColor in taa_resolve.hlsl, as (r, g, b).
+    const NAMES: [&str; 7] = ["accept", "sky", "recon", "prevw", "oob", "prevsky", "depth"];
+    const COLORS: [(u8, u8, u8); 7] = [
+        (0, 255, 0),     // accept  green
+        (0, 0, 0),       // sky     black
+        (255, 0, 255),   // recon   magenta
+        (255, 0, 0),     // prevw   red
+        (0, 0, 255),     // oob     blue
+        (0, 255, 255),   // prevsky cyan
+        (255, 255, 0),   // depth   yellow
+    ];
+    let mut counts = [0u64; 7];
+    let mut unmatched = 0u64;
+    let mut first_other = [0u8; 3];
+    let mut other_n = 0u64;
+
+    for row in bytes.chunks(pitch).take(rows) {
+        for px in row[..stride].chunks_exact(4) {
+            let (r, g, b) = (px[r_idx], px[1], px[b_idx]);
+            let mut hit = None;
+            for (i, &(cr, cg, cb)) in COLORS.iter().enumerate() {
+                if (r, g, b) == (cr, cg, cb) {
+                    hit = Some(i);
+                    break;
+                }
+            }
+            match hit {
+                Some(i) => counts[i] += 1,
+                None => {
+                    unmatched += 1;
+                    if other_n == 0 {
+                        first_other = [r, g, b];
+                    }
+                    other_n += 1;
+                }
+            }
+        }
+    }
+    f_unmap(ctx, staging, 0);
+
+    let total = ((w as u64) * (h as u64)).max(1);
+    let parts: Vec<String> = NAMES
+        .iter()
+        .zip(counts.iter())
+        .map(|(name, c)| format!("{}={}({:.1}%)", name, c, (*c as f64) * 100.0 / (total as f64)))
+        .collect();
+    log(format!(
+        "taa: [hist] frame={frame} {}x{} fmt={} {} unmatched={} other={}x({},{},{}) total={}",
+        w, h, fmt, parts.join(" "), unmatched, other_n,
+        first_other[0], first_other[1], first_other[2], total
+    ));
+}
+
+/// Show the reason map instead of resolving. `FC3_TAA_SHOWDEPTH=5`.
+fn show_reason_map() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("FC3_TAA_SHOWDEPTH")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .map_or(false, |v| v > 4.5)
+    })
+}
+
+/// Camera frame indices of the matrices the last upload used, for the `cam #N` line.
+/// Recorded here rather than recomputed because `frame_index()` advances inside
+/// `take_for_present`, so by the time the log line runs the index has already moved on.
+static CAMF_CUR: AtomicU32 = AtomicU32::new(u32::MAX);
+static CAMF_PREV: AtomicU32 = AtomicU32::new(u32::MAX);
+
 // ---------------------------------------------------------------------------
 // Saved pipeline state.
 // ---------------------------------------------------------------------------
@@ -2445,8 +2589,9 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     p.resolve[1] = depth_threshold();
     // Diagnostic mode, carried in the reserved gResolve.z slot so it needs no second
     // shader. FC3_TAA_SHOWDEPTH: 0 = off, 1 = depth as grayscale, 2 = reprojection
-    // validity mask, 3 = history feedback pulse, 4 = linearised depth. The branches
-    // live in taa_resolve.hlsl.
+    // validity mask, 3 = history feedback pulse, 4 = linearised depth, 5 = rejection
+    // reason map. The branches live in taa_resolve.hlsl and are selected descending, so
+    // mode 5 has to be tested first there.
     // Parsed as a number rather than a bool because three modes now share the slot.
     p.resolve[2] = std::env::var("FC3_TAA_SHOWDEPTH")
         .ok()
@@ -2460,6 +2605,12 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
         p.proj_cur = m.proj_cur;
         p.jitter_cur = m.jitter_cur;
+        // Which two frames these matrices belong to. The resolve reprojects the current
+        // frame onto the previous one, so prev == cur - 1 is what adjacency looks like;
+        // anything else means history is being drawn from a frame the camera does not
+        // describe, and no amount of shader fixing would help.
+        CAMF_CUR.store(m.cam_frame, Ordering::Relaxed);
+        CAMF_PREV.store(m.prev_frame, Ordering::Relaxed);
         // The shader reads the reprojection matrices only when gResolve.w > 0.5, so this
         // is what actually turns the temporal path on. Inert while the weight is 0.
         p.resolve[3] = 1.0;
@@ -3176,7 +3327,14 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if rb {
         // The copy-back only reads the render target, so its bytes are still the
         // post-draw contents; reading now means our RT binding is already gone.
-        readback_stats(dev, ctx, render_tex, desc.width, desc.height, desc.format, "resolved", n);
+        //
+        // In mode 5 the render target *is* the reason map, so its byte-lane means say
+        // nothing the histogram cannot say exactly. One readback, one stall.
+        if show_reason_map() {
+            readback_reason_hist(dev, ctx, render_tex, desc.width, desc.height, desc.format, n);
+        } else {
+            readback_stats(dev, ctx, render_tex, desc.width, desc.height, desc.format, "resolved", n);
+        }
     }
 
     HIST_INDEX.store(idx as u32 + 1, Ordering::Relaxed);
@@ -3193,12 +3351,24 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // buffer at all. Without this line a silent no-op is indistinguishable from a
     // working decode.
     if n < 3 || (n + 1) % 300 == 0 {
+        // The frame indices ride on this line rather than in camera::report(), which
+        // runs after the index has already advanced and so can only report the wrong
+        // pair. u32::MAX prints as none: no camera decode yet, so no matrices either.
+        let camf = |v: u32| if v == u32::MAX { "none".to_string() } else { v.to_string() };
+        let frames = format!(
+            " camframe={}/{} (cur/prev)",
+            camf(CAMF_CUR.load(Ordering::Relaxed)),
+            camf(CAMF_PREV.load(Ordering::Relaxed))
+        );
         match crate::camera::report() {
-            Some(r) => log(format!("taa: cam #{} {}", n + 1, r)),
+            Some(r) => log(format!("taa: cam #{} {}{}", n + 1, r, frames)),
             // Log the reason too. An absent line is ambiguous; this says whether the
             // decode ran, whether the two DLL images share a section, and how many
             // buffers were rejected on the way.
-            None => log(format!("taa: cam #{} none ({})", n + 1, crate::camera::diagnose())),
+            None => log(format!(
+                "taa: cam #{} none ({}){}",
+                n + 1, crate::camera::diagnose(), frames
+            )),
         }
     }
 }

@@ -36,7 +36,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::log;
@@ -191,6 +191,10 @@ fn dot3(a: &[f32; 3], b: &[f32; 3]) -> f32 {
 /// The matrix of the frame presented immediately before the current one. Local to the
 /// image that runs the resolve, which is also the only image that reads the camera.
 static CAM_PREV: Mutex<Option<M4>> = Mutex::new(None);
+
+/// The frame index CAM_PREV was stored under. Kept beside it so the resolve can report
+/// which two frames it is reprojecting between, instead of assuming they are adjacent.
+static CAM_PREV_K: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Store a decoded camera for the resolve's image to pick up. Seqlock: mark the section
 /// busy, write, mark it clean. A reader that catches it busy simply skips the frame.
@@ -556,6 +560,12 @@ pub struct PresentMatrices {
     /// off by the jitter. gJitterPrev stays zero: the previous frame's offset is already
     /// baked into vp_prev, so the shader has nothing to undo there.
     pub jitter_cur: [f32; 4],
+    /// The frame index `inv_view_cur` was built from, and the one `vp_prev` came from.
+    /// Reported so a run can rule out pairing the current frame's depth with a stale
+    /// camera: if these are equal, or if prev lags cur by more than one, the two frames
+    /// being reprojected against each other are not adjacent. u32::MAX means "none yet".
+    pub cam_frame: u32,
+    pub prev_frame: u32,
 }
 
 /// (current, previous) frame matrices for the resolve. The previous slot is the matrix
@@ -570,6 +580,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
         Ok(g) => *g,
         Err(_) => None,
     };
+    let prev_k = CAM_PREV_K.load(Ordering::Relaxed);
     // The frame index is read here, before advancing: d3d11 patched this frame's buffer
     // with the same index, so both sides agree on which offset was rendered.
     let k = unsafe { frame_index() };
@@ -582,6 +593,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     if let Ok(mut g) = CAM_PREV.lock() {
         *g = Some(cur);
     }
+    CAM_PREV_K.store(k, Ordering::Relaxed);
     // Advance only once the frame has been consumed, so a present that finds no camera
     // does not skip an index the patcher is still using.
     unsafe { advance_frame() };
@@ -591,6 +603,8 @@ pub fn take_for_present() -> Option<PresentMatrices> {
         vp_prev: prev.unwrap_or(cur),
         proj_cur: [cam.m00, cam.m11, cam.m22, cam.m23],
         jitter_cur: [px, py, 0.0, 0.0],
+        cam_frame: k,
+        prev_frame: prev_k,
     })
 }
 

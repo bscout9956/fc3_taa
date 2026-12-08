@@ -166,15 +166,35 @@ float3 ReconstructView(float2 uv, float depth)
     return float3(xView, yView, zView);
 }
 
-// Reproject this pixel into the previous frame. Returns false when there is no valid
-// history to sample, and leaves prevUv untouched so the caller can fall back to the
-// current frame.
+// Reprojection outcome codes. One per early return in the reprojection path, in the
+// order the checks run, so a pixel is classified by its FIRST rejection reason and the
+// buckets are mutually exclusive: they sum to the pixel count, and nothing is counted
+// twice. This exists so a run can say *where* samples disappear instead of only how
+// many do -- a single accept/reject tally cannot tell "no depth" from "off screen".
 //
-// Returning a validity flag rather than a clamped uv is the point of the change. The old
-// version clamped |w| to 1e-6 and divided regardless, then let the clamp sampler hand back
-// a border texel as if it were history -- an unrelated colour fed in as though it were
-// valid, which is what produced hard-edged patches instead of a soft edge.
-bool ProjectToPrevUv(float2 uv, float depth, out float2 prevUv)
+// The codes are deliberately the real branches, not an idealised list: there is no
+// separate reconstruction-failure return in the original code because a degenerate
+// depth falls through to the w and bounds checks (NaN fails both comparisons), so
+// R_RECON is an explicit check added here to make that case attributable rather than
+// invisible.
+#define R_ACCEPT  0u
+#define R_SKY     1u  // depth >= 1: cleared or sky, nothing to reproject
+#define R_RECON   2u  // depth + m22 == 0, or a non-finite view position
+#define R_PREVW   3u  // prevClip.w <= 1e-5: behind the previous camera
+#define R_OOB     4u  // reprojected uv outside the previous frame
+#define R_PREVSKY 5u  // history sample is itself sky -- NOT a rejection
+#define R_DEPTH   6u  // relative depth mismatch above gResolve.y
+
+// Reproject this pixel into the previous frame and report why it did or did not work.
+// prevUv is left at uv whenever the reprojection fails, so the caller can fall back to
+// the current frame.
+//
+// Returning a reason rather than a clamped uv is the point of the design. The old
+// version clamped |w| to 1e-6 and divided regardless, then let the clamp sampler hand
+// back a border texel as if it were history -- an unrelated colour fed in as though it
+// were valid, which is what produced hard-edged patches instead of a soft edge.
+#if DEPTH_REJECTION == 1
+uint ClassifyReason(float2 uv, float depth, out float2 prevUv)
 {
     prevUv = uv;
     // Sky / cleared depth. Reconstructing depth==1 puts the point at the far plane, about
@@ -184,21 +204,73 @@ bool ProjectToPrevUv(float2 uv, float depth, out float2 prevUv)
     // pixel simply keeps the current frame.
     if (depth >= 1.0)
     {
-        return false;
+        return R_SKY;
+    }
+    // Explicit reconstruction guard. ReconstructView divides by (depth + m22); at that
+    // zero the view position is infinite and every downstream comparison is NaN, which
+    // the w and bounds checks below happen to catch -- so this changes no outcome, it
+    // only names the cause.
+    if (depth + gProjCur.z == 0.0)
+    {
+        return R_RECON;
     }
     float3 view = ReconstructView(uv, depth);
+    if (!all(isfinite(view)))
+    {
+        return R_RECON;
+    }
     float4 world = mul(gInvViewCur, float4(view, 1.0));
     float4 prevClip = mul(gViewProjPrev, world);
     // Behind the previous camera: no projection exists.
     if (prevClip.w <= 1e-5)
     {
-        return false;
+        return R_PREVW;
     }
     float2 ndc = prevClip.xy / prevClip.w;
     prevUv = float2((ndc.x + 1.0) * 0.5, (1.0 - ndc.y) * 0.5);
     // Outside the previous frame there is no history; clamping would sample the border.
-    return all(prevUv >= 0.0) && all(prevUv <= 1.0);
+    if (!(all(prevUv >= 0.0) && all(prevUv <= 1.0)))
+    {
+        return R_OOB;
+    }
+    // Depth-discontinuity test. Note what this actually compares: gDepthTex is the
+    // *current* frame's depth, so prevDepth is the current depth at a displaced uv --
+    // a local depth-gradient test, not a true current-vs-history comparison. A pixel
+    // counted here is one sitting on a depth edge, which is what real temporal
+    // rejection needs a previous-depth buffer to measure.
+    float prevDepth = gDepthTex.Sample(gPointClamp, prevUv).r;
+    if (prevDepth >= 1.0)
+    {
+        // History is sky. Blending it in would drag a cleared value into the frame, but
+        // the original code did not reject it, so this bucket is reported and accepted:
+        // changing that here would be a reprojection change disguised as a measurement.
+        return R_PREVSKY;
+    }
+    // Relative, not absolute: depth is non-linear so a fixed epsilon would over-reject
+    // near the camera and under-reject far away.
+    float rel = abs(prevDepth - depth) / max(depth, 1e-6);
+    return (rel > gResolve.y) ? R_DEPTH : R_ACCEPT;
 }
+
+// Colour for each reason, read back and counted byte-exactly by the proxy. Pure
+// primaries at full 255 so an 8-bit readback cannot round two reasons together, and
+// alpha pinned to 1.0. Sky is black, which is also what an undrawn render target looks
+// like -- the decoder therefore reports unmatched pixels separately, and an all-zero
+// histogram reads as "the draw did not run" rather than as "everything is sky".
+float4 ReasonColor(uint reason)
+{
+    switch (reason)
+    {
+        case R_SKY:     return float4(0.000, 0.000, 0.000, 1.0); // black
+        case R_RECON:   return float4(1.000, 0.000, 1.000, 1.0); // magenta
+        case R_PREVW:   return float4(1.000, 0.000, 0.000, 1.0); // red
+        case R_OOB:     return float4(0.000, 0.000, 1.000, 1.0); // blue
+        case R_PREVSKY: return float4(0.000, 1.000, 1.000, 1.0); // cyan
+        case R_DEPTH:   return float4(1.000, 1.000, 0.000, 1.0); // yellow
+        default:        return float4(0.000, 1.000, 0.000, 1.0); // green = accepted
+    }
+}
+#endif
 
 float4 MainPS(VSOut i) : SV_Target
 {
@@ -237,6 +309,26 @@ float4 MainPS(VSOut i) : SV_Target
     // The reference is a constant, not the far plane: at zf~8000 every surface in a
     // typical scene collapses to near-black and the comparison proves nothing. Tuning it
     // is the whole point — it is the knob that matches ReShade.
+    // Mode 5, rejection-reason map. Every pixel is painted with the colour of its FIRST
+    // rejection reason, so the proxy can read the map back and turn it into a histogram
+    // whose buckets sum to the pixel count. Tested before the other modes because the
+    // chain selects descending.
+    //
+    // This replaces the history output with the map, so the ping-pong then feeds the map
+    // back as history. Harmless: the mode returns before any history is read, and the
+    // next frame's normal resolve overwrites it.
+    if (gResolve.z > 4.5)
+    {
+#if DEPTH_REJECTION == 1
+        float2 probeUv = uv;
+        return ReasonColor(ClassifyReason(uv, depth, probeUv));
+#else
+        // No depth texture bound in this permutation; say so rather than painting a map
+        // of reasons that were never computed.
+        return float4(0.0, 0.0, 1.0, 1.0);
+#endif
+    }
+
     if (gResolve.z > 3.5)
     {
 #if DEPTH_REJECTION == 1
@@ -290,15 +382,15 @@ float4 MainPS(VSOut i) : SV_Target
     }
 
     // --- Reproject current pixel into the previous frame -------------------
-    // haveHist is false when the reprojection is not valid: sky, behind the previous
-    // camera, or off the edge of the previous frame. Those pixels take the current frame
+    // The same classifier the mode-5 map uses, so the histogram cannot drift away from
+    // what is actually rendered. A pixel whose reprojection fails takes the current frame
     // verbatim rather than reading a clamped border texel as history.
     float2 prevUv = uv;
-    bool haveHist = true;
 #if DEPTH_REJECTION == 1
+    uint reason = R_ACCEPT;
     if (gResolve.w > 0.5)
     {
-        haveHist = ProjectToPrevUv(uv, depth, prevUv);
+        reason = ClassifyReason(uv, depth, prevUv);
     }
     else
 #endif
@@ -309,23 +401,17 @@ float4 MainPS(VSOut i) : SV_Target
     }
 
     // --- History rejection -------------------------------------------------
-    bool reject = false;
+    // Everything except R_PREVSKY has no valid history to blend. R_PREVSKY is a bucket
+    // the classifier reports but the original code did not reject, so it stays accepted
+    // here: this change measures the path, it does not alter it.
 #if DEPTH_REJECTION == 1
-    if (haveHist && depth < 1.0)
-    {
-        float prevDepth = gDepthTex.Sample(gPointClamp, prevUv).r;
-        if (prevDepth < 1.0)
-        {
-            // Relative, not absolute: depth is non-linear so a fixed epsilon
-            // would over-reject near the camera and under-reject far away.
-            float rel = abs(prevDepth - depth) / max(depth, 1e-6);
-            reject = rel > gResolve.y;
-        }
-    }
+    bool reject = (reason != R_ACCEPT) && (reason != R_PREVSKY);
+#else
+    bool reject = false;
 #endif
 
     float3 rgb;
-    if (reject || !haveHist)
+    if (reject)
     {
         // New surface behind an old one, or no valid reprojection: take the current
         // frame verbatim.

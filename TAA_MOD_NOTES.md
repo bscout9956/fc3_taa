@@ -1865,4 +1865,120 @@ the reprojection is the remaining suspect, and this is the first concrete candid
 Verify before changing anything: if `z_ndc = 2*depth - 1` is right, mid-distance geometry
 should reconstruct at a plausible distance rather than near the near plane.
 
-Deployed build: md5 `e7db4ab45420b15242cd45f1c85b690c`.
+Deployed build: md5 `e7db4ab45420b15242cd45f1c85b690c`.### Resolution: the 2d-1 question is closed, and the evidence for it was misread
+
+The suspicion above is **refuted**, and the arithmetic that refutes it is worth writing down
+precisely, because two separate errors were tangled in it.
+
+**1. The depth convention is `[0,1]` and the shader is right.** With
+`z_view = -m23 / (depth + m22)` the two endpoints are:
+
+```
+near  (depth = 0) -> |-m23 / m22|     = 0.1000003   <- the projection's own near plane
+far   (depth = 1) -> |-m23 / (1+m22)| = 7692        <- the far plane
+```
+
+`depth = 0.5` landing on `z_view = -0.2` is not an anomaly. Depth is *non-linear*: half of
+the 24-bit range covers only the first few percent of world distance at `zn=0.1`, so the
+midpoint of the buffer sitting near the near plane is exactly what a perspective projection
+does. The `2d-1` variant maps `depth = 0` to `-0.05`, which is **in front of the near plane**
+— geometry that cannot exist. Settled at the endpoint where the conventions disagree.
+
+**2. `0.05` is not a rounding artifact.** A rounding explanation was offered for the near
+plane coming out at `0.05` instead of `0.1`. It cannot be one: `0.05` is what the `2d-1`
+formula *itself* evaluates to at `depth = 0`, i.e. a different mapping formula, not a
+precision loss. Rounding does matter for this matrix, but only at the **far** endpoint,
+where `m22 + 1 ~ 1.3e-5` sits in a denominator — that is why `zf ~ 7993` is a fragile number
+and `zn ~ 0.1` is a rock-solid one.
+
+**3. `decodes` / `rejects` are not pixel counters.** They are camera-buffer counters:
+`OFF_DECODES` is incremented once per successful `decode()` of a mapped buffer in the Unmap
+watch, and `OFF_REJECTS` once per buffer a guard rejected. Roughly twenty buffers per frame
+pass through that path, so the ratio says nothing about the scene. The argument "the decode
+rate is only 22% in a scene that is mostly geometry" was comparing a buffer-decode ratio to
+a screen-coverage estimate — two unrelated quantities. It was the only positive evidence for
+the `2d-1` theory, and it is void.
+
+### Rejection-reason breakdown: reprojection is not losing samples
+
+`SHOWDEPTH=5` paints every pixel with the colour of its **first** rejection reason, so the
+buckets are mutually exclusive and reconcile against the pixel count. `ClassifyReason` in
+`taa_resolve.hlsl` is now the single source of truth: the production path and the diagnostic
+map both call it, so the measurement cannot drift from what is rendered. No reprojection
+math was changed to produce it — jitter, history decay, the depth threshold and the camera
+matrices are untouched.
+
+Measured in-world at 1280x720, `HW=0.9`, camera stationary inside a house with an opening
+to the outside:
+
+| reason | frame 4000 | frame 8000 |
+|---|---|---|
+| accept | 57.8% | 57.8% |
+| sky (`depth >= 1`) | 41.2% | 41.2% |
+| depth discontinuity | 1.0% | 1.0% |
+| prev clip W (`<= 1e-5`) | 0.03% | 0.03% |
+| prev UV out of bounds | 0% | 0% |
+| reconstruction failure | 0% | 0% |
+| history sample is sky | 0% | 0% |
+| unmatched | 0 | 0 |
+
+The buckets sum to exactly 921600 = 1280x720. Earlier frames (600, 1800) read 100% sky —
+those were menu/loading presents where no scene depth had been written yet, which is a
+reminder that **the histogram only means something on a frame the camera is actually
+rendering the world.**
+
+What this rules out, in the order the checks run:
+
+* **Out-of-bounds and clip-W are not the problem.** Together they are 0.03% of the frame.
+  Matrix pairing, multiply order and transpose conventions are therefore not causing samples
+  to vanish.
+* **Camera frame adjacency is confirmed.** The `cam #N` line now carries `camframe=cur/prev`;
+  the run reports `11138/11137` and `6662/6661`. The current frame's depth is never paired
+  with a stale camera, so the "wrong matrix pair" hypothesis is dead.
+* **Reconstruction never fails** — no degenerate `depth + m22`, no non-finite view position.
+* **Sky is the only large rejection, at 41%.** That is by design: sky reprojects as a point
+  at the far plane and the camera translation drags it across the screen, so it is rejected
+  rather than smeared. Verified visually — the black regions of the map are genuine sky and
+  the holes between alpha-tested leaves, with terrain and canopy green.
+
+So the temporal path is *not* silently discarding the frame. 58% of pixels carry valid
+history and accumulate.
+
+**The depth test itself is still not temporal.** `gDepthTex` is the current frame's depth,
+so `prevDepth` is the current depth at a displaced uv: the 1% is a local depth-gradient
+measure, not a current-vs-history comparison. Real rejection needs the previous-depth buffer
+ping-ponged alongside the colour history, which is why that stays on the list.
+
+### A/B capture: accumulation happens, sharpness is not yet judged
+
+`HW=0.9` and `HW=0` were run back to back against the same save at the same spot. The frames
+differ visibly, so history is being read, blended and written. **But the two captures are not
+pixel-aligned** — the player's idle motion moves the camera slightly between runs, so the
+foliage does not sit in the same place in either image. A comparison of two misaligned
+frames cannot distinguish "sharper" from "ghosted", and no claim about image quality is made
+from it. Judging that needs eyes on a moving camera, or a static scene.
+
+### Control run: jitter off, history weight 0.9
+
+Run with `Jit=0` (no projection patch — the log confirms none was applied) and `HW=0.9`.
+Prediction: with no jitter the reprojection collapses onto `prevUv == uv` for a static
+camera, so the frame must come out essentially identical to `HW=0`, jaggies included.
+It did: the deck, grass and pier edges are hard-edged. **That run is not a TAA test** —
+without sub-pixel offsets there is nothing to supersample, and aliasing surviving there
+is the correct result, not a regression.
+
+Read together with the histogram, this locates what is still wrong:
+
+* **Static geometry does not blur.** The operator's read, and consistent with the crop:
+  house edges, porch and steps stay crisp. A systematic reprojection offset would soften
+  exactly these, so the reprojection is landing where it should.
+* **Animated foliage softens.** Expected and unavoidable with camera-only reprojection: a
+  leaf that moved has no matching history. The shader header has said so from the start.
+* **The 41% sky bucket never accumulates.** Sky is rejected outright, so every pixel that
+  reads `depth >= 1` keeps the raw frame forever — including the silhouettes where geometry
+  meets sky. That is the largest remaining source of visible aliasing, and it is a *coverage*
+  problem, not a math error.
+
+So the remaining work is coverage, not correctness: reproject sky as a direction (inverse
+view rotation, no translation) so those 41% can accumulate, and keep a previous-depth buffer
+so the depth test becomes a real current-vs-history comparison instead of a local gradient.
