@@ -2137,3 +2137,66 @@ not wrong; the byte patterns simply are not present in this install. Only one co
 Option 1 is therefore exhausted as written. The reviewer's stated fallback is option 3 —
 the CBREAD machinery, reading the constants at draw time rather than recovering the upload
 path.
+
+### Session 35b — the lifecycle experiment, and what it settled
+
+The reviewer's decision tree asked for this before anything else, because the persistent-map
+probe's 155-of-517 hit rate is *consistent with* "never unmapped" but does not prove it.
+
+`MapLife` in `lib.rs` tracks Map/Unmap by **resource identity**, records a Map that arrives
+while the previous mapping is still open, and records the shader stage/slot separately from
+the mapping so `cb_seen()`'s weaker meaning ("was bound at some point") is not conflated with
+"is bound now". No mapped memory is read or written by the lifecycle counters themselves.
+
+**Result: Unmap fires normally. Hypothesis A is refuted.**
+
+```
+ml: totals maps=10400000 unmaps=10399999 remap=0
+ml: totals maps=8300000  unmaps=8299999  remap=0
+```
+
+Maps and unmaps balance to within one event across 10.4 million pairs, and
+`remap_before_unmap = 0` — no resource is ever mapped twice before its previous mapping
+closes. So the resource is not being left mapped, and the stale-record theory is dead.
+
+**The width histogram then found the 896-byte buffers** — the camera's own size — mapped and
+unmapped in-world at roughly 17,000 per 100,000 maps:
+
+```
+widths[min_len=624] 896:17232 288:12898 16:11309 192:6169 64:5765 144:5350 ...
+```
+
+So `note()` *is* reached on camera-sized shader-bound buffers during gameplay. Which means
+the decode is rejecting them, not that they never arrive.
+
+**But they are empty.** `ml: explain` on the first 30 such rejections:
+
+```
+ml: explain res=0xf0d68a8 w=896 type=4 ERR pos_w head=[00000000 ... x8]
+ml: explain res=0xf0d68a8 w=896 type=4 ERR norms head=[00000000 ... x8]
+ml: explain res=0xf0d78f8 w=928 type=4 ERR pos_w head=[3f800000 80000000 80000000 80000000 ...]
+```
+
+The 896-byte ones are **all zeros** at Unmap time — mapped with `type=4` (WRITE_DISCARD) and
+never written. They are decoys, not the camera. The one non-zero buffer seen (928 bytes) holds
+`[1.0, -0.0, -0.0, -0.0, -0.0, -0.0456, -0.0, 1.0]`, which is too small to be the camera
+layout at all.
+
+### Net conclusion
+
+The camera does not arrive through any path examined so far:
+
+| path | verdict |
+|---|---|
+| Map/Unmap of the camera CB | fires in the menu only; in-world the camera-sized CBs are mapped but all zeros |
+| UpdateSubresource | probe fired, zero camera decodes |
+| texture map skips (width unknown) | 7.9M of them, all `ID3D11_BUFFER` QueryInterface failures — not buffers |
+| persistent-mapped records | records exist but stop holding a valid camera after present ~2280 |
+
+The engine maps constant buffers it never fills. Either the live camera is written through a
+pointer the hook does not see, or it reaches the GPU without a CPU-side constant-buffer upload
+at all.
+
+This is the point at which the reviewer's step 3 — draw-time CBREAD acquisition, reading the
+constants where the GPU consumes them — becomes the strongest remaining option, since it does
+not depend on recovering the upload path.

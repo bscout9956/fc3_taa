@@ -1137,6 +1137,10 @@ unsafe extern "system" fn thunk_map(
                 .lock()
                 .unwrap()
                 .insert(p_resource as usize, MapRec { data: Ptr(data), map_type });
+            unsafe {
+                ml_map(p_resource as usize, data, map_type);
+                ml_summary();
+            }
         }
         return hr;
     }
@@ -1146,6 +1150,10 @@ unsafe extern "system" fn thunk_map(
             p_resource as usize,
             MapRec { data: Ptr(data), map_type },
         );
+        unsafe {
+            ml_map(p_resource as usize, data, map_type);
+            ml_summary();
+        }
         let mb = MAP_LOG_BUDGET.load(Ordering::Relaxed);
         if mb > 0 && verbose() {
             MAP_LOG_BUDGET.store(mb - 1, Ordering::Relaxed);
@@ -1158,12 +1166,167 @@ unsafe extern "system" fn thunk_map(
     hr
 }
 
+// ---------------------------------------------------------------------------
+// Map/Unmap lifecycle for shader-bound constant buffers
+// ---------------------------------------------------------------------------
+//
+// One question only: does Unmap fire once the game is up, or does the resource stay
+// mapped? The persistent-map probe found the camera resource still in `map_info()` on
+// 155 of 517 scans with a changing data pointer, which is *consistent with* "never
+// unmapped" but does not prove it — a Map immediately followed by its Unmap would also
+// be caught sometimes. This measures the lifecycle instead of inferring it.
+//
+// Keyed by resource identity rather than data pointer, and it records a Map that arrives
+// before the previous mapping was closed: that is precisely the ambiguity a data-pointer
+// key hides, and it is one of the two explanations still open.
+//
+// Note what `cb_seen()` does and does not mean. It says a resource was bound to a shader
+// stage at some point; it does not say it is still bound when the mapping happens. The
+// stage and slot are recorded separately so the two facts are not conflated.
+#[derive(Default, Clone, Copy)]
+struct MapLife {
+    maps: u64,
+    unmaps: u64,
+    /// Maps that arrived while a previous mapping of the same resource was still open.
+    remap_before_unmap: u64,
+    open: bool,
+    last_data: usize,
+    last_type: u32,
+    width: usize,
+    /// 0 = never seen bound. 1 = vertex stage, 2 = pixel stage.
+    stage: u32,
+    slot: u32,
+}
+
+static MAPLIFE: OnceLock<Mutex<std::collections::HashMap<usize, MapLife>>> = OnceLock::new();
+fn maplife() -> &'static Mutex<std::collections::HashMap<usize, MapLife>> {
+    MAPLIFE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Counts are kept even when the per-event lines are rate-limited.
+static ML_MAPS: AtomicU64 = AtomicU64::new(0);
+static ML_UNMAPS: AtomicU64 = AtomicU64::new(0);
+static ML_REMAP: AtomicU64 = AtomicU64::new(0);
+/// Distinct resources that have had a detailed line written.
+static ML_DETAIL: AtomicU64 = AtomicU64::new(0);
+
+/// Menu and gameplay are separated in analysis rather than by a flag: the log interleaves
+/// `present #N` lines from the resolve image, so any lifecycle line can be placed against
+/// the present count at the moment it was written.
+unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
+    if !cb_seen().lock().map_or(false, |s| s.contains(&res)) {
+        return;
+    }
+    let mut g = match maplife().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    let e = g.entry(res).or_insert_with(MapLife::default);
+    e.maps += 1;
+    ML_MAPS.fetch_add(1, Ordering::Relaxed);
+    let w = res_byte_width(res as *mut c_void).unwrap_or(0) as usize;
+    e.width = w;
+    if let Ok(mut g) = WIDTH_HIST.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock() {
+        *g.entry(w as u64).or_insert(0) += 1;
+    }
+    if e.open {
+        e.remap_before_unmap += 1;
+        ML_REMAP.fetch_add(1, Ordering::Relaxed);
+    }
+    e.open = true;
+    e.last_data = data as usize;
+    e.last_type = map_type;
+    if ML_DETAIL.fetch_add(1, Ordering::Relaxed) < 6 {
+        log(format!(
+            "ml: MAP res={res:#x} data={:p} type={map_type} width={w} stage={} slot={} maps={}",
+            data, e.stage, e.slot, e.maps
+        ));
+    }
+}
+
+unsafe fn ml_unmap(res: usize) {
+    if !cb_seen().lock().map_or(false, |s| s.contains(&res)) {
+        return;
+    }
+    let mut g = match maplife().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if let Some(e) = g.get_mut(&res) {
+        e.unmaps += 1;
+        e.open = false;
+        ML_UNMAPS.fetch_add(1, Ordering::Relaxed);
+        if ML_DETAIL.fetch_add(1, Ordering::Relaxed) < 12 {
+            log(format!(
+                "ml: UNMAP res={res:#x} tracked_data={:p} type={} width={} stage={} slot={} maps={} unmaps={}",
+                e.last_data as *mut c_void,
+                e.last_type,
+                e.width,
+                e.stage,
+                e.slot,
+                e.maps,
+                e.unmaps
+            ));
+        }
+    }
+}
+
+/// Record a shader-stage binding. Separate from the mapping lifecycle on purpose.
+unsafe fn ml_bind(res: usize, stage: u32, slot: u32) {
+    let mut g = match maplife().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if let Some(e) = g.get_mut(&res) {
+        if e.stage == 0 {
+            e.stage = stage;
+            e.slot = slot;
+        }
+    }
+}
+
+/// Width histogram of the mapped shader-bound buffers. `note()` is only reached when
+/// `w >= camera::MIN_LEN`, so a camera that arrives in a smaller buffer is silently
+/// dropped and the decode counter freezes without any error. This is what would show it.
+static WIDTH_HIST: OnceLock<Mutex<std::collections::HashMap<u64, u64>>> = OnceLock::new();
+
+unsafe fn ml_summary() {
+    if ML_MAPS.load(Ordering::Relaxed) % 100_000 != 0 || ML_MAPS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let hist = WIDTH_HIST.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut top: Vec<(u64, u64)> = match hist.lock() {
+        Ok(mut g) => {
+            let v: Vec<(u64, u64)> = g.iter().map(|(k, v)| (*k, *v)).collect();
+            g.clear();
+            v
+        }
+        Err(_) => return,
+    };
+    top.sort_by(|a, b| b.1.cmp(&a.1));
+    top.truncate(10);
+    let parts: Vec<String> = top
+        .iter()
+        .map(|(w, n)| format!("{w}:{n}"))
+        .collect();
+    log(format!(
+        "ml: totals maps={} unmaps={} remap={} widths[min_len={}] {}",
+        ML_MAPS.load(Ordering::Relaxed),
+        ML_UNMAPS.load(Ordering::Relaxed),
+        ML_REMAP.load(Ordering::Relaxed),
+        camera::MIN_LEN,
+        parts.join(" ")
+    ));
+}
+
 /// Budget for the "mapped buffer we could not size" probe in thunk_unmap.
 static PROBE_NOSIZE: AtomicU64 = AtomicU64::new(0);
 /// Budget for the UpdateSubresource camera probe in thunk_update_subresource.
 static PROBE_USR: AtomicU64 = AtomicU64::new(0);
 /// Proof the UpdateSubresource probe's filter is actually reached.
 static PROBE_USR_SEEN: AtomicU64 = AtomicU64::new(0);
+/// Budget for the "why was this 896-byte buffer rejected" explanation in thunk_unmap.
+static EXPLAIN_N: AtomicU64 = AtomicU64::new(0);
 /// Unmap calls since the last persistent-mapping scan.
 static PROBE_SCAN: AtomicU64 = AtomicU64::new(0);
 
@@ -1202,6 +1365,9 @@ unsafe extern "system" fn thunk_unmap(
     if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed) % 20000 == 0 {
         unsafe { probe_persistent() };
     }
+    if camera::watch_enabled() {
+        unsafe { ml_unmap(p_resource as usize) };
+    }
     // The camera watch is deliberately independent of the dump machinery. It needs only
     // the mapped pointer, which is still valid here because the original Unmap runs at
     // the very end of this function — so the decode can run with tracing off, which is
@@ -1237,6 +1403,19 @@ unsafe extern "system" fn thunk_unmap(
             }
             if !r.data.0.is_null() {
                 if w >= camera::MIN_LEN {
+                    // The width histogram shows 896-byte shader-bound buffers mapped and
+                    // unmapped in-world — the camera's own size — while the decode counter
+                    // stays frozen. So they arrive and are rejected. `note()` logs a
+                    // rejection only once per resource, which hides exactly this case.
+                    if EXPLAIN_N.fetch_add(1, Ordering::Relaxed) < 30 {
+                        let sl: &[u8] =
+                            unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
+                        let why = camera::explain(sl);
+                        log(format!(
+                            "ml: explain res={:p} w={w} type={} {}",
+                            p_resource, r.map_type, why
+                        ));
+                    }
                     camera::note(
                         p_resource as usize,
                         r.map_type,
@@ -1560,6 +1739,7 @@ unsafe extern "system" fn thunk_pscb(
             if !cb.is_null() {
                 cb_seen().lock().unwrap().insert(cb as usize);
                 let slot = (start_slot + i) as usize;
+                unsafe { ml_bind(cb as usize, 2, slot as u32) };
                 if slot < 16 {
                     PS_CB_SLOTS[slot].store(cb, Ordering::Relaxed);
                 }
@@ -1640,6 +1820,7 @@ unsafe extern "system" fn thunk_vscb(
             if !cb.is_null() {
                 cb_seen().lock().unwrap().insert(cb as usize);
                 let slot = (start_slot + i) as usize;
+                unsafe { ml_bind(cb as usize, 1, slot as u32) };
                 if slot < 16 {
                     VS_CB_SLOTS[slot].store(cb, Ordering::Relaxed);
                 }
