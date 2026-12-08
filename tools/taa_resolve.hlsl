@@ -207,6 +207,17 @@ float4 MainPS(VSOut i) : SV_Target
     float depth = 1.0;
 #endif
 
+    // Diagnostic (FC3_TAA_SHOWDEPTH=1, via gResolve.z): paint the depth buffer straight to
+    // the output. Everything downstream -- the reprojection and the sky rejection -- assumes
+    // depth is sane, and a depth buffer that reads 1.0 everywhere is indistinguishable from
+    // a working resolve once invalid reprojections are rejected instead of clamped into
+    // garbage: the image comes out sharp and simply never accumulates. Near should be dark
+    // and far white; a uniformly white screen means the depth read is broken.
+    if (gResolve.z > 0.5)
+    {
+        return float4(depth, depth, depth, 1.0);
+    }
+
     // --- Reproject current pixel into the previous frame -------------------
     // haveHist is false when the reprojection is not valid: sky, behind the previous
     // camera, or off the edge of the previous frame. Those pixels take the current frame

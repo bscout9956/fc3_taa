@@ -2110,6 +2110,14 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     crate::camera::set_size_shared(w, h);
     p.resolve[0] = history_weight;
     p.resolve[1] = depth_threshold();
+    // Diagnostic mode, carried in the reserved gResolve.z slot so it needs no second
+    // shader. FC3_TAA_SHOWDEPTH: 0 = off, 1 = depth as grayscale, 2 = reprojection
+    // validity mask, 3 = history feedback pulse. The branches live in taa_resolve.hlsl.
+    // Parsed as a number rather than a bool because three modes now share the slot.
+    p.resolve[2] = std::env::var("FC3_TAA_SHOWDEPTH")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .unwrap_or(0.0);
     // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. With no
     // decode the fields stay identity, and `resolve[3]` stays 0, so the shader takes
     // the jitter-only branch and nothing reads them — inert rather than wrong.
