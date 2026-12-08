@@ -35,7 +35,7 @@ import sys
 import time
 
 import numpy as np
-from mss.tools import to_png
+from PIL import Image
 
 user32 = ctypes.windll.user32
 
@@ -56,7 +56,14 @@ def get_hwnd(pid: int) -> int:
 
 
 def window_rect(pid: int):
-    """Screen rect of the process's visible window, or None."""
+    """Screen rect of the process's visible window, in physical pixels, or None.
+
+    SetProcessDPIAware first, and it matters: at the 125% desktop scaling used here,
+    GetWindowRect from a DPI-unaware process reports the virtualised 1286x749 while mss
+    hands back physical pixels (client 1600x900). Mixing the two crops the wrong region
+    and every shift number downstream is meaningless.
+    """
+    user32.SetProcessDPIAware()
     hwnd = get_hwnd(pid)
     if not hwnd:
         return None
@@ -196,30 +203,43 @@ def main() -> int:
           f"({(len(frames) - 1) / max(stamps[-1] - stamps[0], 1e-9):.1f} fps)")
 
     print("\n  i     dms     mad     dx      dy    conf")
-    shifts, mads, gaps = [], [], []
+    shifts, mads, gaps, confs = [], [], [], []
     for i in range(1, len(frames)):
         a, b = frames[i - 1], frames[i]
         mad = float(np.abs(b - a).mean())
         dx, dy, conf = phase_shift(a, b, args.up)
         gaps.append((stamps[i] - stamps[i - 1]) * 1000)
         mads.append(mad)
+        confs.append(conf)
         shifts.append((dx, dy))
         print(f"{i:3d} {gaps[-1]:6.1f} {mad:7.3f} {dx:+7.3f} {dy:+7.3f} {conf:6.1f}")
 
     s = np.array(shifts)
+    conf = np.array(confs)
     mag = np.hypot(s[:, 0], s[:, 1])
-    print(f"\ndups    = {sum(1 for m in mads if m == 0.0)}/{len(mads)}")
-    print(f"mad     mean={np.mean(mads):.4f}  max={np.max(mads):.4f}")
-    print(f"|shift| mean={mag.mean():.4f}px  median={np.median(mag):.4f}px  "
-          f"max={mag.max():.4f}px")
-    print(f"shift x mean={s[:, 0].mean():+.4f} std={s[:, 0].std():.4f}  "
-          f"y mean={s[:, 1].mean():+.4f} std={s[:, 1].std():.4f}")
+    # Medians and quartiles, not means. Animated foliage produces the occasional
+    # multi-pixel estimate on a pair with no real global translation, and a mean turns
+    # one of those into an apparent drift of the whole image.
+    print(f"\ndups   = {sum(1 for m in mads if m == 0.0)}/{len(mads)}")
+    print(f"mad    median={np.median(mads):.4f}  p90={np.percentile(mads, 90):.4f}  "
+          f"max={np.max(mads):.4f}")
+    print(f"conf   median={np.median(conf):.0f}  p10={np.percentile(conf, 10):.0f}  "
+          f"max={np.max(conf):.0f}")
+    for name, v in (("dx", s[:, 0]), ("dy", s[:, 1]), ("|shift|", mag)):
+        print(f"{name:8s} median={np.median(v):+.4f}  p25={np.percentile(v, 25):+.4f}  "
+              f"p75={np.percentile(v, 75):+.4f}  max={v.max():.4f}")
+    print(f"|shift| <= 0.25px on {int((mag <= 0.25).sum())}/{len(mag)} pairs")
+    # Same statistics restricted to the pairs whose correlation peak is strongest, which
+    # are the ones where a global translation was actually resolvable.
+    strong = conf >= np.percentile(conf, 75)
+    if strong.any():
+        m2 = mag[strong]
+        print(f"top-quartile conf: |shift| median={np.median(m2):.4f}px  "
+              f"max={m2.max():.4f}px  n={int(strong.sum())}")
 
     for idx in (0, len(frames) // 2, len(frames) - 1):
         p = f"{args.out}_{idx:03d}.png"
-        grey = frames[idx].astype(np.uint8)
-        with open(p, "wb") as f:
-            f.write(to_png(np.dstack([grey] * 3), (w, h)))
+        Image.fromarray(np.dstack([frames[idx].astype(np.uint8)] * 3)).save(p)
         print(f"saved {p}")
     return 0
 
