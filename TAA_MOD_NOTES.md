@@ -2462,4 +2462,52 @@ better instrument), and `tools/cap_rect.py` now defaults to the primary monitor 
 hardcoded rectangle, because the desktop geometry changed when a monitor was switched off.
 
 Built and verified: md5 `b41d697c8d2ab1445bc56f2df8526850` across all four DLL copies,
-`SMOKE TEST PASS` on that exact binary.
+`SMOKE TEST PASS` on that exact binary.### Addendum to Session 37 — the dense scan hangs the game, which explains the stalled counter
+
+Written after the next run, and it **supersedes part of the diagnosis above.**
+
+The follow-up run armed the gate, came in-world, and the now-bounded window opened correctly:
+
+```
+taa: [cbcan] window open for 20000 binds / 6000 ms at frame=6973
+```
+
+It produced 1348 readbacks in about 356 ms and then **everything stopped** — the reads, the
+`taa: cam` lines, and every other log line from both DLL images, for 178 seconds.
+
+The game was not merely quiet. Two screenshots taken three seconds apart are **byte-identical**
+(`46e2ee0c…`), the process is `Responding=True` but stopped accumulating CPU (343 s → 374 s and
+flat), and the NVIDIA overlay's `67.0 FPS` is stale. The overlay's own frame graph independently
+reported `max: 240019.3 ms` — a single 240-second frame. **The render thread is hung, not idle.**
+
+Ruled out before concluding that: the line budget (run 3 reached only 48 256 of its 200 000, and
+no `### LOG BUDGET EXHAUSTED` line was written), and a full disk (116 GB free). `log()` discards
+write errors with `let _ =`, so a full disk would have looked exactly like this — worth knowing,
+but it is not what happened.
+
+**Mechanism, stated as a hypothesis and not a verified fact.** `readback_cb` issues
+`Map(READ)` on a staging buffer from *inside* a `SetConstantBuffers` hook. That is a blocking sync
+issued while the command list is still being recorded on the same thread. The GPU cannot finish
+work the CPU has not finished submitting, and the CPU will not submit until the sync returns. It
+does not always deadlock — 526 and 1348 reads completed before it did — so the failure depends on
+GPU state, which is the worst kind: a probe that usually works and occasionally freezes the game.
+
+**What this changes about the earlier diagnosis.** The note above reported that
+`camera::frame_index()` "stalled at 9933 for a whole 715-second run" and left the cause uninvestigated.
+The likelier cause is now this hang, not an independent defect in the counter: `frame_index()` reads
+`OFF_NXT`, which only `advance_frame()` in Present moves, so a hung render loop stops the counter as
+a consequence. The 1914 reads "in half a second" were the reads that landed *before* the freeze.
+
+The window-bound fix is still correct and still necessary — it is what stops a stalled counter from
+turning into an unbounded read storm — but **it does not address the hang**, and it should not be
+read as a fix for it.
+
+**Consequence for the approach.** Bind-time readback with a blocking map is not safe where it is.
+Before the dense scan can be used again, the copy has to move to a point where a sync is legal
+(end of frame / Present), or the staging has to be non-blocking with the read deferred. Until then
+any run that enables `-CbRead 1 -CbCan 1` risks freezing the game, and a frozen game produces a log
+that looks like a quiet one.
+
+**Operational rule this forces:** when a run goes silent, check whether the game is actually still
+rendering before interpreting the log. Two screenshots three seconds apart is cheap and decisive.
+A silent log from a hung process is not evidence about anything.
