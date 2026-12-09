@@ -36,16 +36,16 @@ type HRESULT = i32;
 
 // ID3D11Device (43 slots)
 const DEV_CREATE_BUFFER: usize = 3;
-const DEV_CREATE_TEXTURE2D: usize = 5;
-const DEV_CREATE_SRV: usize = 7;
-const DEV_CREATE_RTV: usize = 9;
+pub(crate) const DEV_CREATE_TEXTURE2D: usize = 5;
+pub(crate) const DEV_CREATE_SRV: usize = 7;
+pub(crate) const DEV_CREATE_RTV: usize = 9;
 
 const DEV_CREATE_INPUT_LAYOUT: usize = 11;
 const DEV_CREATE_VS: usize = 12;
 const DEV_CREATE_PS: usize = 15;
 const DEV_CREATE_RS: usize = 22;
 const DEV_CREATE_SAMPLER: usize = 23;
-const DEV_GET_IMMEDIATE_CONTEXT: usize = 40;
+pub(crate) const DEV_GET_IMMEDIATE_CONTEXT: usize = 40;
 
 // ID3D11DeviceContext (115 slots)
 const CTX_VS_CB: usize = 7;
@@ -60,13 +60,13 @@ const CTX_PS_CB: usize = 16;
 const CTX_IA_SET_IL: usize = 17;
 const CTX_IA_SET_VB: usize = 18;
 const CTX_TOPOLOGY: usize = 24;
-const CTX_OM_RT: usize = 33;
+pub(crate) const CTX_OM_RT: usize = 33;
 const CTX_OM_BLEND: usize = 35;
 const CTX_OM_DS: usize = 36;
 const CTX_RS_STATE: usize = 43;
 const CTX_RS_VIEWPORTS: usize = 44;
 const CTX_RS_SCISSORS: usize = 45;
-const CTX_COPY_RESOURCE: usize = 47;
+pub(crate) const CTX_COPY_RESOURCE: usize = 47;
 const CTX_CLEAR_RT: usize = 50;
 const CTX_CLEAR_DSV: usize = 53;
 const CTX_VS_GET_CB: usize = 72;
@@ -78,7 +78,7 @@ const CTX_PS_GET_CB: usize = 77;
 const CTX_IA_GET_IL: usize = 78;
 const CTX_IA_GET_VB: usize = 79;
 const CTX_IA_GET_TOPOLOGY: usize = 83;
-const CTX_OM_GET_RT: usize = 89;
+pub(crate) const CTX_OM_GET_RT: usize = 89;
 const CTX_OM_GET_BLEND: usize = 91;
 const CTX_OM_GET_DS: usize = 92;
 const CTX_RS_GET_STATE: usize = 94;
@@ -112,17 +112,17 @@ const RS_SLOTS: u32 = 16;
 const CB_SLOTS: u32 = 14;
 
 // IDXGISwapChain (18 slots)
-const SC_GET_DEVICE: usize = 7;
-const SC_GET_BUFFER: usize = 9;
+pub(crate) const SC_GET_DEVICE: usize = 7;
+pub(crate) const SC_GET_BUFFER: usize = 9;
 
 // ID3D11Texture2D (11 slots)
-const TEX_GET_DESC: usize = 10;
+pub(crate) const TEX_GET_DESC: usize = 10;
 
 // ID3D11View (8 slots). ID3D11DepthStencilView inherits it, and GetResource is
 // how a clear target is traced back to the texture it belongs to.
 const DSV_GET_RESOURCE: usize = 7;
 
-const OBJ_RELEASE: usize = 2;
+pub(crate) const OBJ_RELEASE: usize = 2;
 
 // ---------------------------------------------------------------------------
 // DXGI_FORMAT / D3D11 constants. Every value below was read out of the local
@@ -156,7 +156,7 @@ const FMT_R32G32_FLOAT: u32 = 16;
 
 // um/d3d11.h:1226 enum D3D11_BIND_FLAG
 const BIND_SHADER_RESOURCE: u32 = 0x8;
-const BIND_RENDER_TARGET: u32 = 0x20;
+pub(crate) const BIND_RENDER_TARGET: u32 = 0x20;
 pub(crate) const BIND_DEPTH_STENCIL: u32 = 0x40;
 const BIND_CONSTANT_BUFFER: u32 = 0x4;
 const BIND_VERTEX_BUFFER: u32 = 0x1;
@@ -213,14 +213,14 @@ const IID_ID3D11_RESOURCE: Guid = Guid {
 };
 
 // um/d3d11.h:15204 DEFINE_GUID(IID_ID3D11Device, ...)
-const IID_ID3D11_DEVICE: Guid = Guid {
+pub(crate) const IID_ID3D11_DEVICE: Guid = Guid {
     data1: 0xdb6f6ddb,
     data2: 0xac77,
     data3: 0x4e88,
     data4: [0x82, 0x53, 0x81, 0x9d, 0xf9, 0xbb, 0xf1, 0x40],
 };
 
-const IID_ID3D11_TEXTURE2D: Guid = Guid {
+pub(crate) const IID_ID3D11_TEXTURE2D: Guid = Guid {
     data1: 0x6f15aaf2,
     data2: 0xd208,
     data3: 0x4e89,
@@ -316,7 +316,7 @@ struct BufferDesc {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct RtvDesc {
+pub(crate) struct RtvDesc {
     format: u32,
     view_dimension: u32,
     mip_slice: u32,
@@ -326,7 +326,7 @@ struct RtvDesc {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct SrvDesc {
+pub(crate) struct SrvDesc {
     format: u32,
     view_dimension: u32,
     most_detailed_mip: u32,
@@ -473,13 +473,13 @@ type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
 type CreateBufferFn = unsafe extern "system" fn(
     *mut c_void, *const BufferDesc, *const c_void, *mut *mut c_void,
 ) -> HRESULT;
-type CreateTexture2DFn = unsafe extern "system" fn(
+pub(crate) type CreateTexture2DFn = unsafe extern "system" fn(
     *mut c_void, *const Tex2DDesc, *const c_void, *mut *mut c_void,
 ) -> HRESULT;
-type CreateSrvFn = unsafe extern "system" fn(
+pub(crate) type CreateSrvFn = unsafe extern "system" fn(
     *mut c_void, *mut c_void, *const SrvDesc, *mut *mut c_void,
 ) -> HRESULT;
-type CreateRtvFn = unsafe extern "system" fn(
+pub(crate) type CreateRtvFn = unsafe extern "system" fn(
     *mut c_void, *mut c_void, *const RtvDesc, *mut *mut c_void,
 ) -> HRESULT;
 type CreateShaderFn = unsafe extern "system" fn(
@@ -491,14 +491,14 @@ type CreateRsFn = unsafe extern "system" fn(
 type CreateSamplerFn = unsafe extern "system" fn(
     *mut c_void, *const SamplerDesc, *mut *mut c_void,
 ) -> HRESULT;
-type GetBufferFn = unsafe extern "system" fn(
+pub(crate) type GetBufferFn = unsafe extern "system" fn(
     *mut c_void, u32, *const Guid, *mut *mut c_void,
 ) -> HRESULT;
-type TexGetDescFn = unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc);
+pub(crate) type TexGetDescFn = unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc);
 // IDXGISwapChain::GetDevice — same shape as QueryInterface.
-type GetDeviceFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT;
+pub(crate) type GetDeviceFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT;
 // ID3D11Device::GetImmediateContext(This, ID3D11DeviceContext**)
-type GetImmediateContextFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void);
+pub(crate) type GetImmediateContextFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void);
 type VsCbFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
 type PsCbFn = VsCbFn;
 // PSSetShaderResources / PSGetShaderResources: (This, StartSlot, NumViews,
@@ -545,7 +545,7 @@ type SetVbFn = unsafe extern "system" fn(
 type GetVbFn = unsafe extern "system" fn(
     *mut c_void, u32, u32, *mut *mut c_void, *mut u32, *mut u32,
 );
-type OmRtFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void);
+pub(crate) type OmRtFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void);
 type OmBlendFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32, u32);
 type OmDsFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 type RsStateFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
@@ -558,7 +558,7 @@ type ViewportsFn = unsafe extern "system" fn(*mut c_void, u32, *const Viewport);
 // Not every context method here is void — Map returns HRESULT and Unmap does not — so check the
 // header per method rather than generalising. d3d11.h: CopyResource 6398 (void),
 // ClearRenderTargetView 6415 (void), Map 6236 (HRESULT), Unmap 6243 (void).
-type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
+pub(crate) type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
 type ClearRtvFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32);
 // VSGetShader / PSGetShader take (This, ppShader, ppClassInstances,
 // pNumClassInstances) — four, not three.
@@ -571,7 +571,7 @@ type ScissorsFn = unsafe extern "system" fn(*mut c_void, u32, *const ScissorRect
 type GetScissorsFn = unsafe extern "system" fn(*mut c_void, *mut u32, *mut ScissorRect);
 type GetTopologyFn = unsafe extern "system" fn(*mut c_void, *mut u32);
 
-type GetOmRtFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void);
+pub(crate) type GetOmRtFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void);
 type GetOmBlendFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut f32, *mut u32);
 type GetOmDsFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut u32);
 
@@ -580,7 +580,6 @@ type GetOmDsFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut u
 // atomics are there for the compiler's sake, not for real contention.
 // ---------------------------------------------------------------------------
 
-static ENABLED: OnceLock<bool> = OnceLock::new();
 static INIT_TRIED: AtomicU32 = AtomicU32::new(0);
 static READY: AtomicU32 = AtomicU32::new(0);
 
@@ -658,8 +657,7 @@ static HIST_COPY_FMT: AtomicU32 = AtomicU32::new(0);
 static HIST_COPY_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn histcopy_enabled() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("FC3_TAA_HISTCOPY").map(|v| v != "0").unwrap_or(false))
+    crate::cfg::histcopy()
 }
 
 // Source cache: a texture WE own that mirrors the swapchain's current back
@@ -1056,18 +1054,12 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
 /// landed" from "the shader produced black", but the mean of the mirror's bytes
 /// can. All-zero mirror mean with a visible game frame means CopyResource is not
 /// bringing the back buffer's pixels into our texture at all.
-fn env_flag(name: &str) -> bool {
-    std::env::var(name).map(|v| v == "1").unwrap_or(false)
-}
-
 fn diag_pass() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| env_flag("FC3_TAA_PASS"))
+    crate::cfg::diag_pass()
 }
 
 fn diag_blit() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| env_flag("FC3_TAA_BLIT"))
+    crate::cfg::diag_blit()
 }
 
 /// Structural bisection for the present-path fault. When FC3_TAA_NOSTATE=1,
@@ -1077,13 +1069,11 @@ fn diag_blit() -> bool {
 /// Known cost: the game's pipeline state is left as our resolve left it, which is
 /// fine for answering "does it still crash" and wrong for judging rendering.
 fn nostate() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| env_flag("FC3_TAA_NOSTATE"))
+    crate::cfg::nostate()
 }
 
 fn diag_readback() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| env_flag("FC3_TAA_RB"))
+    crate::cfg::diag_readback()
 }
 
 /// Dump the depth resource's raw bytes instead of reading it through the SRV.
@@ -1094,8 +1084,7 @@ fn diag_readback() -> bool {
 /// expose the depth bits. CopyResource into a staging texture of the same format and
 /// reading the bytes bypasses the SRV, the sampler and the shader, so it separates them.
 fn diag_rawdepth() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| env_flag("FC3_TAA_RAWDEPTH"))
+    crate::cfg::diag_rawdepth()
 }
 
 /// Snapshot depth immediately before the game clears it.
@@ -1104,8 +1093,7 @@ fn diag_rawdepth() -> bool {
 /// is gone by the time Present runs; it does not say it was never alive. This is the
 /// interception point that separates the two.
 pub fn diag_clear() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| env_flag("FC3_TAA_CLEARDEPTH"))
+    crate::cfg::diag_clear()
 }
 
 /// Pre-clear snapshots are armed by F10 rather than by frame number. The operator
@@ -1131,13 +1119,7 @@ pub fn arm_clear_burst() {
 /// samples depth from the wrong place, gets rejected, and falls back to the current
 /// frame — so a broken reprojection looks clean and the test proves nothing.
 fn depth_threshold() -> f32 {
-    static V: OnceLock<f32> = OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("FC3_TAA_DT")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(0.2)
-    })
+    crate::cfg::depth_threshold()
 }
 
 /// History blend weight. Shipping default is 0.0: without a verified reprojection
@@ -1145,14 +1127,7 @@ fn depth_threshold() -> f32 {
 /// the only way to exercise the temporal path — the shader gates the reprojection
 /// on `gResolve.w` and blends by `gResolve.x`, and neither was ever non-zero.
 fn history_weight() -> f32 {
-    static V: OnceLock<f32> = OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("FC3_TAA_HW")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-            .map(|v| v.clamp(0.0, 1.0))
-            .unwrap_or(0.0)
-    })
+    crate::cfg::history_weight()
 }
 
 /// Which isolation shader to draw, if any. `FC3_TAA_DIAG=const` paints the back
@@ -1160,46 +1135,25 @@ fn history_weight() -> f32 {
 /// mirror through Texture2D.Load with no sampler/CB/history (does the copy chain
 /// and RT binding work?). Unset or any other value means the real TAA resolve.
 fn diag_mode() -> &'static str {
-    static V: OnceLock<&'static str> = OnceLock::new();
-    *V.get_or_init(|| match std::env::var("FC3_TAA_DIAG").ok().as_deref() {
-        Some("const") => "const",
-        Some("pass") => "pass",
-        Some("vb") => "vb",
-        _ => "off",
-    })
+    crate::cfg::diag_mode()
 }
 
 
 
-/// Frames worth reading back. Readback stalls the pipeline, so it is bounded and
-/// spread out: the first few resolves show whether anything ever lands, later
-/// ones show whether it survives accumulation.
-const RB_FRAMES: [u32; 6] = [0, 1, 2, 9, 49, 299];
-
-static RB_FRAME_LIST: OnceLock<Vec<u32>> = OnceLock::new();
-
-/// The frames to read back, from FC3_TAA_RBFRAMES (comma-separated) or the default.
+/// The frames to read back, from the shared cfg (seeded from FC3_TAA_RBFRAMES,
+/// comma-separated, or the default spread; the HUD can edit the list at runtime).
 ///
 /// The default list only reaches frame 299, which in-game is a couple of seconds in —
 /// the splash screen, not the world. A diagnostic that asks about in-world state needs
 /// frames thousands of presents out, and guessing one exact frame number is fragile
 /// because boot length varies. A spread covers splash and world in a single run.
-fn rb_frames() -> &'static [u32] {
-    RB_FRAME_LIST
-        .get_or_init(|| {
-            match std::env::var("FC3_TAA_RBFRAMES") {
-                Ok(v) => v
-                    .split(',')
-                    .filter_map(|s| s.trim().parse::<u32>().ok())
-                    .collect(),
-                Err(_) => RB_FRAMES.to_vec(),
-            }
-        })
-        .as_slice()
-}
-
+///
+/// Readback stalls the pipeline, so it is bounded and spread out: the first few
+/// resolves show whether anything ever lands, later ones show whether it survives
+/// accumulation. Callers gate on diag_readback() first, so the small per-call
+/// allocation only happens when readback is on.
 fn rb_wanted(n: u32) -> bool {
-    rb_frames().contains(&n)
+    crate::cfg::rb_frames().contains(&n)
 }
 
 /// Log every distinct swapchain pointer that reaches us. If the game creates more
@@ -1229,6 +1183,50 @@ pub fn runtime_paused() -> bool {
     crate::camera::taa_paused()
 }
 
+// ---------------------------------------------------------------------------
+// HUD status reads.
+//
+// The HUD shows what the resolve actually believes right now, so these are plain
+// snapshots of the same atomics the resolve writes. They are read from the Present
+// thread between the resolve and the original Present, which is the one point where
+// every value below is coherent for the frame just drawn.
+// ---------------------------------------------------------------------------
+
+/// Resolves completed so far. Stored as n+1 when present #n finishes, so this is
+/// the number of the next resolve, not the last one.
+pub fn resolve_count() -> u32 {
+    RESOLVES.load(Ordering::Relaxed)
+}
+
+pub fn history_valid() -> bool {
+    HIST_VALID.load(Ordering::Relaxed)
+}
+
+/// DEPTH_MODE: 0 undecided, 1 no usable depth, 2 usable. Kept as the raw number
+/// plus a name so the HUD can show both without re-deriving the mapping.
+pub fn depth_mode() -> u32 {
+    DEPTH_MODE.load(Ordering::Relaxed)
+}
+
+pub fn depth_mode_name() -> &'static str {
+    match depth_mode() {
+        2 => "usable",
+        1 => "none",
+        _ => "undecided",
+    }
+}
+
+pub fn back_size() -> (u32, u32) {
+    (
+        BACK_W.load(Ordering::Relaxed),
+        BACK_H.load(Ordering::Relaxed),
+    )
+}
+
+pub fn camera_stale() -> bool {
+    CAM_STALE.load(Ordering::Relaxed)
+}
+
 /// Flip the runtime pause. Returns the new paused state.
 pub fn toggle_runtime() -> bool {
     let paused = crate::camera::toggle_taa_paused();
@@ -1250,24 +1248,27 @@ pub fn enabled() -> bool {
 }
 
 fn env_enabled() -> bool {
-    *ENABLED.get_or_init(|| {
-        let on = std::env::var("FC3_TAA").map(|v| v == "1").unwrap_or(false);
+    // The value is live (HUD-settable); the explanatory line is still logged once
+    // per image so the log format tools parse stays stable.
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let on = crate::cfg::taa_enabled();
+    if !LOGGED.swap(true, Ordering::Relaxed) {
         let mode = if diag_blit() {
-            "BLIT (copy-only)".to_string()
+            "BLIT (copy-only)"
         } else if diag_pass() {
-            "PASS (history weight forced to 0)".to_string()
+            "PASS (history weight forced to 0)"
         } else {
-            "FULL".to_string()
+            "FULL"
         };
         log(format!(
             "taa: FC3_TAA={} -> resolve pass {} [mode={}] readback={}",
-            std::env::var("FC3_TAA").unwrap_or_else(|_| "<unset>".into()),
+            if on { "1" } else { "0" },
             if on { "ENABLED" } else { "disabled (default)" },
             mode,
             diag_readback()
         ));
-        on
-    })
+    }
+    on
 }
 
 // ---------------------------------------------------------------------------
@@ -2469,13 +2470,7 @@ unsafe fn readback_reason_hist(
 
 /// Show the reason map instead of resolving. `FC3_TAA_SHOWDEPTH=5`.
 fn show_reason_map() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("FC3_TAA_SHOWDEPTH")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .map_or(false, |v| v > 4.5)
-    })
+    crate::cfg::showdepth() > 4.5
 }
 
 /// Camera frame indices of the matrices the last upload used, for the `cam #N` line.
@@ -2786,10 +2781,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     // reason map. The branches live in taa_resolve.hlsl and are selected descending, so
     // mode 5 has to be tested first there.
     // Parsed as a number rather than a bool because three modes now share the slot.
-    p.resolve[2] = std::env::var("FC3_TAA_SHOWDEPTH")
-        .ok()
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .unwrap_or(0.0);
+    p.resolve[2] = crate::cfg::showdepth();
     // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. With no
     // decode the fields stay identity, and `resolve[3]` stays 0, so the shader takes
     // the jitter-only branch and nothing reads them — inert rather than wrong.

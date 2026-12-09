@@ -214,8 +214,7 @@ pub struct Camera {
 type M4 = [[f32; 4]; 4];
 
 pub fn watch_enabled() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("FC3_TAA_CAM").map(|v| v != "0").unwrap_or(false))
+    crate::cfg::cam_watch()
 }
 
 /// `FC3_TAA_CAMSEL=1` publishes only cameras the driver actually bound to a hooked
@@ -223,16 +222,11 @@ pub fn watch_enabled() -> bool {
 /// nothing yet proves the scene camera is among the bound candidates, so the bound
 /// filter is an experiment rather than a fix.
 pub fn cam_select_enabled() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("FC3_TAA_CAMSEL").map(|v| v != "0").unwrap_or(false))
+    crate::cfg::cam_select()
 }
 
 fn m11_sign() -> f32 {
-    static V: OnceLock<f32> = OnceLock::new();
-    *V.get_or_init(|| match std::env::var("FC3_TAA_M11SIGN").ok().as_deref() {
-        Some("-1") => -1.0,
-        _ => 1.0,
-    })
+    crate::cfg::m11_sign()
 }
 
 fn norm3(v: &[f32; 3]) -> f32 {
@@ -619,10 +613,7 @@ pub fn diagnose() -> String {
 /// and the guard is wrong, or the buffer is not the camera. Setting this admits it; the
 /// `posrow=` bytes in the reject line are what decides which.
 fn pos_w_tol() -> f32 {
-    static V: OnceLock<f32> = OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("FC3_TAA_POSW").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
-    })
+    crate::cfg::pos_w_tol()
 }
 
 fn decode(f: &[f32]) -> Result<Camera, &'static str> {
@@ -971,8 +962,7 @@ pub fn jitter_enabled() -> bool {
     if crate::taa::runtime_paused() {
         return false;
     }
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("FC3_TAA_JITTER").map(|v| v != "0").unwrap_or(false))
+    crate::cfg::jitter()
 }
 
 /// Camera provenance diagnostic (`FC3_TAA_CAMPROV=1`).
@@ -985,8 +975,7 @@ pub fn jitter_enabled() -> bool {
 /// Rate-limited to the `taa: cam` cadence: at 120 FPS a per-frame line would bury the run
 /// in log and trip the line budget before it said anything useful.
 pub fn camprov_enabled() -> bool {
-    static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("FC3_TAA_CAMPROV").map(|v| v != "0").unwrap_or(false))
+    crate::cfg::camprov()
 }
 
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while

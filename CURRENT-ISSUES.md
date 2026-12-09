@@ -31,6 +31,60 @@ only, and it supersedes older conclusions where they disagree.
 >   `GHIDRA_FINDINGS.md` §6 for the proxy recommendation (jitter every decoded
 >   camera CB, or pick by gameplay FOV and exclude the widest).
 
+> **2026-12-08 update — diagnostics HUD shipped, and its input leak root-caused.**
+> `taaproxy/src/hud.rs` + `taaproxy/src/hooks.rs` render a Dear ImGui overlay in the
+> dxgi.dll image over the resolved back buffer; **F10** opens and closes it (F9 still
+> toggles the resolve during migration). The old F10 dump-marker behaviour is gone —
+> those actions are HUD buttons now, with `FC3_TAA_DUMPARM_MS` left as the unattended
+> equivalent.
+>
+> **The input leak is not fixable at the window procedure, and that is now proven.**
+> The HUD swallowed 736 of 774 mouse messages and the player still walked and still
+> turned the camera. `GHIDRA_FINDINGS.md` §9i shows why: `FC3_d3d11.dll` imports **no
+> `GetAsyncKeyState` and no RawInput at all**. Keyboard arrives through a buffered
+> `IDirectInputDevice8::GetDeviceData` (20-byte `DIDEVICEOBJECTDATA` records × 256) and
+> the mouse through a per-frame `GetCursorPos` + `ScreenToClient` poll. DirectInput's
+> ring is filled by the raw-input path, so the bytes exist before the game's pump
+> dispatches anything — swallowing a message downstream of that cannot retract them.
+>
+> Fix: **low-level hooks** (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`) on a dedicated pumping
+> thread. Returning 1 discards the event from the system, so it reaches neither the
+> queue nor DirectInput nor the cursor poll. Because the HUD needs the input too, each
+> captured event is translated into the window message the WndProc would have seen and
+> pushed onto the existing queue — suppression and capture are one decision. F10 is
+> deliberately passed through, since the marker thread closes the HUD by polling it.
+>
+> **FAILED IN GAME — do not re-enable as written.** The smoke test could not catch any
+> of this, because it has no real keyboard or mouse. The first in-game run produced
+> `suppressed_key=0 suppressed_mouse=4456 swallowed=0` and left the operator unable to
+> use the desktop; the game process had to be killed to release the hooks.
+>
+> - `suppressed_key=0` — the keyboard hook suppressed **nothing**. The foreground gate
+>   (`GetForegroundWindow() != game hwnd` → pass through) let every key through, so the
+>   keyboard leak was never actually addressed.
+> - `suppressed_mouse=4456` with `swallowed=0` — the mouse hook suppressed the moves at
+>   LL level. **Suppressing a move stops the hardware cursor moving**, so the positions
+>   fed to ImGui never changed and the overlay's cursor stuck. This was flagged as
+>   unverified before shipping and shipped anyway.
+>
+> The hooks have been **removed outright** (`taaproxy/src/hooks.rs` deleted), not merely
+> gated — dead code that can lock a desktop is worse than no code. Current build
+> `9809b7e6` on all five paths: `SMOKE TEST PASS`, HUD draws, zero panics.
+>
+> **Open design problem, for anyone who revisits this.** LL mouse suppression cannot both
+> freeze the pointer and feed ImGui a moving cursor; those are the same event. A workable
+> design has to pick which side wins, and must never suppress Alt+Tab / Ctrl+Alt+Del / Win.
+>
+> **Replaced by a code patch instead** (`taaproxy/src/gamepatch.rs`). While the HUD is
+> open it replaces the prologue of `FUN_1160e140` — FC3's keyboard reader — with `ret 4`,
+> and puts the original bytes back on teardown. Both facts that make this safe were read
+> out of Ghidra first: the function's image base is `0x10000000`, so `FUN_1160e140` is
+> file RVA `0x160e140` (using the Ghidra address as an RVA lands outside the image and
+> faults on the first write), and both of the function's returns are `ret 4`, so a bare
+> `ret` would leak four bytes of stack per call. **Keyboard only — the mouse still
+> leaks**, deliberately: the mouse reader's deltas are not reset when its cursor poll is
+> skipped, so stubbing it risks a camera that drifts rather than stopping.
+
 ---
 
 ## 1. The one-sentence version
@@ -609,3 +663,261 @@ capture geometry.
 
 The "history never feeds" conclusion (sessions 43-44) came from the mode-3 pulse, which bypasses
 reprojection; it does not describe the real path, which is demonstrably blending.
+
+### 15. ImGui diagnostics HUD — skeleton landed, one blocker before it can draw
+
+The HUD is implemented as `taaproxy/src/hud.rs`, rendered in `thunk_present` after
+`taa::on_present()` and before the original Present, in the **dxgi.dll image only** (that image owns
+Present and the resolve; two images toggling one flag would cancel out). F10 now opens/closes the HUD
+instead of arming the dump gate; the dump arm survives only as `FC3_TAA_DUMPARM_MS` for unattended
+runs. ImGui is dear-imgui-rs **0.23.0**, vendored under `taaproxy/vendor/` because upstream
+dear-imgui-sys ships no i686-pc-windows-msvc bindings; the vendored build-support target table carries
+a local patch that must be re-applied if the crates are ever re-vendored.
+
+Build: clean release, `i686-pc-windows-msvc`, md5 `137f6ba6637ec06da174da1070133b48` on all four
+shipped copies (previous `d57f8468...` → `d2cdbd87...` → `dd6f48b0...` → this). Smoketest PASS with
+the HUD force-opened; HWND capture, WndProc subclassing, Context + both backend inits, and the
+swapchain-change rebuild all verified in that run.
+
+**Blocker — CreateRenderTargetView on the back buffer returns E_INVALIDARG (0x80070057).**
+DXVK's `GetBuffer` descriptor for the swapchain back buffer reports
+`usage=0x0 bind=0x0` (640x480, fmt=28 R8G8B8A8_UNORM, 1 sample). A texture with no
+`D3D11_BIND_RENDER_TARGET` cannot take an RTV, so the HUD goes dark. The failure log now prints that
+descriptor so the first real-game open settles it. Unresolved question: is `bind=0` a property of
+DXVK's back buffers in general, or an artefact of the smoketest's swapchain, which logged
+`VK_ERROR_NATIVE_WINDOW_IN_USE_KHR` and `CreateSwapChainForHwnd: Failed to create swap chain`? Note
+the resolve's own RTVs (history textures) are created fine through the same slot, so the device and
+the slot are not in question — only the back buffer is. If it fails in game too, the fallback is to
+render ImGui into a private RTV and `CopyResource` it over the back buffer, which needs no RTV on the
+back buffer itself.
+
+Four D3D11 signatures in the first draft were wrong and cost a debugging cycle: `GetImmediateContext`,
+`Texture2D::GetDesc`, `OMSetRenderTargets` and `OMGetRenderTargets` all return **void**, not HRESULT.
+Declaring them as HRESULT reads whatever the callee left in EAX — the same trap §12's session already
+recorded for CopyResource. hud.rs now reuses taa.rs's `pub(crate)` type aliases
+(`GetImmediateContextFn`, `TexGetDescFn`, `OmRtFn`, `GetOmRtFn`, `GetBufferFn`, `GetDeviceFn`,
+`CreateRtvFn`) so the two cannot drift apart again.
+
+Two ownership rules the review caught, both now structural:
+- The back-buffer RTV is **owned by the Hud** and released only on resize or teardown. The first draft
+  released it at the end of every frame and then reused the dead pointer.
+- `IDXGISwapChain::GetDevice` and `GetImmediateContext` return **owned** references. They are now
+  fetched once at build time and released in teardown, not per frame.
+- A swapchain change routes through the full `teardown()`, not a bare `drop()`, so the backends, the
+  RTV, the owned COM references and the window procedure are all released in order.
+
+Input is queued, never handled on the window thread. The subclassed WndProc pushes to a bounded
+`VecDeque` and decides what to swallow from three atomics the Present thread publishes after draining;
+the ImGui Win32 backend is only ever called on the Present thread. Far Cry 3's window procedure is not
+known to share a thread with Present, and ImGui's context is thread-local, so calling the handler
+from the WndProc would have raced the frame. Keyboard capture stays best-effort: FC3 reads keys via
+DirectInput, which polls the device rather than the window queue.
+
+`HUD` is a `thread_local` of `ManuallyDrop<Box<Hud>>`, deliberately. A thread_local whose value needs
+a destructor registers one, and at process shutdown that destructor runs from inside
+`LdrShutdownProcess` by which point ImGui's thread-local state is gone — dropping the Context from
+there panicked ("cannot access a Thread Local Storage value during or after destruction"), with a
+backtrace of exit → LdrShutdownProcess → our TLS destructor → the Win32 backend. `ManuallyDrop`
+removes the destructor; `teardown()` still frees explicitly on hide and rebuild. The only case given
+up is a process exiting with the HUD open, which leaks and is going away regardless.
+
+Test-only hook still present and marked for removal: `FC3_TAA_HUDTEST=1` force-opens the HUD at load,
+because F10 needs a real keypress (`GetAsyncKeyState` ignores injected keys) and the render path
+otherwise cannot be exercised from a script. Remove before shipping, or the env-var whitelist in the
+plan gains a fifth entry.
+
+**RTV blocker resolved; a second one found in the same area.**
+
+The back-buffer RTV is gone. The HUD now creates a private `D3D11_TEXTURE2D` shaped from the back
+buffer's own descriptor (same extent, same `DXGI_FORMAT`, 1 sample, `BIND_RENDER_TARGET`), creates an
+RTV on *that*, draws ImGui into it, and `CopyResource`s it over the back buffer. Verified in the
+smoketest: `taa: [hud] private surface 640x480 fmt=28 tex=0x… rtv=0x…`. So `bind=0` on DXVK's back
+buffer was real, and the copy-over path is the one that works — the same mechanism the resolve already
+uses. The surface is cached and only rebuilt on a resize or format change, and both it and its view
+are released in teardown.
+
+Remaining blocker: **the dear-imgui-rs 0.23 renderer integration is managed-texture only.** The vendored
+`ImGui_ImplDX11_Init` sets `ImGuiBackendFlags_RendererHasTextures` itself
+(`imgui_impl_dx11.cpp:644`), so claiming the *legacy* font atlas and calling
+`Context::render_legacy()` is rejected: `Context::try_frame() cannot use a legacy font atlas through a
+managed renderer`. The vendored DX11 backend also has no legacy font-texture path at all — no
+`pFontTextureView`; it resolves every draw through `pcmd->GetTexID()` against its own backend texture
+map — so clearing the flag instead would render text with nothing bound.
+
+What the managed path needs, per the crate's own `examples/custom_renderer_headless.rs`:
+`Context::create_synchronous_renderer_consumer()` (public), keep `RENDERER_HAS_TEXTURES` set, skip
+`LegacyFontAtlas::build`, then each frame `ctx.render(&consumer)` → `PendingFrame` → give every
+`texture_requests()` entry exactly one outcome (`uploaded` / `destroyed` / `superseded` / `retry`) →
+`reconcile_texture_feedback(feedback)` → draw. The open question is whether the font atlas needs a real
+GPU upload from our side or whether the backend's own `draw_data->Textures` loop in `RenderDrawData`
+already covers it (it calls `ImGui_ImplDX11_UpdateTexture` for any texture whose status is not OK, and
+sets `tex->SetTexID(pTextureView)` itself).
+
+This is caught, not fatal: the panic handler logged it, disabled the HUD and tore down cleanly, and the
+smoketest still passed — which is review item 5 doing its job. Build md5
+`7b1bcbe8c6c8eec2d9c557275cc72245` on all four shipped copies.
+
+### 15c. Managed-texture consumer landed; the HUD produces geometry
+
+The font-atlas blocker is closed. `hud.rs` now runs the managed renderer contract end to end:
+`Context::create()` → `create_synchronous_renderer_consumer()` → both backend inits → per frame
+`ctx.render(&consumer)` → one outcome per `texture_requests()` entry → `reconcile_texture_feedback()`
+→ `ImGui_ImplDX11_RenderDrawData`. `LegacyFontAtlas::build()` is gone, and `render_legacy()` is gone
+with it. Build md5 `3068772454d6d20850f014cdcfb1ec5c` on all four shipped copies
+(previous `7b1bcbe8…`).
+
+Verified in a force-opened smoketest run (log `logs/proxy.log`), with the HUD **not** forced open as
+the control:
+
+- `taa: [hud] managed texture created 512x128 fmt=28 srv=0x…` — the font atlas is uploaded, Create
+  handled.
+- `taa: [hud] frame #1 draw valid=true lists=1 vtx=1228 idx=1893 display=624x441` — real geometry,
+  not an empty frame.
+- Zero `panicked` lines; `SMOKE TEST PASS`; `Present#1/#2 hr=0x0`.
+- `Present#3/#4 hr=0x80004005` is **pre-existing** — the same two failures appear in the control run
+  with the HUD closed. Not caused by the overlay.
+- Swapchain-change rebuild still works, and the second Hud draws too.
+
+**Not verified: whether the glyphs are legible in game.** No log line can show that. That is the
+operator's check.
+
+**The texture identifier is the SRV pointer.** `TextureRequest::uploaded(tid)` ends up in
+`ImTextureData::TexID`, and the vendored DX11 backend reads `GetTexID()` and casts it straight to an
+`ID3D11ShaderResourceView*` before `PSSetShaderResources`. So `tid` has to *be* the view address;
+an invented integer would bind garbage. That is also why an update recreates the texture and reports a
+fresh id instead of reusing the old one, and why the reconciled draw commands need no separate SRV
+binding pass from us.
+
+Uploads never touch staging: the HUD texture is `USAGE_DEFAULT`, which forbids Map and
+UpdateSubresource, so an update composites its sub-rectangles into a retained tight CPU buffer and
+recreates the texture and view from it. Font-atlas updates are rare — they happen while glyphs are
+still rasterising — so that is cheaper than a staging buffer plus a copy.
+
+Three real defects surfaced on the way, all fixed:
+
+1. **`CopyResource` replaces pixels; it does not blend.** ImGui draws only inside its own windows, so
+   every other pixel of the private surface would have reached the screen as uninitialised memory —
+   the overlay would erase the game. The surface is now seeded with a copy of the back buffer before
+   drawing, then copied back over it. One extra full-screen copy per frame, only while visible.
+2. **`Io::set_backend_flags()` panics on a read-modify-write.** It validates every bit against the
+   Rust wrapper's known set, and the C++ backends have already OR'd in
+   `RendererHasViewports` / `PlatformHasViewports` — bits the wrapper only declares under the
+   `multi-viewport` feature. So reading the flags, inserting ours and writing them back dies on
+   "unsupported ImGuiBackendFlags bits: 0xC00". The DX11 backend sets `RendererHasTextures` itself,
+   so hud.rs now *verifies* that bit instead of writing it.
+3. **A build that panics leaves both backends up.** They are process-global, not owned by the `Hud`,
+   and `teardown()` only shut them down when a `Hud` existed. ImGui then asserts "Forgot to shutdown
+   Platform backend?" on the way out — and `IM_ASSERT` is plain `assert` here, so on Windows that is a
+   **modal MSVC dialog** (`Assertion failed! … Press Retry to debug the application`), which hangs the
+   process rather than exiting. A `BACKENDS_ACTIVE` flag now makes teardown take them down whenever
+   they were raised, Hud or not.
+
+Two notes for later. ImGui's C++ asserts are compiled **in** (`IM_ASSERT` = `assert`, NDEBUG not
+defined for the vendored build), so any ImGui-internal assert is a modal dialog that stalls the game;
+building the vendored C++ with NDEBUG would remove that failure mode and has not been done. And
+`ImGui_ImplWin32_NewFrame` overwrites `io.DisplaySize` with the window's client rect — 624x441 against
+a 640x480 surface here — so the `set_display_size` call is a fallback, not the source of truth. The
+unused margin shows the game, because the surface is seeded rather than cleared.
+
+### 15d. Panels, bounded actions, and the env migration landed (build `ee5501d8`)
+
+The HUD stopped being a skeleton. Build md5 `ee5501d8237c7bc3433344ee2888a296`, verified identical on
+all five paths (both `smoketest_bin` copies, both game `bin` copies, and the build output).
+
+**Panels.** `draw_panel` now emits five collapsible sections matching plan §4: `TAA` (enable/pause,
+history weight, depth-rejection threshold, jitter, history-copy, the four camera-decode knobs, and a
+status block), `Isolation` (resolve mode, SHOWDEPTH selector, raw-depth/state-save/pre-clear controls),
+`Logging` (verbose, map/unmap dumps, camera provenance, readback frames, log budget), `CB capture`
+(readback + dense scan + the five per-tier budgets), and `Startup` (read-only NOHOOKS / skipped-hook
+list). Editable numeric state lives in a `thread_local` `UI_STATE: RefCell<UiState>`, not in `&mut Hud`
+— `draw_panel` runs while `hud.ctx` is already borrowed. The six resolve modes and six SHOWDEPTH modes
+are mutually exclusive lists (`resolve_mode_index()` / `apply_resolve_mode()` clear the siblings).
+
+**Capture actions are split four ways, on purpose.** F10 used to mean one "dump gate" thing. It is now
+the HUD hotkey, and the old behaviour became four buttons because each arm costs a different thing:
+
+| Action | What it arms | Cost |
+|---|---|---|
+| Arm marker / dump gate | `OFF_ARM_GEN` — per-resource hex dumps begin | log volume |
+| Arm CB readback burst | `OFF_CBREAD_ARM_GEN` — forces `Map(READ)` syncs | GPU stall per read |
+| Arm pre-clear depth burst | `OFF_PRECLEAR_ARM_GEN` — snapshots depth clears | one bounded capture |
+| Start dense CB scan | `OFF_CBSCAN_GEN` — bind enumeration under a deadline | GPU sync, wall-clock |
+
+The four generations are new offsets in the shared settings section (`cfg.rs` 112 / 116 / 120 / 124)
+with named setters, so `hud.rs` never names a byte offset. The marker thread watches all four in **both**
+images and seeds each from `cfg` at thread start rather than from zero, so an arm requested before the
+thread started is not lost. `start_cbcan_scan()` resets closed / binds / reads / deadline **before**
+writing its marker, so nothing from the previous scan's deadline slips into the new one.
+
+`FC3_TAA_DUMPARM_MS` remains only as the non-interactive equivalent of pressing all four at once,
+because injected keypresses do not register with the F10 poll (`GetAsyncKeyState` ignores them).
+
+**Env migration.** Twenty-two diagnostic variables became live widgets. Only four env vars are read now:
+`FC3_TAA_NOHOOKS`, `FC3_TAA_SKIP_HOOKS` (both install-time — there is no path back from a hook set),
+`FC3_TAA_DUMPARM_MS` (unattended automation), and `DXVK_CONFIG_FILE` (external DXVK config).
+
+**Launcher.** `tools/launch_game.ps1` went from ~20 diagnostic switches to `Exe`, `WorkDir`, `NoHooks`,
+`SkipHooks`, `DumpArmMs`. It clears every inherited `FC3_TAA_*` from the parent shell first, so a run is
+fully described by its own arguments plus the log. **Consequence worth knowing:** `FC3_TAA` is no longer
+set by the script, so the resolve now starts **disabled** — it is the compiled default, not a regression.
+Tick "Enable resolve" in the HUD after launch. The script prints that line so the first launch after this
+change does not look broken. Syntax parse-checked with the PowerShell AST parser; not executed, since
+executing it launches the game.
+
+Warnings dropped from 31 to 4, all four pre-existing and untouched: `CTX_CLEAR_DSV` unused (`taa.rs:71`),
+`let mut desc` un-mut (`taa.rs:791`), two `unnecessary unsafe` (`lib.rs:288`, `lib.rs:365`).
+
+Verified in a force-opened smoketest: `SMOKE TEST PASS`, zero `panicked` lines, `frame #1 draw
+valid=true lists=1 vtx=1290 idx=2220` — 1290 vertices against 1228 for the skeleton, so the extra
+widgets really are drawing. Full teardown/rebuild on swapchain change still cycles cleanly.
+
+**Still unverified, and only the operator can verify it:** whether glyphs are legible in game. No log
+line can show that. Two known risks remain: an ImGui-internal assert is a modal dialog (see §15c note 3),
+and keyboard capture is best-effort because FC3 reads keys through DirectInput, not window messages.
+
+### 15e. The invisible cursor (operator report: HUD works, pointer missing) — build `4f2cc7ca`
+
+First in-game report on the finished HUD: it works, but there is no mouse cursor.
+
+**This is not a defect we introduced, and the OS route cannot fix it.** The subclass never touches
+`WM_SETCURSOR` — it passes the message through to the game untouched (`hud.rs:1021`) — and nothing calls
+`ShowCursor`. FC3 hides the hardware cursor and draws its own reticle, which is normal for a fullscreen
+FPS. An overlay cannot un-hide a cursor the game owns, and asking Windows for one would fight the game
+every frame. It also could not have been our `CopyResource`: the hardware cursor is composited by the
+display path on top of the window, not part of the back buffer.
+
+**The fix is to draw the pointer ourselves.** `io.MouseDrawCursor = true` makes `ImGui::Render()` call
+`RenderMouseCursor()` (`imgui.cpp:6587`), which emits an arrow as ordinary geometry — so it lands in the
+private surface and is copied over the back buffer with everything else, immune to whatever the game does
+to the OS cursor. The vendored Win32 backend then calls `SetCursor(nullptr)` when that flag is set
+(`imgui_impl_win32.cpp:289`), so there is no double cursor either. `MouseCursorScale` is raised to 1.5:
+the software arrow is ~11x19 px before scaling, easy to miss on a 1080p fullscreen surface.
+
+A "Software cursor" checkbox opens the Isolation section — on by default, so it should never need
+finding. It is HUD-local state (`SOFT_CURSOR`), deliberately not in `cfg`: it configures the overlay, not
+the proxy.
+
+**Log evidence, from the force-opened smoketest** (`logs/proxy.log`, `SMOKE TEST PASS`, zero `panicked`):
+
+```
+taa: [hud] frame #1 draw valid=true lists=1 vtx=1290 idx=2220 display=624x441 soft_cursor=1 cursor_shape=arrow mouse=off-window
+taa: [hud] frame #2 draw valid=true lists=1 vtx=1296 idx=2241 display=624x441 soft_cursor=1 cursor_shape=arrow mouse=off-window
+```
+
+`soft_cursor=1` proves the flag reached io; `cursor_shape=arrow` proves `Render()` will emit one. Those
+are the two conditions `imgui.cpp:6586` tests, so the arrow is in the draw data.
+
+Reading that line correctly took a correction: the enum is `None = -1`, `Arrow = 0`, so a first version of
+this log printed `cursor_shape=0` and read like "no cursor". It now prints the name. The field is worth
+keeping because it separates three failure modes that look identical on screen — flag never set, ImGui
+declining to draw, and the pointer parked off-window.
+
+**The open question is `mouse=off-window`.** The smoketest has no mouse input at all, so ImGui parks
+`MousePos` at `-FLT_MAX` and the arrow is drawn off-screen; that is expected there and proves nothing
+about the game. In game, if the pointer tracks, the status block shows `mouse x,y` and the arrow appears
+at the real pointer. If it stays `off-window`, FC3 is feeding the mouse through DirectInput without
+window messages, and the arrow would sit off-screen looking exactly like the original complaint — that
+would need `GetCursorPos` polled on the Present thread instead. The status line was added so the next
+report answers this without another build.
+
+Build md5 `4f2cc7cac00769f249f812aa5c7eb452` on all five paths. Still 4 pre-existing warnings.

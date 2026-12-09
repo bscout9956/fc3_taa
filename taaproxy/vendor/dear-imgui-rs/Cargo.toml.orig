@@ -1,0 +1,67 @@
+[package]
+name = "dear-imgui-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "High-level Rust bindings to Dear ImGui v1.93.1 WIP with docking, WGPU/GL backends, and extensions (ImPlot/ImPlot3D, ImNodes, ImGuizmo, file browser, reflection-based UI)"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+documentation.workspace = true
+categories.workspace = true
+keywords.workspace = true
+readme = "../README.md"
+
+[package.metadata.docs.rs]
+features = ["freetype"]
+
+[dependencies]
+bitflags.workspace = true
+dear-imgui-sys.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+serde = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+arboard = { version = "3.7", default-features = false, optional = true }
+
+[features]
+default = []
+# Optional desktop text clipboard through the existing ClipboardBackend contract.
+system-clipboard = ["dep:arboard"]
+# Native Wayland data-control support; requires a compositor exposing that protocol.
+system-clipboard-wayland = ["system-clipboard", "arboard/wayland-data-control"]
+# Docking is always enabled; feature removed.
+# Enable multi-viewport support (define feature to satisfy cfg checks; opt-in)
+multi-viewport = []
+# Enable freetype font rasterizer
+freetype = ["dear-imgui-sys/freetype"]
+# Enable Dear ImGui test engine hooks in dear-imgui-sys.
+test-engine = ["dear-imgui-sys/test-engine"]
+# Allow dear-imgui-sys to download a compatible native prebuilt artifact.
+prebuilt = ["dear-imgui-sys/prebuilt"]
+# Force dear-imgui-sys to compile the native Dear ImGui artifact from source.
+build-from-source = ["dear-imgui-sys/build-from-source"]
+# Internal CI-only C++/Rust public aggregate layout probe.
+abi-probe = ["dear-imgui-sys/abi-probe"]
+serde = ["dep:serde"]
+# Enable for WASM targets (import-style provider)
+wasm = ["dear-imgui-sys/wasm"]
+# Enable the native patched Dear ImGui artifact used by blueprint-style stack layouts.
+stack-layout = ["dear-imgui-sys/stack-layout"]
+# Experimental: enable direct font atlas access on wasm. Requires the shared
+# memory provider (imgui-sys-v1) built via xtask; API and behaviour may change.
+wasm-font-atlas-experimental = []
+# Optional math interop: enable glam support in the sys crate so draw/list APIs
+# taking Into<sys::ImVec2>/ImVec4 can accept glam vectors directly.
+glam = ["dear-imgui-sys/glam"]
+
+[dev-dependencies]
+approx = "0.5"
+pretty_assertions = "1.4"
+serde_json = "1"
+serde_test = "1"
+static_assertions = "1.1"
+once_cell = "1.21"
+glam.workspace = true
+mint.workspace = true

@@ -1,0 +1,596 @@
+//! Runtime diagnostic settings, shared by both proxy images.
+//!
+//! The proxy ships as two files (`d3d11.dll`, `dxgi.dll`) and Windows loads them
+//! as two separate images with private statics. Settings were read once per image
+//! from `FC3_TAA_*` environment variables behind `OnceLock`s, which made every
+//! knob startup-only and made the two images able to disagree about anything the
+//! HUD changed.
+//!
+//! This module replaces those readers with one settings object in a named file
+//! mapping section, created by whichever image touches it first. Both images see
+//! the same bytes: the `d3d11.dll` image reads live settings for its hooks,
+//! camera decoding and jitter; the `dxgi.dll` image owns Present, the resolve and
+//! the HUD, and is where HUD writes happen. Values are initialised from the same
+//! environment variables as before, so an unmodified launch behaves identically.
+//!
+//! Layout is 32-bit words at fixed offsets; floats and 64-bit values are stored
+//! as bit patterns. Words are read/written volatile; aligned 32-bit access is
+//! atomic on x86, and every writer is a single HUD interaction, so no tearing
+//! matters beyond a settings value changing between two reads — which is the
+//! point of a runtime knob.
+
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::OnceLock;
+
+use crate::log;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateFileMappingW(
+        h_file: *mut c_void,
+        p_sa: *const c_void,
+        fl_protect: u32,
+        dw_max_high: u32,
+        dw_max_low: u32,
+        p_name: *const u16,
+    ) -> *mut c_void;
+    fn MapViewOfFile(
+        h_mapping: *mut c_void,
+        dw_access: u32,
+        dw_off_high: u32,
+        dw_off_low: u32,
+        dw_bytes: usize,
+    ) -> *mut c_void;
+}
+
+const PAGE_READWRITE: u32 = 0x04;
+const FILE_MAP_READ: u32 = 0x0004;
+const FILE_MAP_WRITE: u32 = 0x0002;
+
+const SHM_NAME: &str = "Local\\FC3TAA_Cfg";
+const SHM_SIZE: usize = 1024;
+/// Written last by the initialising image so a reader never sees magic before
+/// fields. Both images derive identical values from the same environment, so a
+/// race between two initialisers converges instead of corrupting.
+const MAGIC: u32 = 0x4643_4366; // "FCcf"
+
+// Word offsets.
+const OFF_MAGIC: usize = 0;
+const OFF_FLAGS_A: usize = 4;
+const OFF_SHOWDEPTH: usize = 12; // f32 bits
+const OFF_DIAG: usize = 16; // 0=off 1=const 2=pass 3=vb
+const OFF_HW: usize = 20; // f32 bits
+const OFF_DT: usize = 24; // f32 bits
+const OFF_POSW: usize = 28; // f32 bits
+const OFF_M11SIGN: usize = 32; // f32 bits
+const OFF_CBREAD_MAX: usize = 36;
+const OFF_CBCAN_BINDS: usize = 40;
+const OFF_CBCAN_MS: usize = 48; // u64 as two words, 8-aligned
+const OFF_LOGBUDGET: usize = 56;
+const OFF_CB_BUDGET: usize = 60;
+const OFF_CAND_BUDGET: usize = 64;
+const OFF_EARLY_BUDGET: usize = 68;
+const OFF_HOT_BUDGET: usize = 72;
+const OFF_USR_BUDGET: usize = 76;
+/// Bumped by the HUD whenever a budget change should also reset the consumers'
+/// remaining-count counters ("reset diagnostic counters and start a fresh
+/// capture"). Consumers watch this and re-arm their local atomics.
+const OFF_BUDGET_GEN: usize = 80;
+const OFF_RBFRAMES_N: usize = 84;
+const OFF_RBFRAMES: usize = 88; // 6 x u32
+
+// Action requests, not settings. The HUD writes a generation number; the marker
+// thread in *both* images watches it and performs the action locally, because the
+// dump gate, the CB readback burst and the dense-scan counters are per-image statics
+// that only that image's own code can reach. A monotonically rising generation is the
+// signal precisely so a repeat press is never mistaken for the first one.
+const OFF_ARM_GEN: usize = 112;
+const OFF_CBREAD_ARM_GEN: usize = 116;
+const OFF_CBSCAN_GEN: usize = 120;
+const OFF_PRECLEAR_ARM_GEN: usize = 124;
+
+// FLAGS_A bits.
+const B_TAA: u32 = 1 << 0;
+const B_PASS: u32 = 1 << 1;
+const B_BLIT: u32 = 1 << 2;
+const B_RB: u32 = 1 << 3;
+const B_RAWDEPTH: u32 = 1 << 4;
+const B_CLEARDEPTH: u32 = 1 << 5;
+const B_HISTCOPY: u32 = 1 << 6;
+const B_NOSTATE: u32 = 1 << 7;
+const B_CAM: u32 = 1 << 8;
+const B_CAMSEL: u32 = 1 << 9;
+const B_JITTER: u32 = 1 << 10;
+const B_CAMPROV: u32 = 1 << 11;
+const B_VERBOSE: u32 = 1 << 12;
+const B_DUMP: u32 = 1 << 13;
+const B_CBREAD: u32 = 1 << 14;
+const B_CBCAN: u32 = 1 << 15;
+const B_DUMPGATE: u32 = 1 << 16;
+
+const RBFRAMES_MAX: usize = 6;
+const RB_FRAMES_DEFAULT: [u32; RBFRAMES_MAX] = [0, 1, 2, 9, 49, 299];
+
+struct CfgPtr(*mut u8);
+unsafe impl Send for CfgPtr {}
+unsafe impl Sync for CfgPtr {}
+
+/// Degraded mode: if the named section cannot be mapped (it should not happen —
+/// the camera section uses the same mechanism and works), settings live in a
+/// per-image copy. HUD changes then affect only this image; the warning is logged
+/// once so the disagreement is never silent.
+static LOCAL_WORDS: OnceLock<std::sync::Mutex<[u32; SHM_SIZE / 4]>> = OnceLock::new();
+static LOCAL_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn init_words() -> [u32; SHM_SIZE / 4] {
+    let mut w = [0u32; SHM_SIZE / 4];
+    let mut flags = 0u32;
+    // Bool semantics preserved exactly from the OnceLock readers they replace:
+    // the resolve-gating ones required =="1", the diagnostic toggles accepted
+    // !="0", DUMPGATE defaulted on.
+    if env_eq1("FC3_TAA") { flags |= B_TAA; }
+    if env_eq1("FC3_TAA_PASS") { flags |= B_PASS; }
+    if env_eq1("FC3_TAA_BLIT") { flags |= B_BLIT; }
+    if env_eq1("FC3_TAA_RB") { flags |= B_RB; }
+    if env_eq1("FC3_TAA_RAWDEPTH") { flags |= B_RAWDEPTH; }
+    if env_eq1("FC3_TAA_CLEARDEPTH") { flags |= B_CLEARDEPTH; }
+    if env_ne0("FC3_TAA_HISTCOPY", false) { flags |= B_HISTCOPY; }
+    if env_eq1("FC3_TAA_NOSTATE") { flags |= B_NOSTATE; }
+    if env_ne0("FC3_TAA_CAM", false) { flags |= B_CAM; }
+    if env_ne0("FC3_TAA_CAMSEL", false) { flags |= B_CAMSEL; }
+    if env_ne0("FC3_TAA_JITTER", false) { flags |= B_JITTER; }
+    if env_ne0("FC3_TAA_CAMPROV", false) { flags |= B_CAMPROV; }
+    if env_ne0("FC3_TAA_VERBOSE", false) { flags |= B_VERBOSE; }
+    if env_ne0("FC3_TAA_DUMP", false) { flags |= B_DUMP; }
+    if env_eq1("FC3_TAA_CBREAD") { flags |= B_CBREAD; }
+    if env_eq1("FC3_TAA_CBCAN") { flags |= B_CBCAN; }
+    if env_ne0("FC3_TAA_DUMPGATE", true) { flags |= B_DUMPGATE; }
+
+    w[OFF_MAGIC / 4] = 0; // magic written last
+    w[OFF_FLAGS_A / 4] = flags;
+    w[OFF_SHOWDEPTH / 4] = env_f32("FC3_TAA_SHOWDEPTH").unwrap_or(0.0).to_bits();
+    w[OFF_DIAG / 4] = diag_code(env_str("FC3_TAA_DIAG").as_deref());
+    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map(|v| v.clamp(0.0, 1.0)).unwrap_or(0.0).to_bits();
+    w[OFF_DT / 4] = env_f32("FC3_TAA_DT").unwrap_or(0.2).to_bits();
+    w[OFF_POSW / 4] = env_f32("FC3_TAA_POSW").unwrap_or(0.0).to_bits();
+    w[OFF_M11SIGN / 4] = match env_str("FC3_TAA_M11SIGN").as_deref() {
+        Some("-1") => -1.0f32,
+        _ => 1.0,
+    }
+    .to_bits();
+    w[OFF_CBREAD_MAX / 4] = env_u32("FC3_TAA_CBREAD_MAX").unwrap_or(4000);
+    w[OFF_CBCAN_BINDS / 4] = env_u32("FC3_TAA_CBCAN_BINDS").unwrap_or(4000);
+    let ms = env_u64("FC3_TAA_CBCAN_MS").unwrap_or(2000);
+    w[OFF_CBCAN_MS / 4] = ms as u32;
+    w[OFF_CBCAN_MS / 4 + 1] = (ms >> 32) as u32;
+    w[OFF_LOGBUDGET / 4] = env_u32("FC3_TAA_LOGBUDGET").unwrap_or(200_000);
+    w[OFF_CB_BUDGET / 4] = env_u32("FC3_TAA_CB_BUDGET").unwrap_or(8000);
+    w[OFF_CAND_BUDGET / 4] = env_u32("FC3_TAA_CAND_BUDGET").unwrap_or(6000);
+    w[OFF_EARLY_BUDGET / 4] = env_u32("FC3_TAA_EARLY_BUDGET").unwrap_or(4000);
+    w[OFF_HOT_BUDGET / 4] = env_u32("FC3_TAA_HOT_BUDGET").unwrap_or(20000);
+    w[OFF_USR_BUDGET / 4] = env_u32("FC3_TAA_USR_BUDGET").unwrap_or(8);
+    w[OFF_BUDGET_GEN / 4] = 0;
+    let frames: Vec<u32> = match env_str("FC3_TAA_RBFRAMES") {
+        Some(v) => v
+            .split(',')
+            .filter_map(|s| s.trim().parse::<u32>().ok())
+            .take(RBFRAMES_MAX)
+            .collect(),
+        None => RB_FRAMES_DEFAULT.to_vec(),
+    };
+    let n = frames.len().min(RBFRAMES_MAX) as u32;
+    w[OFF_RBFRAMES_N / 4] = n;
+    for (i, f) in frames.iter().take(RBFRAMES_MAX).enumerate() {
+        w[(OFF_RBFRAMES + i * 4) / 4] = *f;
+    }
+    w
+}
+
+fn env_str(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn env_eq1(name: &str) -> bool {
+    std::env::var(name).map(|v| v == "1").unwrap_or(false)
+}
+
+fn env_ne0(name: &str, default: bool) -> bool {
+    std::env::var(name).map(|v| v != "0").unwrap_or(default)
+}
+
+fn env_f32(name: &str) -> Option<f32> {
+    std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok())
+}
+
+fn env_u32(name: &str) -> Option<u32> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
+fn env_u64(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
+fn diag_code(s: Option<&str>) -> u32 {
+    match s {
+        Some("const") => 1,
+        Some("pass") => 2,
+        Some("vb") => 3,
+        _ => 0,
+    }
+}
+
+pub fn diag_name(code: u32) -> &'static str {
+    match code {
+        1 => "const",
+        2 => "pass",
+        3 => "vb",
+        _ => "off",
+    }
+}
+
+unsafe fn init_shared() -> Option<*mut u8> {
+    let name: Vec<u16> = SHM_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    let h = CreateFileMappingW(ptr::null_mut(), ptr::null(), PAGE_READWRITE, 0, SHM_SIZE as u32, name.as_ptr());
+    if h.is_null() {
+        return None;
+    }
+    let v = MapViewOfFile(h, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SHM_SIZE);
+    if v.is_null() {
+        None
+    } else {
+        Some(v as *mut u8)
+    }
+}
+
+fn shared() -> Option<*mut u8> {
+    static P: OnceLock<Option<CfgPtr>> = OnceLock::new();
+    P.get_or_init(|| match unsafe { init_shared() } {
+        Some(p) => {
+            // Guarantee the section holds this run's environment-derived defaults
+            // before ANY reader can see it, whoever touches it first. Magic is
+            // written last; both images derive identical values from the same
+            // environment, so two concurrent initialisers converge.
+            unsafe {
+                if rd(p, OFF_MAGIC) != MAGIC {
+                    let w = init_words();
+                    for (i, v) in w.iter().enumerate() {
+                        wr(p, i * 4, *v);
+                    }
+                    wr(p, OFF_MAGIC, MAGIC);
+                }
+            }
+            Some(CfgPtr(p))
+        }
+        None => None,
+    })
+    .as_ref()
+    .map(|s| s.0)
+}
+
+unsafe fn rd(p: *mut u8, off: usize) -> u32 {
+    ptr::read_volatile(p.add(off) as *const u32)
+}
+
+unsafe fn wr(p: *mut u8, off: usize, v: u32) {
+    ptr::write_volatile(p.add(off) as *mut u32, v)
+}
+
+/// Read word `off`. Falls back to the per-image copy when no section exists.
+fn word(off: usize) -> u32 {
+    match shared() {
+        Some(p) => unsafe { rd(p, off) },
+        None => {
+            if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log("cfg: WARNING shared settings section unavailable; settings are per-image only");
+            }
+            LOCAL_WORDS
+                .get_or_init(|| std::sync::Mutex::new(init_words()))
+                .lock()
+                .unwrap()[off / 4]
+        }
+    }
+}
+
+fn set_word(off: usize, v: u32) {
+    match shared() {
+        Some(p) => unsafe { wr(p, off, v) },
+        None => {
+            if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log("cfg: WARNING shared settings section unavailable; settings are per-image only");
+            }
+            LOCAL_WORDS
+                .get_or_init(|| std::sync::Mutex::new(init_words()))
+                .lock()
+                .unwrap()[off / 4] = v;
+        }
+    }
+}
+
+fn rd_f32(off: usize) -> f32 {
+    f32::from_bits(word(off))
+}
+
+fn set_f32(off: usize, v: f32) {
+    set_word(off, v.to_bits())
+}
+
+fn rd_u64(off: usize) -> u64 {
+    let lo = word(off) as u64;
+    let hi = word(off + 4) as u64;
+    lo | (hi << 32)
+}
+
+fn set_u64(off: usize, v: u64) {
+    set_word(off, v as u32);
+    set_word(off + 4, (v >> 32) as u32);
+}
+
+fn flag(bit: u32) -> bool {
+    word(OFF_FLAGS_A) & bit != 0
+}
+
+fn set_flag(bit: u32, on: bool) {
+    let cur = word(OFF_FLAGS_A);
+    set_word(OFF_FLAGS_A, if on { cur | bit } else { cur & !bit });
+}
+
+/// Called once per image from lib.rs init(): the section is already initialised
+/// (shared() guarantees that on first map); this only logs what the run's
+/// settings are, so a captured log stays reproducible (plan §7).
+pub fn ensure_initialised() {
+    static LOGGED: OnceLock<()> = OnceLock::new();
+    if LOGGED.set(()).is_err() {
+        return;
+    }
+    match shared() {
+        Some(_) => {
+            log("cfg: initialised from environment");
+            log_defaults_line();
+        }
+        None => {
+            let _ = LOCAL_WORDS.get_or_init(|| std::sync::Mutex::new(init_words()));
+            log("cfg: initialised per-image (no shared section)");
+            log_defaults_line();
+        }
+    }
+}
+
+fn log_defaults_line() {
+    let mut parts: Vec<String> = Vec::new();
+    if flag(B_TAA) { parts.push("taa=1".into()); }
+    if flag(B_PASS) { parts.push("pass=1".into()); }
+    if flag(B_BLIT) { parts.push("blit=1".into()); }
+    if flag(B_RB) { parts.push("rb=1".into()); }
+    if flag(B_RAWDEPTH) { parts.push("rawdepth=1".into()); }
+    if flag(B_CLEARDEPTH) { parts.push("cleardepth=1".into()); }
+    if flag(B_HISTCOPY) { parts.push("histcopy=1".into()); }
+    if flag(B_NOSTATE) { parts.push("nostate=1".into()); }
+    if flag(B_CAM) { parts.push("cam=1".into()); }
+    if flag(B_CAMSEL) { parts.push("camsel=1".into()); }
+    if flag(B_JITTER) { parts.push("jitter=1".into()); }
+    if flag(B_CAMPROV) { parts.push("camprov=1".into()); }
+    if flag(B_VERBOSE) { parts.push("verbose=1".into()); }
+    if flag(B_DUMP) { parts.push("dump=1".into()); }
+    if flag(B_CBREAD) { parts.push("cbread=1".into()); }
+    if flag(B_CBCAN) { parts.push("cbcan=1".into()); }
+    if !flag(B_DUMPGATE) { parts.push("dumpgate=0".into()); }
+    let sd = rd_f32(OFF_SHOWDEPTH);
+    if sd != 0.0 { parts.push(format!("showdepth={}", sd)); }
+    let dm = word(OFF_DIAG);
+    if dm != 0 { parts.push(format!("diag={}", diag_name(dm))); }
+    let hw = rd_f32(OFF_HW);
+    if hw != 0.0 { parts.push(format!("hw={}", hw)); }
+    let dt = rd_f32(OFF_DT);
+    if dt != 0.2 { parts.push(format!("dt={}", dt)); }
+    let posw = rd_f32(OFF_POSW);
+    if posw != 0.0 { parts.push(format!("posw={}", posw)); }
+    if rd_f32(OFF_M11SIGN) != 1.0 { parts.push("m11sign=-1".into()); }
+    let cbmax = word(OFF_CBREAD_MAX);
+    if cbmax != 4000 { parts.push(format!("cbread_max={}", cbmax)); }
+    let binds = word(OFF_CBCAN_BINDS);
+    if binds != 4000 { parts.push(format!("cbcan_binds={}", binds)); }
+    let ms = rd_u64(OFF_CBCAN_MS);
+    if ms != 2000 { parts.push(format!("cbcan_ms={}", ms)); }
+    let lb = word(OFF_LOGBUDGET);
+    if lb != 200_000 { parts.push(format!("logbudget={}", lb)); }
+    for (name, off, def) in [
+        ("cb_budget", OFF_CB_BUDGET, 8000u32),
+        ("cand_budget", OFF_CAND_BUDGET, 6000),
+        ("early_budget", OFF_EARLY_BUDGET, 4000),
+        ("hot_budget", OFF_HOT_BUDGET, 20000),
+        ("usr_budget", OFF_USR_BUDGET, 8),
+    ] {
+        let v = word(off);
+        if v != def { parts.push(format!("{}={}", name, v)); }
+    }
+    let n = word(OFF_RBFRAMES_N);
+    if n != RB_FRAMES_DEFAULT.len() as u32 || rb_frames() != RB_FRAMES_DEFAULT.to_vec() {
+        parts.push(format!("rbframes={}", rb_frames().iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")));
+    }
+    if parts.is_empty() {
+        log("cfg: all settings at defaults");
+    } else {
+        log(format!("cfg: env overrides: {}", parts.join(" ")));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Getters (same names as the OnceLock readers they replace)
+// ---------------------------------------------------------------------------
+
+pub fn taa_enabled() -> bool { flag(B_TAA) }
+pub fn diag_pass() -> bool { flag(B_PASS) }
+pub fn diag_blit() -> bool { flag(B_BLIT) }
+pub fn diag_readback() -> bool { flag(B_RB) }
+pub fn diag_rawdepth() -> bool { flag(B_RAWDEPTH) }
+pub fn diag_clear() -> bool { flag(B_CLEARDEPTH) }
+pub fn histcopy() -> bool { flag(B_HISTCOPY) }
+pub fn nostate() -> bool { flag(B_NOSTATE) }
+pub fn cam_watch() -> bool { flag(B_CAM) }
+pub fn cam_select() -> bool { flag(B_CAMSEL) }
+pub fn jitter() -> bool { flag(B_JITTER) }
+pub fn camprov() -> bool { flag(B_CAMPROV) }
+pub fn verbose() -> bool { flag(B_VERBOSE) }
+pub fn dump_trace() -> bool { flag(B_DUMP) }
+pub fn cbread() -> bool { flag(B_CBREAD) }
+pub fn cbcan() -> bool { flag(B_CBCAN) }
+pub fn dump_gate() -> bool { flag(B_DUMPGATE) }
+
+pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
+pub fn diag_mode_code() -> u32 { word(OFF_DIAG) }
+pub fn diag_mode() -> &'static str { diag_name(word(OFF_DIAG)) }
+pub fn history_weight() -> f32 { rd_f32(OFF_HW) }
+pub fn depth_threshold() -> f32 { rd_f32(OFF_DT) }
+pub fn pos_w_tol() -> f32 { rd_f32(OFF_POSW) }
+pub fn m11_sign() -> f32 { rd_f32(OFF_M11SIGN) }
+pub fn cbread_max() -> u32 { word(OFF_CBREAD_MAX) }
+pub fn cbcan_binds() -> u32 { word(OFF_CBCAN_BINDS) }
+pub fn cbcan_ms() -> u64 { rd_u64(OFF_CBCAN_MS) }
+pub fn log_budget() -> u32 { word(OFF_LOGBUDGET) }
+pub fn cb_budget() -> u32 { word(OFF_CB_BUDGET) }
+pub fn cand_budget() -> u32 { word(OFF_CAND_BUDGET) }
+pub fn early_budget() -> u32 { word(OFF_EARLY_BUDGET) }
+pub fn hot_budget() -> u32 { word(OFF_HOT_BUDGET) }
+pub fn usr_budget() -> u32 { word(OFF_USR_BUDGET) }
+pub fn budget_gen() -> u32 { word(OFF_BUDGET_GEN) }
+
+pub fn rb_frames() -> Vec<u32> {
+    let n = (word(OFF_RBFRAMES_N) as usize).min(RBFRAMES_MAX);
+    if n == 0 {
+        return RB_FRAMES_DEFAULT.to_vec();
+    }
+    (0..n).map(|i| word(OFF_RBFRAMES + i * 4)).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Setters (HUD writes; each logs so a captured log shows every change)
+// ---------------------------------------------------------------------------
+
+pub fn set_taa_enabled(v: bool) { set_flag(B_TAA, v); log(format!("cfg: taa = {}", v)); }
+pub fn set_diag_pass(v: bool) { set_flag(B_PASS, v); log(format!("cfg: pass = {}", v)); }
+pub fn set_diag_blit(v: bool) { set_flag(B_BLIT, v); log(format!("cfg: blit = {}", v)); }
+pub fn set_diag_readback(v: bool) { set_flag(B_RB, v); log(format!("cfg: rb = {}", v)); }
+pub fn set_diag_rawdepth(v: bool) { set_flag(B_RAWDEPTH, v); log(format!("cfg: rawdepth = {}", v)); }
+pub fn set_diag_clear(v: bool) { set_flag(B_CLEARDEPTH, v); log(format!("cfg: cleardepth = {}", v)); }
+pub fn set_histcopy(v: bool) { set_flag(B_HISTCOPY, v); log(format!("cfg: histcopy = {}", v)); }
+pub fn set_nostate(v: bool) { set_flag(B_NOSTATE, v); log(format!("cfg: nostate = {}", v)); }
+pub fn set_cam_watch(v: bool) { set_flag(B_CAM, v); log(format!("cfg: cam = {}", v)); }
+pub fn set_cam_select(v: bool) { set_flag(B_CAMSEL, v); log(format!("cfg: camsel = {}", v)); }
+pub fn set_jitter(v: bool) { set_flag(B_JITTER, v); log(format!("cfg: jitter = {}", v)); }
+pub fn set_camprov(v: bool) { set_flag(B_CAMPROV, v); log(format!("cfg: camprov = {}", v)); }
+pub fn set_verbose(v: bool) { set_flag(B_VERBOSE, v); log(format!("cfg: verbose = {}", v)); }
+pub fn set_dump_trace(v: bool) { set_flag(B_DUMP, v); log(format!("cfg: dump = {}", v)); }
+pub fn set_cbread(v: bool) { set_flag(B_CBREAD, v); log(format!("cfg: cbread = {}", v)); }
+pub fn set_cbcan(v: bool) { set_flag(B_CBCAN, v); log(format!("cfg: cbcan = {}", v)); }
+pub fn set_dump_gate(v: bool) { set_flag(B_DUMPGATE, v); log(format!("cfg: dumpgate = {}", v)); }
+
+pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log(format!("cfg: showdepth = {}", v)); }
+
+pub fn set_diag_mode(code: u32) {
+    set_word(OFF_DIAG, code);
+    log(format!("cfg: diag = {}", diag_name(code)));
+}
+
+pub fn set_history_weight(v: f32) {
+    let v = v.clamp(0.0, 1.0);
+    set_f32(OFF_HW, v);
+    log(format!("cfg: hw = {}", v));
+}
+
+pub fn set_depth_threshold(v: f32) { set_f32(OFF_DT, v); log(format!("cfg: dt = {}", v)); }
+pub fn set_pos_w_tol(v: f32) { set_f32(OFF_POSW, v); log(format!("cfg: posw = {}", v)); }
+
+pub fn set_m11_sign(sign: f32) {
+    let v = if sign < 0.0 { -1.0 } else { 1.0 };
+    set_f32(OFF_M11SIGN, v);
+    log(format!("cfg: m11sign = {}", v));
+}
+
+pub fn set_cbread_max(v: u32) { set_word(OFF_CBREAD_MAX, v); log(format!("cfg: cbread_max = {}", v)); }
+pub fn set_cbcan_binds(v: u32) { set_word(OFF_CBCAN_BINDS, v); log(format!("cfg: cbcan_binds = {}", v)); }
+pub fn set_cbcan_ms(v: u64) { set_u64(OFF_CBCAN_MS, v); log(format!("cfg: cbcan_ms = {}", v)); }
+
+pub fn set_log_budget(v: u32) {
+    set_word(OFF_LOGBUDGET, v);
+    log(format!("cfg: logbudget = {}", v));
+}
+
+/// Set one dump-tier budget. `reset` bumps the generation so consumers re-arm
+/// their remaining-count counters from the new value (fresh capture); without
+/// it the change applies only to future sampling.
+pub fn set_tier_budget(name: &str, off: usize, v: u32, reset: bool) {
+    set_word(off, v);
+    log(format!("cfg: {} = {}{}", name, v, if reset { " (consumers re-arm)" } else { "" }));
+    if reset {
+        bump_budget_gen();
+    }
+}
+
+pub fn bump_budget_gen() {
+    let g = word(OFF_BUDGET_GEN).wrapping_add(1);
+    set_word(OFF_BUDGET_GEN, g);
+    log(format!("cfg: budget gen -> {} (dump counters re-arm)", g));
+}
+
+/// Named wrappers so hud.rs never has to know a word offset. `reset` is the plan's
+/// second option for an exhausted budget: "reset diagnostic counters and start a
+/// fresh capture" rather than only applying to future sampling.
+pub fn set_cb_budget(v: u32, reset: bool) { set_tier_budget("cb_budget", OFF_CB_BUDGET, v, reset) }
+pub fn set_cand_budget(v: u32, reset: bool) { set_tier_budget("cand_budget", OFF_CAND_BUDGET, v, reset) }
+pub fn set_early_budget(v: u32, reset: bool) { set_tier_budget("early_budget", OFF_EARLY_BUDGET, v, reset) }
+pub fn set_hot_budget(v: u32, reset: bool) { set_tier_budget("hot_budget", OFF_HOT_BUDGET, v, reset) }
+pub fn set_usr_budget(v: u32, reset: bool) { set_tier_budget("usr_budget", OFF_USR_BUDGET, v, reset) }
+
+// ---------------------------------------------------------------------------
+// Action requests. See the offset comments above for why these are generations.
+// ---------------------------------------------------------------------------
+
+pub fn arm_gen() -> u32 { word(OFF_ARM_GEN) }
+pub fn cbread_arm_gen() -> u32 { word(OFF_CBREAD_ARM_GEN) }
+pub fn cbcan_gen() -> u32 { word(OFF_CBSCAN_GEN) }
+pub fn preclear_arm_gen() -> u32 { word(OFF_PRECLEAR_ARM_GEN) }
+
+/// Request the marker line and the dump gate — nothing else. The HUD keeps the three
+/// arms separate because each one is a different cost: the gate starts per-resource hex
+/// dumps, the readback burst forces Map(READ) syncs, and the pre-clear burst snapshots
+/// depth clears. One button that did all three would make the cost impossible to attribute.
+pub fn request_arm() {
+    let g = word(OFF_ARM_GEN).wrapping_add(1);
+    set_word(OFF_ARM_GEN, g);
+    log(format!("cfg: marker/dump-gate arm requested (gen {})", g));
+}
+
+/// Request the pre-clear depth burst on its own.
+pub fn request_preclear_arm() {
+    let g = word(OFF_PRECLEAR_ARM_GEN).wrapping_add(1);
+    set_word(OFF_PRECLEAR_ARM_GEN, g);
+    log(format!("cfg: pre-clear arm requested (gen {})", g));
+}
+
+/// Request the CB readback burst on its own.
+pub fn request_cbread_arm() {
+    let g = word(OFF_CBREAD_ARM_GEN).wrapping_add(1);
+    set_word(OFF_CBREAD_ARM_GEN, g);
+    log(format!("cfg: cbread arm requested (gen {})", g));
+}
+
+/// Request a fresh dense CB scan. Consumers reset their closed/count/deadline state
+/// before arming, so a scan that already finished can be started again.
+pub fn request_cbcan_scan() {
+    let g = word(OFF_CBSCAN_GEN).wrapping_add(1);
+    set_word(OFF_CBSCAN_GEN, g);
+    log(format!("cfg: dense scan requested (gen {})", g));
+}
+
+pub fn set_rb_frames(frames: &[u32]) {
+    let n = frames.len().min(RBFRAMES_MAX);
+    for i in 0..n {
+        set_word(OFF_RBFRAMES + i * 4, frames[i]);
+    }
+    set_word(OFF_RBFRAMES_N, n as u32);
+    log(format!(
+        "cfg: rbframes = {}",
+        frames.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
+    ));
+}

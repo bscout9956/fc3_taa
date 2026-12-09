@@ -27,6 +27,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod taa;
 mod camera;
+mod cfg;
+mod hud;
+mod gamepatch;
 
 type HRESULT = i32;
 type UINT = u32;
@@ -61,46 +64,140 @@ extern "system" {
 // so a keypress writes an explicit delimiter the scanner can split on. Polled
 // rather than hotkey-registered: no message loop needed, and it works regardless
 // of which window has focus.
-const MARKER_VK: i32 = 0x79; // VK_F10
+const HUD_VK: i32 = 0x79; // VK_F10 — the HUD toggle, and nothing else
 const TOGGLE_VK: i32 = 0x78; // VK_F9
 
 /// Arm the dump gate and the CB readback burst. Shared by the F10 press and the timed
 /// arm below: the two paths must do exactly the same thing, or a run that cannot
 /// deliver a keypress is instrumented differently from one that can.
-fn arm_dump_burst(why: &str) {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    log(format!("### MARKER {why} ts_ms={ms}"));
-    if taa::diag_clear() {
-        taa::arm_clear_burst();
-    }
+fn marker(why: &str) {
+    log(format!(
+        "### MARKER {why} ts_ms={}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+}
+
+fn open_dump_gate() {
     if dump_gate_enabled() && !DUMP_OPEN.swap(true, Ordering::Relaxed) {
         log("### DUMP GATE OPEN — CB dumps now sampling");
     }
-    // Re-arm on every call, not only the first: the gate is one-way, so a second burst
-    // is otherwise unreachable. Arming here rather than at load because Map(READ) forces
-    // a GPU sync, so it must only run once the world is on screen.
-    if cbread_enabled() {
-        let burst = CBREAD_BURST.fetch_add(1, Ordering::Relaxed) + 1;
-        CBREAD_FRAMES.store(CBREAD_SAMPLE_FRAMES, Ordering::Relaxed);
-        CBREAD_HOOK_READS.store(0, Ordering::Relaxed);
-        let slots = |a: &[std::sync::atomic::AtomicPtr<c_void>]| -> String {
-            a.iter()
-                .enumerate()
-                .filter(|(_, s)| !s.load(Ordering::Relaxed).is_null())
-                .map(|(i, _)| i.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        };
+}
+
+/// Every arm at once. Only `FC3_TAA_DUMPARM_MS` uses this: an unattended run has nobody
+/// to press the buttons, so it gets all of them. The HUD deliberately does not, because
+/// each arm costs something different and one button that did all three would make the
+/// cost impossible to attribute.
+fn arm_dump_burst(why: &str) {
+    marker(why);
+    if taa::diag_clear() {
+        taa::arm_clear_burst();
+    }
+    open_dump_gate();
+    fire_cbread_burst(why);
+}
+
+/// Marker line and dump gate only.
+fn arm_gate_only(why: &str) {
+    marker(why);
+    open_dump_gate();
+}
+
+/// Pre-clear depth burst only.
+fn arm_preclear_only(why: &str) {
+    marker(why);
+    if taa::diag_clear() {
+        taa::arm_clear_burst();
+    } else {
         log(format!(
-            "### CB readback burst #{burst} armed for {CBREAD_SAMPLE_FRAMES} frames \
-             vs_slots=[{}] ps_slots=[{}]",
-            slots(&VS_CB_SLOTS),
-            slots(&PS_CB_SLOTS)
+            "### MARKER {why}: pre-clear disabled (FC3_TAA_CLEARDEPTH), nothing armed"
         ));
     }
+}
+
+/// The CB readback burst on its own, extracted so the HUD's dedicated button and the
+/// full dump burst share one body. Re-arms on every call, not only the first: the gate
+/// is one-way, so a second burst would otherwise be unreachable. Arming happens here
+/// rather than at load because Map(READ) forces a GPU sync, so it must only run once
+/// the world is on screen.
+fn fire_cbread_burst(why: &str) {
+    if !cbread_enabled() {
+        log(format!("### MARKER {why}: CB readback disabled (FC3_TAA_CBREAD), nothing armed"));
+        return;
+    }
+    let burst = CBREAD_BURST.fetch_add(1, Ordering::Relaxed) + 1;
+    CBREAD_FRAMES.store(CBREAD_SAMPLE_FRAMES, Ordering::Relaxed);
+    CBREAD_HOOK_READS.store(0, Ordering::Relaxed);
+    let slots = |a: &[std::sync::atomic::AtomicPtr<c_void>]| -> String {
+        a.iter()
+            .enumerate()
+            .filter(|(_, s)| !s.load(Ordering::Relaxed).is_null())
+            .map(|(i, _)| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    log(format!(
+        "### MARKER {why} CB readback burst #{burst} armed for {CBREAD_SAMPLE_FRAMES} frames \
+         vs_slots=[{}] ps_slots=[{}]",
+        slots(&VS_CB_SLOTS),
+        slots(&PS_CB_SLOTS)
+    ));
+}
+
+/// Start a fresh dense CB scan. The reset comes *before* the marker line, so nothing
+/// can slip through the gate against the previous scan's deadline; a scan that already
+/// closed has to be restartable, which is the whole reason this exists as an action
+/// rather than as a checkbox.
+fn start_cbcan_scan() {
+    cfg::set_cbcan(true);
+    CBCAN_CLOSED.store(false, Ordering::Relaxed);
+    CBCAN_BINDS.store(0, Ordering::Relaxed);
+    CBCAN_READS.store(0, Ordering::Relaxed);
+    CBCAN_DEADLINE_MS.store(0, Ordering::Relaxed);
+    CBCAN_OPENED_MS.store(0, Ordering::Relaxed);
+    log(format!(
+        "### MARKER cbcan-scan armed ts_ms={} binds={} ms={} (GPU-synchronising)",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0),
+        cbcan_binds(),
+        cbcan_window_ms()
+    ));
+}
+
+/// Dense-scan status for the HUD: closed, reads taken, hook-site bind calls seen, and
+/// the deadline in epoch milliseconds.
+pub fn cbcan_status() -> (bool, u32, u32, u64) {
+    (
+        CBCAN_CLOSED.load(Ordering::Relaxed),
+        CBCAN_READS.load(Ordering::Relaxed),
+        CBCAN_BINDS.load(Ordering::Relaxed),
+        CBCAN_DEADLINE_MS.load(Ordering::Relaxed),
+    )
+}
+
+/// Lines written so far, and whether the budget has been spent. The HUD shows both,
+/// because "the log went quiet" is otherwise indistinguishable from "nothing happened".
+pub fn log_lines() -> u32 {
+    LOG_LINES.load(Ordering::Relaxed)
+}
+
+pub fn log_exhausted() -> bool {
+    TRUNCATED_LOGGED.load(Ordering::Relaxed)
+}
+
+/// Startup-only hook configuration, for the read-only HUD section. Both are read from
+/// the environment at load and cannot change afterwards: hooks are installed once, at
+/// DllMain time, and there is no path back.
+pub fn nohooks_enabled() -> bool {
+    nohooks()
+}
+
+pub fn skip_hooks_list() -> String {
+    std::env::var("FC3_TAA_SKIP_HOOKS").unwrap_or_default()
 }
 
 /// Milliseconds after load at which to arm the dump gate without a keypress. Injected
@@ -118,22 +215,63 @@ fn dump_arm_ms() -> Option<u64> {
 
 fn spawn_marker_thread() {
     std::thread::spawn(|| {
+        // TEMPORARY verification hook — remove with hud::test_force_open.
+        hud::test_force_open();
         if let Some(ms) = dump_arm_ms() {
             unsafe { Sleep(ms.min(u32::MAX as u64) as u32) };
             arm_dump_burst("timed");
         }
         let mut was_down = false;
         let mut was_toggled = false;
+        // HUD action requests. The HUD writes a generation into the shared settings
+        // section; the dump gate, the readback burst and the dense-scan counters are
+        // per-image statics, so *both* images watch and each arms locally. Seeded at
+        // thread start rather than to zero, or the first press after load would be
+        // read as a change from whatever the environment left behind.
+        let mut seen_arm = cfg::arm_gen();
+        let mut seen_cbread = cfg::cbread_arm_gen();
+        let mut seen_scan = cfg::cbcan_gen();
+        let mut seen_preclear = cfg::preclear_arm_gen();
         loop {
-            let pressed = (unsafe { GetAsyncKeyState(MARKER_VK) } as u16 & 0x8000) != 0;
-            if pressed && !was_down {
-                arm_dump_burst("key=F10");
-                // Audible confirmation: the operator cannot read the log, so the
-                // beep is what tells them the marker thread is alive and the press
-                // registered. MB_OK = 0.
-                unsafe { MessageBeep(0) };
+            let g = cfg::arm_gen();
+            if g != seen_arm {
+                seen_arm = g;
+                arm_gate_only("hud");
             }
-            was_down = pressed;
+            let g = cfg::preclear_arm_gen();
+            if g != seen_preclear {
+                seen_preclear = g;
+                arm_preclear_only("hud");
+            }
+            let g = cfg::cbread_arm_gen();
+            if g != seen_cbread {
+                seen_cbread = g;
+                fire_cbread_burst("hud");
+            }
+            let g = cfg::cbcan_gen();
+            if g != seen_scan {
+                seen_scan = g;
+                start_cbcan_scan();
+            }
+            // F10 opens and closes the diagnostics HUD. The dump gate it used to arm
+            // is now a HUD button, and FC3_TAA_DUMPARM_MS remains the unattended
+            // equivalent of pressing that button.
+            //
+            // Only the resolve image polls it. Both DLL images load into this process
+            // and both would see the press; two pollers toggling one flag would
+            // cancel out and the HUD would silently never appear. [dxgi.dll] owns
+            // Present, and therefore the HUD.
+            if inst_tag() == "dxgi.dll" {
+                let pressed = (unsafe { GetAsyncKeyState(HUD_VK) } as u16 & 0x8000) != 0;
+                if pressed && !was_down {
+                    hud::toggle();
+                    // Audible confirmation: the operator cannot read the log, so the
+                    // beep is what tells them the marker thread is alive and the press
+                    // registered. MB_OK = 0.
+                    unsafe { MessageBeep(0) };
+                }
+                was_down = pressed;
+            }
 
             // F9 toggles the resolve at runtime. Same polling as F10, so an injected
             // keypress will not register here either -- drive it from a real keyboard.
@@ -213,22 +351,22 @@ fn our_module_dir() -> PathBuf {
 // constant-buffer calls outnumber frames by orders of magnitude, so a 60 s run
 // produced a 45 MB log whose useful tail was past the budget window. Resolve
 // lines always pass so a run can still be counted after the cap is hit.
+// The budget itself lives in the shared cfg (runtime-settable from the HUD);
+// the line count stays per-image because each image writes its own lines.
 static LOG_LINES: AtomicU32 = AtomicU32::new(0);
-static LOG_BUDGET: AtomicU32 = AtomicU32::new(200_000);
 static TRUNCATED_LOGGED: AtomicBool = AtomicBool::new(false);
+/// cfg budget generation last seen by this image. A HUD "reset counters" bumps
+/// the generation; log() clears the line count and the exhausted flag, and the
+/// dump path re-arms the tier budgets (check_budget_gen).
+static LOG_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
+static DUMP_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Call tracing (map / omset_rt / vscbs / pscbs / present). Off by default: in a
 /// 60 s run these outnumbered the constant-buffer dumps about 9:1 and spent the
 /// whole line budget in the menu, leaving the in-game window empty. Set
 /// FC3_TAA_VERBOSE=1 to trace them; the hex dumps are unaffected.
-static VERBOSE: OnceLock<bool> = OnceLock::new();
-
 fn verbose() -> bool {
-    *VERBOSE.get_or_init(|| {
-        std::env::var("FC3_TAA_VERBOSE")
-            .map(|v| v != "0")
-            .unwrap_or(false)
-    })
+    cfg::verbose()
 }
 
 /// Whether Map/Unmap byte tracing is on. Off by default: Far Cry 3 Unmaps
@@ -237,14 +375,8 @@ fn verbose() -> bool {
 /// ID3D11Buffer), and the failure was never cached. Measured: hooks on = 7.7 FPS
 /// mean, Map/Unmap skipped = 127.1, pure DXVK baseline = 126.3. Set
 /// FC3_TAA_DUMP=1 to restore the dumps used to hunt camera matrices.
-static DUMP_TRACE: OnceLock<bool> = OnceLock::new();
-
 fn dump_trace() -> bool {
-    *DUMP_TRACE.get_or_init(|| {
-        std::env::var("FC3_TAA_DUMP")
-            .map(|v| v != "0")
-            .unwrap_or(false)
-    })
+    cfg::dump_trace()
 }
 
 /// Name of the DLL this instance was loaded as. The same crate ships as both
@@ -281,11 +413,19 @@ fn inst_tag() -> &'static str {
 
 pub(crate) fn log(line: impl AsRef<str>) {
     let line = line.as_ref();
+    // A HUD budget reset re-opens the line counter: "reset diagnostic counters
+    // and start a fresh capture" applies to the log as well.
+    let gen = cfg::budget_gen();
+    if gen != LOG_GEN_SEEN.load(Ordering::Relaxed) {
+        LOG_GEN_SEEN.store(gen, Ordering::Relaxed);
+        LOG_LINES.store(0, Ordering::Relaxed);
+        TRUNCATED_LOGGED.store(false, Ordering::Relaxed);
+    }
     // Marker lines are exempt from the budget: they delimit the in-game window
     // and must survive a log that has already spent its lines.
     if !line.starts_with("taa: resolve") && !line.starts_with("### ") {
         let n = LOG_LINES.fetch_add(1, Ordering::Relaxed);
-        if n >= LOG_BUDGET.load(Ordering::Relaxed) {
+        if n >= cfg::log_budget() {
             // Say so once, past the cap, so a run is never silently silent.
             if !TRUNCATED_LOGGED.swap(true, Ordering::Relaxed) {
                 let mut g = LOG.lock().unwrap();
@@ -324,28 +464,13 @@ fn init(first_call: &str) {
             "taaproxy loaded; first export call: {first_call}; module dir: {}",
             dir.display()
         ));
-        if let Ok(v) = std::env::var("FC3_TAA_LOGBUDGET") {
-            if let Ok(n) = v.parse::<u32>() {
-                LOG_BUDGET.store(n, Ordering::Relaxed);
-            }
-        }
-        // The defaults are sized for a whole session, so a long load drains them and
-        // an in-world capture afterwards samples nothing at all — which reads as a
-        // negative result rather than an empty window. Overridable so a capture run
-        // can be given a budget instead of inheriting whatever boot left behind.
-        for (name, slot) in [
-            ("FC3_TAA_CB_BUDGET", &CB_DUMP_TOTAL),
-            ("FC3_TAA_CAND_BUDGET", &CAND_DUMP_TOTAL),
-            ("FC3_TAA_EARLY_BUDGET", &EARLY_DUMP_TOTAL),
-            ("FC3_TAA_HOT_BUDGET", &HOT_DUMP_TOTAL),
-            ("FC3_TAA_USR_BUDGET", &USR_DUMP_PER_RES),
-        ] {
-            if let Ok(v) = std::env::var(name) {
-                if let Ok(n) = v.parse::<u32>() {
-                    slot.store(n, Ordering::Relaxed);
-                }
-            }
-        }
+        // Settings come from the shared cfg section, which seeds itself from the
+        // FC3_TAA_* environment on first touch (same variables, same defaults as
+        // before). The budget atomics below are remaining-count counters; they seed
+        // from the cfg values and re-arm when the HUD bumps the budget generation.
+        cfg::ensure_initialised();
+        LOG_GEN_SEEN.store(cfg::budget_gen(), Ordering::Relaxed);
+        reseed_dump_budgets("startup");
         spawn_marker_thread();
     });
 }
@@ -494,6 +619,36 @@ static HOT_DUMP_TOTAL: AtomicU32 = AtomicU32::new(20000);
 /// update of a long-lived CB is visible only for its first eight uploads, which all
 /// land during load; a gameplay capture then sees no CB uploads whatsoever.
 static USR_DUMP_PER_RES: AtomicU32 = AtomicU32::new(8);
+/// Seed (or re-seed) the remaining-count dump budgets from the shared cfg.
+/// Called at startup and whenever the HUD bumps the budget generation — the
+/// "reset diagnostic counters and start a fresh capture" half of a budget change.
+fn reseed_dump_budgets(why: &str) {
+    CB_DUMP_TOTAL.store(cfg::cb_budget(), Ordering::Relaxed);
+    CAND_DUMP_TOTAL.store(cfg::cand_budget(), Ordering::Relaxed);
+    EARLY_DUMP_TOTAL.store(cfg::early_budget(), Ordering::Relaxed);
+    HOT_DUMP_TOTAL.store(cfg::hot_budget(), Ordering::Relaxed);
+    USR_DUMP_PER_RES.store(cfg::usr_budget(), Ordering::Relaxed);
+    log(format!(
+        "diag: dump budgets ({why}) cb={} cand={} early={} hot={} usr={}",
+        cfg::cb_budget(),
+        cfg::cand_budget(),
+        cfg::early_budget(),
+        cfg::hot_budget(),
+        cfg::usr_budget()
+    ));
+}
+
+/// The HUD (dxgi.dll image) can change dump budgets and reset the counters; this
+/// image consumes them from its own atomics. Watch the generation and re-arm on
+/// change. Cheap: one volatile word read per dump decision.
+fn check_budget_gen() {
+    let g = cfg::budget_gen();
+    if g != DUMP_GEN_SEEN.load(Ordering::Relaxed) {
+        DUMP_GEN_SEEN.store(g, Ordering::Relaxed);
+        reseed_dump_budgets("hud reset");
+    }
+}
+
 /// Resources promoted to hot. Promotion is what redirects the dump budget away from
 /// one-shot buffers toward the few that can actually hold a camera matrix.
 static MATRIX_RES: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
@@ -613,15 +768,10 @@ unsafe fn looks_like_matrix(ptr: *const u8, n: usize) -> bool {
 /// window — the only region where the camera actually moves — was sampled zero
 /// times. Gating on the marker spends the budget on gameplay instead. Set
 /// FC3_TAA_DUMPGATE=0 to sample from startup regardless.
-static DUMP_GATE: OnceLock<bool> = OnceLock::new();
 static DUMP_OPEN: AtomicBool = AtomicBool::new(false);
 
 fn dump_gate_enabled() -> bool {
-    *DUMP_GATE.get_or_init(|| {
-        std::env::var("FC3_TAA_DUMPGATE")
-            .map(|v| v != "0")
-            .unwrap_or(true)
-    })
+    cfg::dump_gate()
 }
 // Per-dst-resource UpdateSubresource dump budget.
 static USR_BUDGET: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
@@ -772,13 +922,7 @@ static CBREAD_SEQ: AtomicU32 = AtomicU32::new(0);
 /// the world loads, which leaves an in-world run sampling nothing — so it is settable
 /// rather than fixed.
 fn cbread_hook_max() -> u32 {
-    static V: OnceLock<u32> = OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("FC3_TAA_CBREAD_MAX")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(4000)
-    })
+    cfg::cbread_max()
 }
 /// Minimum milliseconds between two reads. Map(READ) forces a GPU sync, so the
 /// throttle, not the count, is what keeps the cost sane. At the world's ~5 FPS a
@@ -793,7 +937,7 @@ static CBREAD_MIN_GAP_MS: AtomicU64 = AtomicU64::new(120);
 static CBREAD_SLOT_LAST_MS: [AtomicU64; 1024] =
     [const { AtomicU64::new(0) }; 1024];
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -842,10 +986,6 @@ static CBREAD_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u64>>> = Onc
 fn cbread_last() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
     CBREAD_LAST.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
-
-/// Cached: this is called from the SetConstantBuffers thunks, once per draw
-/// batch, and std::env::var allocates.
-static CBREAD_ON: OnceLock<bool> = OnceLock::new();
 
 /// Handing the constant-buffer slot table from the d3d11 copy of this crate to
 /// the dxgi copy, which is the one that sees Present.
@@ -938,11 +1078,7 @@ fn cbslots_read() -> Option<(*mut c_void, *mut c_void, [*mut c_void; 16], [*mut 
 }
 
 fn cbread_enabled() -> bool {
-    *CBREAD_ON.get_or_init(|| {
-        std::env::var("FC3_TAA_CBREAD")
-            .map(|v| v == "1")
-            .unwrap_or(false)
-    })
+    cfg::cbread()
 }
 
 /// Dense per-frame constant-buffer scan.
@@ -954,31 +1090,15 @@ fn cbread_enabled() -> bool {
 /// tools/camdecode.py decodes the payloads offline. Every read is still a forced GPU
 /// sync, so the window is fixed-length rather than open-ended.
 fn cbcscan_enabled() -> bool {
-    *CBCAN_ON.get_or_init(|| {
-        std::env::var("FC3_TAA_CBCAN").map(|v| v == "1").unwrap_or(false)
-    })
+    cfg::cbcan()
 }
 
-static CBCAN_ON: OnceLock<bool> = OnceLock::new();
-
 fn cbcan_binds() -> u32 {
-    static V: OnceLock<u32> = OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("FC3_TAA_CBCAN_BINDS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(4000)
-    })
+    cfg::cbcan_binds()
 }
 
 fn cbcan_window_ms() -> u64 {
-    static V: OnceLock<u64> = OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("FC3_TAA_CBCAN_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2000)
-    })
+    cfg::cbcan_ms()
 }
 
 static CBCAN_CLOSED: AtomicBool = AtomicBool::new(false);
@@ -1728,6 +1848,7 @@ unsafe extern "system" fn thunk_unmap(
         // Each tier draws on its own reserve. Sharing one counter let the 20 known CBs
         // drain the whole budget before a single widened-set resource was sampled,
         // which turned the experiment into a silent no-op rather than a negative result.
+        check_budget_gen();
         let total = if hot {
             HOT_DUMP_TOTAL.load(Ordering::Relaxed)
         } else if in_cb {
@@ -2206,6 +2327,9 @@ unsafe extern "system" fn thunk_present(
     // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
     // read the back buffer and write the result back into it before DXGI takes it.
     taa::on_present(this);
+    // The HUD goes after the resolve and before the original Present, so it lands
+    // on top of the resolved output rather than under it.
+    unsafe { hud::render_frame(this) };
     f(this, sync_interval, flags)
 }
 
@@ -2332,6 +2456,9 @@ unsafe extern "system" fn thunk_create_swapchain(
     if p_desc.is_null() || pp_swap_chain.is_null() {
         return 0x80070057u32 as i32; // E_INVALIDARG
     }
+    // The creation description is the only place the game window is guaranteed to
+    // appear: IDXGISwapChain has no GetWindow. The HUD needs it to subclass.
+    unsafe { hud::note_hwnd(p_desc) };
     // One-shot raw dump: DXGI_SWAP_CHAIN_DESC is 64 bytes and DESC1 is 48, so 48
     // covers either and stays inside both. Lets the layout above be checked
     // against real bytes instead of inferred.
@@ -2621,6 +2748,9 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     pp_immediate_context: *mut *mut c_void,
 ) -> HRESULT {
     init("D3D11CreateDeviceAndSwapChain");
+    // Same reason as thunk_create_swapchain: this is the other path the game can
+    // take to build its swapchain, and it carries the window handle too.
+    unsafe { hud::note_hwnd(p_swap_chain_desc) };
     let p = forward("D3D11CreateDeviceAndSwapChain", "dxvk_d3d11.dll");
     if p.is_null() {
         return 0x80004005u32 as i32;

@@ -9,3 +9,18 @@ crate-type = ["cdylib"]
 
 [profile.release]
 opt-level = 2
+
+# Dear ImGui 1.92 (docking branch) via dear-imgui-rs 0.23.0, vendored under vendor/
+# because upstream dear-imgui-sys has no pregenerated bindings for i686-pc-windows-msvc.
+# The vendored dear-imgui-build-support/src/binding/mod.rs carries a small local patch
+# adding i686-pc-windows-msvc to the 32-bit (non-Windows-layout) ABI target table;
+# the cimgui C API is extern "C" cdecl and forces wchar32 on all platforms, so the
+# 32-bit binding layout is correct for 32-bit Windows MSVC. Re-apply that patch if the
+# vendored crates are ever re-vendored from crates.io.
+[dependencies]
+dear-imgui-rs = { path = "vendor/dear-imgui-rs", default-features = false }
+dear-imgui-sys = { path = "vendor/dear-imgui-sys", features = ["backend-shim-dx11", "backend-shim-win32", "build-from-source"] }
+
+[patch.crates-io]
+dear-imgui-sys = { path = "vendor/dear-imgui-sys" }
+dear-imgui-build-support = { path = "vendor/dear-imgui-build-support" }

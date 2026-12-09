@@ -321,3 +321,396 @@ as flaky vs. environmental (per CURRENT-ISSUES §11.1). Not resolved here.
   serves repeat queries in ~0 s; its Ghidra JVM heap honors `GHIDRA_HEADLESS_MAXMEM`
   (default 2G). It imports into a *temporary* project, so it cannot attach to the
   `fc3` project database — for bulk work the headless pipeline above is cheaper.
+
+---
+
+## 9. The input pipeline — where gameplay input comes from (2026-12-08)
+
+Question, stated as one checkable sentence: **where does FC3 read keyboard and mouse, and is there a
+single point where that input can be neutralised while the HUD is open?** Motivation is the HUD, not
+TAA: the operator reported that the game keeps receiving input while the overlay is up.
+
+Everything below is **verified** offline — PE parse plus a `.text` scan, no decompiler needed.
+
+### 9-pre. Which module is actually loaded — and the first pass had it wrong
+
+The first pass analysed **`FC3.dll`** on the assumption from REVERSE-TIPS §2 that it holds game logic.
+That assumption is wrong for the build we run. `farcry3_d3d11.exe` imports **exactly one** game module:
+
+```
+## FC3_d3d11.dll
+   ?RunGame@@YA_NPAUHINSTANCE__@@PBD@Z   (iat=0x2000)
+```
+
+plus MSVCR100 and nothing else. It never loads `FC3.dll`; that belongs to the DX9 `farcry3.exe`, which
+is also present in `bin/`. **So the input code that runs is in `FC3_d3d11.dll`.**
+
+Reproduce: `python tools/peimports.py <path>/farcry3_d3d11.exe`.
+
+The two modules are near-identical builds of the same engine — both import `DirectInput8Create` and
+XInput ordinals 2 and 3, and the input class strings occur with the same counts in each
+(`CInputDriver` 8, `CInputDriverKeyboard` 2, `CGSFInputManager` 2, `CMouseInputData` 1, `CInputConfig` 1).
+So the FC3.dll findings below transfer structurally, but **the RVAs do not** — they are per-module, and
+nothing maps between them. Use the `FC3_d3d11.dll` column.
+
+This is also a cost win: `FC3_d3d11.dll` is already analysed in `/c/vibedev/ghidra_fc3/fc3.gpr`, so
+PyGhidra with `-noanalysis` answers input questions in seconds. FC3.dll is not in that project and
+costs a full analysis (see §9c-ter).
+
+| | FC3.dll (DX9, not loaded) | **FC3_d3d11.dll (loaded)** |
+|---|---|---|
+| DINPUT8 import thunk | `0x208b064` | `0x20af20c` |
+| `DirectInput8Create` IAT slot | `0x1bcb020` | `0x1be102c` |
+| its call site | `0x160eada` | **`0x161fa3a`** |
+| `push "CInputDriverKeyboard"` | `0x000c0489` | **`0x000c03e9`** |
+| `push "CGSFInputManager"` | `0x00db9e41` | **`0x00dcc681`** |
+| `push "CMouseInputData"` | `0x0011ba39` | **`0x0011b539`** |
+| `push "CInputConfig"` | `0x00050c39`, `0x00052948` | **`0x00050e59`, `0x00052bf8`** |
+
+Both call sites are the same shape — a single `FF 15` through the IAT, zero thunk calls — so the
+"one creation point" conclusion holds in the module that matters.
+
+`tools/ghidra_input.py` is the tracer for these addresses.
+
+### 9a. One DirectInput import, and only one (verified)
+
+`FC3.dll` imports **exactly one** function from `DINPUT8.dll`:
+
+| | |
+|---|---|
+| function | `DirectInput8Create` |
+| import thunk RVA | `0x208b064` |
+| IAT slot RVA | `0x1bcb020` |
+
+Reproduce: `python tools/peimports.py <path>/FC3.dll --dll dinput8`.
+
+`XINPUT1_3.dll` contributes only ordinals 2 and 3 — `XInputGetState` and `XInputSetState`. So the
+split is: **keyboard and mouse are DirectInput, gamepad is XInput.** Any input suppression that covers
+only DirectInput leaves the gamepad working, which is worth knowing before claiming "input captured".
+
+### 9b. Exactly one call site (verified)
+
+Scanning `.text` for calls into the import found **one** reference, at **RVA `0x160eada`**, encoded
+`FF 15` — `call dword ptr [DirectInput8Create]`, an indirect call through the IAT rather than a call to
+the thunk. Zero `E8 rel32` calls target the thunk, so a scanner that only looks for thunk calls finds
+nothing here; that is the trap in this scan.
+
+Consequence: **every** `IDirectInput8` the game ever holds is produced at that one instruction. There is
+no second creation path, and no delay-load indirection to chase.
+
+### 9c. The engine's input classes, and the code that names them (verified)
+
+`.rdata` carries readable class names for an input layer, and they **are** referenced from `.text` by
+`push imm32` (`0x68`). Instruction RVAs, with the string each pushes:
+
+| pushed string | string RVA | `push` RVA |
+|---|---|---|
+| `CInputConfig` | `0x01f17c10` | `0x00050c39`, `0x00052948` |
+| `CInputDriver` | `0x01f24f3c` | `0x000ba043` |
+| `CInputDriverGamepad` | `0x01f24f60` | `0x000ba089` |
+| `CInputDriverKeyboard` | `0x01f26708` | `0x000c0489` |
+| `CMouseInputData` | `0x01f369f4` | `0x0011ba39` |
+| `CInputDriverGamepad_Win32` | `0x01f3a49c` | `0x0013b2a9` |
+| `CGSFInputManagerPlayer` | `0x0204d788` | `0x00db90ad` |
+| `CGSFInputManager` | `0x0204d7a0` | `0x00db9e41` |
+
+`CInputDriverJoystick_Win32` produced two hits with no `0x68` before them — those are not pushes, so
+treat them as data, not code.
+
+**The scanner trap that produced a false negative here, and cost a round trip.** The first pass searched
+`.text` and the whole image for the little-endian **RVA** of each string and found nothing, which read
+as "these names are dead, string-tracing cannot reach the input code". That was wrong: a 32-bit image
+stores **absolute** VAs, `image_base + rva` = `0x10000000 + rva`. Searching for the RVA alone can only
+ever return zero hits, so the negative was an artifact of the needle, not a fact about the binary.
+
+The rule for any future xref scan on this module: **needle = image base + RVA**, and confirm the
+preceding opcode byte before believing a hit (`0x68` = `push imm32`). A zero-hit result from a scan you
+have not validated against a known-good reference is not evidence.
+
+This reopens the §3 method — registry/string → code — for input. The two most useful entry points are
+`0x000c0489` (`CInputDriverKeyboard`) and `0x00db9e41` (`CGSFInputManager`).
+
+### 9c-ter. Tooling cost for this module (verified, saves the next session time)
+
+`/c/vibedev/ghidra_fc3/fc3.gpr` (1.3 GB, analyzed) contains **only `FC3_d3d11.dll`**. FC3.dll is not in
+it, so the PyGhidra `-noanalysis` shortcut in REVERSE-TIPS §4 does not apply to input questions — every
+query against FC3.dll pays full import plus analysis.
+
+REA imports FC3.dll in ~2.6 s and defers analysis, but its default startup deadline is 330 s
+(`REA_GHIDRA_STARTUP_TIMEOUT_MS`), which a 40 MB module blows through: the first
+`analyze_function` on `0x1160eada` died at 331.8 s with `provider_timeout`, and explicitly reported
+that no OutOfMemoryError was confirmed. The deadline is raiseable at runtime without restarting the
+daemon:
+
+```
+update_analysis_settings {"changes":[{"setting":"ghidra.startup_timeout_ms","value":2700000,"action":"set"}]}
+```
+
+Note the argument shape — it takes a `changes` **array**, not flat `setting`/`value` fields. The change
+applies at the next startup, so `close_binary` then `open_binary` before retrying. Memory is not the
+problem at `GHIDRA_HEADLESS_MAXMEM=8G`; the JVM sat near 2 GB while working.
+
+### 9c-bis. There is a second, message-based input path (verified)
+
+`FC3.dll` pulls 56 functions from `USER32.dll`, and the input-relevant ones are not a leftover:
+
+`PeekMessageA`, `TranslateMessage`, `GetKeyState`, `GetKeyboardLayout`, `ToUnicodeEx`,
+`MapVirtualKeyExA`, `GetFocus`, `GetCursorPos`, `ClipCursor`, `SetCursor`, `LoadCursorA`.
+
+So keyboard and mouse reach the game by **two** routes: DirectInput (§9a) and its own window-message
+pump with USER32 key/text translation. Notably there is **no `GetAsyncKeyState` and no `GetKeyState`-
+style polling import beyond `GetKeyState`**, and no mouse-import functions at all — the mouse comes
+from DirectInput and from window messages.
+
+Two consequences, both load-bearing:
+
+- Suppressing DirectInput alone would **not** capture input. Whatever the HUD does has to account for
+  the message path too.
+- The HUD's existing subclass *does* sit on that second path: swallowed `WM_KEYDOWN`/`WM_CHAR` never
+  reach `DefWindowProcA`. But it only bites if the game dispatches those messages rather than inspecting
+  them straight out of `PeekMessageA`. Which of the two it does is a runtime question, and it is the
+  reason the operator still sees the game reacting.
+- `GetCursorPos` + `ClipCursor` means the game manages the cursor rectangle itself, consistent with
+  §15e of CURRENT-ISSUES: it hides the hardware cursor and drives its own.
+
+### 9d. Section map, for any further offline scan (verified)
+
+`FC3.dll`, image base `0x10000000`:
+
+| section | VA | raw size | raw offset | offset→RVA |
+|---|---|---|---|---|
+| `.text` | `0x00001000` | `0x01bc9e00` | `0x00000400` | +0xC00 |
+| `.rdata` | `0x01bcb000` | `0x004c7e00` | `0x01bca200` | +0xE00 |
+| `.data` | `0x02093000` | `0x000e7c00` | `0x02092000` | −0x2092000 |
+
+### 9f. Decompiled: what the DirectInput call actually does (verified, FC3_d3d11.dll)
+
+`tools/ghidra_input.java` against the analysed project. The call site lands in **`FUN_1161f990`**
+(entry `0x1161f990`, 359 bytes, callers `FUN_1161fb00` and `FUN_1163bb60`). It is a **constructor**, not
+a poll loop:
+
+```c
+DirectInput8Create(hInstance, 0x800 /*DIRECTINPUT_VERSION*/, &DAT_11e8ff14 /*IID_IDirectInput8*/,
+                   this + 0x3604, 0);
+pDI = this[0xd81];                       // stored at this+0x3604
+if (pDI) {
+    (**(code(**)(**pDI + 0x10))(pDI, 4, FUN_116084d0, &pDI, 0);   // vtable index 4
+    ...
+    if (this[0xd7f]) { do { FUN_116083f0(); i++; } while (i < this[0xd7f]); }
+}
+```
+
+Three things follow:
+
+- The `IDirectInput8*` lives at **`this+0x3604`**, and the object's vtables are `PTR_FUN_11f5f750`,
+  `PTR_FUN_11f60c24`, `PTR_FUN_11f60c18`.
+- The vtable call at index `0x10/4 = 4` with `dwDevClass = 4` and a callback is
+  **`EnumDevices(DI8DEVCLASS_GAMEPAD, …)`**. Class 4 is gamepad, not keyboard (2) or mouse (3).
+- So this is **device enumeration at init**, and the loop over `this[0xd7f]` walks the enumerated
+  devices. DirectInput's role here looks like joystick/gamepad discovery, **not** per-frame keyboard or
+  mouse polling. That is consistent with `CInputDriverJoystick_Win32` existing as a class.
+
+`CGSFInputManager` (`FUN_10dcc670`, 942 bytes) is **not** gameplay input either — it registers UI widget
+properties (`Button_1_OasisID`, `ButtonType_1..4`, `local_2c = 0x1f`) through a property-descriptor
+helper. It is the Oasis/UI framework's input manager. The hoped-for internal "disable gameplay input"
+flag was **not** found here.
+
+### 9g. The message pump settles part of it (verified)
+
+`FC3_d3d11.dll` imports `PeekMessageA`, `TranslateMessage` **and `DispatchMessageA`**, and imports
+**no raw-input functions** (no `RegisterRawInputDevices`).
+
+So keyboard and mouse reach the game through its own `PeekMessage` loop, and the messages *are*
+dispatched — which means our subclassed WndProc does see them. But there is an ordering problem that no
+amount of subclassing fixes:
+
+> `PeekMessage` hands the message to the game **before** `DispatchMessageA` reaches our WndProc. If the
+> pump inspects `msg.message`/`wParam` in the loop rather than only dispatching, the game has already
+> seen the input by the time we swallow it.
+
+Whether FC3's loop inspects or only dispatches was the open question. **It is now verified: it only
+dispatches.** The pump is `FUN_10f9b880` (entry `0x10f9b880`, 1170 bytes, no static callers — it is the
+main loop):
+
+```c
+iVar6 = PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE);
+while (iVar6 != 0) {
+    if (msg.message == 0x12 /* WM_DESTROY */) { bVar3 = true; goto out; }
+    TranslateMessage(&msg);
+    DispatchMessageA(&msg);
+    iVar6 = PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE);
+}
+```
+
+The **only** message it looks at is `WM_DESTROY`. Everything else goes straight to
+`TranslateMessage` + `DispatchMessageA`, so gameplay input is never read from the peeked copy — it
+arrives at the window procedure, which is exactly where our subclass sits. The ordering worry in the
+paragraph above is therefore **wrong** and is retired here.
+
+### 9h. Runtime confirmation, and what it rules out (verified)
+
+The HUD-close counters (`msgs_while_open`) from a real in-game run, HUD open 6.3 s:
+
+```
+taa: HUD opened ts_ms=1796783123549
+taa: HUD closed ts_ms=1796783129807 msgs_while_open mouse=774 key=1 swallowed=736
+```
+
+So the subclass receives mouse messages and swallows 736 of 774 — ImGui asked for capture, the
+messages were withheld from the game's window procedure, and the pump did not consume them first.
+
+Combined with §9g, this **rules out** the window-message path as the reason the game still reacts:
+that path is intercepted, and it is the only path the pump feeds. If the game still moves the camera
+while the HUD is open, the mouse is reaching it some *other* way. The two candidates left, both from
+the module's own import list:
+
+- **`GetCursorPos`** — imported, alongside `ClipCursor`. A per-frame poll of cursor position would
+  compute look deltas without any window message, and no amount of swallowing can touch it.
+- **DirectInput device state** — but §9f shows the only `DirectInput8Create` is followed by
+  `EnumDevices(DI8DEVCLASS_GAMEPAD)`, so keyboard/mouse are not its purpose.
+
+`key=1` in six seconds is the other half of the evidence and it is ambiguous on its own: it could be the
+F10 that closed the HUD, or it could mean the operator pressed nothing. **The decisive follow-up is
+which device leaks** — if the keyboard is blocked while the mouse is not, the mouse is coming from
+`GetCursorPos` polling and the fix is different from a keyboard fix.
+
+**Answered 2026-12-08: both leak.** With the HUD open the operator pressed `W` and the player still
+walked, and the mouse still turned the camera. So neither channel is message-bound, and §9e's premise —
+that a window-proc swallow could be enough — is dead. §9i below shows why.
+
+### 9i. The input bypass is polling, not messages (verified 2026-12-08)
+
+`tools/peimports.py` (new — parses the PE import directory) enumerates all **622** imports of
+`FC3_d3d11.dll`. The input-relevant ones, with the corrected IAT addresses:
+
+```
+ShowCursor      iat_rva=0x1be178c   GetKeyState    iat_rva=0x1be1794
+GetCursorPos    iat_rva=0x1be17a8   ClipCursor     iat_rva=0x1be17b4
+SetCursor       iat_rva=0x1be17e0   DirectInput8Create iat_rva=0x1be102c
+```
+
+**Absent, and this is the load-bearing fact:** there is no `GetAsyncKeyState`, no `GetKeyboardState`,
+and no RawInput (`RegisterRawInputDevices`/`GetRawInputData`) anywhere in the module. So keyboard state
+cannot be arriving by the usual "poll the async key array" route at all.
+
+`tools/ghidra_poll.java` (new) resolves references to those IAT slots and decompiles the callers:
+
+| Import | Single caller | Shape |
+|---|---|---|
+| `GetKeyState` | `FUN_1160e140` (604 B) | also does a COM vtable read |
+| `GetCursorPos` | `FUN_11608da0` (511 B) | `GetCursorPos` + `ScreenToClient` |
+| `ClipCursor` | `FUN_116085a0` (333 B) | 3 call sites |
+| `ShowCursor` | `FUN_117b4ac0` (160 B) | one-shot |
+
+**Keyboard — `FUN_1160e140`.** Alongside its one `GetKeyState` call it makes a COM virtual call at
+vtable+0x28 with four arguments that identify it precisely:
+
+```c
+iVar5 = (**(code **)(**(int **)(param_1 + 0x2e28) + 0x28))
+              (*(int **)(param_1 + 0x2e28), 0x14, local_1408, &local_152c, 0);
+```
+
+`0x14` = 20 = `sizeof(DIDEVICEOBJECTDATA)`, and `local_152c` is initialised to `0x100` = 256 entries,
+against a `local_1408[1279]`-uint buffer — 1280 uints = 5120 bytes = **exactly 256 × 20**. That is
+`IDirectInputDevice8::GetDeviceData(20, buf, &n, 0)`: a *buffered* device read. The error branches test
+two HRESULTs and then re-arm the device, the classic `DIERR_INPUTLOST`/`DIERR_NOTACQUIRED` retry.
+
+A buffered read is filled by the raw-input path, not by the application's `PeekMessage`. Withholding a
+message at our `WndProc` therefore cannot remove it — the bytes are already in DirectInput's ring by the
+time the pump dispatches. **This is why keyboard leaks, and it is structural, not a tuning problem.**
+
+**Mouse — `FUN_11608da0`.** Gated by a per-instance flag at `this+0x15`, it calls `GetCursorPos(&pt)`
+then `ScreenToClient(hwnd, &pt)` and scales the result (`this[2] * pt`, times a sensitivity constant).
+That is cursor-position-delta mouse look: it needs no window message, and `ClipCursor` in `FUN_116085a0`
+is the usual clamp that keeps the pointer inside the window while it is polled.
+
+**Why the static caller trace came back empty.** All three functions have **zero** direct code
+references — they are virtual methods, dispatched through vtables from the engine tick. So "no callers"
+here means *indirect dispatch*, not dead code, and it is consistent with per-frame use. Do not read the
+empty caller lists as evidence of anything.
+
+**Consequence for the fix.** Gameplay input is bound to neither the message queue nor anything we can
+see from a `WndProc`. Suppressing it has to happen *below* the application:
+
+- **Low-level hooks** (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`) on a dedicated message-pumping thread. Suppression
+  at this level removes the key/mouse from the system entirely, so neither the queue nor DirectInput's
+  buffer ever sees it. This is the only route that covers keyboard without shipping a COM proxy.
+- A `dinput8.dll` proxy would kill the keyboard channel but is a large COM vtable surface to hand-roll,
+  and it cannot touch the `GetCursorPos` mouse channel at all.
+
+The catch that shapes the design: the HUD itself needs the mouse and keyboard. So the hooks cannot simply
+discard input while the HUD is open — they must **capture** it and feed ImGui directly, which also retires
+the `WndProc` subclass as the input source.
+
+### 9j. The low-level-hook route was tried and FAILED (2026-12-09) — do not repeat it
+
+Implemented in `taaproxy/src/hooks.rs` and run in game. It did not work, and it cost the
+operator control of the desktop. The close log is the whole story:
+
+```
+suppressed_key=0   suppressed_mouse=4456   swallowed=0
+```
+
+Three separate failures, each independently fatal:
+
+1. **LL mouse suppression freezes the hardware cursor.** Suppressing a move event stops
+   the pointer moving, so `GetCursorPos`-derived positions never change — the very channel
+   §9i identified as the mouse's source. The overlay was being fed a constant cursor, so
+   its own arrow stuck. *Capturing* the mouse and *feeding ImGui a moving cursor* are the
+   same event; you cannot have both by suppressing.
+2. **The keyboard hook suppressed nothing** (`suppressed_key=0`). The foreground gate
+   passed every key through whenever the game window was not `GetForegroundWindow()`, so
+   the keyboard leak was never addressed at all. Note this also means a backgrounded game
+   still receives keyboard via DirectInput's background cooperative level.
+3. **`swallowed=0`** confirms nothing reached the WndProc either, so the subclass could no
+   longer act as a fallback.
+
+The module was **deleted**, not gated. Any retry has to answer question 1 first, and
+must never suppress Alt+Tab, Ctrl+Alt+Del or the Win key.
+
+### 9k. The replacement: patch FC3's keyboard reader (implemented, not yet verified in game)
+
+`taaproxy/src/gamepatch.rs` replaces the prologue of `FUN_1160e140` with `ret 4` while the
+HUD is open and restores the original bytes on teardown. Three readings from Ghidra were
+load-bearing, and guessing any of them produces a crash rather than a misbehaviour:
+
+| Fact | Value | Consequence of getting it wrong |
+|---|---|---|
+| Image base | `0x10000000` | `FUN_1160e140` is file RVA `0x160e140`; using the Ghidra address `0x1160e140` as an RVA lands outside the image and faults on the first write |
+| Prologue | `55 8B EC` (`push ebp; mov ebp,esp; and esp,-8`) | exactly 3 bytes, so the patch fits without relocating anything |
+| Returns | both are `ret 4` | a bare `ret` leaks 4 bytes of stack per call and crashes minutes later, not immediately |
+
+Entry bytes read as `55 8B EC 83 E4 F8 B8 24 15 00 00 E8 ...` — the `B8 24 15 00 00` +
+`call` pair is the `alloca_probe` for the function's 0x1524-byte stack frame, which
+matches the decompiler's `__alloca_probe` warning and confirms 0x1524 is a stack size, not
+an argument.
+
+**The mouse is deliberately untouched.** `FUN_11608da0`'s tail shows why stubbing its
+`GetCursorPos` is not safe: when the poll fails the whole block is skipped, so
+`this[0x13..0x17]` keep their previous values instead of being reset. Whether that freezes
+the camera or makes it drift cannot be settled statically without tracing the consumer.
+
+### 9e. What this means for suppressing input — SUPERSEDED by §9i
+
+> Kept for the record. This section assumed a window-proc swallow could be enough and framed the
+> question as "wrap DirectInput or find an internal disable flag". §9i proved both channels are polled
+> below the message layer, so the DirectInput-wrap idea is the smaller half of a problem that has no
+> message-layer solution. Read §9i instead.
+
+The single creation point is attractive: wrap `DirectInput8Create`, take the `IDirectInput8*`, and wrap
+
+The single creation point is attractive: wrap `DirectInput8Create`, take the `IDirectInput8*`, and wrap
+the devices it hands out so their polled state reads neutral while the HUD is open. That is surgical —
+it touches only FC3.dll's own calls, needs no system-wide hook and no third shipped DLL.
+
+Two things are **not** established and decide whether it is viable:
+
+1. Whether the game polls through `GetDeviceState`/`GetDeviceData` (buffered, interceptable) or reads
+   device state directly in a way a vtable wrapper cannot see.
+2. Whether FC3 already has an internal "gameplay input disabled" flag — the pause-menu path must
+   suppress input somehow, and reusing that would beat wrapping COM. The `CGSFInputManager` strings
+   hint an input manager exists, but 9c shows they cannot be traced, so this needs the decompiler.
+
+Proxy-side test once either is found: toggle it from the HUD and confirm in a capture that the game
+stops reacting to a held key while the HUD is open, without the proxy logging any camera or resolve
+change.
