@@ -5,7 +5,8 @@ questions with evidence, commit known-good HUD defaults, and produce a prioritiz
 direction for the next phase.
 
 Status: **complete** — code-level audit, in-game verification, and committed
-defaults all done. This file supersedes nothing; where it disagrees with
+defaults all done. Rev 2 (2026-12-09): §3/§4 mechanism revised after operator
+evidence that the game's FXAA was already off. This file supersedes nothing; where it disagrees with
 `CURRENT-ISSUES.md` or `DIAG_FOR_GPT6.md`, the code citations here are current
 as of build `9387b0e182ece86cc30c51f792b0b8be` (deployed on all five paths:
 `smoketest_bin/d3d11.dll`, `smoketest_bin/dxgi.dll`, game `bin/d3d11.dll`,
@@ -88,7 +89,7 @@ fine in the scene tested, but water/interiors were not examined.
 that depth corresponds to the FINAL colour pass (post-water, post-transparency),
 which only SHOWDEPTH modes 1/2/4/5 can show.
 
-## 3. Blur / non-convergence — RESOLVED: temporal averaging of FXAA'd, phase-varying frames
+## 3. Blur / non-convergence — observations stand; FXAA attribution refuted; mechanism revised to accumulation misregistration
 
 Established facts: session 47's operator-labelled pair shows TAA ON softer than OFF
 in every region (ridge/HUD -8%, grass -34%); slow pan shows no scene smearing; the
@@ -107,30 +108,50 @@ lands correctly (§2, §8: reason map is ~100% accept).
 
 Readings:
 - Softening grows monotonically with history weight **only when jitter is on**.
-- With jitter off, history blending is harmless (every frame carries the same
-  FXAA pattern, so averaging is a no-op) — the image stays sharp.
+- The hw=0.9 / jitter-OFF capture measures 3.26, below the 4.52 of the hw=0
+  frame. No TAA-off or hw=0/jitter-OFF baseline was captured in the same scene,
+  so part of that gap may be scene/phase variance rather than blending; the
+  missing controls are listed in the revision below.
 - The hw=0 frame (pure current frame, jitter on) is sharp: the game does **not**
   smear its own frames in response to the jitter, which retires the motion-blur
   theory (B2) and the frame-desync theory (B5) for in-world frames — the jitter
   signature lines show ~5 camera-shaped buffers patched per frame in-world.
 
-**Root cause:** every accumulated frame is the game's *post-FXAA* output
-(`GHIDRA_FINDINGS.md` Q3: the game's AA is spatial FXAA only). FXAA's edge
-response differs per jitter phase, so the 4-frame grid feeds the accumulator
-four *different* smoothed versions of the same pixels. Averaging different
-smoothed versions is softer than any one of them, and at hw=0.9 the output is
-almost entirely that average — a general blur that never converges to a sharp
-image. TAA applied *after* a spatial AA pass cannot sharpen; it can only average
-the AA. This is architectural, not a bug in the resolve maths.
+**Revision (2026-12-09, operator evidence):** the original root-cause claim — that
+the frames being averaged are the game's *post-FXAA* output and FXAA's per-phase
+edge response supplies the phase variation (`GHIDRA_FINDINGS.md` Q3) — is refuted.
+The operator verified FXAA was already off in the game profile (PostFX low forces
+`FXAALevel="0"`; forcing it off again changed nothing visually, and the image looks
+sharp either way). The measurements above therefore stand as observations about the
+accumulate, not about FXAA.
+
+**Current best explanation (hypothesis that fits all four numbers, not yet proven):
+history misregistration.** The accumulator's history samples do not land on the same
+scene sub-pixel position across accumulation steps, so the EMA averages slightly
+offset views of the same pixels: a blur that grows with history weight and never
+converges. The fit: hw=0 (no history) is sharp (4.52); any history weight softens
+(3.38 / 2.34 with jitter on); jitter makes it worse because each phase's offset must
+be cancelled exactly (jitter removal in the shader plus the jitter baked into
+`vp_prev`) and any residual leaves the phase's sample off-grid. Non-convergence
+follows from the same mechanism: if every frame's history sample is biased relative
+to the previous frame's output position, the running average chases a shifting
+target instead of locking onto one image.
+
+**Missing controls, in priority order:** (1) TAA-off baseline gradient energy in the
+same scene and crop — expected ≈4.52 if the hw-driven softening belongs to the
+resolve and not to the scene; (2) hw=0 with jitter OFF and a full hw sweep with
+jitter OFF, to size the no-jitter component separately from the phase component;
+(3) audit of the jitter-cancellation and `prevUv` rounding paths
+(`taa_resolve.hlsl:155-165, 304`) for the residual offset. This is architectural, not a bug in the resolve maths.
 
 Hypotheses tested, with verdicts:
 
 | # | Hypothesis | Verdict |
 |---|---|---|
-| B1 | TAA-on-FXAA is intrinsically softer; blur scales with hw | **CONFIRMED** — gradient energy falls monotonically with hw only under jitter (4.52/3.38/2.34) |
+| B1 | Blur scales with history weight | **CONFIRMED** (4.52/3.38/2.34 at hw 0/0.5/0.9) — but the original FXAA framing is **REFUTED** by operator evidence (FXAA already off); see revision above |
 | B2 | Jitter interacts with the game's motion blur | **REFUTED** — hw=0 frame with jitter on is sharp (`e3`); the game does not smear in response to jitter |
 | B3 | Non-temporal depth rejection lets misaligned samples through | **REFUTED for this scene** — reason map (`e5`) is ~100% R_ACCEPT, no R_DEPTH/R_OOB |
-| B4 | Linear history sampling + 3x3 clamp rounds detail | Not the driver; blur tracks hw, not sampling mode |
+| B4 | Linear history sampling / rounding bleeds history each frame | **Candidate for part of the softening** (hw0.9/jit-off 3.26 vs 4.52 at hw 0); needs the missing controls above to size it |
 | B5 | Frame-pairing desync between patcher and resolve | **REFUTED in-world** — ~5 camera-shaped buffers patched per frame (jitter signature lines); early-run low patch ratio was a menu-phase artifact |
 
 ## 4. Whole-image jitter — RESOLVED: the jitter phase pattern leaks into the output
@@ -148,16 +169,15 @@ inter-frame mean absolute difference over consecutive pairs):**
 | static book crop (600,380,800,500) | 0.46 / 0.62 / 0.65 / 0.84 / 0.87 | 0.03 / 0.04 / 0.07 / 0.07 / 0.14 |
 | UI crop (100,460,260,610) | 0.25 / 0.28 / 0.31 / 0.33 / 0.34 | 0.0 / 0.0 / 0.0 / 0.0 / 0.0 |
 
-**Root cause:** the output frame differs from its neighbour because each frame in the
-burst carries a *different jitter phase* of the game's FXAA'd image, and the resolve's
-history blend mixes those phase-varying versions instead of cancelling them. This is
-the same mechanism as the blur (§3) seen as temporal noise instead of softness: the
-accumulator never lands on one stable image because the four grid phases are not
-four views of one sharp image — they are four *differently smoothed* images. Turning
-jitter off collapses the MAD to ~0 in both regions, confirming the leak is
-phase-driven, not a reprojection or history bug. The UI region shimmers too (MAD
-0.25-0.34 with jitter on, exactly 0.0 with it off) because UI pixels are reprojected
-with scene/sky depth and are not excluded (§6).
+**Root cause (revised with §3):** the output frame differs from its neighbour because
+each accumulation step samples history at a slightly different sub-pixel position —
+the same misregistration that produces the blur (§3) — observed here as temporal
+noise instead of softness. With jitter on, the per-phase residual offset changes
+every frame, so even a static scene shimmers; turning jitter off removes the
+per-phase term and collapses the MAD to ~0 in both regions. FXAA is not involved
+(refuted in §3: the operator verified FXAA off in the profile). The UI region
+shimmers too (MAD 0.25-0.34 with jitter on, exactly 0.0 with it off) because UI
+pixels are reprojected with scene/sky depth and are not excluded (§6).
 
 Hypothesis verdicts:
 
@@ -200,10 +220,10 @@ history-copy unchecked, camera decode unchecked, Position-W 0.200.
 ## 6. Jitter pattern, motion vectors, UI exclusion, DXVK — how they factor in
 
 - **Pattern (2x2 grid ±0.25 px, `camera.rs:949`)**: NOT the cause of either symptom.
-  The leak is phase-driven FXAA averaging (§3/§4), which any pattern suffers from
-  while the resolve runs post-FXAA. Halton/R2 sequences improve distribution over
-  longer windows and would matter *once convergence works* — i.e. after §7.1 is
-  decided. Replacing the pattern now would optimise the wrong variable.
+  The leak is accumulation misregistration (§3/§4), which no pattern choice fixes;
+  Halton/R2 sequences improve distribution over longer windows and would matter only
+  once registration is exact. Replacing the pattern now would optimise the wrong
+  variable.
 - **Motion vectors**: none implemented, and none are indicated by the evidence. Both
   symptoms reproduce in a *static* scene with ~100% accept rate, so uncompensated
   object motion is not producing them. MVs become relevant only after §7.1 (they are
@@ -223,15 +243,15 @@ history-copy unchecked, camera decode unchecked, Position-W 0.200.
 
 ## 7. Prioritized next steps (ordered by expected impact per effort)
 
-1. **Decide the FXAA-vs-TAA architecture — the only fix that removes both symptoms.**
-   The resolve runs after the game's spatial FXAA (`GHIDRA_FINDINGS.md` Q3), so it
-   averages differently-smoothed phase variants: it can soften (§3) and shimmer (§4),
-   never sharpen. Options, cheapest first: (a) find a way to disable/suppress the
-   game's FXAA (game config, shader patch, or CB flag) so TAA becomes the AA — the
-   textbook arrangement; (b) keep post-FXAA TAA but drop hw toward 0.2-0.3 and accept
-   a sharpening pass afterwards; (c) accept the softening and treat TAA as a
-   supersampling filter. (a) is the real TAA; (b)/(c) are damage control. Everything
-   below is worth less until this is chosen.
+1. **Fix history registration — both symptoms share one mechanism (§3/§4).**
+   Start with the missing controls, same static scene and crops: (i) TAA-off baseline
+   gradient energy (expected ≈4.52 if the hw-driven softening belongs to the resolve
+   and not the scene); (ii) hw=0 with jitter OFF plus a full hw sweep with jitter OFF,
+   to size the no-jitter component separately from the phase component. Then audit the
+   jitter-cancellation and `prevUv` rounding paths (`taa_resolve.hlsl:155-165, 304`)
+   for the residual offset. Note the old option (a) — suppressing the game's FXAA via
+   `GamerProfile.xml` — is moot: the operator verified FXAA is already off and
+   forcing it off changes nothing.
 2. **UI exclusion.** Skip resolve on UI regions (detect UI by depth==background plus a
    colour/alpha test, or expose an exclusion rect from the UI pass). Removes the UI
    shimmer measured in §4 and stops the accumulator poisoning history with UI pixels.
@@ -256,3 +276,4 @@ while the base convergence is broken.
 | defaults-1 | boot with HUDTEST only, pre-fix build `c6df2b89…` | `hud_defaults.png`, `logs/proxy_audit_run2.log` | hw 0.5 / dt 0.2 / posw shown **0.000** → HUD seeding bug found |
 | fix + rebuild | seed `posw`/`cbcan_ms` in `with_ui`; clean build, deploy 5 paths md5 `9387b0e1…`, smoketest PASS 0 panics | `/tmp` smoke logs (transient) | build verified |
 | defaults-2 | boot with HUDTEST, post-fix build | `hud_defaults2.png`, `logs/proxy_audit_run3.log` (`all settings at defaults` from both images) | HUD shows every committed default incl. Position-W 0.200 |
+| operator | FXAA verification: PostFX low forces FXAA off; forcing it off again produced no visual change; image sharp either way | operator report 2026-12-09 (this session) | FXAA attribution refuted; §3/§4 mechanism revised to accumulation misregistration; §7.1 option (a) moot |
