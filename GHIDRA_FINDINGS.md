@@ -690,6 +690,9 @@ an argument.
 `this[0x13..0x17]` keep their previous values instead of being reset. Whether that freezes
 the camera or makes it drift cannot be settled statically without tracing the consumer.
 
+> **Superseded for the mouse by §9l.** The mouse reader turned out to be `FUN_116094c0`, not
+> `FUN_11608da0`; `FUN_11608da0` is only the cursor-position path and is no longer the target.
+
 ### 9e. What this means for suppressing input — SUPERSEDED by §9i
 
 > Kept for the record. This section assumed a window-proc swallow could be enough and framed the
@@ -713,4 +716,61 @@ Two things are **not** established and decide whether it is viable:
 
 Proxy-side test once either is found: toggle it from the HUD and confirm in a capture that the game
 stops reacting to a held key while the HUD is open, without the proxy logging any camera or resolve
-change.
+change.### 9l. The mouse reader was found — and it was never a cursor poll (2026-12-09)
+
+Three mouse-suppression strategies had failed in game before this. The log settled two of them
+definitively rather than by reasoning:
+
+| Attempt | Evidence | Verdict |
+|---|---|---|
+| `WH_MOUSE_LL` hook | locked the desktop; code deleted | dead |
+| Park `GetCursorPos` (IAT stub) | menu pointer blocked, camera still moved | wrong layer |
+| Swallow every `WM_MOUSEMOVE` while the HUD is open | `HUD closed ... mouse=2246 swallowed=2246` — the game's window proc was genuinely never called, and the camera **still** turned | wrong layer |
+
+The swallow is worth stating precisely, because it is the fact that kills the whole message-layer
+theory: `hud_wndproc` returns 0 without calling `CallWindowProcW` when `imgui_takes` is true, so
+2246 mouse messages were withheld and the camera moved anyway. In-game look is **polled**, not
+messaged.
+
+**How the reader was located.** The pointer table at file RVA `0x1f60b50` — which holds the
+keyboard reader's address and is followed by the literals `CInputDriverMouse` and
+`CInputDriverMouse_e_Win32` — turned out to be the **keyboard** driver's vtable: its members are
+`ToUnicodeEx` / scan-code helpers (`FUN_11609a20`, `FUN_11609e00`). The class-name literals were a
+red herring; they simply happen to sit next to it in `.rdata`.
+
+The real mouse driver vtable is at file RVA **`0x1f60c18`**, stored into the input manager at
+offset `0x2e78` (`param_1[0xb9e]`) by the constructor `FUN_1161f990`, which also does the only
+`DirectInput8Create` + `EnumDevices(DI8DEVCLASS_GAMEPAD)` pair. Its slots:
+
+| Slot | Address | Note |
+|---|---|---|
+| +5 | `0x11608880` | |
+| +6 | `0x115f6570` | |
+| **+7** | **`0x116094c0`** | **the reader** — calls `FUN_11608da0`, the `GetCursorPos` poll |
+| +8 | `0x11609230` | |
+| +9 | `0x11608fb0` | |
+| +10 | `0x11608900` | |
+| +11 | `0x116087f0` | |
+
+`FUN_116094c0` reads a buffered `GetDeviceData` off the device at `param_1 + 0x2c` — the same
+shape as the keyboard reader's call on the device at `param_1 + 0x2e28`. **That is the in-game
+look producer.** The `GetCursorPos` call inside it is only the cursor-position path, which is
+exactly why parking the cursor froze the menu pointer and nothing else.
+
+The literals immediately after this vtable are WMI names (`root\cimv2`, `Win32_PnPEntity`), i.e.
+FC3 identifies the mouse by PnP entity rather than by a DirectInput RID — consistent with the
+zero-hit RID byte search in `tools/rid_search.py`.
+
+**The patch** is identical in shape to the keyboard's, and both readings were confirmed before
+writing anything: entry bytes `55 8B EC` (3-byte prologue) and a **single** `ret` with operand
+`0x4`. So `C2 04 00` over three bytes, saved and restored on teardown.
+
+**Encoding lesson that cost a wasted byte-search:** the vtable call here is emitted as
+`mov edx,[eax]; mov edx,[edx+0x28]; call edx` (`8B 10` / `8B 52 28` / `FF D2`), **not**
+`call dword ptr [reg+0x28]`. Scanning for `FF 5x 28` across `.text` finds only 2 hits, neither
+of them an input call. Any future scan for vtable calls has to account for the load-then-call
+form.
+
+Status: build clean, all five deployed copies verified at the same md5, smoke test PASS with zero
+panics. **In-game verification of the mouse is still outstanding** — the smoketest does not load
+`FC3_d3d11.dll`, so the patches no-op there by design.

@@ -990,6 +990,7 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     // code rather than the message layer, because §9i showed input is polled below it.
     // Returns false when the module is not present, which is the smoke test's case.
     gamepatch::apply();
+    gamepatch::apply_mouse_reader();
     gamepatch::apply_mouse();
     crate::log(format!(
         "taa: [hud] initialised dev={dev:p} ctx={dctx:p} hwnd={hwnd:p}"
@@ -1055,6 +1056,7 @@ fn teardown() {
     // keyboard again by the time the game regains control.
     unsafe {
         gamepatch::revert();
+        gamepatch::revert_mouse_reader();
         gamepatch::revert_mouse();
     }
     remove_wndproc();
@@ -1127,7 +1129,15 @@ pub(crate) fn queue_msg(msg: u32, wp: usize, lp: isize) {
 fn imgui_takes(msg: u32) -> bool {
     match msg {
         // WM_MOUSEMOVE .. WM_MOUSEHWHEEL
-        0x0200..=0x020E => WANT_MOUSE.load(Ordering::Relaxed),
+        //
+        // Not gated on WANT_MOUSE alone. ImGui only claims the mouse while the pointer
+        // is over one of its windows, so keying the swallow off it handed every
+        // WM_MOUSEMOVE outside the HUD straight back to the game — which is how the
+        // camera kept turning with the HUD open. In-game look is driven by those
+        // deltas, not by GetCursorPos (parking that stopped only the menu pointer).
+        // ImGui still receives the event either way: hud_wndproc queues before it
+        // asks this, so withholding from the game costs the overlay nothing.
+        0x0200..=0x020E => WANT_MOUSE.load(Ordering::Relaxed) || HUD_VISIBLE.load(Ordering::Relaxed),
         // WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP
         0x0100 | 0x0101 | 0x0102 | 0x0104 => WANT_KEYBOARD.load(Ordering::Relaxed),
         // WM_CHAR, WM_DEADCHAR

@@ -19,10 +19,11 @@ import ghidra.util.task.ConsoleTaskMonitor;
 public class ghidra_patch extends GhidraScript {
 
     // Ghidra addresses include the 0x10000000 image base; file RVAs are these minus it.
-    private static final long[] FN = { 0x1160E140L, 0x11608DA0L };
+    private static final long[] FN = { 0x116094C0L };
     private static final String[] WHY = {
-        "FUN_1160e140 — keyboard: DirectInput GetDeviceData + GetKeyState",
-        "FUN_11608da0 — mouse: GetCursorPos + ScreenToClient poll"
+        "FUN_116094c0 — mouse driver update (vtable slot +7 at rva 0x1f60c18): "
+        + "buffered GetDeviceData on the device at param_1+0x2c. This is the in-game "
+        + "mouse-look producer; GetCursorPos here is only the cursor-position path."
     };
 
     private static final int HEAD = 24;

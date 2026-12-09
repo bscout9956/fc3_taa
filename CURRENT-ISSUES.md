@@ -921,3 +921,44 @@ would need `GetCursorPos` polled on the Present thread instead. The status line 
 report answers this without another build.
 
 Build md5 `4f2cc7cac00769f249f812aa5c7eb452` on all five paths. Still 4 pre-existing warnings.
+### 16. The HUD input leak — keyboard fixed, mouse reader finally located (build `a369c105`)
+
+With the HUD open the game kept receiving input. The keyboard half is solved and operator-confirmed;
+the mouse half took three wrong attempts before the reader was actually found. Full RE detail is in
+`GHIDRA_FINDINGS.md` §9l.
+
+**What the log proved, rather than reasoning settling it.** Swallowing every `WM_MOUSEMOVE` while the
+HUD was open produced `HUD closed ... mouse=2246 swallowed=2246`. `hud_wndproc` returns 0 without
+calling `CallWindowProcW` when `imgui_takes` is true, so those 2246 messages genuinely never reached
+the game's window proc — and the camera still turned. That retires the entire message-layer theory:
+in-game look is **polled**.
+
+**The three failures, in order, and why each was wrong:**
+
+1. `WH_MOUSE_LL` hook — suppressed nothing and froze the hardware cursor, which stuck the overlay's
+   own pointer. Removed entirely; do not resurrect it.
+2. Parking `GetCursorPos` — blocked the *menu* pointer only. `GetCursorPos` has exactly one caller
+   (`FUN_11608da0`), and that is the cursor-position path, not the look path.
+3. Swallowing `WM_MOUSEMOVE` — correct behaviour, wrong layer, see above.
+
+**The fix.** The mouse driver's vtable is at file RVA `0x1f60c18`, stored into the input manager at
+offset `0x2e78` by the constructor `FUN_1161f990`. Slot +7, `FUN_116094c0`, reads a buffered
+`GetDeviceData` off the device at `param_1 + 0x2c` — the same shape as the keyboard reader's call on
+the device at `param_1 + 0x2e28`. It is patched with `ret 4` (`C2 04 00`) over its 3-byte prologue
+`55 8B EC`, saved and restored on teardown, exactly like the keyboard patch. Its single `ret` was
+read as operand `0x4` before writing, so the stack is cleaned correctly.
+
+A red herring worth recording: the pointer table at `0x1f60b50` holds the keyboard reader and is
+followed by the literals `CInputDriverMouse` / `CInputDriverMouse_e_Win32`, which strongly suggested
+it was the mouse driver. Its members are `ToUnicodeEx` / scan-code helpers — it is the *keyboard*
+driver's vtable. The literals just happen to sit next to it in `.rdata`.
+
+`taaproxy/src/gamepatch.rs` now carries three independently reversible operations: the keyboard code
+patch, the mouse code patch, and the `GetCursorPos` park. They no longer share state flags — cursor
+parking and the mouse code patch are separate and must not be coupled.
+
+**Verification status.** Build clean (4 pre-existing warnings, none new). All five deployed copies
+verified at md5 `a369c105af854310cf2a4f0a461f39cb`. Smoke test PASS, exit 0, zero panics. The
+smoketest does not load `FC3_d3d11.dll`, so the patches no-op there by design — **in-game mouse
+behaviour is the one thing still unverified**, and it needs the operator to open the HUD and move the
+mouse.
