@@ -1,0 +1,342 @@
+"""fc3_ctl.py — one harness to drive FC3: state detection + keyboard navigation.
+
+Replaces the scattered input scripts inventoried in INPUT_INVENTORY.md.
+
+Design
+  * Input is standard OS injection only (SendInput), focus-guaranteed before every
+    send. Verified facts it encodes (INPUT_INVENTORY.md):
+      - SendInput keyboard reaches the game (DirectInput ring is fed by the raw-input
+        path); keybd_event and PostMessage do not.
+      - Enter (0x0D) navigates the main menu when the window is focused; the menu is
+        flaky, so it is pressed twice.
+      - Mouse: move must be parked before down/up (a batched click only hovers).
+  * State detection (main menu / paused / in-game) comes from the RE-derived signal
+    the proxy publishes over the shared section `Local\\FC3TAA_Cam` — see
+    INPUT_INVENTORY.md and GHIDRA_FINDINGS.md §9 for the derivation. The proxy is the
+    only component that can observe engine state from inside the process; this script
+    reads it, never guesses.
+  * No vision dependency: navigation is a fixed key sequence, and the state readout
+    is the confirmation.
+
+Usage
+  fc3_ctl.py status  <pid>                      # print game state from shared section
+  fc3_ctl.py enter   <pid> [--wait S]           # focus -> Enter x2 -> wait -> confirm
+  fc3_ctl.py key     <pid> <hex-vk> [--hold MS] # one held key press (SendInput)
+  fc3_ctl.py click   <pid> <x> <y>              # parked SendInput click
+
+Exit codes: 0 ok, 2 state unavailable, 3 window not found / focus failed.
+"""
+
+import ctypes
+import ctypes.wintypes as wt
+import sys
+import time
+
+user32 = ctypes.windll.user32
+
+SHM_NAME = "Local\\FC3TAA_Cam"
+# Byte offsets into the shared section (see taaproxy/src/camera.rs for the layout).
+# 128 is the existing TAA pause flag (taa_toggle.py); 132 is the game-state word the
+# proxy publishes — free space between OFF_TAA_OFF (128) and OFF_DSV (200).
+OFF_STATE = 132
+OFF_PAUSE_SEEN = 136
+PID_GLOBAL = 0  # set by main(); the section reader needs it to avoid creating the section
+STATE_UNKNOWN = 0
+STATE_MAIN_MENU = 1
+STATE_LOADING = 2
+STATE_IN_GAME = 3
+STATE_PAUSED = 4
+STATE_NAMES = {0: "unknown", 1: "main-menu", 2: "loading", 3: "in-game", 4: "paused"}
+
+KEY_UP = 0x0002
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_ABSOLUTE = 0x8000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+
+VK_ENTER = 0x0D
+SCAN_ENTER = 0x1C
+
+# Virtual key -> OEM set-1 scancode, US layout. The game's DirectInput ring is fed from
+# the raw-input path, and a key sent with wScan=0 is a coin flip: the verified Esc used
+# scan 0x01, a bare VK-only Esc did not register (2026-12-09, pid 14896). Send both.
+SCANS = {
+    0x0D: 0x1C,  # Enter
+    0x1B: 0x01,  # Esc
+    0x20: 0x39,  # Space
+    0x09: 0x0F,  # Tab
+    0x10: 0x3A,  # Shift
+    0x11: 0x1D,  # Ctrl
+    0x2E: 0x53,  # Del
+    0xDB: 0x1A,  # [
+    0xDD: 0x27,  # ;
+    0xBF: 0x35,  # /
+}
+for _i, _c in enumerate("1234567890"):
+    SCANS[0x30 + _i] = 0x02 + _i
+for _i, _c in enumerate("QWERTYUIOP"):
+    SCANS[ord(_c)] = 0x10 + _i
+for _i, _c in enumerate("ASDFGHJKL"):
+    SCANS[ord(_c)] = 0x1E + _i
+for _i, _c in enumerate("ZXCVBNM"):
+    SCANS[ord(_c)] = 0x2C + _i
+for _i in range(1, 13):  # F1..F12
+    SCANS[0x6F + _i] = 0x3B + _i if _i <= 10 else 0x57 + (_i - 10)
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
+                ("dwFlags", wt.DWORD), ("time", wt.DWORD),
+                ("dwExtraInfo", ctypes.c_ulonglong)]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_ulonglong)]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
+    _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+
+# ---------------------------------------------------------------- window / focus
+
+def get_hwnd(pid: int) -> int:
+    found = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def cb(hwnd, _):
+        p = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return found[0] if found else 0
+
+
+def focus(pid: int) -> int:
+    """Focus the game window and *verify* it is foreground before returning.
+
+    AttachThreadInput fallback: SetForegroundWindow silently fails when another
+    thread owns the foreground; attaching our input thread to the foreground
+    thread's input queue makes the call stick (same trick as tools/input.ps1).
+    """
+    h = get_hwnd(pid)
+    if not h:
+        return 0
+    fg = user32.GetForegroundWindow()
+    if fg == h:
+        return h
+    fg_tid = user32.GetWindowThreadProcessId(fg, None)
+    my_tid = user32.GetCurrentThreadId()
+    attached = False
+    if fg_tid and fg_tid != my_tid:
+        attached = bool(user32.AttachThreadInput(my_tid, fg_tid, True))
+    user32.SetForegroundWindow(h)
+    time.sleep(0.25)
+    if attached:
+        user32.AttachThreadInput(my_tid, fg_tid, False)
+    if user32.GetForegroundWindow() != h:
+        return 0
+    return h
+
+
+def is_focused(h: int) -> bool:
+    return user32.GetForegroundWindow() == h
+
+
+def pid_running(pid: int) -> bool:
+    """True iff a process with this pid exists. CreateFileMappingW *creates* a named
+    section when none exists, so without this check `status` would happily report
+    'unknown' from a fresh zero section even with no game/proxy running."""
+    kernel32 = ctypes.windll.kernel32
+    TH32CS_SNAPPROCESS = 0x00000002
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == -1:
+        return False
+
+    class PROCESSENTRY32(ctypes.Structure):
+        _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD),
+                    ("th32ProcessID", wt.DWORD), ("th32DefaultHeapID", ctypes.c_ulonglong),
+                    ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
+                    ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", wt.LONG),
+                    ("dwFlags", wt.DWORD), ("szExeFile", wt.WCHAR * 260)]
+
+    e = PROCESSENTRY32()
+    e.dwSize = ctypes.sizeof(PROCESSENTRY32)
+    found = False
+    if kernel32.Process32First(snap, ctypes.byref(e)):
+        while True:
+            if e.th32ProcessID == pid:
+                found = True
+                break
+            if not kernel32.Process32Next(snap, ctypes.byref(e)):
+                break
+    kernel32.CloseHandle(snap)
+    return found
+
+
+# ---------------------------------------------------------------- input primitives
+
+def press_key(vk: int, scancode: int, hold_ms: int = 120) -> None:
+    """SendInput key press. Down and up are separate SendInput calls with a hold
+    between them — the game's DirectInput ring wants the pair buffered, and the
+    proxy's 20 ms GetAsyncKeyState poll only sees held presses (hold_key.ps1)."""
+    def ev(flags):
+        return _INPUT(1, _INPUT._U(ki=_KEYBDINPUT(vk, scancode, flags, 0, 0)))
+
+    user32.SendInput(1, (_INPUT * 1)(ev(0)), ctypes.sizeof(_INPUT))
+    time.sleep(hold_ms / 1000.0)
+    user32.SendInput(1, (_INPUT * 1)(ev(KEY_UP)), ctypes.sizeof(_INPUT))
+
+
+def enter_press(hold_ms: int = 120) -> None:
+    press_key(VK_ENTER, SCAN_ENTER, hold_ms)
+
+
+def click_at(hwnd: int, x: int, y: int, settle_ms: int = 250) -> None:
+    r = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    vw, vh = r.right - r.left, r.bottom - r.top
+    nx = int((x * 65535) / max(vw - 1, 1))
+    ny = int((y * 65535) / max(vh - 1, 1))
+
+    def mv(flags):
+        return _INPUT(0, _INPUT._U(mi=_MOUSEINPUT(
+            nx, ny, 0, flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, 0)))
+
+    user32.SendInput(1, (_INPUT * 1)(mv(MOUSEEVENTF_MOVE)), ctypes.sizeof(_INPUT))
+    time.sleep(settle_ms / 1000.0)
+    user32.SendInput(2, (_INPUT * 2)(mv(MOUSEEVENTF_LEFTDOWN), mv(MOUSEEVENTF_LEFTUP)),
+                     ctypes.sizeof(_INPUT))
+
+
+# ---------------------------------------------------------------- shared section
+
+class Section:
+    """Read/write the shared section the proxy maps. Read-only use here by default;
+    OFF_STATE is published by the proxy (gamepatch/state path), not written here."""
+
+    def __init__(self, write: bool = False):
+        k32 = ctypes.windll.kernel32
+        k32.CreateFileMappingW.restype = ctypes.c_void_p
+        k32.CreateFileMappingW.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_wchar_p]
+        k32.MapViewOfFile.restype = ctypes.c_void_p
+        k32.MapViewOfFile.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.c_size_t]
+        access = 0x04 | 0x02 if write else 0x04  # PAGE_READWRITE+WRITE|READ : READ
+        self.h = k32.CreateFileMappingW(None, None, access, 0, 4096, SHM_NAME)
+        if not self.h:
+            raise SystemExit(f"cannot open {SHM_NAME} (err={ctypes.get_last_error()}) "
+                             "- is the game running with the proxy loaded?")
+        self.p = k32.MapViewOfFile(self.h, 0x0004 | (0x0002 if write else 0), 0, 0, 4096)
+        if not self.p:
+            raise SystemExit(f"MapViewOfFile failed (err={ctypes.get_last_error()})")
+        self.view = ctypes.cast(self.p, ctypes.POINTER(ctypes.c_uint32))
+
+    def state(self) -> int:
+        return self.view[OFF_STATE // 4]
+
+
+# ---------------------------------------------------------------- commands
+
+def section_state() -> int:
+    """State word published by the proxy, or -1 when there is no section.
+
+    The proxy reads the same five engine words in-process (taaproxy/src/gamestate.rs)
+    and writes OFF_STATE, so this is an independent path to the same classification.
+    """
+    if not pid_running(PID_GLOBAL):
+        return -1
+    try:
+        return Section().state()
+    except SystemExit:
+        return -1
+
+
+def cmd_status(pid: int) -> int:
+    import fc3_state
+    names = fc3_state.read_names(pid)
+    if names is None:
+        print("FC3_d3d11.dll not loaded / process not readable")
+        return 2
+    for k, v in names.items():
+        print(f"  {k}: {v if v is None else hex(v)}")
+    st = fc3_state.classify(names)
+    print(f"state={STATE_NAMES.get(st, st)}" +
+          (" (pause menu seen)" if fc3_state.pause_seen(names) else ""))
+    pub = section_state()
+    if pub >= 0:
+        agree = "agree" if pub == st else "DISAGREE"
+        print(f"proxy-published state={STATE_NAMES.get(pub, pub)} ({agree})")
+    else:
+        print("proxy-published state=n/a (no section / proxy not publishing)")
+    return 0 if st != STATE_UNKNOWN else 2
+
+
+def cmd_enter(pid: int, wait_s: float) -> int:
+    import fc3_state
+    h = focus(pid)
+    if not h:
+        print("FAIL: window not found or focus not taken")
+        return 3
+    print("focused; pressing Enter x2")
+    enter_press()
+    time.sleep(0.8)
+    enter_press()
+    print(f"waiting {wait_s}s for the world")
+    time.sleep(wait_s)
+    # confirm with the RE-derived state readout, not vision
+    names = fc3_state.read_names(pid)
+    st = fc3_state.classify(names)
+    print(f"state after nav: {STATE_NAMES.get(st, st)}")
+    return 0 if st == STATE_IN_GAME else 2
+
+
+def main() -> int:
+    global PID_GLOBAL
+    if len(sys.argv) < 3:
+        print(__doc__)
+        return 1
+    cmd, pid_s = sys.argv[1], sys.argv[2]
+    pid = int(pid_s)
+    PID_GLOBAL = pid
+    if cmd == "status":
+        return cmd_status(pid)
+    if cmd == "enter":
+        wait_s = 170.0
+        if "--wait" in sys.argv:
+            wait_s = float(sys.argv[sys.argv.index("--wait") + 1])
+        return cmd_enter(pid, wait_s)
+    if cmd == "key":
+        vk = int(sys.argv[3], 16)
+        hold = 120
+        if "--hold" in sys.argv:
+            hold = int(sys.argv[sys.argv.index("--hold") + 1])
+        if not focus(pid):
+            print("FAIL: focus"); return 3
+        press_key(vk, SCANS.get(vk, 0), hold)
+        print(f"sent vk 0x{vk:x} scan 0x{SCANS.get(vk, 0):x} held {hold}ms")
+        return 0
+    if cmd == "click":
+        x, y = int(sys.argv[3]), int(sys.argv[4])
+        h = focus(pid)
+        if not h:
+            print("FAIL: focus"); return 3
+        click_at(h, x, y)
+        print(f"clicked {x},{y}")
+        return 0
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

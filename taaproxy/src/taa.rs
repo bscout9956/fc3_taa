@@ -748,6 +748,11 @@ static CAPTURE_W: AtomicU32 = AtomicU32::new(0);
 static CAPTURE_H: AtomicU32 = AtomicU32::new(0);
 static CAPTURE_SRC: AtomicU64 = AtomicU64::new(0);
 static CAPTURE_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static CAPTURE_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static CAPTURE_FIRST_LOGGED: AtomicU32 = AtomicU32::new(0);
+/// Diagnostic cap for the unconditional per-clear log in `note_clear_dsv`: a silent
+/// gate miss and a hook that never fires must be distinguishable from the log alone.
+static CLEAR_CALL_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// Set once a capture has been issued for the frame now being presented, and cleared
 /// by on_present. Without it the resolve would quietly consume the previous frame's
 /// depth, which reprojects against the wrong camera and presents as a subtle
@@ -836,6 +841,12 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
 unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     let dev = crate::DEVICE.load(Ordering::Relaxed);
     if dev.is_null() || ctx.is_null() {
+        if CAPTURE_NULL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
+            log(format!(
+                "taa: [capture] skipped: dev={:p} ctx={:p}",
+                dev, ctx
+            ));
+        }
         return;
     }
     if !ensure_capture(dev, w, h) {
@@ -846,8 +857,125 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     }
     let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
     f_copy(ctx, CAPTURE_TEX.load(Ordering::Relaxed), tex);
+    if CAPTURE_FIRST_LOGGED.swap(1, Ordering::Relaxed) == 0 {
+        log(format!(
+            "taa: [capture] first copy issued {}x{} src={:p}",
+            w, h, tex
+        ));
+    }
     CAPTURE_SRC.store(tex as usize as u64, Ordering::Relaxed);
     CAPTURED.store(1, Ordering::Relaxed);
+}
+
+static SNAP_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// Rebind snapshot: copy the outgoing depth attachment into the proxy-owned
+/// capture before the renderer replaces it. Draw-call instrumentation proved the
+/// geometry never traverses a hooked context, so workload-based selection is not
+/// available; this captures by the only event that is observable, the bind change.
+pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
+    if dsv.is_null() {
+        return;
+    }
+    snapshot_tex(ctx, crate::dsv_texture(dsv));
+}
+
+/// Snapshot a depth candidate texture by content moment rather than by bind: the
+/// engine sampling its own depth is the one point in the frame where the scene
+/// depth is provably present, and it is observable without draw-call hooks.
+pub unsafe fn psr_snapshot(ctx: *mut c_void, srv: *mut c_void) {
+    if srv.is_null() {
+        return;
+    }
+    let tex = crate::srv_texture(srv);
+    if tex.is_null() || !is_depth_candidate(tex) {
+        return;
+    }
+    snapshot_tex(ctx, tex);
+}
+
+fn is_depth_candidate(tex: *mut c_void) -> bool {
+    match DEPTH_ALL.get() {
+        Some(m) => m.lock().unwrap().iter().any(|c| c.0 == tex as usize),
+        None => false,
+    }
+}
+
+unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
+    if tex.is_null() || ctx.is_null() {
+        return;
+    }
+    let mut d = Tex2DDesc::default();
+    let f_desc: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
+    f_desc(tex, &mut d);
+    if d.width == 0 || d.height == 0 {
+        return;
+    }
+    capture_depth(ctx, tex, d.width, d.height);
+    let k = SNAP_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if k < 2000 {
+        log(format!(
+            "taa: [snap] snapshot #{} src={:p} {}x{} fmt={} samples={}",
+            k, tex, d.width, d.height, d.format, d.sample_count
+        ));
+    }
+}
+
+/// Diagnostic: read back the depth-stencil the game actually bound this frame
+/// (LAST_DSV, tracked by the OMSetRenderTargets hook) and report its contents.
+/// The held DEPTH_TEX is a guess ("newest back-buffer-sized"); LAST_DSV is what
+/// the renderer really used, so if it holds scene depth while DEPTH_TEX reads
+/// cleared, the resolve is pointed at the wrong buffer.
+unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
+    // Prefer the DSV published by the rendering image (`[d3d11.dll]`): this readback
+    // runs in the resolve image (`[dxgi.dll]`), whose own LAST_DSV static is never
+    // set because OMSetRenderTargets is hooked only in the other image. Fall back to
+    // the local static so a single-image run still reports something.
+    let mut dsv = crate::camera::read_dsv();
+    let mut src = "shared";
+    if dsv.is_null() {
+        // OFF_DSV also records null unbinds; the scene pass may have bound a real
+        // DSV moments before an unbind, so fall back to the last non-null word.
+        dsv = crate::camera::read_dsv_nonnull();
+        src = "shared-nonnull";
+    }
+    if dsv.is_null() {
+        dsv = crate::LAST_DSV.load(Ordering::Relaxed);
+        src = "local";
+    }
+    if dsv.is_null() {
+        log(format!(
+            "taa: [dsv] frame={} LAST_DSV is null (no DSV bound yet)",
+            frame
+        ));
+        return;
+    }
+    let mut res: *mut c_void = std::ptr::null_mut();
+    let f_res: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
+        std::mem::transmute(*vt(dsv).add(DSV_GET_RESOURCE));
+    f_res(dsv, &mut res);
+    if res.is_null() {
+        log(format!("taa: [dsv] frame={} GetResource null", frame));
+        return;
+    }
+    let _res = OwnedRef(res);
+    let tex = qi(res, &IID_ID3D11_TEXTURE2D);
+    if tex.is_null() {
+        log(format!("taa: [dsv] frame={} resource is not ID3D11Texture2D", frame));
+        return;
+    }
+    let _tex = OwnedRef(tex);
+    let mut desc = Tex2DDesc::default();
+    let f_desc: unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc) =
+        std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
+    f_desc(tex, &mut desc);
+    let held = DEPTH_TEX.load(Ordering::Relaxed);
+    log(format!(
+        "taa: [dsv] frame={} tex={:p} fmt={} {}x{} samples={} held={:?} same={} src={}",
+        frame, tex, desc.format, desc.width, desc.height, desc.sample_count,
+        held, tex == held, src
+    ));
+    readback_stats(dev, ctx, tex, desc.width, desc.height, desc.format, "dsv", frame);
 }
 
 pub unsafe fn note_clear_dsv(
@@ -884,6 +1012,17 @@ pub unsafe fn note_clear_dsv(
     let f_desc: unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc) =
         std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
     f_desc(tex, &mut desc);
+
+    // Diagnostic: the first clears this image sees, with the gate inputs, so a hook
+    // that never fires and a gate that silently misses are tellable apart.
+    let n = CLEAR_CALL_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if n < 10 {
+        log(format!(
+            "taa: [clear-dbg] #{} tex={:p} fmt={} {}x{} samples={} bind={:#x} back={}x{} ctx={:p}",
+            n, tex, desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags,
+            BACK_W.load(Ordering::Relaxed), BACK_H.load(Ordering::Relaxed), ctx
+        ));
+    }
 
     // Production path. Only a typeless, single-sample, back-buffer-sized depth
     // texture can serve as a reprojection source, so everything else is ignored
@@ -998,6 +1137,13 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
         }
         // Borrowed pointer for identity, owned reference for the probe to dereference.
         all.push((key, SyncPtr(qi(tex, &IID_ID3D11_RESOURCE)), desc.format, desc.width, desc.height));
+        // Sample count is measured, not assumed: a multisampled depth attachment
+        // cannot be copied into a single-sample staging texture, and guessing that
+        // branch was wrong would hide the one buffer that holds the scene depth.
+        log(format!(
+            "taa: [depthcand] {:p} {}x{} fmt={} samples={} usage={:#x} bind={:#x}",
+            tex, desc.width, desc.height, desc.format, desc.sample_count, desc.usage, desc.bind_flags
+        ));
     }
     drop(all);
 
@@ -1681,7 +1827,10 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
         if hr == 0 && !srv.is_null() {
             DEPTH_SRV.store(srv, Ordering::Relaxed);
             DEPTH_MODE.store(2, Ordering::Relaxed);
-            log(format!("taa: depth reprojection AVAILABLE via SRV format {fmt}"));
+            log(format!(
+                "taa: depth reprojection AVAILABLE via SRV format {fmt} src={}",
+                if using_capture { "capture" } else { "live" }
+            ));
             return;
         }
     }
@@ -2928,6 +3077,10 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         }
         crate::CTX.store(ctx, Ordering::Relaxed);
     }
+    // [dsv2] The resolve image needs its own observation chain too: if the scene
+    // binds a DSV on a context this image never hooked, LAST_DSV stays null here
+    // and the readback reports "no DSV bound yet" even though the game binds one.
+    crate::ensure_obs_hooks(ctx);
     // This image runs the resolve, so it needs its own clear hook: the depth capture
     // is only usable here, where BACK_W is known and the SRV can be bound.
     crate::ensure_clear_hook(ctx);
@@ -3263,12 +3416,45 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             bh,
             matching.len()
         ));
-        for (i, c) in matching.iter().enumerate() {
-            // The pointer is in the label so a lane can be tied back to the
-            // `depth-bound texture` line that introduced it; without it, "which
-            // candidate is the held one" is only inferable from insertion order.
-            let label = format!("depthraw{i}_{:p}", c.1.0);
+        // Every candidate, any size — the scene depth may not be back-buffer-sized,
+        // and a cleared/wrong-size buffer is exactly what we are trying to rule out.
+        for (i, c) in cands.iter().enumerate() {
+            if c.1.0.is_null() {
+                continue;
+            }
+            let label = format!("depthall{i}_{:p}_{}x{}", c.1.0, c.3, c.4);
             readback_stats(dev, ctx, c.1.0, c.3, c.4, c.2, &label, n);
+        }
+        readback_last_dsv(dev, ctx, n);
+        // Which DSV actually received geometry this frame, grouped by workload.
+        // Binding is not proof of writes: the attachment that gets the scene may
+        // not be the one bound at Present, and a bound DSV with depth writes off
+        // never receives any.
+        let work = crate::dsv_work_snapshot();
+        log(format!("taa: [dsvwork] frame={n} entries={}", work.len()));
+        for &(dsv, draws, verts) in work.iter().take(16) {
+            log(format!("taa: [dsvwork] dsv={:#x} draws={} verts={}", dsv, draws, verts));
+        }
+        crate::dsv_work_reset();
+        let (ds, dw, ctxs) = crate::draw_stats();
+        log(format!(
+            "taa: [drawstats] frame={n} seen={} with_dsv={} ctxs={:?}",
+            ds, dw, ctxs
+        ));
+        for &(c, d, t) in crate::draw_per_ctx().iter().take(12) {
+            log(format!("taa: [drawctx] ctx={:#x} with_dsv={} draws={}", c, d, t));
+        }
+        // The rebind snapshot: what the outgoing attachment held at the moment it
+        // was replaced. If this reads real depth while the Present-time reads read
+        // cleared, the wipe happens between the scene and Present.
+        let cap = CAPTURE_TEX.load(Ordering::Relaxed);
+        if !cap.is_null() {
+            readback_stats(
+                dev, ctx, cap,
+                CAPTURE_W.load(Ordering::Relaxed),
+                CAPTURE_H.load(Ordering::Relaxed),
+                FMT_R24G8_TYPELESS, "capture", n,
+            );
         }
     }
 

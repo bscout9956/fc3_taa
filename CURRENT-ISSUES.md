@@ -517,8 +517,13 @@ md5sum <all five> | awk '{print $1}' | sort -u    # exactly ONE hash, and it mus
 cd smoketest_bin && FC3_TAA=1 FC3_TAA_VERBOSE=1 ./smoketest.exe   # expect SMOKE TEST PASS
 ```
 
-Current build md5: `9e1880080b66d924043bf9ae4cf2c2ab` (2026-12-09 native migration, all four
-copies; previous `7bf315d9...` → `85281b42...` → `137f6ba6...`). Branch `remove-dxvk`.
+Current build md5: `61d45d8a4f11ec5c0c9f219fcf5beb3c` (2026-12-09 game-state publishing,
+all five copies; previous `9e188008...` native migration). Branch `remove-dxvk`.
+
+The state word lives at shared-section offset **132** (`OFF_STATE`, plus `OFF_PAUSE_SEEN`
+at 136) -- free space between `OFF_TAA_OFF` (128) and `OFF_DSV` (200), written by
+`taaproxy/src/gamestate.rs` every 30th Present. See INPUT_INVENTORY.md, section "The proxy
+publishes the state too".
 
 **Always build clean, never trust a binary's age, verify the md5 differs from the previous build,
 and deploy to every name the DLL is loaded as.**
@@ -1009,3 +1014,14 @@ smoketest does not load `FC3_d3d11.dll`, so the patches no-op there by design.
 
 **Verified in game by the operator: the mouse no longer turns the camera while the HUD is open.**
 Both input leaks are now closed — keyboard and mouse — and the HUD owns input completely.
+---
+
+## 13. Input automation and game-state detection — see INPUT_INVENTORY.md
+
+All input-sending scripts are inventoried in `INPUT_INVENTORY.md` (what reaches FC3,
+what is flaky, and why). The consolidated harness is `tools/fc3_ctl.py`; the RE trail
+for game-state detection (GRState classes, controller table, name-object registration
+signal, runtime probe baselines) is recorded there too, with `tools/stateprobe.py` /
+`tools/vtscan.py` as the runtime probes and `tools/ghidra_state*.java` as the static
+tracers. Probe tools must stay bitness-safe: the game is 32-bit, so module and
+`MEMORY_BASIC_INFORMATION` layouts differ from a 64-bit caller's defaults.

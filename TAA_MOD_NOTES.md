@@ -3544,3 +3544,16 @@ sits at the launcher/menu **~26 s before D3D11 init**, so `logs/proxy.log` only 
 in `Local\FC3TAA_Cam` (offset 128; `tools/taa_toggle.py`). Writing the Cfg section from outside
 arms the resolve without touching the game; the HUD's "Enable resolve" checkbox does the same
 in-process and also auto-arms jitter + camera decode.
+
+**Game state in the camera section.** `taaproxy/src/gamestate.rs` reads the engine's five
+lazily-registered state-class name objects in process (`GetModuleHandleA("FC3_d3d11.dll")`
+plus a Ghidra-derived offset) and publishes two words into `Local\FC3TAA_Cam`:
+`OFF_STATE`=132 (0 unknown, 1 main menu, 3 in-game) and `OFF_PAUSE_SEEN`=136. Both sit in
+the free gap between `OFF_TAA_OFF` (128) and `OFF_DSV` (200), so no existing offset moves.
+Polled every 30th Present from `thunk_present` and logged on change
+(`gamestate: state=... endofgame=...`). The discriminator is the `CFCXGRStateEndOfGame`
+name object: null at the main menu, filled once the world flow has run; `pause` is a
+one-way latch, so it means "pause menu opened at least once", not "paused now". Verified on
+two separate game processes; `tools/fc3_ctl.py status` reads the section and the process
+memory independently and reports whether they agree. RE derivation: GHIDRA_FINDINGS §10;
+runtime evidence and the harness: INPUT_INVENTORY.md.

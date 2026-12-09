@@ -12,3 +12,65 @@
 - **Always build clean; never trust a binary's age.** A stale artifact invalidates every conclusion drawn from it. Before a diagnostic run, force a fresh build (`cargo clean` or touch the changed sources) and confirm the deployed file's md5 differs from the previous one. Never deploy the same build under only some of the names it is loaded as — if a DLL ships as `d3d11.dll` *and* `dxgi.dll`, both copies must be overwritten and both md5s verified, or two proxy instances with different code will interleave into one log.
 - **Tag log lines with the emitting instance** when more than one copy of a DLL can be loaded, so interleaved output stays attributable.
 - **Avoid subagents.** We don't have enough hardware resources to run two instances in parallel in llama.cpp, so what happens is the main agent and the subagent compete for the KV cache. They take turns and one invalidates the other, requiring multiple rounds of length prompt processing from scratch.
+
+## Driving FC3: the automation harness
+
+`tools/fc3_ctl.py` is the one entry point for launching, inspecting and navigating the
+game. Do not reach for the older per-purpose scripts (`input.ps1`, `hold_key.ps1`,
+`click_at.ps1`, `ui_click.py`, `get_in_game.py`, `menu_probe.py`, `menu_sweep.py`,
+`taa_toggle.py`) — they are inventoried in `INPUT_INVENTORY.md` and `fc3_ctl.py`
+supersedes them.
+
+Canonical run, from a clean process:
+
+```bash
+cd /c/vibedev/fc3_taa
+mv logs/proxy.log logs/proxy_<run>.log          # always rotate before a run
+pwsh -NoProfile -File tools/launch_game.ps1     # the only supported launcher
+sleep 55                                        # proxy.log appears ~26 s in; world later
+tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" //FO CSV //NH   # get the pid
+./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status <pid>
+./harness/.venv/Scripts/python.exe tools/fc3_ctl.py enter  <pid> --wait 170
+./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status <pid>   # confirm in-game
+```
+
+`python` is always `./harness/.venv/Scripts/python.exe`; run the script by path (not by
+module name) so its sibling `fc3_state.py` resolves. Exit codes:
+`0` ok, `2` state unavailable/unknown, `3` no window or focus failed.
+
+### Rules that came from testing, not from reading
+
+- **Always send VK *and* scancode.** `SCANS` in `fc3_ctl.py` is the table. A VK-only
+  SendInput is a coin flip through the game's raw-input path — a bare Esc did nothing,
+  the same Esc with scan `0x01` opened the pause menu every time. Never add a new key
+  path that skips the table.
+- **Focus is verified, not assumed.** `focus()` returns the hwnd only after
+  `GetForegroundWindow` confirms it; `keybd_event` and `PostMessage` do not reach the
+  game at all. SendInput is the only injection method that works.
+- **Hold keys.** Down and up are separate SendInput calls with a hold between them; the
+  proxy polls `GetAsyncKeyState` every 20 ms, and a batched move+down+up only hovers.
+- **`enter` waits, it does not poll.** Loading takes ~2-3 minutes; confirm with a
+  follow-up `status` rather than shortening the wait and reporting a false negative.
+
+### Reading game state
+
+Two independent routes, and the harness reports whether they agree:
+
+| route | source | how |
+|---|---|---|
+| out-of-process memory read | `tools/fc3_state.py` | `ReadProcessMemory` on the five state name objects |
+| in-process publish | `taaproxy/src/gamestate.rs` | shared section `Local\FC3TAA_Cam`, offset 132 (`OFF_STATE`), 136 (`OFF_PAUSE_SEEN`) |
+
+`status` prints both plus `(agree)` / `(DISAGREE)`. A disagreement means the deployed DLL
+is not the build that publishes state — rebuild clean and redeploy to **every** loaded
+name before trusting either number.
+
+The discriminator is `CFCXGRStateEndOfGame` registration: null at the main menu, filled
+once the world flow has run. **`pause` is a one-way latch** — non-zero means "the pause
+menu has been opened at least once this process", never "paused right now". Do not write
+automation that treats it as a live pause level; current-pause detection is an open
+problem (unverified candidate: camera freeze while the proxy's frame counter advances).
+
+### Hard limits
+
+Never start NEW GAME, and treat saves and `data_win32/` as read-only.

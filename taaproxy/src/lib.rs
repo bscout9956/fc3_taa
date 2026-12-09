@@ -32,6 +32,7 @@ mod camera;
 mod cfg;
 mod hud;
 mod gamepatch;
+mod gamestate;
 
 type HRESULT = i32;
 type UINT = u32;
@@ -571,6 +572,18 @@ static CTX_HOOKED: AtomicU32 = AtomicU32::new(0);
 static DEV_HOOKED: AtomicU32 = AtomicU32::new(0);
 static SC_HOOKED: AtomicU32 = AtomicU32::new(0);
 static ORIG_CREATE_TEX2D: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+// [dsv2] discovery hooks for the native depth-read investigation: the game never
+// calls OMSetRenderTargets on the hooked immediate context, so we log every DSV
+// the device creates and observation-hook every context it hands out.
+static ORIG_CREATE_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_CREATE_DEFERRED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_GET_IMM_CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static OBS_SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static DSVCREATE_LOGGED: AtomicU32 = AtomicU32::new(0);
+static GETIMM_LOGGED: AtomicU32 = AtomicU32::new(0);
+static DEFERRED_LOGGED: AtomicU32 = AtomicU32::new(0);
+static OMSET_NONULL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static OMSET_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static PSCB_BUDGET: AtomicU32 = AtomicU32::new(5000);
 static VSCB_BUDGET: AtomicU32 = AtomicU32::new(5000);
 // Map lines are logged once each; the menu run produced 12.9M of them (1.27 GB
@@ -1954,6 +1967,33 @@ unsafe extern "system" fn thunk_omset_rt(
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
+    // ReShade's unbind trigger: whatever the outgoing attachment held is gone the
+    // moment the renderer moves on, so copy it out while it is still readable.
+    if last != p_dsv {
+        crate::taa::snapshot_dsv(this, last);
+    }
+    // Share the bound DSV with the resolve image: this context hook runs in
+    // `[d3d11.dll]`, but the readback/resolve runs in `[dxgi.dll]`, whose own
+    // LAST_DSV static is never set. See camera.rs OFF_DSV.
+    crate::camera::publish_dsv(p_dsv);
+    // [dsv2] unconditional (capped) bind log: on native the verbose gate hid
+    // whether this thunk fires at all, and LAST_DSV staying null was ambiguous
+    // between "never called" and "shared section broken".
+    if p_dsv.is_null() {
+        let k = OMSET_NULL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 10 {
+            log(format!("omset_rt-null#{k} this={:p} num={} prev={:p}", this, num_views, last));
+        }
+    } else {
+        crate::camera::publish_dsv_nonnull(p_dsv);
+        let k = OMSET_NONULL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        // High cap on purpose: the in-world bind sequence is the evidence for which
+        // attachment the scene draws into, and a 40-line budget was exhausted at
+        // world load before any in-world bind was ever logged.
+        if k < 4000 {
+            log(format!("omset_rt#{k} this={:p} num={} dsv={:p} prev={:p}", this, num_views, p_dsv, last));
+        }
+    }
     if verbose() && seen_dsv((p_dsv as usize, num_views)) {
         log(format!(
             "omset_rt num={num_views} dsv={:p} prev={:p}",
@@ -1979,6 +2019,10 @@ unsafe extern "system" fn thunk_omset_rt_uav(
     // pointer, otherwise depth tracking keeps reporting a view that is no longer
     // bound and the TAA resolve reprojects against a dead depth buffer.
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
+    crate::camera::publish_dsv(p_dsv);
+    if last != p_dsv {
+        crate::taa::snapshot_dsv(this, last);
+    }
     if p_dsv != last && !p_dsv.is_null() {
         log(format!(
             "omset_rt_uav numRTV={num_rtvs} dsv={:p} uavStart={uav_start} numUAV={num_uavs} prev={:p}",
@@ -2362,6 +2406,13 @@ unsafe extern "system" fn thunk_present(
     // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
     // read the back buffer and write the result back into it before DXGI takes it.
     taa::on_present(this);
+    // Publish where the game is (main menu vs world) into the shared section, so an
+    // external automation harness can read it without opening the game. Throttled:
+    // five volatile reads per present is needless, and the words only change a
+    // handful of times per session.
+    if n % 30 == 0 {
+        gamestate::poll();
+    }
     // The HUD goes after the resolve and before the original Present, so it lands
     // on top of the resolved output rather than under it.
     unsafe { hud::render_frame(this) };
@@ -2648,9 +2699,380 @@ pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
     }
 }
 
+/// [dsv2] Observation hooks on a context: OMSetRT (33), OMSetRTUAV (34),
+/// ClearDepthStencilView (53). The immediate context returned by
+/// D3D11CreateDevice never sees OMSetRenderTargets in the native run, so every
+/// context the game obtains — from any device, immediate or deferred — gets the
+/// same observation set. Deduped per image; hook_slot's already-hooked guard
+/// keeps shared vtables from being patched twice.
+pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let key = ctx as usize;
+    {
+        let mut seen = OBS_SEEN.lock().unwrap();
+        if seen.contains(&key) {
+            return;
+        }
+        seen.push(key);
+    }
+    log(format!(
+        "obs: hooking context {:p} vtable={:p}",
+        ctx,
+        *(ctx as *mut *mut c_void)
+    ));
+    hook_slot("obs OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
+    hook_slot("obs OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
+    hook_slot("obs ClearDepthStencilView", ctx, 53, thunk_clear_dsv as *mut c_void, &ORIG_CLEAR_DSV);
+    // Geometry workload hooks belong here, not in install_context_hooks: FC3
+    // creates several devices and the world renders on a later immediate context
+    // that only ever gets the observation hooks, so draw-call instrumentation on
+    // the first context saw zero calls while OMSetRenderTargets kept firing.
+    hook_slot("obs DrawIndexed", ctx, 12, thunk_draw_indexed as *mut c_void, &ORIG_DRAW_INDEXED);
+    hook_slot("obs Draw", ctx, 13, thunk_draw as *mut c_void, &ORIG_DRAW);
+    hook_slot("obs DrawIndexedInstanced", ctx, 20, thunk_draw_indexed_instanced as *mut c_void, &ORIG_DRAW_INDEXED_INSTANCED);
+    hook_slot("obs DrawInstanced", ctx, 21, thunk_draw_instanced as *mut c_void, &ORIG_DRAW_INSTANCED);
+    hook_slot("obs OMSetDepthStencilState", ctx, 36, thunk_om_set_dss as *mut c_void, &ORIG_OM_SET_DSS);
+    hook_slot("obs PSSetShaderResources", ctx, 5, thunk_psr as *mut c_void, &ORIG_PSR);
+    hook_slot("obs DrawAuto", ctx, 38, thunk_draw_auto as *mut c_void, &ORIG_DRAW_AUTO);
+    hook_slot("obs DrawIndexedInstancedIndirect", ctx, 39, thunk_draw_ii_ind as *mut c_void, &ORIG_DRAW_II_IND);
+    hook_slot("obs DrawInstancedIndirect", ctx, 40, thunk_draw_i_ind as *mut c_void, &ORIG_DRAW_I_IND);
+}
+
+/// [dsv2] Log every DSV the device creates with its source resource pointer, so
+/// the scene's depth binding can be tied back to a tracked depth texture.
+unsafe extern "system" fn thunk_create_dsv(
+    this: *mut c_void,
+    p_resource: *mut c_void,
+    p_desc: *const c_void,
+    pp_dsv: *mut *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(ORIG_CREATE_DSV.load(Ordering::Relaxed));
+    let hr = f(this, p_resource, p_desc, pp_dsv);
+    if hr == 0 && !pp_dsv.is_null() {
+        note_dsv_tex(*pp_dsv, p_resource);
+    }
+    let k = DSVCREATE_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if k < 24 {
+        let dsv = if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv };
+        log(format!("dsvcreate#{k} res={:p} hr={hr:#x} dsv={:p}", p_resource, dsv));
+    }
+    hr
+}
+
+/// [dsv2] Log every context the device hands out via GetImmediateContext and
+/// observation-hook it. The returned context may carry a heap vtable (the first
+/// one does), so the vtable is logged with it.
+// SRV creation and binding: the engine sampling its own depth is the moment the
+// scene depth is provably present, and it needs no draw-call hooks to observe.
+unsafe extern "system" fn thunk_create_srv(
+    this: *mut c_void,
+    p_resource: *mut c_void,
+    p_desc: *const c_void,
+    pp_srv: *mut *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(ORIG_CREATE_SRV.load(Ordering::Relaxed));
+    let hr = f(this, p_resource, p_desc, pp_srv);
+    if hr == 0 && !pp_srv.is_null() {
+        note_srv_tex(*pp_srv, p_resource);
+    }
+    hr
+}
+
+unsafe extern "system" fn thunk_psr(
+    this: *mut c_void,
+    start_slot: u32,
+    num_views: u32,
+    pp_views: *const *mut c_void,
+) {
+    let f: unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void) =
+        std::mem::transmute(ORIG_PSR.load(Ordering::Relaxed));
+    if !pp_views.is_null() {
+        for i in 0..num_views.min(32) {
+            crate::taa::psr_snapshot(this, *pp_views.add(i as usize));
+        }
+    }
+    f(this, start_slot, num_views, pp_views)
+}
+
+unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx: *mut *mut c_void) {
+    let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
+        std::mem::transmute(ORIG_GET_IMM_CTX.load(Ordering::Relaxed));
+    f(this, pp_ctx);
+    if !pp_ctx.is_null() {
+        let ctx = *pp_ctx;
+        let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 20 {
+            let vt = if ctx.is_null() { std::ptr::null_mut() } else { *(ctx as *mut *mut c_void) };
+            log(format!("getimmctx#{k} dev={:p} ctx={:p} vt={:p}", this, ctx, vt));
+        }
+        ensure_obs_hooks(ctx);
+    }
+}
+
+/// [dsv2] Same for deferred contexts: the renderer may bind on a deferred context
+/// and execute via ExecuteCommandList, which no existing hook observes.
+unsafe extern "system" fn thunk_create_deferred(
+    this: *mut c_void,
+    flags: u32,
+    pp_ctx: *mut *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(ORIG_CREATE_DEFERRED.load(Ordering::Relaxed));
+    let hr = f(this, flags, pp_ctx);
+    let k = DEFERRED_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if k < 20 {
+        let ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
+        log(format!("deferred#{k} dev={:p} flags={flags} hr={hr:#x} ctx={:p}", this, ctx));
+    }
+    if hr == 0 && !pp_ctx.is_null() {
+        ensure_obs_hooks(*pp_ctx);
+    }
+    hr
+}
+
 /// Patch the context slots we observe. Returns true only if every slot is hooked,
 /// so the caller's guard is left unset when any patch failed and a later attempt
 /// can retry them.
+// --- geometry workload per bound DSV ----------------------------------------
+// "Which attachment receives the world's depth" is a question about draw calls,
+// not about bindings: a DSV can stay bound all frame with depth writes off, and
+// the buffer that gets the scene may not be the one bound at Present. Slots come
+// from um/d3d11.h ID3D11DeviceContext, anchored on the numbering the runtime
+// already verifies (Map=14, OMSetRenderTargets=33, ClearDepthStencilView=53).
+static ORIG_DRAW_INDEXED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_DRAW: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_DRAW_INDEXED_INSTANCED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_DRAW_INSTANCED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_OM_SET_DSS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_CREATE_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_PSR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_DRAW_AUTO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_DRAW_II_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_DRAW_I_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static LAST_DSS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static DSS_LOGGED: AtomicU32 = AtomicU32::new(0);
+// Per-context draw counters: which context actually issues geometry, and whether
+// a DSV was bound when it did. An empty table with binds present means the
+// geometry lives on a context the hooks never saw.
+static DRAW_PER_CTX: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
+    OnceLock::new();
+// DSV view -> source texture. The rebind snapshot needs the texture behind the
+// view that is about to be replaced; CreateDepthStencilView is the only place
+// that pairing is visible.
+static DSV_TEX: OnceLock<Mutex<std::collections::HashMap<usize, usize>>> = OnceLock::new();
+
+pub fn note_dsv_tex(view: *mut c_void, tex: *mut c_void) {
+    if view.is_null() || tex.is_null() {
+        return;
+    }
+    let mut m = DSV_TEX.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+    if m.len() < 64 {
+        m.insert(view as usize, tex as usize);
+    }
+}
+
+static SRV_TEX: OnceLock<Mutex<std::collections::HashMap<usize, usize>>> = OnceLock::new();
+
+pub fn note_srv_tex(srv: *mut c_void, tex: *mut c_void) {
+    if srv.is_null() || tex.is_null() {
+        return;
+    }
+    let mut m = SRV_TEX.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+    if m.len() < 512 {
+        m.insert(srv as usize, tex as usize);
+    }
+}
+
+pub fn srv_texture(srv: *mut c_void) -> *mut c_void {
+    match SRV_TEX.get() {
+        Some(m) => match m.lock().unwrap().get(&(srv as usize)) {
+            Some(t) => *t as *mut c_void,
+            None => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+
+pub fn dsv_texture(view: *mut c_void) -> *mut c_void {
+    match DSV_TEX.get() {
+        Some(m) => match m.lock().unwrap().get(&(view as usize)) {
+            Some(t) => *t as *mut c_void,
+            None => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+// Draw workload grouped by bound DSV view: draws, and vertices/indices submitted.
+static DSV_WORK: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
+    OnceLock::new();
+
+type DrawIndexedFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, i32);
+type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32);
+type DrawIndexedInstancedFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32);
+type DrawInstancedFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32);
+type OmSetDssFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
+
+// Draw-hook visibility counters. An empty workload table is ambiguous between
+// "the hook never fires" and "draws run with no DSV bound", and the two have
+// different fixes, so count every call and every call with a bound DSV.
+static DRAWS_SEEN: AtomicU64 = AtomicU64::new(0);
+static DRAWS_WITH_DSV: AtomicU64 = AtomicU64::new(0);
+static DRAW_CTXS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+
+unsafe fn note_draw(this: *mut c_void, dsv: *mut c_void, n: u64) {
+    DRAWS_SEEN.fetch_add(1, Ordering::Relaxed);
+    let mut seen = DRAW_CTXS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+    let k = this as usize;
+    if !seen.contains(&k) && seen.len() < 8 {
+        seen.push(k);
+    }
+    drop(seen);
+    if dsv.is_null() {
+        return;
+    }
+    DRAWS_WITH_DSV.fetch_add(1, Ordering::Relaxed);
+    let mut pc = DRAW_PER_CTX
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap();
+    let e = pc.entry(k).or_insert((0, 0));
+    e.0 += 1;
+    e.1 += 1;
+    drop(pc);
+    let mut m = DSV_WORK
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap();
+    let e = m.entry(dsv as usize).or_insert((0, 0));
+    e.0 += 1;
+    e.1 += n;
+}
+
+/// (draw calls seen, draw calls with a bound DSV, contexts that saw draws).
+pub fn draw_stats() -> (u64, u64, Vec<usize>) {
+    let ctxs = match DRAW_CTXS.get() {
+        Some(m) => m.lock().unwrap().clone(),
+        None => Vec::new(),
+    };
+    (
+        DRAWS_SEEN.load(Ordering::Relaxed),
+        DRAWS_WITH_DSV.load(Ordering::Relaxed),
+        ctxs,
+    )
+}
+
+unsafe extern "system" fn thunk_draw_indexed(
+    this: *mut c_void,
+    p_index_buffer: *mut c_void,
+    count: u32,
+    start: u32,
+    base: i32,
+) {
+    let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
+    f(this, p_index_buffer, count, start, base)
+}
+
+unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, start: u32) {
+    let f: DrawFn = std::mem::transmute(ORIG_DRAW.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
+    f(this, count, start)
+}
+
+unsafe extern "system" fn thunk_draw_indexed_instanced(
+    this: *mut c_void,
+    count_per_instance: u32,
+    instance_count: u32,
+    start_index: u32,
+    base_vertex: i32,
+    start_instance: u32,
+) {
+    let f: DrawIndexedInstancedFn =
+        std::mem::transmute(ORIG_DRAW_INDEXED_INSTANCED.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
+    f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance)
+}
+
+unsafe extern "system" fn thunk_draw_instanced(
+    this: *mut c_void,
+    count_per_instance: u32,
+    instance_count: u32,
+    start_vertex: u32,
+    start_instance: u32,
+) {
+    let f: DrawInstancedFn = std::mem::transmute(ORIG_DRAW_INSTANCED.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
+    f(this, count_per_instance, instance_count, start_vertex, start_instance)
+}
+
+// Indirect draws: the CPU never sees a vertex count, so they are counted as one
+// draw each with zero vertices. If the renderer is GPU-driven these are the only
+// geometry entry points that exist, and the direct-draw hooks would see nothing.
+unsafe extern "system" fn thunk_draw_auto(this: *mut c_void) {
+    let f: unsafe extern "system" fn(*mut c_void) =
+        std::mem::transmute(ORIG_DRAW_AUTO.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    f(this)
+}
+
+unsafe extern "system" fn thunk_draw_ii_ind(
+    this: *mut c_void,
+    p_index_buffer: *mut c_void,
+    p_args: *mut c_void,
+) {
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) =
+        std::mem::transmute(ORIG_DRAW_II_IND.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    f(this, p_index_buffer, p_args)
+}
+
+unsafe extern "system" fn thunk_draw_i_ind(this: *mut c_void, p_args: *mut c_void, offset: u32) {
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) =
+        std::mem::transmute(ORIG_DRAW_I_IND.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    f(this, p_args, offset)
+}
+
+unsafe extern "system" fn thunk_om_set_dss(this: *mut c_void, dss: *mut c_void, stencil_ref: u32) {
+    let f: OmSetDssFn = std::mem::transmute(ORIG_OM_SET_DSS.load(Ordering::Relaxed));
+    let prev = LAST_DSS.load(Ordering::Relaxed);
+    LAST_DSS.store(dss, Ordering::Relaxed);
+    if dss != prev {
+        let k = DSS_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 40 {
+            log(format!("omset_dss#{k} dss={:p} prev={:p} stencil_ref={}", dss, prev, stencil_ref));
+        }
+    }
+    f(this, dss, stencil_ref)
+}
+
+/// Per-DSV draw workload snapshot, for the resolve image's Present hook.
+pub fn dsv_work_snapshot() -> Vec<(usize, u64, u64)> {
+    match DSV_WORK.get() {
+        Some(m) => m.lock().unwrap().iter().map(|(k, v)| (*k, v.0, v.1)).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// (context, draws with a bound DSV, draws total) per hooked context.
+pub fn draw_per_ctx() -> Vec<(usize, u64, u64)> {
+    match DRAW_PER_CTX.get() {
+        Some(m) => m.lock().unwrap().iter().map(|(k, v)| (*k, v.0, v.1)).collect(),
+        None => Vec::new(),
+    }
+}
+
+pub fn dsv_work_reset() {
+    if let Some(m) = DSV_WORK.get() {
+        m.lock().unwrap().clear();
+    }
+}
+
 unsafe fn install_context_hooks(ctx: *mut c_void) -> bool {
     if ctx.is_null() {
         return false;
@@ -2695,6 +3117,10 @@ unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
         }
         ensure_clear_hook(ctx);
     }
+    // [dsv2] Every device's immediate context gets the observation hooks, not
+    // just the first: on native the render path may live on a later device's
+    // context, and LAST_DSV staying null means we are looking at the wrong one.
+    ensure_obs_hooks(ctx);
     ensure_device_hooks(dev);
 }
 
@@ -2713,13 +3139,32 @@ pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
     if dev.is_null() || DEV_HOOKED.load(Ordering::Relaxed) != 0 {
         return;
     }
-    if hook_slot(
+    let mut ok = true;
+    if !hook_slot(
         "CreateTexture2D",
         dev,
         5,
         thunk_create_texture2d as *mut c_void,
         &ORIG_CREATE_TEX2D,
     ) {
+        ok = false;
+    }
+    // [dsv2] discovery hooks: DSV creation (slot 10), deferred contexts (27),
+    // GetImmediateContext (40). Device vtables are shared across devices, so
+    // hooking once covers every device the runtime creates.
+    if !hook_slot("CreateDepthStencilView", dev, 10, thunk_create_dsv as *mut c_void, &ORIG_CREATE_DSV) {
+        ok = false;
+    }
+    if !hook_slot("CreateDeferredContext", dev, 27, thunk_create_deferred as *mut c_void, &ORIG_CREATE_DEFERRED) {
+        ok = false;
+    }
+    if !hook_slot("GetImmediateContext", dev, 40, thunk_get_imm_ctx as *mut c_void, &ORIG_GET_IMM_CTX) {
+        ok = false;
+    }
+    if !hook_slot("CreateShaderResourceView", dev, 7, thunk_create_srv as *mut c_void, &ORIG_CREATE_SRV) {
+        ok = false;
+    }
+    if ok {
         DEV_HOOKED.store(1, Ordering::Relaxed);
     }
 }

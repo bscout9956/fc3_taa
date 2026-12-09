@@ -114,6 +114,19 @@ const OFF_PATCH_SKIP: usize = 120;
 /// Only ONE image polls the key (lib.rs gates it on `dxgi.dll`), because two pollers
 /// flipping one shared flag would cancel each other out and the toggle would do nothing.
 const OFF_TAA_OFF: usize = 128;
+/// The depth-stencil view the rendering image bound last (`ID3D11DepthStencilView*`).
+///
+/// Published by the image that hooks `OMSetRenderTargets` (`[d3d11.dll]`) so the
+/// resolve/readback image (`[dxgi.dll]`) can read back the buffer the renderer
+/// actually used. The DSV is a process-wide COM pointer, so the raw address is
+/// enough; the reader QueryInterfaces it in-process. A per-image `static` let the
+/// reader see NULL forever, because `OMSetRenderTargets` is hooked only in the
+/// other image — the same cross-image trap as `BACK_W` and the jitter counters.
+const OFF_DSV: usize = 200;
+/// [dsv2] Last NON-NULL DSV bound. The plain OFF_DSV word also records null
+/// unbinds, so at readback time it can be 0 even though the scene pass bound a
+/// real DSV moments earlier; this word keeps the last real bind for diagnosis.
+const OFF_DSV_NONNULL: usize = 204;
 
 static LOCAL_PAUSED: AtomicU32 = AtomicU32::new(0);
 
@@ -136,11 +149,48 @@ pub fn toggle_taa_paused() -> bool {
     now
 }
 
-unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
+/// Publish the depth-stencil view the rendering image just bound. The address is
+/// written as a pointer-sized word; the resolve image QueryInterfaces it in-process.
+/// Called from the `OMSetRenderTargets` / `OMSetRenderTargetsAndUnorderedAccessViews`
+/// thunks in the image that hooks the context (`[d3d11.dll]`).
+pub unsafe fn publish_dsv(dsv: *mut c_void) {
+    if let Some(p) = shared() {
+        write_u32(p, OFF_DSV, dsv as usize as u32);
+    }
+}
+
+/// The depth-stencil view published by the other image, or null if none has been
+/// published yet (or the section is unavailable).
+pub unsafe fn read_dsv() -> *mut c_void {
+    match shared() {
+        Some(p) => (read_u32(p, OFF_DSV) as usize) as *mut c_void,
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// [dsv2] Record the last non-null DSV bind (nulls are ignored, unlike OFF_DSV).
+pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
+    if dsv.is_null() {
+        return;
+    }
+    if let Some(p) = shared() {
+        write_u32(p, OFF_DSV_NONNULL, dsv as usize as u32);
+    }
+}
+
+/// [dsv2] The last non-null DSV published by the other image, or null.
+pub unsafe fn read_dsv_nonnull() -> *mut c_void {
+    match shared() {
+        Some(p) => (read_u32(p, OFF_DSV_NONNULL) as usize) as *mut c_void,
+        None => std::ptr::null_mut(),
+    }
+}
+
+pub(crate) unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
     ptr::read_volatile(p.add(off) as *const u32)
 }
 
-unsafe fn write_u32(p: *mut u8, off: usize, v: u32) {
+pub(crate) unsafe fn write_u32(p: *mut u8, off: usize, v: u32) {
     ptr::write_volatile(p.add(off) as *mut u32, v)
 }
 
@@ -188,6 +238,12 @@ fn shared() -> Option<*mut u8> {
     })
     .as_ref()
     .map(|s| s.0)
+}
+
+/// Same section, exposed for the modules that publish their own words into it
+/// (`gamestate` uses the free gap at 132..140).
+pub(crate) fn shared_mut() -> Option<*mut u8> {
+    shared()
 }
 
 /// Index of the camera position's `w`, which is 1 for a point.

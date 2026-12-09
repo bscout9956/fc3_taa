@@ -775,3 +775,84 @@ Status: build clean, all five deployed copies verified at the same md5, smoke te
 panics, and **operator-verified in game — the mouse no longer turns the camera while the HUD is
 open.** The smoketest does not load `FC3_d3d11.dll`, so the patches no-op there by design; the game
 is the only place this can be confirmed.
+## 10. Game-state machinery — how to tell menu / in-game / paused (2026-12-09)
+
+Goal: an observable, read-only signal for "where is the game right now", so an input
+harness can navigate without vision. Method is REVERSE-TIPS (targeted PE/`.rdata`
+string search + Ghidra xrefs), then a runtime memory probe; each claim below is marked
+**verified** (observed at runtime) or **inferred** (static only).
+
+### 10a. The state classes exist as strings, not as RTTI
+
+`.rdata` holds the engine's state-class names as plain strings (file offsets; `rva = file_off + 0x1a00`):
+
+| string | .rdata file off |
+|---|---|
+| `CGRStateMenu` | `0x1ff43ac` |
+| `CFCXGRStateMain` | `0x1fdabdc` |
+| `CFCXGRStateSingleInGame` | `0x1fdce7c` |
+| `CFCXGRStateGameLoad` | `0x1ff43bc` |
+| `CFCXGRStatePause` | `0x2013360` |
+| `CFCXGRStateEndOfGame` | `0x201320c` |
+| `CGRStateLoad` / `CGRStateLoadWorld` | `0x1f94f4c` / `0x1f94f5c` |
+
+There is **no MSVC RTTI** in the module (no `.?AV` strings), so the usual "walk the
+vtable, compare type_info name" route is dead. Instead each class is registered by a
+lazy name-object accessor, and `FUN_10038870` is the registrar that hashes those names.
+**Verified** by xref: each accessor's returned `.rdata` slot is a pointer that is null
+until the state class first registers itself.
+
+| accessor | name-object slot | state |
+|---|---|---|
+| `FUN_10265450` | `0x1287ee5c` | main menu |
+| `FUN_102691c0` | `0x1287ef58` | in progress |
+| `FUN_1040b000` | `0x12887768` | game load |
+| `FUN_1046cfe0` | `0x12889034` | EndOfGame |
+| `FUN_105254e0` | `0x1288bed0` | pause |
+
+(Ghidra addresses = `0x10000000 + rva`; ASLR: loaded module base was `0x66e40000` for
+pid 14204, so `loaded = base + (ghidra − 0x10000000)`.)
+
+### 10b. The pending-state table — found, but a dead end for a pointer chase
+
+`FUN_10ee8b50` is a pending-state query that reads controller flags at `+0x60`
+(EndOfGame), `+0x61` (GameLoad), `+0x62` (Pause). Its only reference is a function-pointer
+slot at Ghidra `0x12048d20`, sitting inside a 53-slot pointer run at rva `0x2048c78`.
+The table is real (its loaded pointers match the module base), but a heap scan for
+pointers *into* the table found **zero** hits, both at the menu and in game.
+**Verified negative** — hypothesis H1 (a reachable controller object) is refuted; the
+table is only reachable from inside the module.
+
+### 10c. What actually discriminates the states (verified, two processes)
+
+Reading the five name objects out of the running 32-bit process (`tools/fc3_state.py`,
+`tools/stateprobe.py`):
+
+| signal | main menu | in-world | after first Esc |
+|---|---|---|---|
+| `endofgame` name obj | `0x0` | **registered** | registered |
+| `pause` name obj | `0x0` | `0x0` | **registered** |
+| `mainmenu` / `inprogress` / `gameload` | registered | registered | registered |
+
+- **`endofgame` registration is the menu↔in-game discriminator.** Verified on pid 14204
+  and re-verified on a fresh process (pid 24320, `evidence/e2e_menu.png` vs
+  `evidence/e2e_ingame.png`).
+- **`pause != 0` means "the pause menu has been opened at least once", not "currently
+  paused"** — registration never un-registers. So it is a latched flag, not a level.
+- **Current-pause has no signal yet.** 24 dwords around both name objects do not toggle
+  across pause/resume (`evidence/sp_pause_dump.json`), and `DAT_1282a5bc` /
+  `DAT_1282a640` are identical in every state. **Unverified candidate:** camera freeze
+  while the proxy's own frame counter advances. Left as a known limitation, documented.
+
+### 10d. Bitness traps (both cost a debugging round)
+
+The game is 32-bit. From a 64-bit caller: use `psapi.EnumProcessModulesEx` +
+`GetModuleBaseNameW`, **not** Toolhelp `Module32First`; and pick the `MEMORY_BASIC_INFORMATION`
+layout via `IsWow64Process`. See `tools/vtscan.py` and `tools/stateprobe.py`.
+
+### 10e. Where it is used
+
+`tools/fc3_state.py` (`module_base` / `read_names` / `classify` / `pause_seen`) is the
+detector, wired into `tools/fc3_ctl.py status|enter`. End-to-end proof of the whole
+chain — launch, menu detect, Enter×2 into the world, in-game confirm — is recorded in
+`INPUT_INVENTORY.md` §"End-to-end verification".
