@@ -1,6 +1,7 @@
 # FC3 TAA Mod — Progress Notes
 
-Goal: working TAA mod for Far Cry 3 using DXVK 3.2 + ReShade (workspace assets), DX11 route first, DX9 fallback.
+Goal: working TAA mod for Far Cry 3 on **native Windows D3D11** (DX11 route; the DX9 fallback and
+the DXVK 3.2 dependency were retired on 2026-12-09 — see Session 48).
 Game: `Y:\SteamLibrary\steamapps\common\Far Cry 3` — lowest settings, GPU shared with llama.cpp (RTX 3060 12GB, ~11GB in use).
 
 ## Environment recon (2026-12-06)
@@ -3483,3 +3484,63 @@ at `taa_resolve.hlsl:462+`, which is demonstrably blending.
 - The UI is inside the resolve (full-target scissor, `taa.rs:3413-3420`). Blending a *static* HUD
   against its own history is identity, so this should be benign; it only matters if static HUD text
   visibly degrades.
+
+## Session 48 — DXVK removed; the mod runs on native Windows D3D11 (2026-12-09)
+
+**Why.** DXVK was never a requirement for the TAA implementation — it was assumed to be one at
+the start. In practice it made things harder: its legacy `CreateSwapChain` path needed an
+API-level shim (sessions 44-45), its back buffers report `bind=0` so the HUD needed the
+copy-over path, and its strictness about `D3D11_FILTER` bits and NULL binds shaped code the
+native chain does not need. The migration to native D3D11 was completed on branch
+`remove-dxvk` (not merged, not pushed).
+
+**Architecture now.** The proxy (`taaproxy`, deployed as `d3d11.dll` + `dxgi.dll`) resolves the
+native DLLs **by full path** — `system_dll_path()` reads `SystemRoot` and appends
+`SysWOW64\d3d11.dll` / `SysWOW64\dxgi.dll`. Loading by name would re-enter the proxy itself.
+The log line `resolved D3D11CreateDevice from … [C:\WINDOWS\System32\d3d11.dll]` is the native
+32-bit DLL: WOW64 reports SysWOW64 paths as System32 to 32-bit processes. Hooks (D3D11CreateDevice,
+factory CreateSwapChain slot 10, context slots, Present slot 8), the TAA resolve, and the ImGui
+HUD are unchanged and all run against native DXGI->D3D11.
+
+**Native strictness found and fixed** (verified against SDK 10.0.26100.0 headers and by a matrix
+probe, `tools/sc_matrix.rs` — native dxgi loaded directly, no proxy):
+
+- `DXGI_USAGE_RENDER_TARGET_OUTPUT = 0x20` (dxgi.h:169), not `0x2`. The smoketest had used `2`,
+  which is not a usage bit at all; native `CreateSwapChain` returned `E_INVALIDARG` for every
+  combo carrying it and succeeded with `0x20`/`0x60`. The game's own desc carries `0x60`
+  (RT_OUTPUT|BACK_BUFFER) — which is why the game always worked and the probe never did.
+- `DXGI_MODE_DESC` field order is Width, Height, RefreshRate, **Format, ScanlineOrdering,
+  Scaling** (dxgitype.h:83-91) — Format comes first. The proxy's `LegacyModeDesc` had the old
+  order, so the legacy->DESC1 fallback read `format=0`; fixed.
+- `D3D11CreateDevice` DriverType: `1` = HARDWARE, `2` = REFERENCE. The smoketest had `2`.
+- The smoketest also needed `FC3_TAA_VERBOSE=1` set in its own environment, because the
+  `present #N` lines its PASS check looks for are verbose-gated.
+
+**Deletions (targeted, no `rm -rf`).** Game bin: `dxvk_d3d11.dll`, `dxvk_dxgi.dll`, and the four
+stale DXVK logs (`farcry3_d3d11_{d3d11,dxgi}.log`, `FC3UpdaterSteam_{d3d11,dxgi}.log`).
+`smoketest_bin/`: both `dxvk_*.dll`. Repo: `dxvk-3.2/` (untracked), `dxvk.conf` (`git rm`).
+`tools/`: `DXVK_CONFIG_FILE` removed from `launch_game.ps1`; `dxgitest.rs` now loads the proxy
+`dxgi.dll`; `loadtest.rs` lost its dxvk load block. `rg -i dxvk taaproxy/src tools/` = zero hits.
+Historical evidence (`evidence/dxvk_*.png`, `logs/` DXVK logs, `bin_backup_*.dll`, `proxy_v3*.dll`)
+left untouched as the historical record.
+
+**Verified.** Clean rebuild (`cargo clean`, i686-pc-windows-msvc) md5
+`9e1880080b66d924043bf9ae4cf2c2ab`, deployed identically to all four copies (game bin
+`d3d11.dll`+`dxgi.dll`, `smoketest_bin/` both), different from the previous `7bf315d9...`.
+`SMOKE TEST PASS` against native: factory->CreateSwapChain->Present hook chain, four presents
+hr=0x0, depth-texture notices exercised. In-game run on native (logs rotated to `proxy_s51.log`
+first): native resolved, hooks active, resolve running to `#1200+`, camera decode active,
+**zero panics**, ImGui HUD over the rendered scene — `evidence/native_ingame_hud.png`.
+
+**Launch recipe (the "game exits after 4 s" mystery was never native — it was launchers + a
+Ubisoft password gate).** 1) Steam running and logged in
+(`C:\Program Files (x86)\Steam\steam.exe`, auto-login). 2) Ubisoft Connect running and logged in
+(`upc.exe`; if it shows "re-enter your Ubisoft account password", the operator must type it —
+injected input does not register). 3) `pwsh -NoProfile -File tools/launch_game.ps1`. The game
+sits at the launcher/menu **~26 s before D3D11 init**, so `logs/proxy.log` only appears then.
+
+**Runtime flags.** Two shared sections, easy to confuse: settings live in `Local\FC3TAA_Cfg`
+(FLAGS_A word at offset 4: B_TAA=1<<0, B_CAM=1<<8, B_JITTER=1<<10; `cfg.rs`), the resolve pause
+in `Local\FC3TAA_Cam` (offset 128; `tools/taa_toggle.py`). Writing the Cfg section from outside
+arms the resolve without touching the game; the HUD's "Enable resolve" checkbox does the same
+in-process and also auto-arms jitter + camera decode.

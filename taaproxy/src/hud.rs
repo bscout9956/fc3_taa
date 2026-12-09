@@ -246,14 +246,11 @@ struct Hud {
     swapchain: *mut c_void,
     /// Private surface ImGui draws into, plus its view.
     ///
-    /// Not the swapchain back buffer. DXVK's `GetBuffer` descriptor for the back
-    /// buffer reports `usage=0 bind=0`, and a texture with no
-    /// `D3D11_BIND_RENDER_TARGET` cannot take a render-target view — CreateRenderTargetView
-    /// answers E_INVALIDARG. So the HUD draws into a texture of its own, shaped to match
-    /// the back buffer exactly, and `CopyResource`s it over the top afterwards. That copy
-    /// is the mechanism the TAA resolve already uses to put its result back
-    /// (`taa.rs`: `f_copy(ctx, surface, render_tex)`), so it is known to work under DXVK
-    /// where an RTV on the back buffer was never proven to.
+    /// Not the swapchain back buffer: the HUD draws into a texture of its own, shaped
+    /// to match the back buffer exactly, and `CopyResource`s it over the top
+    /// afterwards. That copy is the mechanism the TAA resolve already uses to put
+    /// its result back (`taa.rs`: `f_copy(ctx, surface, render_tex)`), so it is the
+    /// proven path — an RTV on the back buffer was never proven to.
     tex: *mut c_void,
     rtv: *mut c_void,
     tex_w: u32,
@@ -289,7 +286,8 @@ thread_local! {
 /// TEMPORARY verification hook — delete before shipping. F10 needs a real
 /// keypress (GetAsyncKeyState ignores injected keys), so the render path cannot be
 /// exercised from a script. This opens the HUD at load when FC3_TAA_HUDTEST is set,
-/// which is the only way to learn whether the ImGui/DX11 sequence survives DXVK.
+/// which is the only way to learn whether the ImGui/DX11 sequence survives the
+/// native chain.
 pub fn test_force_open() {
     if std::env::var_os("FC3_TAA_HUDTEST").is_some() {
         HUD_VISIBLE.store(true, Ordering::Relaxed);
@@ -349,10 +347,10 @@ pub unsafe fn render_frame(swapchain: *mut c_void) {
         }
         return;
     }
-    // A panic inside a hook would unwind into DXVK, which has no idea what a Rust
-    // unwind is. Catch it, say so, and leave the HUD hidden — otherwise the same
-    // panic would fire again on the next Present, forever, with nothing in the log
-    // to explain the dark screen.
+    // A panic inside a hook would unwind into the system DLL, which has no idea
+    // what a Rust unwind is. Catch it, say so, and leave the HUD hidden —
+    // otherwise the same panic would fire again on the next Present, forever,
+    // with nothing in the log to explain the dark screen.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         unsafe { render_frame_inner(swapchain) }
     }));

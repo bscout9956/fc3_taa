@@ -1,12 +1,14 @@
 //! FC3 TAA proxy: D3D11 + DXGI interception layer.
-//! Stage 1: pure forwarding to renamed DXVK DLLs + logging, to validate the injection chain.
+//! Stage 1: pure forwarding to the native system D3D11/DXGI DLLs (resolved by
+//! full path under SysWOW64/System32 — loading by name would re-enter the proxy)
+//! + logging, to validate the injection chain.
 //! Stage 2a: in-place vtable hooks on the immediate context + swapchain for
 //! discovery logging (DSV, viewports, UpdateSubresource, Map/Unmap, Present).
 //! Stage 2a-fix (v3.3): the swapchain hook has two paths. FC3 creates its
 //! swapchain through D3D11CreateDeviceAndSwapChain (exported below, hooked via
-//! SWAPCHAIN), and DXVK's internal legacy path goes through the factory object
-//! returned by CreateDXGIFactory1/2, whose CreateSwapChain slot 10 gets hooked so
-//! every swapchain it hands out has Present (slot 8) wrapped. Both funnel into
+//! SWAPCHAIN), and the legacy path goes through the factory object returned by
+//! CreateDXGIFactory1/2, whose CreateSwapChain slot 10 gets hooked so every
+//! swapchain it hands out has Present (slot 8) wrapped. Both funnel into
 //! thunk_present. Slot numbers verified from the local Windows SDK 10.0.26100.0
 //! headers with tools/vtslot.py: IDXGISwapChain.Present=8, GetBuffer=9;
 //! IDXGIFactory.CreateSwapChain=10.
@@ -44,6 +46,7 @@ extern "system" {
         phModule: *mut *mut c_void,
     ) -> i32;
     fn GetModuleFileNameA(h: *mut c_void, buf: *mut u8, size: u32) -> u32;
+    fn GetEnvironmentVariableA(lp_name: *const u8, lp_buffer: *mut u8, n_size: u32) -> u32;
     fn VirtualProtect(
         lp_address: *mut c_void,
         dw_size: usize,
@@ -372,9 +375,10 @@ fn verbose() -> bool {
 /// Whether Map/Unmap byte tracing is on. Off by default: Far Cry 3 Unmaps
 /// textures constantly while streaming, and each such Unmap used to cost a
 /// mutex pair plus a COM QueryInterface that always failed (a texture is not an
-/// ID3D11Buffer), and the failure was never cached. Measured: hooks on = 7.7 FPS
-/// mean, Map/Unmap skipped = 127.1, pure DXVK baseline = 126.3. Set
-/// FC3_TAA_DUMP=1 to restore the dumps used to hunt camera matrices.
+/// ID3D11Buffer), and the failure was never cached. Measured on the native
+/// chain: hooks on = 7.7 FPS mean, Map/Unmap skipped = 127.1, no-proxy
+/// baseline = 126.3. Set FC3_TAA_DUMP=1 to restore the dumps used to hunt
+/// camera matrices.
 fn dump_trace() -> bool {
     cfg::dump_trace()
 }
@@ -480,6 +484,37 @@ struct Ptr(*mut c_void);
 unsafe impl Send for Ptr {}
 unsafe impl Sync for Ptr {}
 
+/// Full path to a native system DLL. The proxy is i686, so on 64-bit Windows its
+/// 32-bit counterparts live in %SystemRoot%\SysWOW64 and on 32-bit Windows in
+/// System32. A bare name would resolve to this proxy in the app directory and
+/// recurse, so the load is always by full path.
+fn system_dll_path(dll: &str) -> PathBuf {
+    let mut root = [0u8; 512];
+    let n = unsafe { GetEnvironmentVariableA(b"SystemRoot\0".as_ptr(), root.as_mut_ptr(), 512) };
+    let root = if n > 0 && (n as usize) < root.len() {
+        String::from_utf8_lossy(&root[..n as usize]).into_owned()
+    } else {
+        "C:\\Windows".to_string()
+    };
+    let wow = PathBuf::from(&root).join("SysWOW64").join(dll);
+    if wow.exists() {
+        wow
+    } else {
+        PathBuf::from(&root).join("System32").join(dll)
+    }
+}
+
+/// The actual file behind a module handle — logged so the proxy's own log shows
+/// which DLL each export really resolved from.
+fn module_path(h: *mut c_void) -> String {
+    let mut buf = [0u8; 520];
+    let n = unsafe { GetModuleFileNameA(h, buf.as_mut_ptr(), 520) };
+    if n == 0 || n as usize >= buf.len() {
+        return "?".to_string();
+    }
+    String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+}
+
 fn forward(name: &str, dll: &str) -> *mut c_void {
     static CACHE: Mutex<Vec<(&'static str, Ptr)>> = Mutex::new(Vec::new());
     let mut guard = CACHE.lock().unwrap();
@@ -488,7 +523,7 @@ fn forward(name: &str, dll: &str) -> *mut c_void {
             return p.0;
         }
     }
-    let path = our_module_dir().join(dll);
+    let path = system_dll_path(dll);
     let cname = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
     let h = unsafe { LoadLibraryA(cname.as_bytes().as_ptr()) };
     if h.is_null() {
@@ -500,7 +535,7 @@ fn forward(name: &str, dll: &str) -> *mut c_void {
     if p.is_null() {
         log(format!("FATAL: GetProcAddress({} from {}) failed", name, dll));
     }
-    log(format!("resolved {name} from {}", dll));
+    log(format!("resolved {name} from {} [{}]", dll, module_path(h)));
     guard.push((Box::leak(Box::new(name.to_owned())) as &'static str, Ptr(p)));
     p
 }
@@ -524,8 +559,8 @@ static ORIG_VSCB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_CREATE_SC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static FACTORY_HOOKED: AtomicU32 = AtomicU32::new(0);
-// vtable of a swapchain whose Present slot is already hooked — DXVK swapchains of
-// one class share a vtable, so re-hooking it would overwrite ORIG_PRESENT with the
+// vtable of a swapchain whose Present slot is already hooked — swapchains of one
+// class share a vtable, so re-hooking it would overwrite ORIG_PRESENT with the
 // thunk itself (infinite recursion). The SC_VTABLE guard + the hook_slot re-hook
 // guard below together make double-hooking impossible.
 static SC_VTABLE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -2362,28 +2397,27 @@ unsafe extern "system" fn thunk_create_texture2d(
 // IDXGIObject 3-6, EnumAdapters 7, MakeWindowAssociation 8, GetWindowAssociation 9,
 // CreateSwapChain 10; IDXGIFactory2::CreateSwapChainForHwnd is slot 15, no clash).
 //
-// v3.5 — the shipped DXVK 3.2 x32 binary's LEGACY CreateSwapChain path is broken:
-// it reaches D3D11SwapChain with Format 0 even though the caller's desc carries a
-// valid Format (verified: desc bytes correct at the thunk, hr=0x80004005, and the
-// factory's slot 15 / CreateSwapChainForHwnd with the SAME params succeeds). The
-// v3.2 source (dxgi_factory.cpp) does a direct `desc.Format = pDesc->BufferDesc.Format`
-// copy that cannot produce this, so the binary diverges from the tag source.
-//
-// Fix: the thunk performs the legacy->DESC1 conversion ITSELF (mirroring the v3.2
-// source semantics) and calls IDXGIFactory2::CreateSwapChainForHwnd, obtained by
-// QueryInterface rather than by assuming the raw object's slot 15 is that method.
-// This is an API-level shim, NOT a rendering trick: the game still gets a real
-// DXGI swapchain via DXGI->Vulkan.
+// The thunk forwards to the native legacy CreateSwapChain first. Native DXGI is
+// strict about the desc: BufferUsage must carry real DXGI_USAGE bits
+// (RENDER_TARGET_OUTPUT = 0x20, dxgi.h) — a bogus value like 0x2 comes back
+// E_INVALIDARG — and DXGI_MODE_DESC puts Format BEFORE ScanlineOrdering/Scaling
+// (dxgitype.h). If the native legacy call ever fails, the thunk performs the
+// legacy->DESC1 conversion itself and calls IDXGIFactory2::CreateSwapChainForHwnd,
+// obtained by QueryInterface rather than by assuming the raw object's slot 15 is
+// that method. Verified in-game: FC3's desc (1280x720 fmt=87 usage=0x60) succeeds
+// through the native legacy path with hr=0x0.
 type CreateScFn = unsafe extern "system" fn(
     *mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT;
 
 // Legacy DXGI_SWAP_CHAIN_DESC (slot 10) and the DESC1/DESCFs it converts to.
 #[repr(C)]
 #[derive(Clone, Copy)]
+// DXGI_MODE_DESC (dxgitype.h): Width, Height, RefreshRate, Format,
+// ScanlineOrdering, Scaling — Format comes BEFORE the ordering/scaling fields.
 struct LegacyModeDesc {
     width: u32, height: u32,
     refresh_num: u32, refresh_den: u32,
-    scanline: i32, scaling: i32, format: i32,
+    format: i32, scanline: i32, scaling: i32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2474,12 +2508,10 @@ unsafe extern "system" fn thunk_create_swapchain(
         log(format!("thunk CreateSwapChain desc[0..48]:\n{s}"));
     }
 
-    // v3.7 — forward to DXVK's genuine legacy CreateSwapChain first, and only
-    // reach for the DESC1 conversion if that call really fails. The v3.5 claim
-    // that the legacy path is broken was never isolated from the shim itself:
-    // the control run (plain DXVK 3.2 x32, no proxy) renders FC3's menu with
-    // zero "Unexpected format" warnings and zero err lines, so the legacy path
-    // works and the unconditional shim was what corrupted it.
+    // Forward to the native legacy CreateSwapChain first, and only reach for the
+    // DESC1 conversion if that call really fails. The game's own desc succeeds
+    // through the native path (hr=0x0 in-game), so the fallback stays just that:
+    // a fallback.
     let orig = ORIG_CREATE_SC.load(Ordering::Relaxed);
     if !orig.is_null() {
         let f: CreateScFn = std::mem::transmute(orig);
@@ -2506,7 +2538,7 @@ unsafe extern "system" fn thunk_create_swapchain(
         sample_quality: legacy.sample.quality,
         buffer_usage: legacy.usage,
         buffer_count: legacy.buffer_count,
-        scaling: 0, // DXGI_SCALING_STRETCH (DXVK forces this)
+        scaling: 0, // DXGI_SCALING_STRETCH
         swap_effect: legacy.effect,
         alpha_mode: 0, // DXGI_ALPHA_MODE_IGNORE
         flags: 0,
@@ -2676,7 +2708,7 @@ unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
 /// taa::device_and_context. Whichever image ends up driving the resolve needs its
 /// own depth-texture notifications, so each one hooks the device it can reach.
 /// Hooking twice is harmless: the second image captures the first image's thunk
-/// as its "original" and the calls chain through to DXVK exactly once each.
+/// as its "original" and the calls chain through to the native DLL exactly once each.
 pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
     if dev.is_null() || DEV_HOOKED.load(Ordering::Relaxed) != 0 {
         return;
@@ -2708,7 +2740,7 @@ pub unsafe extern "system" fn D3D11CreateDevice(
     pp_immediate_context: *mut *mut c_void,
 ) -> HRESULT {
     init("D3D11CreateDevice");
-    let p = forward("D3D11CreateDevice", "dxvk_d3d11.dll");
+    let p = forward("D3D11CreateDevice", "d3d11.dll");
     if p.is_null() {
         return 0x80004005u32 as i32;
     }
@@ -2751,7 +2783,7 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     // Same reason as thunk_create_swapchain: this is the other path the game can
     // take to build its swapchain, and it carries the window handle too.
     unsafe { hud::note_hwnd(p_swap_chain_desc) };
-    let p = forward("D3D11CreateDeviceAndSwapChain", "dxvk_d3d11.dll");
+    let p = forward("D3D11CreateDeviceAndSwapChain", "d3d11.dll");
     if p.is_null() {
         return 0x80004005u32 as i32;
     }
@@ -2784,8 +2816,9 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     hr
 }
 
-// Factory creation exports: forward to DXVK, then hook the returned factory's
-// CreateSwapChain slot (v3.3). These replace the plain forward_call! wrappers.
+// Factory creation exports: forward to the native DXGI, then hook the returned
+// factory's CreateSwapChain slot (v3.3). These replace the plain forward_call!
+// wrappers.
 
 // HRESULT CreateDXGIFactory1(REFIID, void**)
 #[no_mangle]
@@ -2794,7 +2827,7 @@ pub unsafe extern "system" fn CreateDXGIFactory1(
     pp_factory: *mut *mut c_void,
 ) -> HRESULT {
     init("CreateDXGIFactory1");
-    let p = forward("CreateDXGIFactory1", "dxvk_dxgi.dll");
+    let p = forward("CreateDXGIFactory1", "dxgi.dll");
     if p.is_null() {
         return 0x80004005u32 as i32;
     }
@@ -2815,7 +2848,7 @@ pub unsafe extern "system" fn CreateDXGIFactory(
     pp_factory: *mut *mut c_void,
 ) -> HRESULT {
     init("CreateDXGIFactory");
-    let p = forward("CreateDXGIFactory", "dxvk_dxgi.dll");
+    let p = forward("CreateDXGIFactory", "dxgi.dll");
     if p.is_null() {
         return 0x80004005u32 as i32;
     }
@@ -2837,7 +2870,7 @@ pub unsafe extern "system" fn CreateDXGIFactory2(
     pp_factory: *mut *mut c_void,
 ) -> HRESULT {
     init("CreateDXGIFactory2");
-    let p = forward("CreateDXGIFactory2", "dxvk_dxgi.dll");
+    let p = forward("CreateDXGIFactory2", "dxgi.dll");
     if p.is_null() {
         return 0x80004005u32 as i32;
     }

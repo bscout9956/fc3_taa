@@ -16,8 +16,8 @@ fn gp(h: *mut c_void, name: &str) -> *mut c_void {
 }
 fn main() {
     unsafe {
-        let h = ll("dxvk_dxgi.dll");
-        println!("dxvk_dxgi = {h:?} err={}", GetLastError());
+        let h = ll("dxgi.dll");
+        println!("proxy dxgi = {h:?} err={}", GetLastError());
         if h.is_null() { return; }
         let p = gp(h, "CreateDXGIFactory1");
         println!("CreateDXGIFactory1 export = {p:?}");

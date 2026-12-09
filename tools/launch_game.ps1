@@ -42,10 +42,8 @@ Get-ChildItem Env: | Where-Object { $_.Name -like 'FC3_TAA_*' } | ForEach-Object
 if ($NoHooks -ne '0') { $env:FC3_TAA_NOHOOKS = $NoHooks }
 if ($SkipHooks -ne '') { $env:FC3_TAA_SKIP_HOOKS = $SkipHooks }
 if ($DumpArmMs -ne '0') { $env:FC3_TAA_DUMPARM_MS = $DumpArmMs }
-$env:DXVK_CONFIG_FILE = 'C:\vibedev\fc3_taa\dxvk.conf'
 
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks' DUMPARM_MS=$DumpArmMs"
-Write-Host "launch: DXVK_CONFIG_FILE=$env:DXVK_CONFIG_FILE"
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 # FC3_TAA is no longer set here, so the resolve starts at its shipping default: off.
 # Say so, or the first launch after this change looks like a regression.

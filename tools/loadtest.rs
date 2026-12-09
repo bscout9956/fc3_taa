@@ -37,8 +37,5 @@ fn main() {
             let p2 = GetProcAddress(h, z("CreateDXGIFactory1"));
             println!("GetProcAddress(proxy, CreateDXGIFactory1) = {p2:?}");
         }
-        // And dxvk directly by absolute path:
-        let h2 = LoadLibraryA(z("C:\\vibedev\\fc3_taa\\smoketest_bin\\dxvk_d3d11.dll"));
-        println!("dxvk_d3d11 abs = {h2:?} err={}", GetLastError());
     }
 }

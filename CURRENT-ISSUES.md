@@ -7,6 +7,48 @@ without re-opening leads that are closed.
 Read `DIAG_FOR_GPT6.md` for the full experimental history. This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-09 update — DXVK REMOVED; the mod runs on native Windows D3D11.**
+> Branch `remove-dxvk`. The proxy (`taaproxy`, deployed as `d3d11.dll` + `dxgi.dll`) now
+> resolves and forwards to the **native system DLLs by full path**
+> (`C:\WINDOWS\SysWOW64\d3d11.dll` / `dxgi.dll`; WOW64 reports these as System32 paths
+> in the log — that is the native 32-bit DLL, not a misresolution; loading by name would
+> re-enter the proxy). All DXVK is gone: `dxvk_d3d11.dll` / `dxvk_dxgi.dll` deleted from
+> the game bin and `smoketest_bin/`, `dxvk-3.2/` deleted from the repo, `dxvk.conf`
+> `git rm`'d, stale DXVK logs removed from the game bin, `DXVK_CONFIG_FILE` gone from
+> `tools/launch_game.ps1`. `rg -i dxvk taaproxy/src tools/` returns zero hits.
+>
+> **Native strictness that the old chain tolerated and native does not** (both verified
+> against the SDK headers and by matrix probe, `tools/sc_matrix.rs`):
+> - `DXGI_USAGE_RENDER_TARGET_OUTPUT = 0x20`, not `0x2` (dxgi.h:169). The smoketest's
+>   `usage=2` was never a valid usage bit; native `CreateSwapChain` answered
+>   `E_INVALIDARG` for every combo with it and succeeded with `0x20`/`0x60`. The game's
+>   own desc carries `0x60` (RT_OUTPUT|BACK_BUFFER).
+> - `DXGI_MODE_DESC` puts **Format before ScanlineOrdering/Scaling** (dxgitype.h:83-91).
+>   The old layout (`scanline, scaling, format`) made the proxy's legacy→DESC1 fallback
+>   read `format=0`; fixed in `lib.rs` (`LegacyModeDesc`).
+> - `D3D11CreateDevice` DriverType: `1` = HARDWARE, `2` = REFERENCE (the smoketest had
+>   it backwards).
+>
+> **Verified:** clean rebuild md5 `9e1880080b66d924043bf9ae4cf2c2ab` on all four copies;
+> `SMOKE TEST PASS` against native (`factory->CreateSwapChain->Present` hook chain,
+> 4 presents hr=0x0); in-game run on native — resolve running (`resolve #1200+`),
+> camera decode active, **zero panics**, ImGui HUD over the rendered scene
+> (`evidence/native_ingame_hud.png`).
+>
+> **Launch recipe that actually works** (the earlier "game exits after 4 s" mystery was
+> never a native-D3D11 problem — it was launchers plus a Ubisoft password gate):
+> 1. Steam running and logged in (`C:\Program Files (x86)\Steam\steam.exe` auto-logins).
+> 2. Ubisoft Connect running and logged in (`upc.exe`; if it shows "re-enter your
+>    password", the operator must type it — injected input does not register).
+> 3. `pwsh -NoProfile -File tools/launch_game.ps1`. **The game sits at the launcher/menu
+>    ~26 s before D3D11 init** — `logs/proxy.log` only appears then; do not conclude
+>    failure earlier.
+> 4. The resolve starts disabled (compiled default). Arm it by ticking "Enable resolve"
+>    in the HUD (F10, real keypress) or by setting FLAGS_A bits in the shared section
+>    `Local\FC3TAA_Cfg` from outside (word at offset 4: B_TAA=1<<0, B_CAM=1<<8,
+>    B_JITTER=1<<10 — `tools/taa_toggle.py` shows the mapping pattern; note the pause
+>    flag lives in the *other* section, `Local\FC3TAA_Cam`).
+
 > **2026-12-08 update — Ghidra session COMPLETE.** Targeted RE of `FC3_d3d11.dll`
 > finished (Ghidra 12.2 headless, project `C:\vibedev\ghidra_fc3\fc3`; phases A–F).
 > Full results, verified-vs-inferred marks, and the Q1–Q4 answers are in
@@ -430,8 +472,7 @@ proxy is an excellent instrument for validating Ghidra findings — use it.
 | `FC3_d3d11.dll` | 40.8 MB | **the game's DX11 wrapper — most likely home of the CB upload** |
 | `farcry3_d3d11.exe` | 204 KB | the DX11 launcher exe |
 | `farcry3.exe` | 204 KB | the DX9 launcher exe (game supports DX9 and DX11) |
-| `d3d11.dll`, `dxgi.dll` | 412 KB each | **ours** — the proxy (`taaproxy.dll`, i686) |
-| `dxvk_d3d11.dll`, `dxvk_dxgi.dll` | 8.4 / 6.1 MB | DXVK. **Never touch.** |
+| `d3d11.dll`, `dxgi.dll` | 412 KB each | **ours** — the proxy (`taaproxy.dll`, i686); forwards to the native system DLLs |
 
 All are **32-bit**; the proxy targets `i686-pc-windows-msvc`.
 
@@ -476,21 +517,24 @@ md5sum <all five> | awk '{print $1}' | sort -u    # exactly ONE hash, and it mus
 cd smoketest_bin && FC3_TAA=1 FC3_TAA_VERBOSE=1 ./smoketest.exe   # expect SMOKE TEST PASS
 ```
 
-Current build md5: `85281b4283808bb7dbe05eb121469e24` (session 40, all four copies). HEAD `2652bf9`
-plus uncommitted session-40 changes (`camera.rs`, `CURRENT-ISSUES.md`, `TAA_MOD_NOTES.md`,
-`tools/launch_game.ps1`).
+Current build md5: `9e1880080b66d924043bf9ae4cf2c2ab` (2026-12-09 native migration, all four
+copies; previous `7bf315d9...` → `85281b42...` → `137f6ba6...`). Branch `remove-dxvk`.
 
 **Always build clean, never trust a binary's age, verify the md5 differs from the previous build,
 and deploy to every name the DLL is loaded as.**
 
 ### Launch
 
+The script's only switches are `Exe`, `WorkDir`, `NoHooks`, `SkipHooks`, `DumpArmMs` — every
+other diagnostic is a HUD widget (F10). The resolve starts **disabled**; arm it after launch
+via the HUD's "Enable resolve" checkbox, or from outside by setting the FLAGS_A bits in the
+shared section (see the 2026-12-09 update at the top). Steam and Ubisoft Connect must be
+running and logged in first, and `logs/proxy.log` only appears ~26 s after launch.
+
 ```bash
-cd /c/vibedev/fc3_taa && export FC3_TAA_VERBOSE=1
-pwsh -NoProfile -File tools/launch_game.ps1 -Taa 1 -Cam 1 -Hw 0.9 -Jit 1 -Dump 0 -Rb 0 -CbRead 0
-# camera-selection experiment (session 40): add -Camsel 1, rotate the log first
+cd /c/vibedev/fc3_taa
 mv logs/proxy.log logs/proxy_sNN.log     # proxy.log appends across runs
-pwsh -NoProfile -File tools/launch_game.ps1 -Taa 1 -Cam 1 -Camsel 1 -Hw 0.9 -Jit 1
+pwsh -NoProfile -File tools/launch_game.ps1
 ```
 
 ### Navigate into the world (works unattended, ~90 s after launch)
@@ -517,7 +561,8 @@ before launching.
 * `WebSearch` is broken (403). `FetchURL` works.
 * No `objdump`, `dumpbin`, `strings`, or `bc` available.
 * **Never `rm -rf`** — trips the user's harness.
-* Never touch `dxvk_d3d11.dll` / `dxvk_dxgi.dll`.
+* ~~Never touch `dxvk_d3d11.dll` / `dxvk_dxgi.dll`.~~ **Retired 2026-12-09:** DXVK is
+  removed from the project entirely; the mod runs on native D3D11 (see the top update).
 * Leave operator files alone: `tools/src.zip`, `diag_for_gemini.zip`, `bin_backup_*.dll`.
 * `evidence/` and `logs/` are gitignored by design.
 * Keep disk bounded — the user warned against writing tens of GB to the NVMe.
@@ -852,9 +897,10 @@ writing its marker, so nothing from the previous scan's deadline slips into the 
 `FC3_TAA_DUMPARM_MS` remains only as the non-interactive equivalent of pressing all four at once,
 because injected keypresses do not register with the F10 poll (`GetAsyncKeyState` ignores them).
 
-**Env migration.** Twenty-two diagnostic variables became live widgets. Only four env vars are read now:
+**Env migration.** Twenty-two diagnostic variables became live widgets. Only three env vars are read now:
 `FC3_TAA_NOHOOKS`, `FC3_TAA_SKIP_HOOKS` (both install-time — there is no path back from a hook set),
-`FC3_TAA_DUMPARM_MS` (unattended automation), and `DXVK_CONFIG_FILE` (external DXVK config).
+and `FC3_TAA_DUMPARM_MS` (unattended automation). (`DXVK_CONFIG_FILE` was a fourth until DXVK was
+removed on 2026-12-09.)
 
 **Launcher.** `tools/launch_game.ps1` went from ~20 diagnostic switches to `Exe`, `WorkDir`, `NoHooks`,
 `SkipHooks`, `DumpArmMs`. It clears every inherited `FC3_TAA_*` from the parent shell first, so a run is

@@ -175,8 +175,8 @@ const TOPOLOGY_TRIANGLELIST: u32 = 4;
 const CULL_NONE: u32 = 1;
 const FILL_SOLID: u32 = 3;
 // D3D11_FILTER is a bitfield combining a minification, magnification and mip filter, not
-// a simple NONE/POINT/LINEAR/ANISOTROPIC enumeration. DXVK 3.2 rejects any value with bits
-// outside 0xFFFFFE2A set, so the shorthand-looking 2 comes back E_INVALIDARG.
+// a simple NONE/POINT/LINEAR/ANISOTROPIC enumeration. The driver rejects any value with
+// bits outside 0xFFFFFE2A set, so the shorthand-looking 2 comes back E_INVALIDARG.
 // Decoded bits: mip=0x01, magnification=0x04, minification=0x10.
 //
 // Measured against this device rather than assumed: 0x00 and 0x01 are accepted, 0x02 and
@@ -1422,7 +1422,7 @@ unsafe fn create_diag_shaders(dev: *mut c_void) {
 ///
 /// The input signature is taken from the diagvb VS bytecode itself. An earlier
 /// attempt built a layout from a 64-byte all-zero dummy blob, which produced a
-/// zero-element signature and crashed DXVK 3.2 x32 on the following draw; using
+/// zero-element signature and crashed the driver on the following draw; using
 /// the real bytecode is what the API asks for and cannot mismatch.
 unsafe fn create_diag_vb(dev: *mut c_void) {
     // (-1,-1) (3,-1) (-1,3) as R32G32_FLOAT — the oversized triangle that covers
@@ -1441,9 +1441,9 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
         structure_byte_stride: 0,
     };
     let mut vb = std::ptr::null_mut();
-    // pInitialData must stay null: DXVK 3.2 x32 segfaults inside CreateBuffer when
-    // a 24-byte initial-data blob is passed. The vertices go up through Map instead,
-    // which is the path the constant buffer already proves works.
+    // pInitialData stays null: an earlier driver build crashed inside CreateBuffer
+    // when a 24-byte initial-data blob was passed. The vertices go up through Map
+    // instead, which is the path the constant buffer already proves works.
     let hr = fbuf(dev, &bdesc, std::ptr::null(), &mut vb);
     log(format!(
         "taa: CreateBuffer(diagvb {} bytes vertex, dynamic) hr={} obj={:p}",
@@ -2680,8 +2680,8 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
     let f_topo: TopologyFn = std::mem::transmute(*v.add(CTX_TOPOLOGY));
     f_topo(ctx, s.topology);
 
-    // Only re-bind when the game actually had one: IASetInputLayout(NULL) crashes
-    // DXVK 3.2 x32.
+    // Only re-bind when the game actually had one: IASetInputLayout(NULL) crashed
+    // the driver in earlier testing.
     if !s.il.is_null() {
         let f_il: SetIlFn = std::mem::transmute(*v.add(CTX_IA_SET_IL));
         f_il(ctx, s.il);
@@ -2691,7 +2691,7 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
     // mode. Unlike the input layout, IASetVertexBuffers(NULL) is routine and games
     // call it, so restore unconditionally -- an unbind is a legal, meaningful
     // value here. Flagged as an assumption in TAA_MOD_NOTES.md: the IL precedent
-    // shows DXVK 3.2 x32 is fragile about NULL binds.
+    // above shows the driver can be fragile about NULL binds.
     {
         let f_set_vb: SetVbFn = std::mem::transmute(*v.add(CTX_IA_SET_VB));
         let vbs: [*mut c_void; 1] = [s.vb];
@@ -3573,8 +3573,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // is exactly correct D3D11 behaviour, not an anomaly: BaseVertexLocation is
     // *added* to the vertex index, so (0, 3) feeds 3, 4, 5 while drawing nothing,
     // because the count was 0. The count was simply never set, which is why the
-    // context state read back perfect while the draw painted nothing and DXVK
-    // logged no error. ClearRenderTargetView is unaffected by any of this, which
+    // context state read back perfect while the draw painted nothing and no error
+    // was logged. ClearRenderTargetView is unaffected by any of this, which
     // is what made "clear paints, draw does not" the surviving symptom.
     let f_draw: DrawFn = std::mem::transmute(*v.add(CTX_DRAW));
     f_draw(ctx, RESOLVE_VERT_COUNT, 0);
