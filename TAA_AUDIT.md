@@ -6,7 +6,8 @@ direction for the next phase.
 
 Status: **complete** — code-level audit, in-game verification, and committed
 defaults all done. Rev 2 (2026-12-09): §3/§4 mechanism revised after operator
-evidence that the game's FXAA was already off. This file supersedes nothing; where it disagrees with
+evidence that the game's FXAA was already off. Rev 3 (2026-12-09, branch
+`reaudit-no-dxvk`): re-audit after DXVK removal — see §9. This file supersedes nothing; where it disagrees with
 `CURRENT-ISSUES.md` or `DIAG_FOR_GPT6.md`, the code citations here are current
 as of build `9387b0e182ece86cc30c51f792b0b8be` (deployed on all five paths:
 `smoketest_bin/d3d11.dll`, `smoketest_bin/dxgi.dll`, game `bin/d3d11.dll`,
@@ -277,3 +278,61 @@ while the base convergence is broken.
 | fix + rebuild | seed `posw`/`cbcan_ms` in `with_ui`; clean build, deploy 5 paths md5 `9387b0e1…`, smoketest PASS 0 panics | `/tmp` smoke logs (transient) | build verified |
 | defaults-2 | boot with HUDTEST, post-fix build | `hud_defaults2.png`, `logs/proxy_audit_run3.log` (`all settings at defaults` from both images) | HUD shows every committed default incl. Position-W 0.200 |
 | operator | FXAA verification: PostFX low forces FXAA off; forcing it off again produced no visual change; image sharp either way | operator report 2026-12-09 (this session) | FXAA attribution refuted; §3/§4 mechanism revised to accumulation misregistration; §7.1 option (a) moot |
+| native-1 | Re-audit run 1: proxy on native Windows D3D11 (12a4a8e), camera watch OFF by config | `logs/proxy_native_nocam.log`, `evidence/audit/native/` | Flat hw sweep and ~zero MAD — explained by invalid camera (fallback reprojection), NOT a behavior change; `depth=true` in-world, zero panics |
+| native-2 | Re-audit run 2: same build, camera watch ON (`FC3_TAA_CAM=1`), jitter on at boot | `logs/proxy.log`, `evidence/audit/native2/` | Rev-2 signature reproduced on native; see §9 |
+
+## 9. Rev 3 — re-audit after DXVK removal (branch `reaudit-no-dxvk`)
+
+Commit 12a4a8e removed DXVK: the proxy now forwards to the native system
+D3D11/DXGI DLLs by full path (`lib.rs` `system_dll_path`, SysWOW64 for the i686
+proxy), fixes the LegacyModeDesc field order, and scrubs DXVK references. The
+`taa.rs`/`hud.rs` changes are comment-only. Rev 3 re-ran the audit on a branch
+off master after merging the removal, asking one question: **did removing the
+translation layer change behavior — diagnostics or TAA output?**
+
+**Build and deploy.** Clean build (`cargo clean` + release i686) md5
+`a56d08f5a2be4138e35a45d069b887af`, deployed to all four copies (smoketest_bin
+and game bin, under both DLL names), md5s verified equal. Smoketest against the
+native chain: PASS, zero panics. The operator's earlier in-game verification
+(`evidence/native_ingame_hud.png`, md5 `9e188008…`) is superseded by this fresh
+build per AGENTS.md.
+
+**Diagnostics comparison (native vs DXVK era).**
+
+| diagnostic | DXVK era | native | verdict |
+|---|---|---|---|
+| depth usable in-world | `depth=true` | `depth=true` (run 2: 31 lines; run 1: 88) | same |
+| resolve size/fmt | 1280x720 fmt=87 | 1280x720 fmt=87 | same |
+| camera decode | live, 715k decodes at posw 0.2 | live: `pubframe` tracks `nxt`, m11=1.430009, posw default 0.2 | same |
+| panics | 0 | 0 | same |
+| resolve count | climbed to #3600+ in audit run | #26400+ (run 1), #9300+ (run 2) | same |
+| window/presentation | window filled 1608x936 at (0,0) | windowed ~1300x580 at (0,0), desktop visible around it | **changed** — presentation geometry differs; crop coordinates from earlier runs do not transfer |
+| launch after taskkill | reliable | one launch attempt after taskkill never started; retry started at ~20 s | flaky once; not attributable to DXVK either way |
+
+**TAA output comparison (same static scene, camera live both eras).** Native crops
+were chosen for the new geometry: book (500,300,700,420), UI (110,400,270,520);
+they differ from the DXVK-era crops (600,380,800,500) and (100,460,260,610), so
+the comparison is of signatures, not absolute numbers:
+
+| measurement | DXVK era (rev 2) | native, camera live (rev 3) | verdict |
+|---|---|---|---|
+| gradient energy, hw 0 / 0.5 / 0.9 jitter on | 4.52 / 3.38 / 2.34 | 7.02 / 5.34 / 3.27 | same shape: monotonic softening with hw |
+| gradient energy, hw 0.9 jitter off | 3.26 | 4.89 | same shape: above the jitter-on value, below hw 0 |
+| burst MAD, book crop, jit on / off | 0.46-0.87 / 0.03-0.14 | 0.94-1.19 / 0.02-0.03 | same shape: phase leak present, collapses with jitter off |
+| burst MAD, UI crop, jit on / off | 0.25-0.34 / 0.0 | 2.16-3.14 / 0.03-0.04 | same shape: UI shimmer present and jitter-driven |
+
+Both symptoms survive the DXVK removal with the same qualitative signature.
+The blur's hw-scaling-under-jitter and the phase-driven shimmer are properties of
+the resolve's own accumulation, not of the translation layer — which keeps the
+§3/§4 misregistration hypothesis alive as the working explanation and leaves
+DXVK fully exonerated as a cause.
+
+**What this changes in the plan:** nothing in §7's ordering. Removing DXVK closed
+off "the barriers hide something" as an avenue and removed a variable, but the
+first priority remains §7.1: fix history registration (missing controls first:
+TAA-off baseline, jitter-off hw sweep, then the jitter-cancellation/`prevUv`
+rounding audit). UI exclusion (§7.2) stays second.
+
+**Caveat:** native run 1 (camera watch off) showed a flat hw sweep and near-zero
+MAD. That run was not like-for-like — the rev-2 runs all had camera decode live —
+and is recorded here only to prevent it being misread later as "native fixes TAA".
