@@ -336,3 +336,28 @@ rounding audit). UI exclusion (§7.2) stays second.
 **Caveat:** native run 1 (camera watch off) showed a flat hw sweep and near-zero
 MAD. That run was not like-for-like — the rev-2 runs all had camera decode live —
 and is recorded here only to prevent it being misread later as "native fixes TAA".
+
+**Addendum — the diagnostic modes are broken on native (operator suspicion
+confirmed).** Re-ran SHOWDEPTH 1/2/5 with camera live
+(`evidence/audit/native3_reasons.png`, `native3_depthmask.png`, `native3_depthgray.png`):
+
+| mode | DXVK era | native | shader doc says native colour means |
+|---|---|---|---|
+| 1 depth grayscale (`e7` vs `native3_depthgray`) | gray depth image | uniformly white | "a uniformly white screen means the depth read is broken" (hlsl:457-460) |
+| 2 depth validity mask (`e6` vs `native3_depthmask`) | ~97% green | all magenta | magenta = depth reads the cleared/far value everywhere (hlsl:435-449) |
+| 5 reason map (`e5` vs `native3_reasons`) | ~100% green R_ACCEPT | all white | white = R_SKYDIR "accepted sky" at every pixel (hlsl:347) |
+
+Log: `depth SRV probe fmt=41 hr=0x80070057` (E_INVALIDARG) then `fmt=46 hr=0x0` —
+the SRV binds via fmt=46 and `depth=true` is logged, yet the buffer reads as
+cleared/far everywhere. Under DXVK the same code read real depth. Reading: the
+native driver binds the SRV but does not serve the depth contents the way DXVK's
+translation did; the diagnostic modes are where that becomes visible, because the
+real path silently falls through to sky-direction reprojection instead of failing
+loudly. The real path itself still runs (49 resolve lines, zero panics,
+`native3_realpath.png` shows the scene).
+
+Open question: native run 2's hw-scaling blur shows accumulation happening on the
+real path, while the reason map says every pixel is sky-accepted. Whether the
+real-path reprojection is also running sky-only on native is unresolved. Next
+experiment: run modes 2/5 in the same session as the hw sweep (or add a depth
+readback) to confirm whether real-path depth sampling is degraded too.
