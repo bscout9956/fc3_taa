@@ -959,6 +959,7 @@ parking and the mouse code patch are separate and must not be coupled.
 
 **Verification status.** Build clean (4 pre-existing warnings, none new). All five deployed copies
 verified at md5 `a369c105af854310cf2a4f0a461f39cb`. Smoke test PASS, exit 0, zero panics. The
-smoketest does not load `FC3_d3d11.dll`, so the patches no-op there by design — **in-game mouse
-behaviour is the one thing still unverified**, and it needs the operator to open the HUD and move the
-mouse.
+smoketest does not load `FC3_d3d11.dll`, so the patches no-op there by design.
+
+**Verified in game by the operator: the mouse no longer turns the camera while the HUD is open.**
+Both input leaks are now closed — keyboard and mouse — and the HUD owns input completely.

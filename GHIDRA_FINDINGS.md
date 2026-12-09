@@ -772,5 +772,6 @@ of them an input call. Any future scan for vtable calls has to account for the l
 form.
 
 Status: build clean, all five deployed copies verified at the same md5, smoke test PASS with zero
-panics. **In-game verification of the mouse is still outstanding** — the smoketest does not load
-`FC3_d3d11.dll`, so the patches no-op there by design.
+panics, and **operator-verified in game — the mouse no longer turns the camera while the HUD is
+open.** The smoketest does not load `FC3_d3d11.dll`, so the patches no-op there by design; the game
+is the only place this can be confirmed.
