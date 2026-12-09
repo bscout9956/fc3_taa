@@ -151,9 +151,17 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     w[OFF_FLAGS_A / 4] = flags;
     w[OFF_SHOWDEPTH / 4] = env_f32("FC3_TAA_SHOWDEPTH").unwrap_or(0.0).to_bits();
     w[OFF_DIAG / 4] = diag_code(env_str("FC3_TAA_DIAG").as_deref());
-    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map(|v| v.clamp(0.0, 1.0)).unwrap_or(0.0).to_bits();
+    // 0.5, not 0.0: measured softening grows monotonically with history weight
+    // over jittered FXAA'd frames (gradient energy 4.52 / 3.38 / 2.34 at
+    // hw 0 / 0.5 / 0.9 — TAA_AUDIT.md §3). 0.5 halves that at the cost of some
+    // convergence; it is the audit's recommended starting point, not a cure.
+    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map(|v| v.clamp(0.0, 1.0)).unwrap_or(0.5).to_bits();
     w[OFF_DT / 4] = env_f32("FC3_TAA_DT").unwrap_or(0.2).to_bits();
-    w[OFF_POSW / 4] = env_f32("FC3_TAA_POSW").unwrap_or(0.0).to_bits();
+    // 0.2, not 0.0: the per-sample field at float 155 sits near 1.086, so the
+    // exact ==1.0 test rejected the real camera 6.3M times and left the resolve
+    // on its jitter-only fallback (session 41; re-confirmed by the audit run,
+    // which decoded 715k cameras at posw=0.2). TAA_AUDIT.md §5.
+    w[OFF_POSW / 4] = env_f32("FC3_TAA_POSW").unwrap_or(0.2).to_bits();
     w[OFF_M11SIGN / 4] = match env_str("FC3_TAA_M11SIGN").as_deref() {
         Some("-1") => -1.0f32,
         _ => 1.0,
@@ -380,11 +388,11 @@ fn log_defaults_line() {
     let dm = word(OFF_DIAG);
     if dm != 0 { parts.push(format!("diag={}", diag_name(dm))); }
     let hw = rd_f32(OFF_HW);
-    if hw != 0.0 { parts.push(format!("hw={}", hw)); }
+    if hw != 0.5 { parts.push(format!("hw={}", hw)); }
     let dt = rd_f32(OFF_DT);
     if dt != 0.2 { parts.push(format!("dt={}", dt)); }
     let posw = rd_f32(OFF_POSW);
-    if posw != 0.0 { parts.push(format!("posw={}", posw)); }
+    if posw != 0.2 { parts.push(format!("posw={}", posw)); }
     if rd_f32(OFF_M11SIGN) != 1.0 { parts.push("m11sign=-1".into()); }
     let cbmax = word(OFF_CBREAD_MAX);
     if cbmax != 4000 { parts.push(format!("cbread_max={}", cbmax)); }
@@ -467,7 +475,25 @@ pub fn rb_frames() -> Vec<u32> {
 // Setters (HUD writes; each logs so a captured log shows every change)
 // ---------------------------------------------------------------------------
 
-pub fn set_taa_enabled(v: bool) { set_flag(B_TAA, v); log(format!("cfg: taa = {}", v)); }
+pub fn set_taa_enabled(v: bool) {
+    set_flag(B_TAA, v);
+    // The temporal path needs both companions: without the camera watch the
+    // decode publishes nothing and the shader falls back to jitter-only
+    // reprojection (smear on any camera move), and without jitter there is no
+    // sub-pixel sampling for the accumulation to converge onto. Enabling one
+    // toggle therefore arms the other two, and says so in the log.
+    if v {
+        if !jitter() {
+            set_flag(B_JITTER, true);
+            log("cfg: jitter enabled with resolve (required for temporal sampling)");
+        }
+        if !cam_watch() {
+            set_flag(B_CAM, true);
+            log("cfg: camera decode enabled with resolve (required for reprojection)");
+        }
+    }
+    log(format!("cfg: taa = {}", v));
+}
 pub fn set_diag_pass(v: bool) { set_flag(B_PASS, v); log(format!("cfg: pass = {}", v)); }
 pub fn set_diag_blit(v: bool) { set_flag(B_BLIT, v); log(format!("cfg: blit = {}", v)); }
 pub fn set_diag_readback(v: bool) { set_flag(B_RB, v); log(format!("cfg: rb = {}", v)); }

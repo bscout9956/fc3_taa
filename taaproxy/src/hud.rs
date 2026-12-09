@@ -1538,6 +1538,8 @@ fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
             s.log_budget = cfg::log_budget() as i32;
             s.cbread_max = cfg::cbread_max() as i32;
             s.cbcan_binds = 0;
+            s.cbcan_ms = cfg::cbcan_ms() as i32;
+            s.posw = cfg::pos_w_tol();
         }
         f(&mut s)
     })

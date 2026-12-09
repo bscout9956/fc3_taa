@@ -110,7 +110,7 @@ class Capturer:
 
     def write(self, path: str) -> np.ndarray:
         a = self.arr()
-        mss.tools.to_png(a[:, :, :3], a.shape, output=path)
+        mss.tools.to_png(a[:, :, :3], (a.shape[1], a.shape[0]), output=path)
         return a
 
 

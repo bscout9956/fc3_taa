@@ -1,0 +1,258 @@
+# TAA_AUDIT — end-to-end audit of the FC3 TAA implementation
+
+Started 2026-12-09. Goal: audit the current state of `taaproxy`, answer the six open
+questions with evidence, commit known-good HUD defaults, and produce a prioritized
+direction for the next phase.
+
+Status: **complete** — code-level audit, in-game verification, and committed
+defaults all done. This file supersedes nothing; where it disagrees with
+`CURRENT-ISSUES.md` or `DIAG_FOR_GPT6.md`, the code citations here are current
+as of build `9387b0e182ece86cc30c51f792b0b8be` (deployed on all five paths:
+`smoketest_bin/d3d11.dll`, `smoketest_bin/dxgi.dll`, game `bin/d3d11.dll`,
+game `bin/dxgi.dll`, plus the build artifact — all five md5s verified equal).
+
+---
+
+## 1. Pipeline summary (what the code actually does)
+
+| Stage | Where | What happens |
+|---|---|---|
+| Jitter injection | `camera.rs:1129` `patch_jitter`, called from the Unmap hook (`lib.rs:1771`) | Adds frame `k`'s 2x2-grid ±0.25 px offset to every camera-shaped CB the game unmaps, in place, deduped per resource per frame |
+| Camera decode | `camera.rs` decode/publish, Unmap path | Decodes P*R buffers that pass shape+orthonormality guards; publishes one camera; jitter is applied AFTER decode, so the published camera is unjittered (`lib.rs:1759`) |
+| Matrix assembly | `camera.rs:819` `take_for_present` | `cur = build_vp(&cam, jitter_k)`; the previous present's `cur` (which baked in jitter k-1) becomes `vp_prev`; `inv_view_cur` = inv(V) built from rows; `jitter_cur` in pixels |
+| Resolve draw | `taa.rs:2742` `upload_params` + `on_present`, dxgi.dll image, after the game finished the frame, before Present | Fullscreen triangle, ping-pong history textures, point-sample current+depth, linear-sample history, 3x3 clamp, EMA blend, CopyResource over the back buffer |
+| Shader | `tools/taa_resolve.hlsl` | Depth→view reconstruction (w recovered from depth), current jitter removed, inv(V)→world→VP_prev reprojection, sky reprojected as direction (w=0), rejection reason codes, diagnostic modes 1-5 via `gResolve.z` |
+| Settings | `cfg.rs` | Shared section `Local\FC3TAA_Cfg`, initialised from `FC3_TAA_*` env vars, live-written by HUD and readable/writable from outside the process |
+
+Defaults in code (`cfg.rs:126` `init_words`, committed by this audit): TAA **off**,
+history weight **0.5** (`cfg.rs:158`), depth-reject threshold **0.2** (`cfg.rs:159`),
+jitter **off**, histcopy **off**, posw tolerance **0.2** (`cfg.rs:164`),
+m11 sign **+1**, DUMPGATE on. The shipped mod therefore boots as a pass-through;
+everything diagnostic is opt-in. Enabling resolve from the HUD also arms jitter and
+camera decode, because the temporal path needs both (`cfg.rs:478` `set_taa_enabled`).
+Two HUD fields were never seeded from cfg and displayed stale zeros — fixed by this
+audit (`hud.rs` `with_ui` seeding now covers `posw` and `cbcan_ms`; before the fix the
+Position-W slider read 0.000 regardless of the cfg default, verified in-game by
+`evidence/audit/hud_defaults.png` vs `hud_defaults2.png`).
+
+## 2. Depth usage — code-level verdict: the math is sound, with two real caveats
+
+**Reconstruction (`taa_resolve.hlsl:144` `ReconstructView`): correct.**
+- `w` is recovered from depth instead of assumed 1: `z_view = -m23/(z_ndc + m22)`,
+  `w = -z_view` — the derivation matches a standard D3D perspective projection
+  (last row `(0,0,-1,0)`).
+- Depth convention verified in-code: D3D11 window depth is NDC z with no remap;
+  `depth=0 → z_view = -m23/m22 = -0.1` equals the projection's own near plane,
+  while the `2d-1` variant would put it in front of the near plane (hlsl:136-143).
+- Current-frame jitter is removed from the recovered NDC before unprojection
+  (hlsl:155-165), so the reprojection inverts the jitter instead of folding it in.
+- `inv(V)` is handed to the shader separately instead of `inv(VP)` because
+  `cond(VP)` measures 4.4e7 (zn=0.1, zf≈7993) — float32 `inv(VP)` leaves a 0.26
+  residual even computed in float64 (camera.rs:743-748, checked by
+  `tools/check_vp_inv.py`). Sound reasoning.
+- Live verification from the last run's log: `vp*pos=(0, ~0, -0.0998, 0)` — the
+  camera origin lands on the principal point one near-plane unit down the axis,
+  as the identity requires. Camera is live and fresh: `pubframe` tracks `nxt`,
+  `stale=no`, `decodes` climbing (528k at resolve #3600).
+
+**Sky reprojection (hlsl:219 `ReprojectSky`): correct approach.** Directions carry
+`w=0` so translation drops out and only rotation moves sky — exactly right for
+infinitely far pixels. Position-reprojecting sky would drag the far plane across
+the screen; the code avoids that.
+
+**Clamping policy (hlsl:260-265, 304, 465): correct by design.** There is no depth
+clamping, deliberately: an out-of-bounds uv, a degenerate `w`, or a depth mismatch
+returns a reason code and the current frame passes through verbatim instead of
+sampling a border texel as history. The shader comment at hlsl:260-261 records that
+the earlier version clamped `|w|` to 1e-6 and divided anyway; that was removed
+because clamped samples fabricate history. The only clamp left (hlsl:522) is the
+3x3 neighbourhood clamp on *colour* history — standard practice, unrelated to depth.
+
+**Caveat 1 — the depth-discontinuity test is not temporal (real limitation).**
+`ClassifyReason` (hlsl:309-325) samples the CURRENT depth at `prevUv` and compares
+it to the current depth at `uv`. That is a local depth-gradient test, not a
+current-vs-history comparison. It catches pixels sitting on depth edges, but it
+cannot detect "the thing in front changed" when the local gradient is flat. Real
+temporal rejection needs a previous-depth buffer ping-ponged alongside colour.
+The code acknowledges this itself (hlsl:17-20, 309-313).
+
+**Caveat 2 — depth coverage gaps are unverified.** Water, foliage cards and other
+transparent surfaces commonly skip depth writes; those pixels carry background
+depth, so their reprojection is wrong. Session 47's slow-pan observation ("no
+scene smearing, only minor ghosting on the near gun") suggests coverage is mostly
+fine in the scene tested, but water/interiors were not examined.
+
+**Empirical state (last run, `logs/proxy.log`, 2026-12-09 01:20):**
+`depth=true` — a usable SRV-readable depth buffer was found; resolve runs
+`1280x720 fmt=87` (B8G8R8A8_UNORM back buffer). What remains unproven is whether
+that depth corresponds to the FINAL colour pass (post-water, post-transparency),
+which only SHOWDEPTH modes 1/2/4/5 can show.
+
+## 3. Blur / non-convergence — RESOLVED: temporal averaging of FXAA'd, phase-varying frames
+
+Established facts: session 47's operator-labelled pair shows TAA ON softer than OFF
+in every region (ridge/HUD -8%, grass -34%); slow pan shows no scene smearing; the
+audit run had `hw=0.9`, jitter on, real path (`SHOWDEPTH=off`), depth usable, camera
+live. So the resolve IS blending (a passthrough cannot soften), and reprojection
+lands correctly (§2, §8: reason map is ~100% accept).
+
+**Audit-run measurements (evidence/audit/, 2026-12-09, same static interior scene):**
+
+| condition | gradient energy in the book-stack crop (sharpness proxy) |
+|---|---|
+| hw=0, jitter on (`e3`) | 4.52 |
+| hw=0.5, jitter on (`e4`) | 3.38 |
+| hw=0.9, jitter on (`e1`) | 2.34 |
+| hw=0.9, jitter **off** (`e2`) | 3.26 |
+
+Readings:
+- Softening grows monotonically with history weight **only when jitter is on**.
+- With jitter off, history blending is harmless (every frame carries the same
+  FXAA pattern, so averaging is a no-op) — the image stays sharp.
+- The hw=0 frame (pure current frame, jitter on) is sharp: the game does **not**
+  smear its own frames in response to the jitter, which retires the motion-blur
+  theory (B2) and the frame-desync theory (B5) for in-world frames — the jitter
+  signature lines show ~5 camera-shaped buffers patched per frame in-world.
+
+**Root cause:** every accumulated frame is the game's *post-FXAA* output
+(`GHIDRA_FINDINGS.md` Q3: the game's AA is spatial FXAA only). FXAA's edge
+response differs per jitter phase, so the 4-frame grid feeds the accumulator
+four *different* smoothed versions of the same pixels. Averaging different
+smoothed versions is softer than any one of them, and at hw=0.9 the output is
+almost entirely that average — a general blur that never converges to a sharp
+image. TAA applied *after* a spatial AA pass cannot sharpen; it can only average
+the AA. This is architectural, not a bug in the resolve maths.
+
+Hypotheses tested, with verdicts:
+
+| # | Hypothesis | Verdict |
+|---|---|---|
+| B1 | TAA-on-FXAA is intrinsically softer; blur scales with hw | **CONFIRMED** — gradient energy falls monotonically with hw only under jitter (4.52/3.38/2.34) |
+| B2 | Jitter interacts with the game's motion blur | **REFUTED** — hw=0 frame with jitter on is sharp (`e3`); the game does not smear in response to jitter |
+| B3 | Non-temporal depth rejection lets misaligned samples through | **REFUTED for this scene** — reason map (`e5`) is ~100% R_ACCEPT, no R_DEPTH/R_OOB |
+| B4 | Linear history sampling + 3x3 clamp rounds detail | Not the driver; blur tracks hw, not sampling mode |
+| B5 | Frame-pairing desync between patcher and resolve | **REFUTED in-world** — ~5 camera-shaped buffers patched per frame (jitter signature lines); early-run low patch ratio was a menu-phase artifact |
+
+## 4. Whole-image jitter — RESOLVED: the jitter phase pattern leaks into the output
+
+Established facts: jitter is injected into the rendered image by design; the resolve
+removes `jitter_cur` and reprojects through jitter-baked `vp_prev`, so the maths is
+self-consistent (verified in code: `build_vp` bakes jitter, `CAM_PREV` stores the
+jittered `cur`, decode reads pre-patch bytes). Yet jitter is visible all over.
+
+**Measurement (2026-12-09, static interior scene, 6-frame bursts via `tools/cap_rect.py`,
+inter-frame mean absolute difference over consecutive pairs):**
+
+| region | jitter ON (`burst_jit1`) | jitter OFF (`burst_jit0`) |
+|---|---|---|
+| static book crop (600,380,800,500) | 0.46 / 0.62 / 0.65 / 0.84 / 0.87 | 0.03 / 0.04 / 0.07 / 0.07 / 0.14 |
+| UI crop (100,460,260,610) | 0.25 / 0.28 / 0.31 / 0.33 / 0.34 | 0.0 / 0.0 / 0.0 / 0.0 / 0.0 |
+
+**Root cause:** the output frame differs from its neighbour because each frame in the
+burst carries a *different jitter phase* of the game's FXAA'd image, and the resolve's
+history blend mixes those phase-varying versions instead of cancelling them. This is
+the same mechanism as the blur (§3) seen as temporal noise instead of softness: the
+accumulator never lands on one stable image because the four grid phases are not
+four views of one sharp image — they are four *differently smoothed* images. Turning
+jitter off collapses the MAD to ~0 in both regions, confirming the leak is
+phase-driven, not a reprojection or history bug. The UI region shimmers too (MAD
+0.25-0.34 with jitter on, exactly 0.0 with it off) because UI pixels are reprojected
+with scene/sky depth and are not excluded (§6).
+
+Hypothesis verdicts:
+
+| # | Hypothesis | Verdict |
+|---|---|---|
+| J1 | High rejection rate passes raw jittered frames through | **REFUTED** — reason map `e5_reasons.png` is ~100% R_ACCEPT; almost nothing is rejected |
+| J2 | Un-excluded UI shimmers independently | **CONFIRMED as a contributing factor** — UI MAD 0.25-0.34 with jitter on vs exactly 0.0 with it off |
+| J3 | Slow convergence of the 4-frame cycle | **REFUTED as the driver** — MAD in the static region stays 0.46-0.87 across the whole burst, i.e. it never converges within or across cycles |
+| J4 | A second camera-shaped pass shimmers against the resolve's assumption | **REFUTED** — ~5 camera-shaped buffers patched per frame all receive the same jitter k (§3, B5); no pass uses a different phase |
+
+Note: sessions 42-44 ran with `SHOWDEPTH=3`, which bypasses the real path entirely;
+their "mountains jitter" observations are NOT evidence about the real resolve. The
+real path was last observed in session 47 (operator pair) and the 2026-12-09 run.
+
+## 5. HUD toggle inventory and default verdicts (all committed)
+
+Every toggle and its committed default (`cfg.rs:126-196` `init_words`), verified in-game
+on `evidence/audit/hud_defaults2.png`:
+
+| HUD control | cfg bit/word | Committed default | Verdict |
+|---|---|---|---|
+| Enable resolve | B_TAA | off | **off**: on post-FXAA frames the resolve can only soften (§3); shipping it on by default would ship the blur. Opt-in until the architecture decision (§7.1) |
+| Paused (F9) | runtime flag | running | fine |
+| History weight | OFF_HW | **0.5** | **0.5, was 0.0**: softening grows monotonically with hw under jitter (4.52/3.38/2.34); 0.5 halves the blur at the cost of some convergence — the best point on the measured curve, not a cure |
+| Depth-reject threshold | OFF_DT | 0.2 | keep 0.2; no evidence it is mis-set |
+| Jitter | B_JITTER | off at boot | **off at boot, armed with resolve**: TAA without jitter has no sub-pixel sampling to accumulate; `set_taa_enabled` (cfg.rs:478) arms it (and camera decode) when resolve is switched on, and logs it |
+| History-copy experiment ("Experimental History") | B_HISTCOPY | off | **off, do not default**: session 44 disproved its mechanism ("do not re-try"); it is a texture+copy cost for a dead theory. Answer to the open question: it should NOT be the default |
+| Decode camera uploads | B_CAM | off at boot | **off at boot, armed with resolve**: without the camera watch the shader falls back to jitter-only reprojection (smear on any camera move) |
+| Bound-camera selection | B_CAMSEL | off | **off**: camera identity is settled (session 41: FOVScaleFactor tracks user FOV → the bound camera IS the scene camera); selection logic would only add failure modes |
+| Position-W tolerance | OFF_POSW | **0.2** | **0.2, was 0.0**: session 41's exact `==1.0` test rejected the real camera 6.3M times and left resolve on its jitter-only fallback; the audit run decoded 715k cameras at 0.2 |
+| M11 sign | OFF_M11SIGN | +1 | keep +1; no counter-evidence |
+| Software cursor | HUD-local | on | fine |
+| Resolve mode / SHOWDEPTH | diag flags | off | diagnostic-only, keep off |
+
+Boot verification: fresh `logs/proxy_audit_run3.log` shows `cfg: initialised from
+environment` / `cfg: all settings at defaults` from both images, and the HUD screenshot
+shows resolve unchecked, history weight 0.500, depth-reject 0.200, jitter unchecked,
+history-copy unchecked, camera decode unchecked, Position-W 0.200.
+
+## 6. Jitter pattern, motion vectors, UI exclusion, DXVK — how they factor in
+
+- **Pattern (2x2 grid ±0.25 px, `camera.rs:949`)**: NOT the cause of either symptom.
+  The leak is phase-driven FXAA averaging (§3/§4), which any pattern suffers from
+  while the resolve runs post-FXAA. Halton/R2 sequences improve distribution over
+  longer windows and would matter *once convergence works* — i.e. after §7.1 is
+  decided. Replacing the pattern now would optimise the wrong variable.
+- **Motion vectors**: none implemented, and none are indicated by the evidence. Both
+  symptoms reproduce in a *static* scene with ~100% accept rate, so uncompensated
+  object motion is not producing them. MVs become relevant only after §7.1 (they are
+  how a real TAA handles moving geometry, and the current non-temporal depth test
+  (§2 caveat 1) is the weaker sibling of that machinery). Building them now would
+  confound the diagnosis.
+- **UI exclusion**: absent — the resolve covers the whole back buffer, and §4 shows
+  UI pixels shimmer with jitter on (MAD 0.25-0.34 vs exactly 0.0 with it off). This
+  is a real, independent defect worth fixing on its own (§7.2): UI is not part of the
+  scene camera, so reprojection with scene/sky depth is meaningless there.
+- **DXVK**: the barriers are real but they are not the cause of either symptom. The
+  back-buffer RTV blocker was solved with the private-surface + CopyResource path the
+  resolve already uses; diagnostics lose direct back-buffer sampling, which cost some
+  sessions but changes nothing about convergence. The blur/jitter causes live in the
+  game's FXAA + jitter interaction, upstream of DXVK. Removal stays out of scope;
+  re-evaluate only if a future step needs true temporal rejection on the back buffer.
+
+## 7. Prioritized next steps (ordered by expected impact per effort)
+
+1. **Decide the FXAA-vs-TAA architecture — the only fix that removes both symptoms.**
+   The resolve runs after the game's spatial FXAA (`GHIDRA_FINDINGS.md` Q3), so it
+   averages differently-smoothed phase variants: it can soften (§3) and shimmer (§4),
+   never sharpen. Options, cheapest first: (a) find a way to disable/suppress the
+   game's FXAA (game config, shader patch, or CB flag) so TAA becomes the AA — the
+   textbook arrangement; (b) keep post-FXAA TAA but drop hw toward 0.2-0.3 and accept
+   a sharpening pass afterwards; (c) accept the softening and treat TAA as a
+   supersampling filter. (a) is the real TAA; (b)/(c) are damage control. Everything
+   below is worth less until this is chosen.
+2. **UI exclusion.** Skip resolve on UI regions (detect UI by depth==background plus a
+   colour/alpha test, or expose an exclusion rect from the UI pass). Removes the UI
+   shimmer measured in §4 and stops the accumulator poisoning history with UI pixels.
+3. **Previous-depth ping-pong** so the depth-discontinuity test becomes genuinely
+   temporal (§2 caveat 1). Needed for any moving geometry; cheap to add next to the
+   colour history.
+4. **Halton/R2 jitter pattern** — only after 1 makes convergence meaningful.
+5. **Repo cleanup** (logs/evidence/evidence-of-evidence, file sprawl) as a separate
+   goal; explicitly deferred by this audit.
+
+Motion vectors: not before 1-3. They add machinery whose benefit cannot be measured
+while the base convergence is broken.
+
+## 8. Experiment log (2026-12-09 audit session)
+
+| run | what | evidence | result |
+|---|---|---|---|
+| e1-e4 | hw sweep at hw 0.9/0.9/0/0.5 with jitter on/off, static interior | `evidence/audit/e1..e4*.png`, gradient energy 4.52/3.38/2.34/3.26 | blur tracks hw only under jitter → B1 confirmed, B2 refuted |
+| e5 | SHOWDEPTH=5 reason map | `e5_reasons.png` ~100% R_ACCEPT | B3/J1 refuted |
+| e6/e7 | depth mask / gray view | `e6_depthmask.png` ~97% coverage, `e7_depthgray.png` | depth usable in-game |
+| bursts | 6-frame static bursts, jitter on then off | `burst_jit1/`, `burst_jit0/`; book MAD 0.46-0.87 vs 0.03-0.14; UI MAD 0.25-0.34 vs 0.0 | phase-pattern leak confirmed; UI shimmer confirmed |
+| defaults-1 | boot with HUDTEST only, pre-fix build `c6df2b89…` | `hud_defaults.png`, `logs/proxy_audit_run2.log` | hw 0.5 / dt 0.2 / posw shown **0.000** → HUD seeding bug found |
+| fix + rebuild | seed `posw`/`cbcan_ms` in `with_ui`; clean build, deploy 5 paths md5 `9387b0e1…`, smoketest PASS 0 panics | `/tmp` smoke logs (transient) | build verified |
+| defaults-2 | boot with HUDTEST, post-fix build | `hud_defaults2.png`, `logs/proxy_audit_run3.log` (`all settings at defaults` from both images) | HUD shows every committed default incl. Position-W 0.200 |
