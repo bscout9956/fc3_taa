@@ -351,3 +351,33 @@ pub unsafe fn revert_mouse() {
     REAL_GCP.store(0, Ordering::Relaxed);
     crate::log("taa: [patch] cursor unparked");
 }
+
+// ---------------------------------------------------------------------------
+// Unit tests: the 3-byte patch-word packing. Pure — no VirtualProtect, no module.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_unpack_round_trip() {
+        for bytes in [
+            RET4, // the actual keyboard/mouse patch: ret 4
+            [0x00, 0x00, 0x00],
+            [0xFF, 0xFF, 0xFF],
+            [0x90, 0x12, 0x34],
+        ] {
+            assert_eq!(unpack(pack(&bytes)), bytes);
+        }
+    }
+
+    #[test]
+    fn pack_is_little_endian_and_covers_every_patch_byte() {
+        // Byte 0 lands in the low byte, so the word reads in memory order —
+        // the same order write_code stores and restore_code restores.
+        assert_eq!(pack(&RET4), 0x4C2);
+        assert_eq!(unpack(0x4C2), RET4);
+        // PATCH_LEN is exactly 3: pack reads every byte, unpack writes every byte.
+        assert_eq!(PATCH_LEN, 3);
+    }
+}

@@ -28,15 +28,15 @@ extern "system" {
 #[repr(C)]
 struct WNDCLASSA {
     style: u32,
-    lpfnWndProc: usize,
-    cbClsExtra: i32,
-    cbWndExtra: i32,
-    hInstance: *mut c_void,
-    hIcon: *mut c_void,
-    hCursor: *mut c_void,
-    hbrBackground: *mut c_void,
-    lpszMenuName: *const u8,
-    lpszClassName: *const u8,
+    lpfn_wnd_proc: usize,
+    cb_cls_extra: i32,
+    cb_wnd_extra: i32,
+    h_instance: *mut c_void,
+    h_icon: *mut c_void,
+    h_cursor: *mut c_void,
+    hbr_background: *mut c_void,
+    lpsz_menu_name: *const u8,
+    lpsz_class_name: *const u8,
 }
 
 #[repr(C)]
@@ -86,6 +86,18 @@ fn gp(h: *mut c_void, name: &str) -> *mut c_void {
     unsafe { GetProcAddress(h, c.as_bytes().as_ptr()) }
 }
 
+/// Proxy log path — hardcoded in the proxy itself (`taaproxy/src/lib.rs` `log()`),
+/// so this must stay in sync. Rotated at startup (see `main`) before any hook line
+/// can land, and read back at the end as the hook-chain evidence.
+const LOGP: &str = "C:/vibedev/fc3_taa/logs/proxy.log";
+
+/// Print the failure reason and exit non-zero. Every FAIL path goes through here
+/// so `run_tests.ps1` can gate on the exit code instead of scraping stdout.
+fn fail(msg: impl AsRef<str>) -> ! {
+    println!("SMOKE TEST FAIL: {}", msg.as_ref());
+    std::process::exit(1);
+}
+
 extern "system" fn wnd_proc(_h: *mut c_void, _m: u32, _w: usize, _l: isize) -> isize {
     unsafe { DefWindowProcA(_h, _m, _w, _l) }
 }
@@ -94,20 +106,37 @@ fn main() {
     // The proxy logs "present #N" only under FC3_TAA_VERBOSE; the PASS check
     // below needs that line, so turn it on before any proxy export is called.
     std::env::set_var("FC3_TAA_VERBOSE", "1");
+    // Rotate the shared proxy log before the proxy loads: the hook-chain check
+    // at the end must only see hits from this run, not from a previous game or
+    // smoke run. The proxy opens the log lazily (first export call), so rotating
+    // now is race-free. A live game proxy holds the file open and the rotation
+    // fails harmlessly then — run this tier with no game running.
+    let logpath = std::path::Path::new(LOGP);
+    if logpath.exists() {
+        let prev = logpath.with_file_name("proxy_smoke_prev.log");
+        let _ = std::fs::remove_file(&prev);
+        let _ = std::fs::rename(logpath, &prev);
+    }
     unsafe {
         let h_proxy_d3d11 = ll("d3d11.dll");
         println!("LoadLibrary(d3d11.dll proxy) = {h_proxy_d3d11:?} err={}", GetLastError());
-        if h_proxy_d3d11.is_null() { return; }
+        if h_proxy_d3d11.is_null() {
+            fail("LoadLibrary(d3d11.dll) failed");
+        }
         let h_proxy_dxgi = ll("dxgi.dll");
         println!("LoadLibrary(dxgi.dll proxy) = {h_proxy_dxgi:?} err={}", GetLastError());
-        if h_proxy_dxgi.is_null() { return; }
+        if h_proxy_dxgi.is_null() {
+            fail("LoadLibrary(dxgi.dll) failed");
+        }
 
         // --- D3D11 device through the proxy (context hooks) ---
         type FnCreateDevice = unsafe extern "system" fn(
             *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,
             *mut *mut c_void, *mut u32, *mut *mut c_void) -> i32;
         let p_create_raw = gp(h_proxy_d3d11, "D3D11CreateDevice");
-        if p_create_raw.is_null() { println!("no D3D11CreateDevice export in proxy"); return; }
+        if p_create_raw.is_null() {
+            fail("no D3D11CreateDevice export in proxy");
+        }
         let p_create: FnCreateDevice = std::mem::transmute_copy(&p_create_raw);
         let levels: [u32; 3] = [0xb000, 0xa000, 0x9300];
         let mut device: *mut c_void = ptr::null_mut();
@@ -118,14 +147,15 @@ fn main() {
             &mut device, &mut feature_level, &mut ctx);
         println!("D3D11CreateDevice hr={hr:#x} device={device:?} ctx={ctx:?} fl={feature_level:#x}");
         if hr != 0 || device.is_null() {
-            println!("SMOKE TEST FAIL at device creation");
-            return;
+            fail(format!("device creation hr={hr:#x}"));
         }
 
         // --- Factory through the proxy (v3.3 hooks the factory vtable) ---
         type FnCreateDXGIFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
         let p_factory1_raw = gp(h_proxy_dxgi, "CreateDXGIFactory1");
-        if p_factory1_raw.is_null() { println!("no CreateDXGIFactory1 export in proxy dxgi"); return; }
+        if p_factory1_raw.is_null() {
+            fail("no CreateDXGIFactory1 export in proxy dxgi");
+        }
         let p_factory1: FnCreateDXGIFactory1 = std::mem::transmute_copy(&p_factory1_raw);
         // IID_IDXGIFactory1 {770aae78-f26f-4dba-a829-253c83d1b387}
         let iid_dxgi_factory1: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d,
@@ -133,29 +163,35 @@ fn main() {
         let mut factory: *mut c_void = ptr::null_mut();
         let hr = p_factory1(iid_dxgi_factory1.as_ptr(), &mut factory);
         println!("CreateDXGIFactory1 hr={hr:#x} factory={factory:?}");
-        if hr != 0 || factory.is_null() { return; }
+        if hr != 0 || factory.is_null() {
+            fail(format!("CreateDXGIFactory1 hr={hr:#x}"));
+        }
 
         // --- Hidden window for the swapchain (never shown) ---
         let hinst = GetModuleHandleA(ptr::null());
         let cls = CString::new("SmoketestWindow").unwrap();
         let wc = WNDCLASSA {
             style: 0,
-            lpfnWndProc: wnd_proc as usize,
-            cbClsExtra: 0, cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: ptr::null_mut(), hCursor: ptr::null_mut(), hbrBackground: ptr::null_mut(),
-            lpszMenuName: ptr::null(),
-            lpszClassName: cls.as_ptr() as *const u8,
+            lpfn_wnd_proc: (wnd_proc as extern "system" fn(*mut c_void, u32, usize, isize) -> isize) as usize,
+            cb_cls_extra: 0, cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: ptr::null_mut(), h_cursor: ptr::null_mut(), hbr_background: ptr::null_mut(),
+            lpsz_menu_name: ptr::null(),
+            lpsz_class_name: cls.as_ptr() as *const u8,
         };
         let atom = RegisterClassA(&wc);
         println!("RegisterClassA atom={atom} err={}", GetLastError());
-        if atom == 0 { return; }
+        if atom == 0 {
+            fail("RegisterClassA failed");
+        }
         let wname = CString::new("smoketest").unwrap();
         let hwnd = CreateWindowExA(0, cls.as_ptr() as *const u8, wname.as_ptr() as *const u8,
             0x00CF0000 /*WS_OVERLAPPEDWINDOW*/, 0, 0, 640, 480,
             ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
         println!("CreateWindowExA hwnd={hwnd:?} err={}", GetLastError());
-        if hwnd.is_null() { return; }
+        if hwnd.is_null() {
+            fail("CreateWindowExA failed");
+        }
 
         // --- Swapchain via factory vtable slot 10 (the FC3 path) ---
         // IDXGIFactory::CreateSwapChain is 4-arg: (this, pDevice, pDesc, ppSwapChain).
@@ -225,13 +261,15 @@ fn main() {
 
         let mut sc1: *mut c_void = ptr::null_mut();
         println!("desc size={} bytes={:02x?}", std::mem::size_of::<SwapChainDesc>(),
-            unsafe { std::slice::from_raw_parts(
+            std::slice::from_raw_parts(
                 &desc as *const SwapChainDesc as *const u8,
-                std::mem::size_of::<SwapChainDesc>()) });
+                std::mem::size_of::<SwapChainDesc>()));
         println!("calling slot10 now (desc 640x480 fmt28 win=1 effect=SEQUENTIAL)...");
         let hr = p_create_sc(factory, device, &desc, &mut sc1);
         println!("factory->CreateSwapChain hr={hr:#x} sc1={sc1:?}");
-        if hr != 0 || sc1.is_null() { return; }
+        if hr != 0 || sc1.is_null() {
+            fail(format!("factory->CreateSwapChain hr={hr:#x}"));
+        }
 
         // --- Depth-stencil texture, so the proxy's depth discovery runs offline ---
         // ID3D11Device::CreateTexture2D is vtable slot 5. The proxy hooks it and
@@ -250,7 +288,7 @@ fn main() {
             *mut c_void, *const Tex2DDesc, *const c_void, *mut *mut c_void) -> i32;
         let dvt: *mut *mut c_void = *(device as *mut *mut *mut c_void);
         let p_create_tex: CreateTex2DV = std::mem::transmute_copy(&(*dvt.add(5)));
-        let mut make_depth = |w: u32, h: u32| -> (*mut c_void, i32) {
+        let make_depth = |w: u32, h: u32| -> (*mut c_void, i32) {
             let d = Tex2DDesc {
                 width: w, height: h, mip_levels: 1, array_size: 1,
                 format: 45, // DXGI_FORMAT_D24_UNORM_S8_UINT
@@ -302,7 +340,7 @@ fn main() {
         }
 
         // --- Verify the proxy log shows the hook chain ---
-        let logp = "C:/vibedev/fc3_taa/logs/proxy.log";
+        let logp = LOGP;
         if let Ok(txt) = std::fs::read_to_string(logp) {
             let hits: Vec<&str> = txt.lines()
                 .filter(|l| l.contains("hook CreateSwapChain")
@@ -319,11 +357,12 @@ fn main() {
             if hr1 == 0 && hr2 == 0 && ok {
                 println!("SMOKE TEST PASS: full proxy -> native D3D11 chain works, \
                     factory->CreateSwapChain->Present hook chain verified");
+                std::process::exit(0);
             } else {
-                println!("SMOKE TEST FAIL: hook chain incomplete (hr1={hr1:#x} hr2={hr2:#x} loghits={})", ok);
+                fail(format!("hook chain incomplete (hr1={hr1:#x} hr2={hr2:#x} loghits={})", ok));
             }
         } else {
-            println!("SMOKE TEST FAIL: cannot read {logp}");
+            fail(format!("cannot read {logp}"));
         }
     }
 }

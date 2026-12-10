@@ -2,12 +2,20 @@
 #
 #   pwsh -NoProfile -File tools/run_tests.ps1                 # everything (default)
 #   pwsh -NoProfile -File tools/run_tests.ps1 -Part rust      # Rust tests only (fast, no game)
+#   pwsh -NoProfile -File tools/run_tests.ps1 -Part smoke     # proxy load/forward/hook chain (GPU, no game)
 #   pwsh -NoProfile -File tools/run_tests.ps1 -Part live      # live-game tests only
 #   pwsh -NoProfile -File tools/run_tests.ps1 -Part live -Areas showdepth,depthgate
 #
 # -Part rust runs `cargo test --release --target i686-pc-windows-msvc` (the pure logic:
 # state classification, depth-gate verdict, jitter pattern, shared-section ABI,
 # SHOWDEPTH label<->shader consistency). It needs no game and no GPU.
+#
+# -Part smoke rebuilds the proxy (i686 release), deploys it under both names the loader
+# resolves (d3d11.dll + dxgi.dll, md5-verified against the build), rebuilds
+# smoketest.exe, and runs it: LoadLibrary -> D3D11CreateDevice -> CreateDXGIFactory1 ->
+# factory slot-10 CreateSwapChain -> Present, checking the proxy log for the hook chain.
+# It needs a GPU and no game; the proxy forwards to native D3D11/DXGI (no DXVK).
+# Run it with no game running — the game's proxy holds logs/proxy.log open.
 #
 # -Part live runs tests/live_depth.py, which launches Far Cry 3 once and pins the depth
 # surfaces on a real process. It requires Steam + Ubisoft Connect running and logged in,
@@ -19,7 +27,7 @@
 # Exits 0 iff every selected part passes; non-zero otherwise. Individual parts are also
 # runnable directly (cargo test in taaproxy/, or tests/live_depth.py --areas ...).
 param(
-    [ValidateSet("all", "rust", "live")]
+    [ValidateSet("all", "rust", "smoke", "live")]
     [string]$Part = "all",
     [string]$Areas = ""
 )
@@ -45,6 +53,54 @@ if ($Part -eq "all" -or $Part -eq "rust") {
         Push-Location (Join-Path $root "taaproxy")
         cargo test --release --target i686-pc-windows-msvc
         Pop-Location
+    }
+}
+
+if ($Part -eq "all" -or $Part -eq "smoke") {
+    Run-Part "smoke (proxy load/forward/hook chain)" {
+        # Fresh release build, deployed under both names the loader resolves, and
+        # md5-verified against the build (AGENTS.md: never trust a binary's age;
+        # every loaded copy must be the same build).
+        Push-Location (Join-Path $root "taaproxy")
+        cargo build --release --target i686-pc-windows-msvc
+        Pop-Location
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "--- cargo build FAILED (exit $LASTEXITCODE)" -ForegroundColor Red
+            $script:fail = $true
+            return
+        }
+
+        $built = Join-Path $root "taaproxy\target\i686-pc-windows-msvc\release\taaproxy.dll"
+        $bin   = Join-Path $root "smoketest_bin"
+        Copy-Item $built (Join-Path $bin "d3d11.dll") -Force
+        Copy-Item $built (Join-Path $bin "dxgi.dll") -Force
+        $h  = (Get-FileHash $built -Algorithm MD5).Hash
+        $h1 = (Get-FileHash (Join-Path $bin "d3d11.dll") -Algorithm MD5).Hash
+        $h2 = (Get-FileHash (Join-Path $bin "dxgi.dll") -Algorithm MD5).Hash
+        if ($h -ne $h1 -or $h -ne $h2) {
+            Write-Host "deploy md5 mismatch: built=$h d3d11=$h1 dxgi=$h2" -ForegroundColor Red
+            $script:fail = $true
+            return
+        }
+
+        rustc --edition 2021 --target i686-pc-windows-msvc -C target-feature=+crt-static -o (Join-Path $bin "smoketest.exe") (Join-Path $root "tools\smoketest.rs")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "--- rustc smoketest FAILED (exit $LASTEXITCODE)" -ForegroundColor Red
+            $script:fail = $true
+            return
+        }
+
+        # Run from smoketest_bin: LoadLibraryA("d3d11.dll") must resolve to the
+        # proxy copy there, not the system DLL. smoketest rotates proxy.log itself.
+        Push-Location $bin
+        & (Join-Path $bin "smoketest.exe")
+        $smokeExit = $LASTEXITCODE
+        Pop-Location
+        if ($smokeExit -ne 0) {
+            Write-Host "--- smoketest FAILED (exit $smokeExit)" -ForegroundColor Red
+            $script:fail = $true
+            return
+        }
     }
 }
 

@@ -1155,3 +1155,56 @@ solid-blue no-depth fallback); the exact histogram is recorded to
 the state name objects lazily, so `state=unknown` means the menu is not live yet. The live
 test now waits for `state=main-menu` (`wait_menu_ready`) before pressing Enter, and retries
 once. This is the settle signal the old 170 s sleep was standing in for.
+
+---
+
+## 18. Session 52 — unit-test layer over the proxy's pure logic (2026-12-10)
+
+**What landed.** 20 `#[cfg(test)]` unit tests inside `taaproxy/src/` (camera.rs, cfg.rs,
+gamepatch.rs, taa.rs), on top of the 19 integration tests in `taaproxy/tests/` — 39 total.
+Verified with `cargo test --target i686-pc-windows-msvc` in debug and release (the
+`run_tests.ps1 -Part rust` command); 0 failures. No game launch involved.
+
+**One seam refactor (behavior-preserving).** `camera::decode` read `pos_w_tol()`/
+`m11_sign()` from the cfg section mid-function. Extracted the pure core
+`decode_with(f, tol, sign)`; `decode` is now a one-line wrapper reading the same values in
+the same order. Private functions only — no exported FFI signature changed.
+
+**What the unit tests pin.** All seven `decode` rejection guards (pos_w tolerance and the
+exact==1.0 mode, w_col, norms, m22m23, identity position, ortho_norm, ortho_dot) plus
+encode->decode round-trips; the `m11_sign` flip; `build_v` = [R | -R*pos], `inv_view`
+carrying +pos and inverting `build_v` exactly (V*inv(V) = I), and `build_vp` = P*V with the
+jitter offset in P's column 2; `gamepatch::pack`/`unpack` round-trip and the little-endian
+3-byte layout (RET4 -> 0x4C2); `taa::transpose_for_hlsl` involution, `identity`, and
+`capture_rank` ordering (screen-shaped beats square regardless of pixel count; within a
+class larger wins — drives and restores the BACK_W/BACK_H atomics in-test); and the
+`cfg::diag_code`/`diag_name` round-trip.
+
+**Note.** Plain `cargo test` (host x64) still fails to compile by design: the const ABI
+asserts (`size_of::<usize>() == 4`, `ScDesc` offsets, `SubresourceData` size) pin the 32-bit
+layout. The project's test command always passes `--target i686-pc-windows-msvc`.
+
+---
+
+## 19. Session 52 (cont.) — smoketest is now an official tier: `run_tests.ps1 -Part smoke`
+
+**The tier.** `run_tests.ps1` gains `-Part smoke` (included in the default `-Part all`,
+between `rust` and `live`): fresh i686 release build -> deploy under both loader names
+(`d3d11.dll` + `dxgi.dll`) with md5 verified against the build -> rustc-build
+`smoketest.exe` (crt-static) -> run from `smoketest_bin/`. Needs a GPU, launches no game;
+the proxy forwards to native D3D11/DXGI (SysWOW64 full path) — no DXVK anywhere in the
+chain. Verified: PASS, exit 0, deployed md5 `25d6b865...` on all three files.
+
+**smoketest.rs fixes that made it gateable.**
+- **Exit codes:** `main()` used to always exit 0 — PASS/FAIL was print-only, so a suite
+  gate would have been vacuous. Every FAIL path now goes through `fail()` (exit 1);
+  PASS exits 0.
+- **Log rotation at startup:** `logs/proxy.log` is renamed to `proxy_smoke_prev.log`
+  before the proxy loads (the proxy opens the log lazily, so this is race-free), so the
+  hook-chain check can only see hits from its own run. A running game's proxy holds the
+  file open and rotation fails harmlessly — run the tier with no game running.
+- **`LOGP` constant** for the (proxy-hardcoded) log path, read back as the evidence.
+
+**Verified run.** LoadLibrary both proxies -> `D3D11CreateDevice` -> `CreateDXGIFactory1`
+-> slot-15 probe -> slot-10 `CreateSwapChain` -> two depth-stencil textures -> `Present`
+x4; proxy log shows `hook CreateSwapChain`, `hook Present`, `present #1..#4`; suite exit 0.

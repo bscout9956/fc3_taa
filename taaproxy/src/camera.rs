@@ -673,9 +673,17 @@ fn pos_w_tol() -> f32 {
 }
 
 fn decode(f: &[f32]) -> Result<Camera, &'static str> {
+    decode_with(f, pos_w_tol(), m11_sign())
+}
+
+/// Pure core of [`decode`]: the two settings the guards consume (`pos_w_tol`,
+/// `m11_sign`) arrive as parameters instead of being read from the cfg section,
+/// so every guard below is unit-testable without shared state. `decode` is the
+/// only production caller and reads them exactly as before.
+fn decode_with(f: &[f32], pos_w_tol: f32, m11_sign: f32) -> Result<Camera, &'static str> {
     // A point, not a direction.
     let pw = f[POS_IDX + 3];
-    let tol = pos_w_tol();
+    let tol = pos_w_tol;
     if tol > 0.0 {
         if !((pw - 1.0).abs() <= tol) {
             return Err("pos_w");
@@ -718,7 +726,7 @@ fn decode(f: &[f32]) -> Result<Camera, &'static str> {
         return Err("identity");
     }
 
-    let s = m11_sign();
+    let s = m11_sign;
     let r = [
         [head[0][0] / m00, head[0][1] / m00, head[0][2] / m00],
         [s * head[1][0] / m11_abs, s * head[1][1] / m11_abs, s * head[1][2] / m11_abs],
@@ -1292,4 +1300,328 @@ pub fn report() -> Option<String> {
         fwd[0], fwd[1], fwd[2], yaw, pitch,
         clip[0], clip[1], clip[2], clip[3], d, r
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests: the decode guards and the camera matrix builders. Pure logic
+// only — nothing here touches the shared section, WinAPI, or the environment.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_cam() -> Camera {
+        Camera {
+            m00: 0.8,
+            m11: 1.4,
+            m22: -0.5,
+            m23: -0.1,
+            r: [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            pos: [100.0, 200.0, 300.0],
+        }
+    }
+
+    /// Build the float layout `decode` consumes from a camera: matrix rows
+    /// [m00*r0 | 0], [m11*r1 | 0], [-m22*r3head | m23], [-r2 | 0], then the
+    /// position at POS_IDX. Inverse of the decode's own extraction, so the
+    /// round-trip tests exercise the real field recovery, not a mirror of it.
+    fn encode(cam: &Camera, pos_w: f32) -> Vec<f32> {
+        let mut f = vec![0.0f32; POS_IDX + 4];
+        let head3 = [-cam.r[2][0], -cam.r[2][1], -cam.r[2][2]];
+        let head2 = [-cam.m22 * head3[0], -cam.m22 * head3[1], -cam.m22 * head3[2]];
+        let rows: [[f32; 3]; 4] = [
+            [cam.m00 * cam.r[0][0], cam.m00 * cam.r[0][1], cam.m00 * cam.r[0][2]],
+            [cam.m11 * cam.r[1][0], cam.m11 * cam.r[1][1], cam.m11 * cam.r[1][2]],
+            head2,
+            head3,
+        ];
+        for r in 0..4 {
+            f[r * 4] = rows[r][0];
+            f[r * 4 + 1] = rows[r][1];
+            f[r * 4 + 2] = rows[r][2];
+        }
+        f[11] = cam.m23;
+        f[POS_IDX] = cam.pos[0];
+        f[POS_IDX + 1] = cam.pos[1];
+        f[POS_IDX + 2] = cam.pos[2];
+        f[POS_IDX + 3] = pos_w;
+        f
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() <= 1e-6
+    }
+
+    fn expect_err(f: &[f32], tol: f32, sign: f32) -> &'static str {
+        match decode_with(f, tol, sign) {
+            Err(guard) => guard,
+            Ok(_) => panic!("expected rejection, got Ok"),
+        }
+    }
+
+    #[test]
+    fn decode_round_trips_a_camera() {
+        let cam = valid_cam();
+        let out = decode_with(&encode(&cam, 1.0), 0.2, 1.0).expect("valid buffer decodes");
+        assert!(close(out.m00, cam.m00) && close(out.m11, cam.m11));
+        assert!(close(out.m22, cam.m22) && close(out.m23, cam.m23));
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!(close(out.r[i][j], cam.r[i][j]), "r[{i}][{j}]");
+            }
+            assert!(close(out.pos[i], cam.pos[i]), "pos[{i}]");
+        }
+    }
+
+    #[test]
+    fn decode_round_trips_a_rotated_camera() {
+        // 90-degree rotation about z, with the in-world projection scalars the
+        // audit observed (m00=0.804380, m11=1.430009) at a realistic position.
+        let cam = Camera {
+            m00: 0.804380,
+            m11: 1.430009,
+            m22: -0.25,
+            m23: -0.1,
+            r: [
+                [0.0, -1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            pos: [1254.0, -37.5, 89.25],
+        };
+        let out = decode_with(&encode(&cam, 1.0), 0.2, 1.0).expect("decodes");
+        assert!(close(out.m00, cam.m00) && close(out.m11, cam.m11));
+        assert!(close(out.m22, cam.m22) && close(out.m23, cam.m23));
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!(close(out.r[i][j], cam.r[i][j]));
+            }
+        }
+    }
+
+    #[test]
+    fn decode_rejects_pos_w_outside_tolerance() {
+        let cam = valid_cam();
+        // tol=0.2 (the shipped default): 1.5 is outside, 1.1 is inside.
+        assert_eq!(expect_err(&encode(&cam, 1.5), 0.2, 1.0), "pos_w");
+        assert!(decode_with(&encode(&cam, 1.1), 0.2, 1.0).is_ok());
+        // tol=0 keeps the original exact ==1.0 comparison (session 41's guard).
+        assert_eq!(expect_err(&encode(&cam, 1.0001), 0.0, 1.0), "pos_w");
+        assert!(decode_with(&encode(&cam, 1.0), 0.0, 1.0).is_ok());
+    }
+
+    #[test]
+    fn decode_rejects_nonzero_w_column() {
+        let cam = valid_cam();
+        let mut f = encode(&cam, 1.0);
+        f[3] = 1.0; // P*R carries no translation; a nonzero w column is not it.
+        assert_eq!(expect_err(&f, 0.2, 1.0), "w_col");
+    }
+
+    #[test]
+    fn decode_rejects_degenerate_row_norms() {
+        let cam = valid_cam();
+        let mut f = encode(&cam, 1.0);
+        f[0] = 0.0;
+        f[1] = 0.0;
+        f[2] = 0.0; // m00 decodes to 0, below the 1e-4 floor.
+        assert_eq!(expect_err(&f, 0.2, 1.0), "norms");
+    }
+
+    #[test]
+    fn decode_rejects_out_of_range_m22_and_m23() {
+        let cam = valid_cam();
+        let mut f = encode(&cam, 1.0);
+        f[11] = 2.0; // m23 is about -zn; anything >= 1 is not this buffer.
+        assert_eq!(expect_err(&f, 0.2, 1.0), "m22m23");
+        // m22 collapsing to zero (row2 head orthogonal to row3 head) also fails.
+        let mut cam0 = valid_cam();
+        cam0.m22 = 0.0;
+        assert_eq!(expect_err(&encode(&cam0, 1.0), 0.2, 1.0), "m22m23");
+    }
+
+    #[test]
+    fn decode_rejects_the_identity_position() {
+        // A camera standing exactly on the world origin is unwritten or identity,
+        // not a player location; publishing it latched a frozen resolve once.
+        let mut cam = valid_cam();
+        cam.pos = [0.0, 0.0, 0.0];
+        assert_eq!(expect_err(&encode(&cam, 1.0), 0.2, 1.0), "identity");
+    }
+
+    #[test]
+    fn decode_rejects_non_unit_view_axis() {
+        let cam = valid_cam();
+        let mut f = encode(&cam, 1.0);
+        // Scale row3's head to length 2: r[2] decodes to (0,0,2), norm 2.
+        // m22 still recovers (head2 is orthogonal-consistent), so the failure
+        // is the orthogonality guard itself.
+        f[12] = 0.0;
+        f[13] = 0.0;
+        f[14] = -2.0;
+        assert_eq!(expect_err(&f, 0.2, 1.0), "ortho_norm");
+    }
+
+    #[test]
+    fn decode_rejects_non_orthogonal_rotation_rows() {
+        // Two unit rows that are not perpendicular: r1 = (0.6, 0.8, 0).
+        let cam = Camera {
+            m00: 0.8,
+            m11: 1.4,
+            m22: -0.5,
+            m23: -0.1,
+            r: [
+                [1.0, 0.0, 0.0],
+                [0.6, 0.8, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            pos: [100.0, 200.0, 300.0],
+        };
+        assert_eq!(expect_err(&encode(&cam, 1.0), 0.2, 1.0), "ortho_dot");
+    }
+
+    #[test]
+    fn decode_applies_m11_sign() {
+        let cam = valid_cam(); // r[1] = (0,1,0), m11 = 1.4
+        // s = -1 flips the decoded row and negates m11.
+        let out = decode_with(&encode(&cam, 1.0), 0.2, -1.0).expect("decodes");
+        assert!(close(out.m11, -1.4));
+        assert!(close(out.r[1][1], -1.0));
+        // s = +1 leaves it untouched.
+        let out2 = decode_with(&encode(&cam, 1.0), 0.2, 1.0).expect("decodes");
+        assert!(close(out2.m11, 1.4));
+        assert!(close(out2.r[1][1], 1.0));
+    }
+
+    #[test]
+    fn norm3_and_dot3_basics() {
+        assert!(close(norm3(&[3.0, 4.0, 0.0]), 5.0));
+        assert!(close(norm3(&[0.0, 0.0, 0.0]), 0.0));
+        assert!(close(dot3(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]), 32.0));
+        assert!(close(dot3(&[1.0, 0.0, 0.0], &[0.0, 1.0, 0.0]), 0.0));
+    }
+
+    fn mat_mul(a: &M4, b: &M4) -> M4 {
+        let mut out = [[0f32; 4]; 4];
+        for i in 0..4 {
+            for j in 0..4 {
+                out[i][j] = (0..4).map(|k| a[i][k] * b[k][j]).sum();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn build_v_is_rotation_plus_minus_rotation_times_position() {
+        let cam = Camera {
+            m00: 0.8,
+            m11: 1.4,
+            m22: -0.5,
+            m23: -0.1,
+            r: [
+                [0.0, -1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            pos: [1.5, -2.5, 4.0],
+        };
+        let v = build_v(&cam);
+        // Rotation rows are r itself.
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!(close(v[i][j], cam.r[i][j]));
+            }
+        }
+        // Translation is -R*pos: R*pos = (2.5, 1.5, 4) -> (-2.5, -1.5, -4).
+        assert!(close(v[0][3], -2.5));
+        assert!(close(v[1][3], -1.5));
+        assert!(close(v[2][3], -4.0));
+        assert_eq!(v[3], [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn inv_view_inverts_build_v() {
+        let cam = Camera {
+            m00: 0.804380,
+            m11: 1.430009,
+            m22: -0.25,
+            m23: -0.1,
+            r: [
+                [0.0, -1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            pos: [1254.0, -37.5, 89.25],
+        };
+        // V*inv(V) = I: the rotation is orthonormal by the decode's own guard,
+        // and the translations cancel (R*pos - R*pos = 0).
+        let p = mat_mul(&build_v(&cam), &inv_view(&cam));
+        for i in 0..4 {
+            for j in 0..4 {
+                let expect = if i == j { 1.0 } else { 0.0 };
+                assert!(
+                    (p[i][j] - expect).abs() < 1e-4,
+                    "V*inv(V)[{i}][{j}] = {}",
+                    p[i][j]
+                );
+            }
+        }
+        // inv_view carries +pos (world-from-view), not -R^T*pos: the wrong sign
+        // offsets every reprojected pixel by twice the camera position.
+        let iv = inv_view(&cam);
+        assert!(close(iv[0][3], cam.pos[0]));
+        assert!(close(iv[1][3], cam.pos[1]));
+        assert!(close(iv[2][3], cam.pos[2]));
+    }
+
+    #[test]
+    fn build_vp_is_p_times_v_with_jitter_in_column_two() {
+        let cam = Camera {
+            m00: 2.0,
+            m11: 3.0,
+            m22: -0.5,
+            m23: -0.1,
+            r: [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            pos: [10.0, 20.0, 30.0],
+        };
+        // V = [I | -pos]. Hand-computed P*V (row-major):
+        //   row0 = 2*v0        = [2, 0, 0, -20]
+        //   row1 = 3*v1        = [0, 3, 0, -60]
+        //   row2 = -0.5*v2 - 0.1*v3 = [0, 0, -0.5, 14.9]
+        //   row3 = -v2         = [0, 0, -1, 30]
+        let vp = build_vp(&cam, None);
+        let expect: M4 = [
+            [2.0, 0.0, 0.0, -20.0],
+            [0.0, 3.0, 0.0, -60.0],
+            [0.0, 0.0, -0.5, 14.9],
+            [0.0, 0.0, -1.0, 30.0],
+        ];
+        for i in 0..4 {
+            for j in 0..4 {
+                assert!((vp[i][j] - expect[i][j]).abs() < 1e-4, "vp[{i}][{j}]");
+            }
+        }
+        // Jitter (0.25, -0.25) enters P column 2 as (-jx, -jy) = (-0.25, +0.25),
+        // shifting rows 0 and 1 by -0.25*v2 and +0.25*v2 respectively.
+        let vpj = build_vp(&cam, Some((0.25, -0.25)));
+        let expectj: M4 = [
+            [2.0, 0.0, -0.25, -12.5],
+            [0.0, 3.0, 0.25, -67.5],
+            [0.0, 0.0, -0.5, 14.9],
+            [0.0, 0.0, -1.0, 30.0],
+        ];
+        for i in 0..4 {
+            for j in 0..4 {
+                assert!((vpj[i][j] - expectj[i][j]).abs() < 1e-4, "vpj[{i}][{j}]");
+            }
+        }
+    }
 }

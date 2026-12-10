@@ -620,3 +620,26 @@ pub fn set_rb_frames(frames: &[u32]) {
         frames.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
     ));
 }
+
+// ---------------------------------------------------------------------------
+// Unit tests: the diagnostic-mode name/code mapping. Pure — no section access.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diag_code_and_name_round_trip() {
+        // The HUD/env names and the section word must stay symmetric: every code
+        // diag_code can produce maps back through diag_name, and vice versa.
+        for (name, code) in [("const", 1), ("pass", 2), ("vb", 3)] {
+            assert_eq!(diag_code(Some(name)), code);
+            assert_eq!(diag_name(code), name);
+        }
+        // Absent or unrecognized falls to off/0 on both sides.
+        assert_eq!(diag_code(None), 0);
+        assert_eq!(diag_code(Some("nonsense")), 0);
+        assert_eq!(diag_name(0), "off");
+        assert_eq!(diag_name(99), "off");
+    }
+}

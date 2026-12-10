@@ -4354,3 +4354,65 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Unit tests: the pure helpers behind the resolve's constant-buffer upload and
+// capture selection. No D3D calls, no shared section.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_is_the_multiplicative_unit() {
+        let i = identity();
+        for r in 0..4 {
+            for c in 0..4 {
+                assert_eq!(i[r][c], if r == c { 1.0 } else { 0.0 });
+            }
+        }
+    }
+
+    #[test]
+    fn transpose_for_hlsl_swaps_rows_and_columns_and_is_an_involution() {
+        let m = [
+            [1.0, 2.0, 3.0, 4.0],
+            [5.0, 6.0, 7.0, 8.0],
+            [9.0, 10.0, 11.0, 12.0],
+            [13.0, 14.0, 15.0, 16.0],
+        ];
+        let t = transpose_for_hlsl(m);
+        for i in 0..4 {
+            for j in 0..4 {
+                assert_eq!(t[i][j], m[j][i]);
+            }
+        }
+        // Transposing twice returns the original — the cbuffer layout must be
+        // recoverable, and the identity default must survive the round trip.
+        assert_eq!(transpose_for_hlsl(t), m);
+        assert_eq!(transpose_for_hlsl(identity()), identity());
+    }
+
+    #[test]
+    fn capture_rank_prefers_screen_shape_then_size() {
+        // Drive back_size() through the private atomics, then restore the
+        // previous values so parallel tests never inherit them.
+        let (ow, oh) = back_size();
+        BACK_W.store(640, Ordering::Relaxed);
+        BACK_H.store(360, Ordering::Relaxed);
+
+        // Screen-shaped outranks every square attachment regardless of size:
+        // a 512x512 shadow map (262k px) must not displace a 640x360 screen
+        // depth (230k px).
+        assert!(capture_rank(640, 360) > capture_rank(512, 512));
+        // Within the screen-shaped class the larger buffer wins.
+        assert!(capture_rank(1280, 720) > capture_rank(640, 360));
+        // Within the square class the larger wins too.
+        assert!(capture_rank(1024, 1024) > capture_rank(256, 256));
+        // A zero-sized attachment never outranks a real one.
+        assert!(capture_rank(640, 360) > capture_rank(0, 0));
+
+        BACK_W.store(ow, Ordering::Relaxed);
+        BACK_H.store(oh, Ordering::Relaxed);
+    }
+}
+
