@@ -784,17 +784,26 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
         }
         if camera::watch_enabled()
             && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
-            && PROBE_USR.fetch_add(1, Ordering::Relaxed) < 4096
         {
-            if let Some(b) = bound {
-                let n = b.min(4096);
-                if n >= camera::MIN_LEN {
-                    camera::note(
-                        p_dst_resource as usize,
-                        4,
-                        p_src_data as usize,
-                        unsafe { std::slice::from_raw_parts(p_src_data, n) },
-                    );
+            // Full rate for the first 4096, then 1-in-64 sampling instead of silence.
+            // The old hard budget died during scene init, so an in-world switch to
+            // UpdateSubresource delivery would have looked like "no camera anywhere"
+            // rather than "camera arriving by a path the probe stopped watching".
+            let n_seen = PROBE_USR.fetch_add(1, Ordering::Relaxed);
+            if n_seen == 4096 {
+                log("probe: usr budget exhausted; sampling 1/64 thereafter");
+            }
+            if n_seen < 4096 || n_seen % 64 == 0 {
+                if let Some(b) = bound {
+                    let n = b.min(4096);
+                    if n >= camera::MIN_LEN {
+                        camera::note(
+                            p_dst_resource as usize,
+                            4,
+                            p_src_data as usize,
+                            unsafe { std::slice::from_raw_parts(p_src_data, n) },
+                        );
+                    }
                 }
             }
         }
