@@ -29,7 +29,13 @@ param(
     # naming Map must not also skip Unmap.
     [string]$SkipHooks = '',
     # Arm the full dump burst this many ms after load. 0 leaves it to the HUD.
-    [string]$DumpArmMs = '0'
+    [string]$DumpArmMs = '0',
+    # Decode-measurement mode: arm the camera decode probe (plus resolve/jitter/verbose)
+    # through env so an unattended, scripted run captures the reject/decode log. The F10
+    # HUD ignores injected keypresses, so these knobs cannot be toggled at runtime for a
+    # run driven by the harness; env is the only reproducible path. Off by default so the
+    # shipping launch (resolve disabled, probe off) is unchanged.
+    [string]$Measure = '0'
 )
 
 # Start from a clean slate. A shell that ran an older version of this script, or an
@@ -42,8 +48,17 @@ Get-ChildItem Env: | Where-Object { $_.Name -like 'FC3_TAA_*' } | ForEach-Object
 if ($NoHooks -ne '0') { $env:FC3_TAA_NOHOOKS = $NoHooks }
 if ($SkipHooks -ne '') { $env:FC3_TAA_SKIP_HOOKS = $SkipHooks }
 if ($DumpArmMs -ne '0') { $env:FC3_TAA_DUMPARM_MS = $DumpArmMs }
+if ($Measure -ne '0') {
+    # Run-1 measurement config: resolve on, camera decode probe on, jitter on (required
+    # for temporal sampling), verbose logging on. Set after the env-clear so it survives.
+    $env:FC3_TAA = '1'
+    $env:FC3_TAA_CAM = '1'
+    $env:FC3_TAA_JITTER = '1'
+    $env:FC3_TAA_VERBOSE = '1'
+}
 
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks' DUMPARM_MS=$DumpArmMs"
+if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter+verbose armed via env" }
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 # FC3_TAA is no longer set here, so the resolve starts at its shipping default: off.
 # Say so, or the first launch after this change looks like a regression.
