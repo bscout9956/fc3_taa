@@ -133,10 +133,19 @@ def focus(pid: int) -> int:
     if fg == h:
         return h
     fg_tid = user32.GetWindowThreadProcessId(fg, None)
-    my_tid = user32.GetCurrentThreadId()
+    # GetCurrentThreadId lives in kernel32, not user32; the user32 lookup raised
+    # AttributeError and took the whole `enter` path down with it.
+    my_tid = ctypes.windll.kernel32.GetCurrentThreadId()
     attached = False
     if fg_tid and fg_tid != my_tid:
         attached = bool(user32.AttachThreadInput(my_tid, fg_tid, True))
+    if not attached:
+        # AttachThreadInput fails when the foreground thread will not accept the
+        # attach (here: the hosting console). A synthetic ALT tap releases the
+        # foreground lock for one call, which is what makes SetForegroundWindow stick.
+        user32.keybd_event(0x12, 0, 0, 0)
+        user32.keybd_event(0x12, 0, 2, 0)
+        time.sleep(0.15)
     user32.SetForegroundWindow(h)
     time.sleep(0.25)
     if attached:
@@ -200,11 +209,20 @@ def enter_press(hold_ms: int = 120) -> None:
 
 
 def click_at(hwnd: int, x: int, y: int, settle_ms: int = 250) -> None:
-    r = wt.RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(r))
-    vw, vh = r.right - r.left, r.bottom - r.top
-    nx = int((x * 65535) / max(vw - 1, 1))
-    ny = int((y * 65535) / max(vh - 1, 1))
+    # x,y are window-relative (the capture is the window rect). MOUSEEVENTF_ABSOLUTE
+    # with VIRTUALDESK normalises against the *virtual desktop*, not the window, so
+    # normalising by the window size only coincides when the window covers the whole
+    # desktop. Convert to screen space first, then normalise by the virtual desktop.
+    # The capture is the client area, so window-relative means client-relative:
+    # map from the client origin, not GetWindowRect (which includes the frame and
+    # title bar, and would land every click ~26px high).
+    pt = wt.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(pt))
+    vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+    sx, sy = pt.x + x, pt.y + y
+    nx = int(((sx - vx) * 65535) / max(vw - 1, 1))
+    ny = int(((sy - vy) * 65535) / max(vh - 1, 1))
 
     def mv(flags):
         return _INPUT(0, _INPUT._U(mi=_MOUSEINPUT(
@@ -284,6 +302,10 @@ def cmd_status(pid: int) -> int:
 
 def cmd_enter(pid: int, wait_s: float) -> int:
     import fc3_state
+
+    def state():
+        return fc3_state.classify(fc3_state.read_names(pid))
+
     h = focus(pid)
     if not h:
         print("FAIL: window not found or focus not taken")
@@ -292,11 +314,21 @@ def cmd_enter(pid: int, wait_s: float) -> int:
     enter_press()
     time.sleep(0.8)
     enter_press()
-    print(f"waiting {wait_s}s for the world")
-    time.sleep(wait_s)
-    # confirm with the RE-derived state readout, not vision
-    names = fc3_state.read_names(pid)
-    st = fc3_state.classify(names)
+    # Poll the RE-derived state readout rather than sleeping a fixed span. The world
+    # loads in ~20 s on an SSD; a 170 s sleep was pure idle, and the reason the old
+    # code slept at all was that a short wait could report a false negative. Polling
+    # removes that trade-off: it returns the moment the state confirms, and only
+    # times out at the ceiling.
+    deadline = time.time() + wait_s
+    st = STATE_UNKNOWN
+    while True:
+        st = state()
+        if st == STATE_IN_GAME:
+            print(f"state after nav: {STATE_NAMES.get(st, st)} (after {wait_s - (deadline - time.time()):.0f}s)")
+            return 0
+        if time.time() >= deadline:
+            break
+        time.sleep(3.0)
     print(f"state after nav: {STATE_NAMES.get(st, st)}")
     return 0 if st == STATE_IN_GAME else 2
 
@@ -312,7 +344,7 @@ def main() -> int:
     if cmd == "status":
         return cmd_status(pid)
     if cmd == "enter":
-        wait_s = 170.0
+        wait_s = 90.0
         if "--wait" in sys.argv:
             wait_s = float(sys.argv[sys.argv.index("--wait") + 1])
         return cmd_enter(pid, wait_s)
