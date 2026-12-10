@@ -31,8 +31,8 @@ const IMAGE_BASE: usize = 0x10000000;
 
 /// Words written into the section. 132..140 sits in the free gap between
 /// OFF_TAA_OFF (128) and OFF_DSV (200), so nothing existing moves.
-const OFF_STATE: usize = 132;
-const OFF_PAUSE_SEEN: usize = 136;
+pub const OFF_STATE: usize = 132;
+pub const OFF_PAUSE_SEEN: usize = 136;
 
 pub const STATE_UNKNOWN: u32 = 0;
 pub const STATE_MAIN_MENU: u32 = 1;

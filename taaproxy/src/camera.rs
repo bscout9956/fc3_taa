@@ -74,7 +74,7 @@ const FILE_MAP_WRITE: u32 = 0x0002;
 /// A named section is shared by every image in the process, so both sides reach the same
 /// bytes. The first instance creates it and the second opens the same object; it lives
 /// as long as the process because the handle is never closed.
-const SHM_NAME: &str = "Local\\FC3TAA_Cam";
+pub const SHM_NAME: &str = "Local\\FC3TAA_Cam";
 
 // Offsets into the section. seq is odd while a writer is mid-update, so a reader can
 // tell a torn read from a complete one without locking across two images.
@@ -113,7 +113,7 @@ const OFF_PATCH_SKIP: usize = 120;
 ///
 /// Only ONE image polls the key (lib.rs gates it on `dxgi.dll`), because two pollers
 /// flipping one shared flag would cancel each other out and the toggle would do nothing.
-const OFF_TAA_OFF: usize = 128;
+pub const OFF_TAA_OFF: usize = 128;
 /// The depth-stencil view the rendering image bound last (`ID3D11DepthStencilView*`).
 ///
 /// Published by the image that hooks `OMSetRenderTargets` (`[d3d11.dll]`) so the
@@ -1002,7 +1002,7 @@ pub fn stats() -> (u64, u64) {
 
 /// A 2x2 grid at +-0.25 px. Four distinct sub-pixel positions, so four frames
 /// together sample the area of one pixel rather than stacking on one point.
-fn jitter_px(k: u32) -> (f32, f32) {
+pub fn jitter_px(k: u32) -> (f32, f32) {
     match k % 4 {
         0 => (-0.25, -0.25),
         1 => (0.25, -0.25),

@@ -27,12 +27,15 @@ use std::collections::HashSet;
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-mod taa;
-mod camera;
-mod cfg;
+// taa/camera/cfg/gamestate are pub so the integration tests under tests/ can reach
+// their pure logic (state classification, depth-gate verdict, jitter pattern, shared
+// section ABI). hud/gamepatch stay private; nothing outside the crate drives them.
+pub mod taa;
+pub mod camera;
+pub mod cfg;
 mod hud;
 mod gamepatch;
-mod gamestate;
+pub mod gamestate;
 
 type HRESULT = i32;
 type UINT = u32;

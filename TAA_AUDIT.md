@@ -566,3 +566,28 @@ so the single scene-depth domain the mask is built from cannot cover the ridges.
 coverage there would need a second reprojection domain — or extending the capture to that
 256x256 attachment. The 256x256's exact rendering role is not pinned down further this
 session. Evidence recorded; no mask redesign.
+
+---
+
+## 11. Regression test suite (session 51)
+
+**Layout.** `tools/run_tests.ps1` runs both halves and exits 0 iff all pass; `-Part rust`
+and `-Part live` run one half. Rust tests live in `taaproxy/tests/` (separate files, not
+inline in `lib.rs`/`taa.rs`); the live test is `tests/live_depth.py`, driven through
+`tools/fc3_ctl.py` + `tools/launch_game.ps1`.
+
+**Rust (`cargo test`, 19 tests).** State classification; the `writes_depth` content gate
+thresholds; the jitter grid; the shared-section ABI (cfg/camera offsets, flag bits);
+SHOWDEPTH label <-> shader consistency. Source changes were visibility-only.
+
+**Live (real game).** Five areas, each an assert that exits 0/1: state agreement (memory
+read == in-process publish, in-world), cfg round-trip (B_TAA, showdepth), resolve
+(`depth=true`, resolve seen), depthgate (capture_ready, cleared_rejected,
+writes_depth_seen), showdepth (modes 0-5 structural characteristics).
+
+**SHOWDEPTH verdicts (verified this session).** mode 0/3 scene-like (distinct ~44k);
+mode 1 grayscale depth (achromatic 0.95); mode 2 validity mask (magenta sky 51% + green
+geometry 41%); mode 4 linearised grayscale (blue 0); mode 5 reason map — **camera-dependent
+mix**, reproduced as red R_PREVW 51% + cyan R_PREVSKY 41% across two runs (a one-off manual
+capture showed green R_ACCEPT 39%). Pinned structurally, not by exact ratios; see
+CURRENT-ISSUES.md §17 for the stale-camera connection.

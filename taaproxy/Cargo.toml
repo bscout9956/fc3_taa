@@ -5,7 +5,10 @@ edition = "2021"
 
 [lib]
 name = "taaproxy"
-crate-type = ["cdylib"]
+# cdylib is the shipped artifact (deployed as d3d11.dll / dxgi.dll). rlib is added
+# so the integration tests under tests/ can link the crate; it does not change the
+# deployed binary or its export surface.
+crate-type = ["cdylib", "rlib"]
 
 [profile.release]
 opt-level = 2

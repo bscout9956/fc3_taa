@@ -1120,3 +1120,38 @@ depth selection is still not an option.
 
 **Harness.** `fc3_ctl.py enter` now polls the state readout instead of sleeping 170 s;
 the world loads in ~20 s. AGENTS.md updated.
+
+---
+
+## 17. Session 51 — regression test suite landed; mode-5 pins the stale-camera symptom
+
+**The suite.** `tools/run_tests.ps1` is the single entry point (`-Part rust` / `-Part live`
+to run one half); exit 0 iff everything passes. Rust side: `taaproxy/tests/` — three files,
+19 tests, `cargo test`. Live side: `tests/live_depth.py` — launches the real game through
+the harness, navigates in, and asserts the depth surfaces. All green on the current build.
+
+**What the Rust tests pin** (visibility-only source changes; no behavior change): state
+classification (the five name objects, `endofgame` as the in-world discriminator, `pause`
+as a one-way latch), the `writes_depth` content gate (0.5 distinct floor / 2.0 dominant
+ceiling, 640x360 and 1280x720 screen shapes), the 4-phase 0.5 px jitter grid, the shared
+section ABI (cfg + camera offsets, flag bits), and SHOWDEPTH label <-> shader consistency.
+
+**What the live tests pin:** state agreement (out-of-process memory read == in-process
+publish), the cfg round-trip (B_TAA set, showdepth 2 -> 2.0 -> restored 0.0), `depth=true`
+resolve seen, the depth gate (capture_ready, cleared_rejected, writes_depth_seen), and all
+six SHOWDEPTH modes' structural characteristics.
+
+**Mode 5 — new evidence for the stale camera (§2b / §11 item 0).** The reason map's mix
+is *camera-dependent*, and two consecutive runs reproduced red 51% (R_PREVW, behind the
+previous camera) + cyan 41% (R_PREVSKY, history sample is sky) with green R_ACCEPT at 0.
+A one-off manual capture had shown green 39% instead. Reprojection landing on sky / behind
+the previous camera is exactly what a stale or misaligned previous camera produces, so the
+mode-5 histogram is corroborating evidence for the intermittent camera-upload problem, not
+a test bug. The assertion is therefore structural (a multi-reason map, not flat or the
+solid-blue no-depth fallback); the exact histogram is recorded to
+`evidence/tests/baseline.json` for run-to-run comparison.
+
+**Navigation fix.** `enter` alone was a silent no-op on a cold launch: the engine registers
+the state name objects lazily, so `state=unknown` means the menu is not live yet. The live
+test now waits for `state=main-menu` (`wait_menu_ready`) before pressing Enter, and retries
+once. This is the settle signal the old 170 s sleep was standing in for.

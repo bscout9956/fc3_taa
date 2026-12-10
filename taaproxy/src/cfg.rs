@@ -48,17 +48,17 @@ const PAGE_READWRITE: u32 = 0x04;
 const FILE_MAP_READ: u32 = 0x0004;
 const FILE_MAP_WRITE: u32 = 0x0002;
 
-const SHM_NAME: &str = "Local\\FC3TAA_Cfg";
+pub const SHM_NAME: &str = "Local\\FC3TAA_Cfg";
 const SHM_SIZE: usize = 1024;
 /// Written last by the initialising image so a reader never sees magic before
 /// fields. Both images derive identical values from the same environment, so a
 /// race between two initialisers converges instead of corrupting.
-const MAGIC: u32 = 0x4643_4366; // "FCcf"
+pub const MAGIC: u32 = 0x4643_4366; // "FCcf"
 
 // Word offsets.
-const OFF_MAGIC: usize = 0;
-const OFF_FLAGS_A: usize = 4;
-const OFF_SHOWDEPTH: usize = 12; // f32 bits
+pub const OFF_MAGIC: usize = 0;
+pub const OFF_FLAGS_A: usize = 4;
+pub const OFF_SHOWDEPTH: usize = 12; // f32 bits
 const OFF_DIAG: usize = 16; // 0=off 1=const 2=pass 3=vb
 const OFF_HW: usize = 20; // f32 bits
 const OFF_DT: usize = 24; // f32 bits
@@ -91,23 +91,23 @@ const OFF_CBSCAN_GEN: usize = 120;
 const OFF_PRECLEAR_ARM_GEN: usize = 124;
 
 // FLAGS_A bits.
-const B_TAA: u32 = 1 << 0;
-const B_PASS: u32 = 1 << 1;
-const B_BLIT: u32 = 1 << 2;
-const B_RB: u32 = 1 << 3;
-const B_RAWDEPTH: u32 = 1 << 4;
-const B_CLEARDEPTH: u32 = 1 << 5;
-const B_HISTCOPY: u32 = 1 << 6;
-const B_NOSTATE: u32 = 1 << 7;
-const B_CAM: u32 = 1 << 8;
-const B_CAMSEL: u32 = 1 << 9;
-const B_JITTER: u32 = 1 << 10;
-const B_CAMPROV: u32 = 1 << 11;
-const B_VERBOSE: u32 = 1 << 12;
-const B_DUMP: u32 = 1 << 13;
-const B_CBREAD: u32 = 1 << 14;
-const B_CBCAN: u32 = 1 << 15;
-const B_DUMPGATE: u32 = 1 << 16;
+pub const B_TAA: u32 = 1 << 0;
+pub const B_PASS: u32 = 1 << 1;
+pub const B_BLIT: u32 = 1 << 2;
+pub const B_RB: u32 = 1 << 3;
+pub const B_RAWDEPTH: u32 = 1 << 4;
+pub const B_CLEARDEPTH: u32 = 1 << 5;
+pub const B_HISTCOPY: u32 = 1 << 6;
+pub const B_NOSTATE: u32 = 1 << 7;
+pub const B_CAM: u32 = 1 << 8;
+pub const B_CAMSEL: u32 = 1 << 9;
+pub const B_JITTER: u32 = 1 << 10;
+pub const B_CAMPROV: u32 = 1 << 11;
+pub const B_VERBOSE: u32 = 1 << 12;
+pub const B_DUMP: u32 = 1 << 13;
+pub const B_CBREAD: u32 = 1 << 14;
+pub const B_CBCAN: u32 = 1 << 15;
+pub const B_DUMPGATE: u32 = 1 << 16;
 
 const RBFRAMES_MAX: usize = 6;
 const RB_FRAMES_DEFAULT: [u32; RBFRAMES_MAX] = [0, 1, 2, 9, 49, 299];
