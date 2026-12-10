@@ -719,6 +719,54 @@ const DEPTH_SEEN_CAP: usize = 64;
 type DepthCand = (usize, SyncPtr, u32, u32, u32);
 static DEPTH_ALL: OnceLock<Mutex<Vec<DepthCand>>> = OnceLock::new();
 const DEPTH_ALL_CAP: usize = 32;
+
+/// Every texture the device creates, whatever its bind flags: (pointer, owned ref,
+/// width, height, format, sample count, bind flags). The depth-stencil filter is a
+/// guess about where the scene depth lives, and every buffer it caught turned out
+/// constant; a sweep of everything the device handed us asks the question without
+/// the guess. Owned references are the price of reading them safely much later —
+/// the engine may release a texture between creation and the sweep.
+type AnyTex = (usize, SyncPtr, u32, u32, u32, u32, u32);
+static ALL_TEX: OnceLock<Mutex<Vec<AnyTex>>> = OnceLock::new();
+const ALL_TEX_CAP: usize = 96;
+static ALL_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// Called from the ID3D11Device::CreateTexture2D thunk for every texture, not only
+/// the depth-stencil ones.
+pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
+    if tex.is_null() {
+        return;
+    }
+    let key = tex as usize;
+    let mut all = ALL_TEX.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+    if all.iter().any(|c| c.0 == key) {
+        return;
+    }
+    if all.len() >= ALL_TEX_CAP {
+        for c in all.drain(..) {
+            release(c.1.0);
+        }
+    }
+    let held = SyncPtr(qi(tex, &IID_ID3D11_RESOURCE));
+    all.push((
+        key, held, desc.width, desc.height, desc.format, desc.sample_count, desc.bind_flags,
+    ));
+    drop(all);
+    let k = ALL_TEX_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if k < 400 {
+        log(format!(
+            "taa: [alltex] #{} {:p} {}x{} fmt={} samples={} bind={:#x}",
+            k, tex, desc.width, desc.height, desc.format, desc.sample_count, desc.bind_flags
+        ));
+    }
+}
+
+pub fn all_textures() -> Vec<AnyTex> {
+    match ALL_TEX.get() {
+        Some(m) => m.lock().unwrap().clone(),
+        None => Vec::new(),
+    }
+}
 static DEPTH_PROBE_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 static DEPTH_REFUSE_LOGGED: AtomicU32 = AtomicU32::new(0);
 
@@ -750,6 +798,19 @@ static CAPTURE_SRC: AtomicU64 = AtomicU64::new(0);
 static CAPTURE_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CAPTURE_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CAPTURE_FIRST_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// One capture slot per attachment size. The rebind snapshots alternate between
+/// sizes constantly, and a single capture texture was released and recreated on
+/// every change: the log filled with "capture ready" lines and each copy chased a
+/// target the next snapshot was about to throw away. The map owns the references
+/// for the lifetime of the process; CAPTURE_TEX/SRV/W/H describe the slot that was
+/// captured most recently and are borrowed aliases into it.
+struct CaptureSlot {
+    tex: SyncPtr,
+    srv: SyncPtr,
+}
+static CAPTURES: OnceLock<Mutex<std::collections::HashMap<(u32, u32), CaptureSlot>>> =
+    OnceLock::new();
 /// Diagnostic cap for the unconditional per-clear log in `note_clear_dsv`: a silent
 /// gate miss and a hook that never fires must be distinguishable from the log alone.
 static CLEAR_CALL_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -781,16 +842,12 @@ static CAPTURED: AtomicU32 = AtomicU32::new(0);
 /// guards and released on every path out of this function.
 /// Create the GPU-resident depth capture and its SRV, once, at back-buffer size.
 unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
-    let tex = CAPTURE_TEX.load(Ordering::Relaxed);
-    if !tex.is_null()
-        && CAPTURE_W.load(Ordering::Relaxed) == w
-        && CAPTURE_H.load(Ordering::Relaxed) == h
     {
-        return true;
+        let slots = CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        if slots.lock().unwrap().contains_key(&(w, h)) {
+            return true;
+        }
     }
-    // The SRV belongs to the texture it describes, so both go together.
-    release(CAPTURE_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
-    release(CAPTURE_TEX.swap(std::ptr::null_mut(), Ordering::Relaxed));
 
     let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
     let mut desc = Tex2DDesc {
@@ -827,6 +884,12 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
         return false;
     }
 
+    {
+        let mut slots =
+            CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+        slots.insert((w, h), CaptureSlot { tex: SyncPtr(new_tex), srv: SyncPtr(srv) });
+    }
+    // Borrowed aliases for the slot captured most recently; the map owns both.
     CAPTURE_TEX.store(new_tex, Ordering::Relaxed);
     CAPTURE_SRV.store(srv, Ordering::Relaxed);
     CAPTURE_W.store(w, Ordering::Relaxed);
@@ -855,8 +918,21 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
         }
         return;
     }
+    // The slot for this size, not whichever size was created last: with a per-size
+    // cache those diverge, and copying into the wrong one silently mislabels the
+    // capture the resolve goes on to read.
+    let ctex = {
+        let slots = CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        match slots.lock().unwrap().get(&(w, h)) {
+            Some(s) => s.tex.0,
+            None => return,
+        }
+    };
     let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-    f_copy(ctx, CAPTURE_TEX.load(Ordering::Relaxed), tex);
+    f_copy(ctx, ctex, tex);
+    CAPTURE_TEX.store(ctex, Ordering::Relaxed);
+    CAPTURE_W.store(w, Ordering::Relaxed);
+    CAPTURE_H.store(h, Ordering::Relaxed);
     if CAPTURE_FIRST_LOGGED.swap(1, Ordering::Relaxed) == 0 {
         log(format!(
             "taa: [capture] first copy issued {}x{} src={:p}",
@@ -868,6 +944,126 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
 }
 
 static SNAP_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// Per-source cap for the unbind-moment content report, so a texture that leaves the
+/// OM stage thousands of times does not turn one diagnostic into thousands of stalls.
+static SNAP_STATS: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> =
+    OnceLock::new();
+
+/// Cap for the Present-time readback of the proxy's own capture texture.
+static CAP_READ_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+// --- content-gated depth capture -------------------------------------------------
+//
+// The unbind trigger answers "which attachment just left the output merger", not
+// "which attachment holds this frame's depth". Measured in-world, the 1280x720
+// depth attachments read uniform far at every observable moment while two 640x360
+// ones hold written depth that survives to Present — so last-unbind-wins captures
+// the wrong one and the resolve samples a cleared buffer.
+//
+// The fix decides by content: probe an attachment when it leaves the OM stage,
+// remember whether it holds real depth, and only capture from the ones that do.
+// Verdicts are re-probed on a fixed cadence rather than latched for the run,
+// because an attachment that reads cleared during a level transition may well be
+// written in the world.
+/// Resolves between probes of the same attachment. A verdict latched during world
+/// load says nothing about the in-world frame, and the attachments unbind thousands
+/// of times a second, so a count-based retry would spend all of its budget before
+/// the world ever appears. Spacing by resolved frames keeps every verdict fresh for
+/// the whole run at roughly one stall per attachment per two seconds.
+const DEPTH_PROBE_SPACING: u32 = 120;
+
+/// attachment -> (holds depth, last probe at resolve #). Keyed by texture pointer,
+/// which is stable for the lifetime of the resource.
+static DEPTH_VERDICT: OnceLock<Mutex<std::collections::HashMap<usize, (bool, u32)>>> =
+    OnceLock::new();
+static DEPTH_PROBE_LOGGED: AtomicU32 = AtomicU32::new(0);
+static DGATE_SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
+/// Cap for the source-vs-capture cross-check readbacks.
+static CAP_CMP_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+static CAPTURE_GOOD_RANK: AtomicU64 = AtomicU64::new(0);
+
+/// Rank of the best capture taken so far from an attachment proven to hold depth.
+/// Screen-shaped attachments rank above every square one regardless of size, so a
+/// 512x512 shadow map cannot displace a 640x360 screen depth; within a shape class
+/// the larger buffer wins. Zero means nothing proven has been captured yet.
+fn capture_rank(w: u32, h: u32) -> u64 {
+    let px = (w as u64) * (h as u64);
+    if screen_shaped(w, h) {
+        1 << 40 | px
+    } else {
+        px
+    }
+}
+
+/// Does this attachment hold depth, decided by reading it? Returns None when the
+/// question is still open (never probed, or the readback failed) and Some(false)
+/// only when a probe proved the buffer is cleared or untouched.
+unsafe fn depth_verdict(
+    ctx: *mut c_void,
+    tex: *mut c_void,
+    w: u32,
+    h: u32,
+    fmt: u32,
+) -> Option<bool> {
+    let key = tex as usize;
+    let now = RESOLVES.load(Ordering::Relaxed);
+    if let Some((good, last)) = DEPTH_VERDICT
+        .get()
+        .and_then(|m| m.lock().unwrap().get(&key).copied())
+    {
+        let fresh = now.wrapping_sub(last) < DEPTH_PROBE_SPACING;
+        if fresh {
+            return Some(good);
+        }
+    }
+    let dev = crate::DEVICE.load(Ordering::Relaxed);
+    if dev.is_null() || ctx.is_null() {
+        return None;
+    }
+    let label = format!("dgate_{:x}", key);
+    let stats = match readback_stats(dev, ctx, tex, w, h, fmt, &label, now) {
+        None => return None,
+        Some(v) => v,
+    };
+    let good = stats.writes_depth();
+    DEPTH_VERDICT
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap()
+        .insert(key, (good, now));
+    let k = DEPTH_PROBE_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if k < 64 {
+        log(format!(
+            "taa: [dgate] {:x} {}x{} fmt={} {} (dominant {}/{}, distinct {}, painted {})",
+            key,
+            w,
+            h,
+            fmt,
+            if good { "WRITES DEPTH" } else { "uniform" },
+            stats.dominant,
+            stats.sampled,
+            stats.distinct,
+            stats.nz
+        ));
+    }
+    Some(good)
+}
+
+/// A depth attachment shaped like the screen is a candidate for screen-space
+/// reprojection; a square one is a shadow or atlas map and its depth belongs to
+/// another camera. Compared against the back buffer, which is the resolution the
+/// resolve samples at.
+fn screen_shaped(w: u32, h: u32) -> bool {
+    let (bw, bh) = back_size();
+    if bw == 0 || bh == 0 {
+        return false;
+    }
+    let a = (w as f64) / (h as f64);
+    let b = (bw as f64) / (bh as f64);
+    (a - b).abs() / b < 0.02
+}
 
 /// Rebind snapshot: copy the outgoing depth attachment into the proxy-owned
 /// capture before the renderer replaces it. Draw-call instrumentation proved the
@@ -911,13 +1107,113 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
     if d.width == 0 || d.height == 0 {
         return;
     }
+    // Decide by content before copying. Capturing first and judging afterwards is
+    // what shipped the broken behaviour: every unbind overwrote the capture, and
+    // the last one before Present was always a cleared attachment.
+    let good = depth_verdict(ctx, tex, d.width, d.height, d.format);
+    let rank = capture_rank(d.width, d.height);
+    let best = CAPTURE_GOOD_RANK.load(Ordering::Relaxed);
+    let take = match good {
+        // Proven cleared: never overwrite a capture with it.
+        Some(false) => false,
+        // Undecided: only while nothing proven has been captured, so a failed probe
+        // can never throw away depth we already have.
+        None => best == 0,
+        Some(true) => rank > best,
+    };
+    if !take {
+        let k = DGATE_SKIP_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 24 {
+            log(format!(
+                "taa: [dgate] skip capture {:x} {}x{} fmt={} good={:?} rank={} best={}",
+                tex as usize, d.width, d.height, d.format, good, rank, best
+            ));
+        }
+        return;
+    }
     capture_depth(ctx, tex, d.width, d.height);
+    if good == Some(true) && rank > best {
+        CAPTURE_GOOD_RANK.store(rank, Ordering::Relaxed);
+    }
+    // Cross-check: read the source and the capture back-to-back and compare their
+    // shape statistics. This is the evidence that what the resolve samples is what
+    // the attachment held — the capture is a bare CopyResource, so if the copy were
+    // landing in the wrong slot or failing silently the two would diverge.
+    //
+    // It lives here rather than in the resolve because the resolve's diagnostic block
+    // sits behind early returns that the dxgi image does take, and because readbacks
+    // from this image are the ones proven not to destabilise the driver.
+    if crate::cfg::diag_rawdepth() && !crate::cfg::diag_readback() {
+        let cap = CAPTURES
+            .get()
+            .and_then(|m| m.lock().unwrap().get(&(d.width, d.height)).map(|s| s.tex.0));
+        if let Some(cap) = cap {
+            let dev = crate::DEVICE.load(Ordering::Relaxed);
+            if !dev.is_null() {
+                let k = CAP_CMP_LOGGED.fetch_add(1, Ordering::Relaxed);
+                if k < 8 {
+                    let src = readback_stats(
+                        dev, ctx, tex, d.width, d.height, d.format,
+                        &format!("xchk_src{k}"), RESOLVES.load(Ordering::Relaxed),
+                    );
+                    let cp = readback_stats(
+                        dev, ctx, cap, d.width, d.height, FMT_R24G8_TYPELESS,
+                        &format!("xchk_cap{k}"), RESOLVES.load(Ordering::Relaxed),
+                    );
+                    match (src, cp) {
+                        (Some(a), Some(b)) => log(format!(
+                            "taa: [xchk] {} src={:x} cap={:p} distinct {} vs {} dominant {}/{} vs {}/{} -> {}",
+                            format!("{}x{}", d.width, d.height),
+                            tex as usize, cap, a.distinct, b.distinct,
+                            a.dominant, a.sampled, b.dominant, b.sampled,
+                            if a.writes_depth() == b.writes_depth() { "AGREE" } else { "DIVERGE" },
+                        )),
+                        _ => log("taa: [xchk] readback unavailable"),
+                    }
+                }
+            }
+        }
+    }
     let k = SNAP_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 2000 {
         log(format!(
             "taa: [snap] snapshot #{} src={:p} {}x{} fmt={} samples={}",
             k, tex, d.width, d.height, d.format, d.sample_count
         ));
+    }
+    // ReShade's generic depth addon resets its bookkeeping at three kinds of event,
+    // not one: ClearDepthStencilView, a fullscreen draw, and unbinding the DSV. FC3
+    // never calls ClearDepthStencilView per frame, so the unbind is the only reset we
+    // can observe without draw hooks — and until now it only recorded *which* texture
+    // left the OM stage, never what it held. Reporting the contents here separates
+    // "the engine never wrote scene depth" from "it wrote depth and something wiped
+    // it before the end-of-frame read", which are different bugs with different fixes.
+    // capture_depth above bails when either handle is null, and so must this: in the
+    // resolve image DEVICE can be unset, and readback_stats dereferences it through
+    // ensure_staging without a guard. Passing null here is an access violation inside
+    // OMSetRenderTargets, which is what took the previous run down.
+    let dev = crate::DEVICE.load(Ordering::Relaxed);
+    if crate::cfg::diag_rawdepth() && !dev.is_null() && !ctx.is_null() {
+        let seen = SNAP_STATS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let count = {
+            let mut guard = seen.lock().unwrap();
+            let slot = guard.entry(tex as usize).or_insert(0);
+            *slot += 1;
+            *slot
+        };
+        if count <= 3 {
+            let label = format!("snap{}_{:x}", k, tex as usize);
+            readback_stats(
+                dev,
+                ctx,
+                tex,
+                d.width,
+                d.height,
+                d.format,
+                &label,
+                RESOLVES.load(Ordering::Relaxed),
+            );
+        }
     }
 }
 
@@ -1298,8 +1594,26 @@ fn diag_mode() -> &'static str {
 /// resolves show whether anything ever lands, later ones show whether it survives
 /// accumulation. Callers gate on diag_readback() first, so the small per-call
 /// allocation only happens when readback is on.
+/// Frame at which a HUD-triggered readback window opens, and the value readback
+/// had when it was last checked. The compiled default list only reaches the splash
+/// screen, so ticking "Render-resource readback" in the world has to produce data
+/// without frame numbers being typed into six HUD fields.
+static RB_ARM_AT: AtomicU32 = AtomicU32::new(0);
+static RB_ARM_WAS: AtomicU32 = AtomicU32::new(0);
+
 fn rb_wanted(n: u32) -> bool {
-    crate::cfg::rb_frames().contains(&n)
+    if crate::cfg::rb_frames().contains(&n) {
+        return true;
+    }
+    let at = RB_ARM_AT.load(Ordering::Relaxed);
+    if at == 0 {
+        return false;
+    }
+    // Three short windows after arming, not a continuous run: readback stalls the
+    // pipeline, and three moments answer "is it alive, is it stable, does it
+    // survive accumulation" without stalling every frame for two hundred of them.
+    let d = n.wrapping_sub(at);
+    d <= 2 || (120..=122).contains(&d) || (240..=242).contains(&d)
 }
 
 /// Log every distinct swapchain pointer that reaches us. If the game creates more
@@ -2298,6 +2612,42 @@ unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
 /// localised by reading bytes — an all-zero mirror while the game is visibly
 /// rendering means the copy never landed, while a non-zero mirror with a black
 /// frame means the draw did.
+/// What a staging readback says about a buffer's *contents*, as opposed to its
+/// geometry. `dominant` is the largest run of identical pixels among the sampled
+/// ones: a cleared or untouched buffer is one run, a written one is many. That
+/// single number is what lets the capture choose a depth attachment by content
+/// instead of by which one happened to unbind last.
+#[derive(Clone, Copy)]
+pub struct ProbeVerdict {
+    pub sampled: u64,
+    pub dominant: u32,
+    pub distinct: usize,
+    pub nz: u64,
+    pub total: u64,
+}
+
+impl ProbeVerdict {
+    /// True when the buffer holds a written depth field rather than a clear value.
+    ///
+    /// Two tests, because either alone misfires. A clear value repeats, so the
+    /// distinct count collapses; but a buffer that is 98% sky still passes the
+    /// distinct test while carrying almost no information, so the share of pixels
+    /// that differ from the mode has to clear a floor too. Measured in-world, a
+    /// real 1280x720 scene depth read 70648 distinct values with 46% off-mode,
+    /// while cleared attachments read 1 or 2 distinct values.
+    pub fn writes_depth(&self) -> bool {
+        if self.sampled == 0 || self.distinct < DEPTH_MIN_DISTINCT {
+            return false;
+        }
+        let off = (self.sampled - self.dominant as u64) as f64 / self.sampled as f64;
+        off >= 0.02
+    }
+}
+
+/// Fewest distinct pixel values a buffer may hold and still be called written.
+/// A cleared depth-stencil is one value; a nearly cleared one is two or three.
+const DEPTH_MIN_DISTINCT: usize = 32;
+
 unsafe fn readback_stats(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -2307,9 +2657,9 @@ unsafe fn readback_stats(
     fmt: u32,
     label: &str,
     frame: u32,
-) {
+) -> Option<ProbeVerdict> {
     if !ensure_staging(dev, w, h, fmt) {
-        return;
+        return None;
     }
     let staging = STAGING_TEX.load(Ordering::Relaxed);
     let v = vt(ctx);
@@ -2375,7 +2725,7 @@ unsafe fn readback_stats(
         log(format!(
             "taa: [rb] {label} unmappable frame={frame}",
         ));
-        return;
+        return None;
     }
 
     let stride = (w as usize) * 4;
@@ -2386,7 +2736,7 @@ unsafe fn readback_stats(
             "taa: [rb] {label} frame={frame} unusable pitch={pitch} stride={stride}"
         ));
         f_unmap(ctx, staging, 0);
-        return;
+        return None;
     }
     let bytes = std::slice::from_raw_parts(msr.data as *const u8, pitch * rows);
 
@@ -2402,11 +2752,52 @@ unsafe fn readback_stats(
     let mut min_col = w;
     let mut max_col = 0u32;
     let mut quads = [0u64; 4]; // TL, TR, BL, BR
+    // Uniformity sample: every 5th pixel, keyed by its packed word. Depth-stencil
+    // bytes are little-endian here (a far clear reads 0xFFFFFFFF in all four lanes
+    // and an untouched buffer reads zero), so the word is comparable across frames
+    // without knowing which lane holds which depth bits.
+    let mut hist: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    // Spatial report: the same every-fifth-pixel stride, keyed by (region, word) so
+    // each region gets its own distinct count and its own mode. The question this
+    // answers is spatial, not global: a whole-buffer verdict says "written", but the
+    // open defect is that the band above the horizon — where the distant ridges are
+    // drawn — carries nothing in the captured attachment. Eight regions: four row
+    // bands by quarter height (r0 = top quarter, the sky band; r1 = the horizon/ridge
+    // band; r2, r3 below) times two column halves. For a buffer that carries ridge
+    // depth, r0/r1 show distinct values and off-mode pixels; a cleared or ridge-free
+    // buffer reads one value and ~0% off-mode there.
+    let mut reg_hist: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+    let mut reg_sampled = [0u64; 8];
+    let mut sampled: u64 = 0;
+    let mut idx: u64 = 0;
     for (row_i, row) in bytes.chunks(pitch).enumerate() {
         let r = row_i as u32;
         for (col_i, px) in row[..stride].chunks_exact(4).enumerate() {
             let c = col_i as u32;
             let mut painted = false;
+            // Walk every pixel but histogram every fifth, and count only the
+            // histogrammed ones. Both counters matter: using the running total as
+            // the stride made the histogram hold a single entry and read every
+            // attachment as uniform, and using the total as the divisor made every
+            // cleared attachment look written.
+            if idx % 5 == 0 {
+                let word = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                *hist.entry(word).or_insert(0) += 1;
+                sampled += 1;
+                let band = if r < h / 4 {
+                    0
+                } else if r < h / 2 {
+                    1
+                } else if r < h * 3 / 4 {
+                    2
+                } else {
+                    3
+                };
+                let reg = (band * 2 + u64::from(c >= w / 2)) as usize;
+                reg_sampled[reg] += 1;
+                *reg_hist.entry(((reg as u64) << 32) | u64::from(word)).or_insert(0) += 1;
+            }
+            idx += 1;
             for (lane, &b) in px.iter().enumerate() {
                 sum[lane] += b as u64;
                 if b > max[lane] {
@@ -2484,6 +2875,40 @@ unsafe fn readback_stats(
         bbox,
         quads[0], quads[1], quads[2], quads[3]
     ));
+    let dominant = hist.values().max().copied().unwrap_or(0);
+    let mut reg_distinct = [0u32; 8];
+    let mut reg_dom = [0u32; 8];
+    for (&key, &cnt) in reg_hist.iter() {
+        let reg = (key >> 32) as usize;
+        reg_distinct[reg] += 1;
+        if cnt > reg_dom[reg] {
+            reg_dom[reg] = cnt;
+        }
+    }
+    let mut spat = String::new();
+    for reg in 0..8usize {
+        let s = reg_sampled[reg];
+        let off = if s == 0 {
+            0.0
+        } else {
+            (s - reg_dom[reg] as u64) as f64 * 100.0 / s as f64
+        };
+        spat.push_str(&format!(
+            " b{}{}:d={},off={:.1}%",
+            reg / 2,
+            if reg % 2 == 0 { 'L' } else { 'R' },
+            reg_distinct[reg],
+            off
+        ));
+    }
+    log(format!("taa: [spatial] {label} frame={frame} bands:{spat}"));
+    Some(ProbeVerdict {
+        sampled,
+        dominant,
+        distinct: hist.len(),
+        nz,
+        total,
+    })
 }
 
 /// Count the rejection-reason map (SHOWDEPTH=5) and log the histogram.
@@ -3232,6 +3657,21 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     f_copy_in(ctx, src_tex, surface);
     let n = RESOLVES.load(Ordering::Relaxed);
 
+    // Opening the readback diagnostic in the HUD arms a window a few frames ahead,
+    // so an in-world click yields data on its own. The transition is what matters,
+    // not the level: a checkbox left on for the whole session arms once.
+    let rb_on = diag_readback();
+    if rb_on != (RB_ARM_WAS.load(Ordering::Relaxed) != 0) {
+        RB_ARM_WAS.store(rb_on as u32, Ordering::Relaxed);
+        if rb_on {
+            RB_ARM_AT.store(n.wrapping_add(1), Ordering::Relaxed);
+            log(format!(
+                "taa: [rb] readback armed at frame {} (windows {}+, {}+, {}+)",
+                n + 1, n + 1, n + 120, n + 240
+            ));
+        }
+    }
+
     // Identity of the resources the temporal path depends on, logged once. The
     // mode-3 pulse proved the history sample hands back the current frame while every
     // other gate checks out (SRV bind readback, ping-pong parity, cbuffer layout, draw
@@ -3391,6 +3831,28 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // implementation-defined byte layout, so read them as "is any of this 0xFF" rather
     // than as R/G/B. A cleared D24S8 gives 0xFF in every depth byte; a buffer the game
     // actually wrote has structure and lower means.
+    // Does the copy the resolve actually reads hold depth? The capture is proxy-owned and
+    // is never bound as a DSV, so reading it here is the safe half of the readback — the
+    // unsafe half was copying DSV-bound attachments from inside OMSetRenderTargets, which
+    // took a driver down. Gated off diag_readback so it runs without the wide sweep.
+    if diag_rawdepth() && !diag_readback() {
+        let cap = CAPTURE_TEX.load(Ordering::Relaxed);
+        if !cap.is_null() && CAPTURED.load(Ordering::Relaxed) != 0 {
+            let k = CAP_READ_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 6 {
+                readback_stats(
+                    crate::DEVICE.load(Ordering::Relaxed),
+                    ctx,
+                    cap,
+                    CAPTURE_W.load(Ordering::Relaxed),
+                    CAPTURE_H.load(Ordering::Relaxed),
+                    FMT_R24G8_TYPELESS,
+                    &format!("capread{k}"),
+                    n,
+                );
+            }
+        }
+    }
     if diag_rawdepth() && diag_readback() && rb_wanted(n) {
         // Every candidate, not just the held one. The held candidate is what the resolve
         // actually reads, but "newest wins" is a guess; the rest answer the question that
@@ -3424,6 +3886,25 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             }
             let label = format!("depthall{i}_{:p}_{}x{}", c.1.0, c.3, c.4);
             readback_stats(dev, ctx, c.1.0, c.3, c.4, c.2, &label, n);
+        }
+        // Wide sweep: every texture the device created, any bind flags, any size.
+        // The depth-stencil filter caught twenty buffers and every one read constant
+        // at every frame, so the question is no longer "which depth buffer" but "is
+        // there any buffer here the game writes scene depth into at all".
+        let all = all_textures();
+        log(format!(
+            "taa: [allsweep] frame={n} tracked={} cap={}",
+            all.len(),
+            ALL_TEX_CAP
+        ));
+        let mut swept = 0;
+        for (i, c) in all.iter().enumerate() {
+            if c.2 == 0 || c.3 == 0 || c.2 > 1920 || c.3 > 1080 || swept >= 48 {
+                continue;
+            }
+            swept += 1;
+            let label = format!("all{i}_{:x}_{}x{}", c.0, c.2, c.3);
+            readback_stats(dev, ctx, c.0 as *mut c_void, c.2, c.3, c.4, &label, n);
         }
         readback_last_dsv(dev, ctx, n);
         // Which DSV actually received geometry this frame, grouped by workload.
