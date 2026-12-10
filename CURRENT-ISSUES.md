@@ -1025,3 +1025,98 @@ signal, runtime probe baselines) is recorded there too, with `tools/stateprobe.p
 `tools/vtscan.py` as the runtime probes and `tools/ghidra_state*.java` as the static
 tracers. Probe tools must stay bitness-safe: the game is 32-bit, so module and
 `MEMORY_BASIC_INFORMATION` layouts differ from a 64-bit caller's defaults.
+## 14. Session 48 — native depth: written but not there when we look
+
+Full write-up in `TAA_AUDIT.md` §10. The short version, for anyone picking this up:
+
+**The scene depth is not missing.** The engine writes it into the 1280x720
+`fmt=44` (R24G8_TYPELESS) depth attachment. Read at the moment the DSV leaves the OM
+stage, that same attachment shows `mean=(128,126,246,130)` with stencil values up to
+132 — real variation. Read at Present, or at an unbind that precedes the geometry
+pass, the identical texture reads `(255,255,255,0)`, i.e. uniform depth 1.0. The §9
+addendum's "depth reads cleared/far everywhere" was therefore a **sampling-time
+artefact**, not a wrong-resource or driver problem.
+
+**Why the earlier sweep missed it.** The wide sweep and the Present-time readback only
+ever looked at Present, and Present is after the depth has been replaced. ReShade's
+generic depth addon is the reference that made this concrete: it treats a depth reset
+as `ClearDepthStencilView` *or* a fullscreen draw *or* an unbind, and copies before the
+reset. FC3 issues no per-frame `ClearDepthStencilView`, so the unbind is the only reset
+observable without draw hooks — and until this session the unbind snapshot logged only
+*which* texture left, never *what it held*.
+
+**Still open.** `capture_depth` overwrites `CAPTURE_TEX` on every unbind, so the resolve
+reads whichever unbind came last — and far moments are among them. Mode 2 is still all
+magenta (`evidence/goal_native/mode2_run14.png`) even though the resolve now reports
+`depth=true` and `src=capture`. Picking the unbind that follows the geometry pass needs
+draw-call attribution.
+
+**Draw hooks are the blocking measurement.** `[drawstats] seen=1 with_dsv=0` against
+~1110 draw calls per the in-game HUD. The slot is correct (13), and 23 contexts get the
+observation hooks, so the hook is landing on a context that is not the one rendering.
+Until that is fixed, "which attachment receives the scene geometry" can only be
+inferred, not measured.
+
+**Two diagnostic crashes, both ours.** Run 12: `dxgi.dll` `0xc0000005` from passing a
+possibly-null `crate::DEVICE` into `readback_stats` (fixed — guard on non-null).
+Run 13: `nvwgf2um.dll` `0xc0000005` with the log ending inside a readback — copying a
+DSV-bound depth attachment from inside `OMSetRenderTargets` is not safe to leave armed.
+Use `FLAGS_A=0x1` (TAA only) for stable in-world runs; that held to resolve #600.
+
+**Tooling.** `tools/fc3_ctl.py` `focus()` had two defects that made in-world entry
+look impossible: `GetCurrentThreadId` was looked up on `user32` instead of `kernel32`
+(hard `AttributeError`), and `SetForegroundWindow` silently fails when `AttachThreadInput`
+is refused — a synthetic ALT tap releases the lock. Both fixed; `enter` now reaches
+in-world reliably.
+
+### 14b. Session 49 — native depth FIXED: the capture picked the wrong attachment
+
+§14 left the depth written-but-not-there-when-we-look. That was half right, and the
+half that was wrong is the one that mattered: it was not a *timing* problem, it was a
+*selection* problem.
+
+Nineteen depth-stencil attachments exist. Reading each one at the moment it leaves the
+output merger separates them cleanly:
+
+| reads | attachments | meaning |
+|---|---|---|
+| 1–2 distinct pixel values | most 1280x720 and 640x360, several 512x512 | cleared, never drawn into |
+| 73,066 distinct, 46% off mode | one 1280x720 | the scene depth |
+| ~4,900 distinct | one 640x360 | a half-res depth field |
+| ~310 distinct | three 512x512 | shadow / atlas maps |
+
+`capture_depth` overwrote the capture on every unbind, so the resolve sampled whichever
+attachment unbound last — always a cleared one. **Fix:** probe by content, capture only
+from attachments that pass, and rank screen-shaped attachments above square ones so a
+shadow map cannot win. See `TAA_AUDIT.md` §10.7 for the criteria and the verification.
+
+Verified in-world on build `8ecf8a2a`, md5-identical on all five loaded copies:
+mode 2 is a real mask (terrain valid, sky invalid), mode 5 is a mixed reason map, and
+the `[xchk]` cross-check reads source and capture back-to-back with identical
+statistics — `distinct 73066 vs 73066 -> AGREE`.
+
+**Two self-inflicted bugs, worth remembering.** Both were counter errors inside the same
+readback loop, and both were caught by reading the log rather than by reasoning about
+it: dividing the dominant count by all pixels instead of the histogrammed fifth made
+every cleared buffer look written, and using the running total as the stride made the
+histogram hold one entry so every buffer looked cleared. The `[dgate]` lines showed both
+immediately as `dominant 1/1` and `dominant 184320/184320`. **Rule: when a statistic and
+its denominator come from the same loop, assert their relationship in the log line** —
+printing both made a two-run debugging detour unnecessary.
+
+**Still open (Session 50 — spatially measured).** The sparse coverage is now measured,
+not assumed. The scene depth (1280x720) carries near/left terrain but is sparse in the
+sky band and on the right horizon where the elevated ridge sits, and no other attachment
+(512x512, 640x360) carries the ridge bands — reproducible across runs 21–24
+(`TAA_AUDIT.md` §10.9). Rotation parallax confirms the ridges are rendered in-scene;
+strafe parallax is not separable from zero at night noise. A separate 256x256 depth
+attachment *does* carry the ridge-band content (b0L 5.6%, b1L 83.2%) with an identical
+signature in run21 and the clean run24 — the strongest candidate for the ridge's layer.
+So the ridges are in-scene but their depth lives in a separate attachment the mask's
+scene-depth domain does not capture; valid coverage there would need a second
+reprojection domain (or extending the capture to the 256x256). Draw-call attribution
+remains unavailable — the geometry never traverses a hooked context — so workload-based
+depth selection is still not an option.
+
+**Harness.** `fc3_ctl.py enter` now polls the state readout instead of sleeping 170 s;
+the world loads in ~20 s. AGENTS.md updated.
