@@ -1232,3 +1232,102 @@ chain. Verified: PASS, exit 0, deployed md5 `25d6b865...` on all three files.
 **Verified run.** LoadLibrary both proxies -> `D3D11CreateDevice` -> `CreateDXGIFactory1`
 -> slot-15 probe -> slot-10 `CreateSwapChain` -> two depth-stencil textures -> `Present`
 x4; proxy log shows `hook CreateSwapChain`, `hook Present`, `present #1..#4`; suite exit 0.
+
+---
+
+## 20. Session 53 — the camera fix verified end-to-end: mode-5 reason map flips from all-reject to ~95% accepted (2026-12-10)
+
+Operator-driven in-world run on the pos_w-gate-fixed build (`98bfa52b`, `DECODE_MEASUREMENT.md`), capture `evidence/mode5_after_fix.png` vs the pre-fix baseline `evidence/tests/mode5.png` (`baseline.json`, same 963214 px):
+
+| reason | baseline (pre-fix) | after fix |
+|---|---|---|
+| R_SKYDIR white | 0% | **54.32%** |
+| R_ACCEPT green | 0% | **40.25%** |
+| R_PREVW red | 44.04% | 0.000% |
+| R_PREVSKY cyan | 51.59% | 0.007% |
+| R_DEPTH yellow / R_RECON magenta | — | ≤0.01% (AA edges only) |
+
+Distinct 1715 -> 3375. The §17 mode-5 signature (red+cyan, green 0 — attributed there to the stale camera) is gone: reprojection against a live camera lands on valid samples ~95% of the time. The §2b/§11 stale-camera symptom is resolved at the resolve level, not just the decode level.
+
+**Test 2 result — history FEEDS (PASS); the `w=1.0` pan check was not a valid discriminator.** Mode-3 feedback pulse at `w=0.95`, 600 captures in 8 s (75 fps, 640x360 center crop, purple-fraction metric): 1.00 on pulse frames, decaying through 0.5x/0.2x bins across ~14-18 captures (~0.2 s ≈ 22-27 game frames) before dropping below detection, re-firing every ~0.4 s (PULSE_PERIOD=45 frames at ~114 fps). The envelope matches `0.95^n` (0.95^21 ≈ 0.34 ≈ detection threshold): the previous resolve reaches the next resolve and the blend weight is verified end-to-end. §2d's fail signature (magenta persisting ~1.5 frames, no decay) is gone — the blocker is resolved on this build; attribution between the DXVK->native migration (removing the aliasing/transition artefact §2d suspected) and the camera fix is not separable and not needed.
+
+The `w=1.0` pan test (cap A -> 700 ms strafe -> cap B, `evidence/w10_before/after.png`) showed the view *tracking* the strafe (inside-window mean diff 14.5, sky band static) — consistent with BOTH feeding (one-frame-lagged reprojected history follows the camera) and broken (verbatim current frame) history. §2d's "w=1.0 freezes" expectation only holds when history content is static in screen space; under motion the test cannot discriminate. The mode-3 pulse (identical UV, no reprojection, no clamp) is the valid instrument. HW/showdepth restored to 0.5/0 after the test.
+
+**Still open:** visual confirmation that the resolve improves the image (jitter cancellation via the on/off toggle — the pre-fix A/B found no difference; accumulation now works, so it should), then quality tuning (ghosting, the DT threshold, and the shader's known non-temporal depth-mismatch test, which compares current depth against itself at a displaced coordinate). The end-of-run `0xc0000005` remains pre-existing instability for a dedicated pass.
+
+**Tooling fix.** `cfg_showdepth.py` and `cfg_knobs.py` opened `Local\FC3TAA_Cfg` with access 0 (returns NULL, err=5) and without `restype`s (the 64-bit view pointer truncates to `c_int`) — the defect `cfg_set.py` documents as fixed, never applied to these two. Both now open with `FILE_MAP_WRITE|FILE_MAP_READ` (0x06) with proper restypes/argtypes, and the docstring `\F` escape warnings are gone (raw strings). Verified live against a running game: round-trip read-back, `section=open magic=0x46434366`.
+
+## 2026-12-10 — cold-start depth-debug matrix: white/blue are fallback permutations; depth selection never settles
+
+Run: `launch_game.ps1` (no flags) -> `fc3_ctl.py enter` -> in-game (both routes agree), pid 21440.
+Knobs set with `cfg_set.py` (the same shared-section words the HUD combo writes). Every row below
+is a verified screen capture, not inference.
+
+| resolve | showdepth | screen |
+|---|---|---|
+| off (default) | 0 | raw game scene (`evidence/cold_base.png`) |
+| off | 1 depth grayscale | unchanged — dropdown inert (`evidence/cold_sd1_roff.png`) |
+| off | 4 linearised | unchanged (`evidence/cold_sd4_roff.png`) |
+| on | 1 | uniform **white** (`evidence/cold_sd1_ron.png`) |
+| on | 4 | uniform **blue** (`evidence/cold_sd4_ron.png`) |
+| on (+CAM) | 1 / 4 | white / blue unchanged (`evidence/cold_sd1_ron_cam.png`, `cold_sd4_ron_cam.png`) |
+
+Mechanism, verified against code and this run's log:
+
+- **resolve off => dropdown inert.** `on_present` early-returns on `!enabled()`; the resolve pass
+  is the only thing that draws SHOWDEPTH. "Never shows depth at all" on a pure cold start is this
+  gate, not a broken switch.
+- **resolve on => `DEPTH_REJECTION == 0` permutation.** Mode 1 (grayscale) is unguarded in
+  `taa_resolve.hlsl`: `depth` is the constant 1.0 -> uniform white. Modes 2/4/5 are guarded and
+  return the blue "no depth bound in this permutation" fallback. Both observed colors ("always
+  plain white", "linearised shows blue") are these two fallbacks.
+- **Why depth never settles this run** (new finding, flaky-per-run):
+  - fallback candidate `DEPTH_TEX` = 640x360 (`depth-bound texture ... 640x360 samples=1
+    bind=0x48`, most recent single-sample candidate) != back buffer 1280x720 -> the probe bails
+    every frame: 25,869 x `depth 640x360 != back buffer 1280x720; not using it this frame`;
+    HUD status `depth=undecided`; resolve lines `depth=false` across 47,400 frames.
+  - the capture path never issues: in-world `[dgate]` probes of the 1280x720 fmt=44 attachment
+    verdict `uniform (dominant 180483/184320, distinct 2)` -> content gate rejects -> `CAPTURED`
+    stays 0. Whether the 98% single value is probe timing (§14 lineage: read before the geometry
+    pass) or the 24-bit readback mapping is unsettled; this is now the sharpest lead.
+  - the earlier `-Measure` run had usable depth (mode 5's reason map drew real green/white), so
+    selection is flaky-per-run: new data for the open depth-capture issue (§14b lineage).
+- **HUD switch is NOT broken.** F10 opens the overlay (`evidence/cold_hud.png`, status line
+  `resolve #26085 depth=undecided back 1280x720`); the combo writes the same cfg word as
+  `cfg_set.py`, and the screen reacts to it once resolve runs. What differed between tests was
+  (a) resolve on/off and (b) whether depth selection reached a usable state.
+- **High-history-weight freeze is intended.** w->1.0 makes accepted pixels pure feedback (frozen
+  for static content); the 3x3 neighbourhood clamp re-anchors live content (HUD) into the live
+  frame's colour range each frame, and rejected pixels pass the current frame verbatim. w=1.0 is a
+  diagnostic value, not a shipping value.
+
+After the matrix: showdepth reset to 0; resolve left enabled (TAA/CAM/JITTER) — `cfg_set.py
+clrbits 0x501` returns to a pure cold start.
+
+## 2026-12-10 (follow-up) — depth-selection fix: the probe now tries registered candidates
+
+**Defect (selection, not acquisition).** `probe_depth` judged exactly one source — the most
+recent single-sample candidate (`DEPTH_TEX`), or the capture when present — and returned on a
+size mismatch. FC3 creates a half-resolution helper depth last under some loads, so the run
+that drew 640x360 for the whole life called depth unusable (`depth=undecided`, `depth=false`
+on 47,400 resolves) while 20 back-buffer-shaped candidates sat registered in `DEPTH_ALL`.
+The hold-guard in `note_depth_texture` never fired in that run (0 log lines), so the wrong
+candidate was held outright.
+
+**Fix.** `probe_depth` now builds a candidate list — capture first (same-frame copy), then the
+held candidate, then every `DEPTH_ALL` entry (owned references, pointers stay valid) — and
+takes the first back-buffer-shaped one; the SRV probe runs on it. With no shaped candidate the
+old single-source accounting (null budget, mismatch log) is verbatim. Success log now names the
+winner: `src= tex= size`.
+
+**Build/deploy.** i686 release (the game exe is x86; host-target builds fail the 32-bit layout
+assertions in diag.rs/hud.rs). Artifact md5 `0616d68ae9f33919d075e361491dc82e`, deployed as both
+`d3d11.dll` and `dxgi.dll` in the game bin, both md5s verified equal to the artifact.
+
+**Verified (pid 19320, cold start, no flags).** `depth SRV probe fmt=46 hr=0x0` ->
+`depth reprojection AVAILABLE via SRV format 46 src=capture tex=0x43a078a4 1280x720`; every
+resolve line `depth=true`. Mode 4 (`evidence/fix_sd4.png`) shows depth structure (geometry
+silhouette, white sky) instead of uniform blue; mode 2 (`evidence/fix_sd2.png`) shows green
+geometry / magenta sky instead of uniform blue. Note mode 4's known tuning state: LINEAR_VIS_FAR
+= 200 compresses night-scene mid distances to near-black; that knob is documented in the shader
+comment, not a defect. Game closed after the run.

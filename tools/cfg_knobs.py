@@ -1,4 +1,4 @@
-"""Set FC3 proxy diagnostics in the live settings section without restarting.
+r"""Set FC3 proxy diagnostics in the live settings section without restarting.
 
 The launcher clears FC3_TAA_* and moves every diagnostic into the shared section
 (Local\FC3TAA_Cfg), which both proxy images read every frame. This writes those
@@ -25,7 +25,21 @@ FILE_MAP_WRITE = 0x2
 
 
 def open_section():
-    h = kernel32.OpenFileMappingW(0, False, "Local\\FC3TAA_Cfg")
+    # OpenFileMappingW needs FILE_MAP_WRITE|FILE_MAP_READ = 0x06, not 0 (which
+    # returns NULL); restypes must be set or the 64-bit view pointer truncates.
+    # Same pattern cfg_set.py documents.
+    kernel32.OpenFileMappingW.restype = ctypes.c_void_p
+    kernel32.OpenFileMappingW.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel32.CreateFileMappingW.restype = ctypes.c_void_p
+    kernel32.CreateFileMappingW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+                                            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_wchar_p]
+    kernel32.MapViewOfFile.restype = ctypes.c_void_p
+    kernel32.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
+                                       ctypes.c_uint32, ctypes.c_uint32, ctypes.c_ssize_t]
+    kernel32.UnmapViewOfFile.restype = ctypes.c_bool
+    kernel32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+    kernel32.GetLastError.restype = ctypes.c_uint32
+    h = kernel32.OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, False, "Local\\FC3TAA_Cfg")
     how = "open"
     if not h:
         h = kernel32.CreateFileMappingW(0, 0, 0x4, 0, SIZE, "Local\\FC3TAA_Cfg")

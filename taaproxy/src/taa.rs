@@ -2091,39 +2091,66 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
     // scene has written to it.
     let using_capture =
         CAPTURED.load(Ordering::Relaxed) != 0 && !CAPTURE_TEX.load(Ordering::Relaxed).is_null();
-    let tex = if using_capture {
-        CAPTURE_TEX.load(Ordering::Relaxed)
-    } else {
-        DEPTH_TEX.load(Ordering::Relaxed)
-    };
-    if tex.is_null() {
-        // The game has not created a depth texture yet (menu screens often do
-        // not). Try again on a later present, up to a bounded budget.
-        let n = DEPTH_PROBE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-        if n + 1 == DEPTH_PROBE_BUDGET {
-            log("taa: no depth-stencil texture after 30 presents; jitter-only variant");
-            DEPTH_MODE.store(1, Ordering::Relaxed);
-        }
-        return;
+    // Depth source selection: capture first (same-frame copy), then the held
+    // candidate, then every registered candidate; the first back-buffer-shaped one
+    // wins. Choosing on the most recent candidate alone is order-dependent -- FC3
+    // creates a half-resolution helper depth last under some loads, and the probe
+    // then called the whole run unusable while back-buffer-shaped candidates sat
+    // registered in DEPTH_ALL (2026-12-10 cold-start matrix: depth=undecided for
+    // every frame while 20 shaped candidates existed). DEPTH_ALL entries carry
+    // owned references, so the pointers stay valid for the probe to dereference.
+    let mut cands: Vec<(*mut c_void, u32, u32)> = Vec::new();
+    if using_capture {
+        let t = CAPTURE_TEX.load(Ordering::Relaxed);
+        cands.push((t, CAPTURE_W.load(Ordering::Relaxed), CAPTURE_H.load(Ordering::Relaxed)));
     }
-
+    cands.push((
+        DEPTH_TEX.load(Ordering::Relaxed),
+        DEPTH_W.load(Ordering::Relaxed),
+        DEPTH_H.load(Ordering::Relaxed),
+    ));
+    if let Some(m) = DEPTH_ALL.get() {
+        for c in m.lock().unwrap().iter() {
+            cands.push((c.1.0, c.3, c.4));
+        }
+    }
+    let tex: *mut c_void = match cands.iter().find(|(_, w, h)| *w == bw && *h == bh) {
+        Some((t, _, _)) => *t,
+        None => {
+            // No shaped candidate yet: keep the old single-source accounting so the
+            // null budget and the size-mismatch log behave exactly as before.
+            let t = if using_capture {
+                CAPTURE_TEX.load(Ordering::Relaxed)
+            } else {
+                DEPTH_TEX.load(Ordering::Relaxed)
+            };
+            if t.is_null() {
+                // The game has not created a depth texture yet (menu screens often do
+                // not). Try again on a later present, up to a bounded budget.
+                let n = DEPTH_PROBE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                if n + 1 == DEPTH_PROBE_BUDGET {
+                    log("taa: no depth-stencil texture after 30 presents; jitter-only variant");
+                    DEPTH_MODE.store(1, Ordering::Relaxed);
+                }
+                return;
+            }
+            let (dw, dh) = if using_capture {
+                (CAPTURE_W.load(Ordering::Relaxed), CAPTURE_H.load(Ordering::Relaxed))
+            } else {
+                (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed))
+            };
+            if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
+                log(format!(
+                    "taa: depth {}x{} != back buffer {}x{}; not using it this frame",
+                    dw, dh, bw, bh
+                ));
+            }
+            return;
+        }
+    };
     // A depth buffer that is not the size of the back buffer cannot reproject onto
     // it. Note that this does NOT latch DEPTH_MODE: the game may still be creating
     // the real one, and note_depth_texture resets the mode when it does.
-    let (dw, dh) = if using_capture {
-        (CAPTURE_W.load(Ordering::Relaxed), CAPTURE_H.load(Ordering::Relaxed))
-    } else {
-        (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed))
-    };
-    if dw != bw || dh != bh {
-        if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
-            log(format!(
-                "taa: depth {}x{} != back buffer {}x{}; not using it this frame",
-                dw, dh, bw, bh
-            ));
-        }
-        return;
-    }
 
     let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
     // R24_UNORM_X8_TYPELESS is the compatible SRV view of a typeless D24S8 buffer,
@@ -2150,8 +2177,11 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
             DEPTH_SRV.store(srv, Ordering::Relaxed);
             DEPTH_MODE.store(2, Ordering::Relaxed);
             log(format!(
-                "taa: depth reprojection AVAILABLE via SRV format {fmt} src={}",
-                if using_capture { "capture" } else { "live" }
+                "taa: depth reprojection AVAILABLE via SRV format {fmt} src={} tex={:p} {}x{}",
+                if using_capture { "capture" } else { "live" },
+                tex,
+                bw,
+                bh
             ));
             return;
         }
