@@ -4,6 +4,11 @@ Compiled 2026-12-09 for the input-automation consolidation goal. Each entry: mec
 what is *verified* to reach the game, and the failure modes already hit. Sources are
 inline; "verified" means recorded in this repo's docs/evidence, not assumed.
 
+> **2026-12-10 (refactor step 7):** the superseded input scripts and the state-reading RE
+> probes (`memscan.py`, `stateprobe.py`, `vtscan.py`) named below were moved from `tools/`
+> to `research/` (see `research/README.md`). `tools/` paths in this document refer to their
+> pre-archive location. The live harness is `tools/fc3_ctl.py` + `tools/fc3_state.py`.
+
 ## How FC3 actually receives input (the ground truth everything else keys off)
 
 From `GHIDRA_FINDINGS.md` §9 and `CURRENT-ISSUES.md` §"input leak" (both verified in Ghidra):

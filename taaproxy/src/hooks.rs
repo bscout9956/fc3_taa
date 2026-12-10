@@ -1,0 +1,332 @@
+//! Vtable hook installation and the hook-state statics.
+//!
+//! `hook_slot` is the only writer of a vtable slot. Every `ORIG_*` static lives
+//! here and is read by `thunks` to forward to the native function. Installation
+//! is idempotent per image: the guards (`FACTORY_HOOKED`, `CTX_HOOKED`, ...) and
+//! `hook_slot`'s already-hooked check make double-hooking impossible, and a
+//! failed patch never leaves a guard set.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::Mutex;
+
+use crate::thunks::{
+    thunk_clear_dsv, thunk_create_deferred, thunk_create_dsv, thunk_create_srv,
+    thunk_create_swapchain, thunk_create_texture2d, thunk_draw, thunk_draw_auto, thunk_draw_i_ind,
+    thunk_draw_ii_ind, thunk_draw_indexed, thunk_draw_indexed_instanced, thunk_draw_instanced,
+    thunk_get_imm_ctx, thunk_map, thunk_om_set_dss, thunk_omset_rt, thunk_omset_rt_uav,
+    thunk_present, thunk_pscb, thunk_psr, thunk_set_viewports, thunk_unmap,
+    thunk_update_subresource, thunk_vscb,
+};
+use crate::{cfg, log, CTX, DEVICE};
+
+const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn VirtualProtect(
+        lp_address: *mut c_void,
+        dw_size: usize,
+        fl_new_protect: u32,
+        lpfl_old_protect: *mut u32,
+    ) -> i32;
+}
+
+// ---------------------------------------------------------------------------
+// Stage 2a: in-place vtable hooks (discovery logging only, no jitter yet).
+// ---------------------------------------------------------------------------
+
+pub(crate) static SWAPCHAIN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+pub(crate) static ORIG_MAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_UNMAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_OMSET_RT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_OMSET_RTUAV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_SET_VIEWPORTS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_UPDATE_SUBRES: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_PSCB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_VSCB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_CREATE_SC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static FACTORY_HOOKED: AtomicU32 = AtomicU32::new(0);
+// vtable of a swapchain whose Present slot is already hooked — swapchains of one
+// class share a vtable, so re-hooking it would overwrite ORIG_PRESENT with the
+// thunk itself (infinite recursion). The SC_VTABLE guard + the hook_slot re-hook
+// guard below together make double-hooking impossible.
+pub(crate) static SC_VTABLE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+static CTX_HOOKED: AtomicU32 = AtomicU32::new(0);
+static DEV_HOOKED: AtomicU32 = AtomicU32::new(0);
+pub(crate) static SC_HOOKED: AtomicU32 = AtomicU32::new(0);
+pub(crate) static ORIG_CREATE_TEX2D: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+// [dsv2] discovery hooks for the native depth-read investigation: the game never
+// calls OMSetRenderTargets on the hooked immediate context, so we log every DSV
+// the device creates and observation-hook every context it hands out.
+pub(crate) static ORIG_CREATE_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_CREATE_DEFERRED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_GET_IMM_CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static OBS_SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Patch one vtable slot to `new_fn`, keeping the previous pointer in `orig`.
+///
+/// Returns true only when the slot is confirmed to hold `new_fn` afterwards, so a
+/// failed VirtualProtect or a write that did not stick can never leave a caller's
+/// "already hooked" guard set — which would permanently block a retry. The page
+/// protection is restored on every exit path.
+pub(crate) unsafe fn hook_slot(
+    name: &str,
+    obj: *mut c_void,
+    slot: usize,
+    new_fn: *mut c_void,
+    orig: &AtomicPtr<c_void>,
+) -> bool {
+    if cfg::nohooks() || cfg::hook_skipped(name) {
+        log(format!("hook {name}: skipped (NOHOOKS={} SKIP={:?})", cfg::nohooks(), cfg::hook_skipped(name)));
+        return false;
+    }
+    if obj.is_null() {
+        log(format!("hook {name}: null object"));
+        return false;
+    }
+    let vtable = *(obj as *mut *mut c_void);
+    if vtable.is_null() {
+        log(format!("hook {name}: null vtable"));
+        return false;
+    }
+    let slot_addr = (vtable as *mut *mut c_void).add(slot);
+    let mut old_prot: u32 = 0;
+    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+        log(format!("hook {name}: VirtualProtect failed err={err}"));
+        return false;
+    }
+    let mut p2: u32 = 0;
+    let old = *slot_addr;
+    if old == new_fn {
+        // Already hooked (shared vtable, second object): do NOT overwrite orig,
+        // which would replace the real function with our thunk and recurse.
+        let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        log(format!(
+            "hook {name} slot={slot}: already hooked on vtable={vtable:p}, skipping (prot_restored={})",
+            restored != 0
+        ));
+        // The slot does hold our thunk, so callers may still set their guard.
+        return true;
+    }
+    *slot_addr = new_fn;
+    if *slot_addr != new_fn {
+        *slot_addr = old;
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        log(format!("hook {name} slot={slot}: write did not stick, rolled back"));
+        return false;
+    }
+    let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+    if restored == 0 {
+        log(format!("hook {name} slot={slot}: could not restore page protection"));
+    }
+    orig.store(old, Ordering::Relaxed);
+    log(format!(
+        "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
+        obj, vtable, old
+    ));
+    true
+}
+
+
+// Hook the factory's CreateSwapChain slot once per process. The factory vtable is
+// shared by all factory instances of that class, so one hook covers them all.
+pub(crate) unsafe fn hook_factory(factory: *mut c_void) {
+    if factory.is_null() || FACTORY_HOOKED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if hook_slot(
+        "CreateSwapChain",
+        factory,
+        10,
+        thunk_create_swapchain as *mut c_void,
+        &ORIG_CREATE_SC,
+    ) {
+        FACTORY_HOOKED.store(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) static ORIG_CLEAR_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static CLEAR_HOOKED: AtomicU32 = AtomicU32::new(0);
+
+/// Install the ClearDepthStencilView hook on `ctx`.
+///
+/// Both proxy images need this, not only the one that saw D3D11CreateDevice. The
+/// resolve runs in the image that hooked Present, and that is the image whose BACK_W
+/// gets set; a capture taken in the other image has no back-buffer size to validate
+/// against, and its capture texture would be invisible to the resolve regardless.
+/// Hooking the same context twice chains through, so each image captures once.
+///
+/// Kept out of install_context_hooks on purpose: that function is all-or-nothing and
+/// leaves its guard unset when any slot fails, which would make the next device
+/// creation retry and double-hook the slots that already succeeded.
+pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
+    if ctx.is_null() || CLEAR_HOOKED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if hook_slot(
+        "ClearDepthStencilView",
+        ctx,
+        53,
+        thunk_clear_dsv as *mut c_void,
+        &ORIG_CLEAR_DSV,
+    ) {
+        CLEAR_HOOKED.store(1, Ordering::Relaxed);
+    }
+}
+
+/// [dsv2] Observation hooks on a context: OMSetRT (33), OMSetRTUAV (34),
+/// ClearDepthStencilView (53). The immediate context returned by
+/// D3D11CreateDevice never sees OMSetRenderTargets in the native run, so every
+/// context the game obtains — from any device, immediate or deferred — gets the
+/// same observation set. Deduped per image; hook_slot's already-hooked guard
+/// keeps shared vtables from being patched twice.
+pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let key = ctx as usize;
+    {
+        let mut seen = OBS_SEEN.lock().unwrap();
+        if seen.contains(&key) {
+            return;
+        }
+        seen.push(key);
+    }
+    log(format!(
+        "obs: hooking context {:p} vtable={:p}",
+        ctx,
+        *(ctx as *mut *mut c_void)
+    ));
+    hook_slot("obs OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
+    hook_slot("obs OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
+    hook_slot("obs ClearDepthStencilView", ctx, 53, thunk_clear_dsv as *mut c_void, &ORIG_CLEAR_DSV);
+    // Geometry workload hooks belong here, not in install_context_hooks: FC3
+    // creates several devices and the world renders on a later immediate context
+    // that only ever gets the observation hooks, so draw-call instrumentation on
+    // the first context saw zero calls while OMSetRenderTargets kept firing.
+    hook_slot("obs DrawIndexed", ctx, 12, thunk_draw_indexed as *mut c_void, &ORIG_DRAW_INDEXED);
+    hook_slot("obs Draw", ctx, 13, thunk_draw as *mut c_void, &ORIG_DRAW);
+    hook_slot("obs DrawIndexedInstanced", ctx, 20, thunk_draw_indexed_instanced as *mut c_void, &ORIG_DRAW_INDEXED_INSTANCED);
+    hook_slot("obs DrawInstanced", ctx, 21, thunk_draw_instanced as *mut c_void, &ORIG_DRAW_INSTANCED);
+    hook_slot("obs OMSetDepthStencilState", ctx, 36, thunk_om_set_dss as *mut c_void, &ORIG_OM_SET_DSS);
+    hook_slot("obs PSSetShaderResources", ctx, 5, thunk_psr as *mut c_void, &ORIG_PSR);
+    hook_slot("obs DrawAuto", ctx, 38, thunk_draw_auto as *mut c_void, &ORIG_DRAW_AUTO);
+    hook_slot("obs DrawIndexedInstancedIndirect", ctx, 39, thunk_draw_ii_ind as *mut c_void, &ORIG_DRAW_II_IND);
+    hook_slot("obs DrawInstancedIndirect", ctx, 40, thunk_draw_i_ind as *mut c_void, &ORIG_DRAW_I_IND);
+}
+
+pub(crate) static ORIG_DRAW_INDEXED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_DRAW: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_DRAW_INDEXED_INSTANCED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_DRAW_INSTANCED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_OM_SET_DSS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_CREATE_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_PSR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_DRAW_AUTO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_DRAW_II_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_DRAW_I_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Patch the context slots we observe. Returns true only if every slot is hooked,
+/// so the caller's guard is left unset when any patch failed and a later attempt
+/// can retry them.
+
+unsafe fn install_context_hooks(ctx: *mut c_void) -> bool {
+    if ctx.is_null() {
+        return false;
+    }
+    let mut ok = true;
+    ok &= hook_slot("Map", ctx, 14, thunk_map as *mut c_void, &ORIG_MAP);
+    ok &= hook_slot("Unmap", ctx, 15, thunk_unmap as *mut c_void, &ORIG_UNMAP);
+    ok &= hook_slot("OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
+    ok &= hook_slot("OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
+    ok &= hook_slot("RSSetViewports", ctx, 44, thunk_set_viewports as *mut c_void, &ORIG_SET_VIEWPORTS);
+    ok &= hook_slot("UpdateSubresource", ctx, 48, thunk_update_subresource as *mut c_void, &ORIG_UPDATE_SUBRES);
+    ok &= hook_slot("PSSetConstantBuffers", ctx, 16, thunk_pscb as *mut c_void, &ORIG_PSCB);
+    ok &= hook_slot("VSSetConstantBuffers", ctx, 7, thunk_vscb as *mut c_void, &ORIG_VSCB);
+    ok
+}
+
+pub(crate) unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
+    if sc.is_null() {
+        return false;
+    }
+    hook_slot("Present", sc, 8, thunk_present as *mut c_void, &ORIG_PRESENT)
+}
+
+pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
+    if !dev.is_null() {
+        log(format!("device={:p}", dev));
+    }
+    // Store the device only alongside the context that gets hooked. Far Cry 3
+    // creates several devices, and overwriting DEVICE on each one left it
+    // pointing at a different — often already freed — object than CTX, so
+    // CreateBuffer was called through a dead vtable (slot 3 read back as
+    // 0xaaaaaa00, the freed-memory fill) and took the process down.
+    if !ctx.is_null() && CTX_HOOKED.load(Ordering::Relaxed) == 0 {
+        if !dev.is_null() {
+            DEVICE.store(dev, Ordering::Relaxed);
+            log(format!("paired device for hooked context={:p}", dev));
+        }
+        CTX.store(ctx, Ordering::Relaxed);
+        log(format!("immediate context={:p}", ctx));
+        if install_context_hooks(ctx) {
+            CTX_HOOKED.store(1, Ordering::Relaxed);
+        }
+        ensure_clear_hook(ctx);
+    }
+    // [dsv2] Every device's immediate context gets the observation hooks, not
+    // just the first: on native the render path may live on a later device's
+    // context, and LAST_DSV staying null means we are looking at the wrong one.
+    ensure_obs_hooks(ctx);
+    ensure_device_hooks(dev);
+}
+
+/// Hook ID3D11Device::CreateTexture2D so the game's depth-stencil texture can be
+/// found. Idempotent per image.
+///
+/// This is called from two places on purpose. FC3 reaches it through
+/// D3D11CreateDeviceAndSwapChain, so one image holds the device, the context and
+/// the swapchain. The smoketest splits them across the two images instead, and
+/// the image that owns the Present hook then has to find the device itself — see
+/// taa::device_and_context. Whichever image ends up driving the resolve needs its
+/// own depth-texture notifications, so each one hooks the device it can reach.
+/// Hooking twice is harmless: the second image captures the first image's thunk
+/// as its "original" and the calls chain through to the native DLL exactly once each.
+pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
+    if dev.is_null() || DEV_HOOKED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let mut ok = true;
+    if !hook_slot(
+        "CreateTexture2D",
+        dev,
+        5,
+        thunk_create_texture2d as *mut c_void,
+        &ORIG_CREATE_TEX2D,
+    ) {
+        ok = false;
+    }
+    // [dsv2] discovery hooks: DSV creation (slot 10), deferred contexts (27),
+    // GetImmediateContext (40). Device vtables are shared across devices, so
+    // hooking once covers every device the runtime creates.
+    if !hook_slot("CreateDepthStencilView", dev, 10, thunk_create_dsv as *mut c_void, &ORIG_CREATE_DSV) {
+        ok = false;
+    }
+    if !hook_slot("CreateDeferredContext", dev, 27, thunk_create_deferred as *mut c_void, &ORIG_CREATE_DEFERRED) {
+        ok = false;
+    }
+    if !hook_slot("GetImmediateContext", dev, 40, thunk_get_imm_ctx as *mut c_void, &ORIG_GET_IMM_CTX) {
+        ok = false;
+    }
+    if !hook_slot("CreateShaderResourceView", dev, 7, thunk_create_srv as *mut c_void, &ORIG_CREATE_SRV) {
+        ok = false;
+    }
+    if ok {
+        DEV_HOOKED.store(1, Ordering::Relaxed);
+    }
+}

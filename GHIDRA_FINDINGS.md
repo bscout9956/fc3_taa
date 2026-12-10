@@ -333,7 +333,7 @@ Everything below is **verified** offline — PE parse plus a `.text` scan, no de
 
 ### 9-pre. Which module is actually loaded — and the first pass had it wrong
 
-The first pass analysed **`FC3.dll`** on the assumption from REVERSE-TIPS §2 that it holds game logic.
+The first pass analysed **`FC3.dll`** on the assumption from research/docs/REVERSE-TIPS §2 that it holds game logic.
 That assumption is wrong for the build we run. `farcry3_d3d11.exe` imports **exactly one** game module:
 
 ```
@@ -432,7 +432,7 @@ This reopens the §3 method — registry/string → code — for input. The two 
 ### 9c-ter. Tooling cost for this module (verified, saves the next session time)
 
 `/c/vibedev/ghidra_fc3/fc3.gpr` (1.3 GB, analyzed) contains **only `FC3_d3d11.dll`**. FC3.dll is not in
-it, so the PyGhidra `-noanalysis` shortcut in REVERSE-TIPS §4 does not apply to input questions — every
+it, so the PyGhidra `-noanalysis` shortcut in research/docs/REVERSE-TIPS §4 does not apply to input questions — every
 query against FC3.dll pays full import plus analysis.
 
 REA imports FC3.dll in ~2.6 s and defers analysis, but its default startup deadline is 330 s
@@ -777,7 +777,7 @@ is the only place this can be confirmed.
 ## 10. Game-state machinery — how to tell menu / in-game / paused (2026-12-09)
 
 Goal: an observable, read-only signal for "where is the game right now", so an input
-harness can navigate without vision. Method is REVERSE-TIPS (targeted PE/`.rdata`
+harness can navigate without vision. Method is research/docs/REVERSE-TIPS (targeted PE/`.rdata`
 string search + Ghidra xrefs), then a runtime memory probe; each claim below is marked
 **verified** (observed at runtime) or **inferred** (static only).
 

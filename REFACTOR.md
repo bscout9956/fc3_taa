@@ -7,8 +7,8 @@ that tree. Nothing is estimated from memory.
 (launch → wait → screenshot/log diff) is too flaky to catch or confirm regressions reliably.
 Tests first, refactors second, each refactor landed with tests green. The test net has
 landed: 55 Rust tests green on i686, a 5-area live-game suite, and an exit-code-gated smoke
-tier. Step 2 (workspace + shader build automation) landed 2026-12-10; steps 3–8 have not
-started.
+tier. Step 2 (workspace + shader build automation) and step 3 (split `on_present`) landed
+2026-12-10; steps 4–8 have not started.
 
 **Environment note (2026-12-10 session):** an enforcement policy on this workstation denies
 agent-compiled binaries writes outside repo-root files, `target/`, `tests/` and TEMP
@@ -120,19 +120,71 @@ Ordered so that each step is verifiable once the §4 test net exists.
 3. **Split `on_present` and the readback cluster** (finding 1). Pure code motion into phases:
    state save/restore, history management, readback, diagnostics, HUD handoff. No logic
    changes; verify with log diff against a pre-split run plus smoketest.
+   **DONE 2026-12-10:** `on_present` (~840 lines) is now a ~210-line orchestrator plus 16
+   phase helpers and a `ResolveRes` struct in `taa.rs`; the readback cluster functions
+   (`readback_stats`/`readback_reason_hist`/`save_state`/`restore_state`/`upload_params`)
+   were already separate functions and stay as they are — the orchestrator calls them.
+   Verify: 55 Rust tests green; live run — `fc3_ctl.py status` `(agree)` at main menu and
+   in-game, `resolve #N` and `cam #N` ran through the split path (resolve #1200+, no
+   skip lines). Smoke tier blocked by the environment note above; the live run covers the
+   hook-chain check it would have made.
 4. **Feature-gate diagnostics** (finding 2). Move dump/marker/cbread machinery behind a
    `diag` cargo feature or a dedicated module, out of the hot path. *Gate, do not delete* —
    these were hard-won debugging tools and CURRENT-ISSUES still references them.
 5. **Typed config consolidation** (finding 3). One config struct parsed once at load replaces
    the ad-hoc env reads across three files.
+   **DONE 2026-12-10:** `cfg.rs` gained a `Startup` struct behind one `OnceLock`: `nohooks`,
+   `skip_hooks`, `dump_arm_ms`, `hudtest` — the four startup-only knobs previously read ad-hoc
+   from the environment in `lib.rs` (NOHOOKS, SKIP_HOOKS ×2), `diag.rs` (DUMPARM_MS) and
+   `hud.rs` (HUDTEST). Pure parse cores (`parse_nohooks`, `parse_skip_hooks`, `parse_dump_arm`)
+   carry unit tests; `rg "env::var"` outside `cfg.rs` is now empty. Runtime knobs stay on the
+   shared section (HUD writes at runtime; both images see the same bytes). Verify: 58 Rust
+   tests green (39 unit + 19 integration), smoke tier PASS (hook chain, both images
+   md5-verified), live `cfg` area PASS (`FLAGS_A=0x10001` B_TAA set, showdepth round-trip
+   2→2.0→0.0).
 6. **Split `lib.rs`** (finding 4) into `proxy.rs` (loading/trampolines) / `hooks.rs`
    (installation) / `thunks.rs` (FFI shims). Mechanical, but touches the most safety-critical
    code — do it last among the Rust steps, with step 1's tests and smoketest as the net.
+   **DONE 2026-12-10:** lib.rs (2,569 lines) split into `proxy.rs` (238: native DLL
+   resolution + the five `#[no_mangle]` exports), `hooks.rs` (332: `hook_slot`, the install
+   functions, the 25 `ORIG_*` statics and hook guards), `thunks.rs` (1,502: the 25 FFI
+   shims and their per-hook state), and lib.rs (561: logging, DEVICE/CTX/LAST_DSV, the CB
+   diagnostic state). Pure code motion — moved bodies are byte-identical line-range slices
+   of the original; only `pub(crate)` visibility and import headers changed. Deleted dead
+   duplicates: the user32/Sleep/LoadLibrary/GetProcAddress/GetEnvironmentVariable/VirtualProtect
+   externs (each module declares what it uses; diag.rs already had its own) and the seven
+   draw-time readback consts diag.rs re-declares. taa.rs call sites repathed to
+   `crate::thunks::` / `crate::hooks::`. Verify: 58 Rust tests green, smoke tier PASS (hook
+   chain, both images md5-verified), build warnings 19→10 (dead code removed). Live suite: PASS (5/5 areas,
+   state=in-game agree) on re-run; the first attempt hit a transient stale-pid (the game
+   restarted mid-run and the suite tracked the dead pid), not a split regression.
 7. **Python tool consolidation** (finding 6): fold the 4 state-reading scripts onto
    `fc3_state.py`; decide the fate of the 8 superseded input scripts; archive Ghidra
    one-offs to `research/`; settle `harness/` vs `tools/`. Verify with a full `fc3_ctl.py`
    status/enter run.
+   **DONE 2026-12-10:** `fc3_state.py` confirmed canonical (self-contained module_base/RPM;
+   imported by `fc3_ctl.py`); the three redundant RE probes (`memscan.py`, `stateprobe.py`,
+   `vtscan.py`) archived to `research/` rather than folded — their hypotheses are resolved and
+   documented in INPUT_INVENTORY/GHIDRA_FINDINGS, so merging dead hypothesis-scanners into the
+   production module would add churn, not value. The 8 superseded input scripts + 28 Ghidra
+   one-offs (23 `.java` + 5 `.py`) archived to `research/` (see `research/README.md`); verified
+   nothing in the active tree imports them. `harness/` settled as an env home (pyproject.toml +
+   `.venv`, now a uv *virtual* project — broken `fc3harness:main` script entry and
+   `[build-system]` removed); vestigial `src/fc3harness` archived; `fps_probe.py` → `tools/`;
+   benchmark artifacts → `evidence/`. Verify: all moved/active scripts `py_compile` clean; full
+   `fc3_ctl.py` run on a fresh launch — status `main-menu (agree)`, `enter` → in-game, status
+   `in-game (agree)`.
 8. **Doc merge** (finding 7). Low risk, moderate value; do whenever.
+   **DONE 2026-12-10:** `CURRENT-ISSUES.md` designated the single living doc (supersession
+   header added). Archived to `research/docs/`: `TAA_MOD_NOTES.md` (session log 8–48,
+   superseded — not referenced by CURRENT-ISSUES), `TAA_AUDIT.md` (live §10 short version
+   already in CURRENT-ISSUES; its 3 refs repathed to `research/docs/`), `FXAA_FINDINGS.md`
+   (completed investigation), `REVERSE-TIPS.md` (methodology; durable tips live in
+   INPUT_INVENTORY/CURRENT-ISSUES). Living references kept at root: `GHIDRA_FINDINGS.md` +
+   `INPUT_INVENTORY.md` (RE ground truth, cited by CURRENT-ISSUES/AGENTS.md). Root md 8 → 5.
+   TAA_MOD_NOTES live-vs-superseded pass (§6 open question): it is a chronological session
+   log whose conclusions CURRENT-ISSUES supersedes — archived as the historical record, not
+   merged line-by-line.
 
 ---
 

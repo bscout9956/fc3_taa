@@ -1,7 +1,7 @@
 [project]
 name = "fc3harness"
 version = "0.1.0"
-description = "Add your description here"
+description = "FC3 game-automation environment: dependencies for the tools/ harness scripts (used via .venv)."
 authors = [
     { name = "bscout9956", email = "bs.blackscout.bs@gmail.com" }
 ]
@@ -13,9 +13,4 @@ dependencies = [
     "pytesseract>=0.3.13",
 ]
 
-[project.scripts]
-fc3harness = "fc3harness:main"
 
-[build-system]
-requires = ["uv_build>=0.13.5,<0.14.0"]
-build-backend = "uv_build"

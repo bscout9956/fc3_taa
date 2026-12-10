@@ -673,6 +673,94 @@ pub fn set_rb_frames(frames: &[u32]) {
 }
 
 // ---------------------------------------------------------------------------
+// Startup-only configuration. Unlike the shared-section settings above, these
+// knobs cannot change at runtime: hooks are installed once at load, the dump
+// arm fires once, the HUD test flag is read at first touch. They live in one
+// per-image struct parsed once from the environment; both DLL images inherit
+// the same environment, so both derive identical values.
+// ---------------------------------------------------------------------------
+
+/// Pure parse core — testable without touching the process environment.
+fn parse_nohooks(v: &str) -> bool {
+    v == "1"
+}
+
+/// Comma-separated hook names, per element trimmed, empties dropped. Matching
+/// downstream is exact, not substring: `Map` must not also skip `Unmap`.
+fn parse_skip_hooks(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+fn parse_dump_arm(v: &str) -> Option<u64> {
+    v.trim().parse().ok()
+}
+
+pub struct Startup {
+    pub nohooks: bool,
+    pub skip_hooks: Vec<String>,
+    pub dump_arm_ms: Option<u64>,
+    pub hudtest: bool,
+}
+
+impl Startup {
+    fn from_env() -> Self {
+        Startup {
+            nohooks: std::env::var("FC3_TAA_NOHOOKS")
+                .map(|v| parse_nohooks(&v))
+                .unwrap_or(false),
+            skip_hooks: parse_skip_hooks(&std::env::var("FC3_TAA_SKIP_HOOKS").unwrap_or_default()),
+            dump_arm_ms: std::env::var("FC3_TAA_DUMPARM_MS")
+                .ok()
+                .and_then(|v| parse_dump_arm(&v)),
+            hudtest: std::env::var_os("FC3_TAA_HUDTEST").is_some(),
+        }
+    }
+}
+
+static STARTUP: OnceLock<Startup> = OnceLock::new();
+
+fn startup() -> &'static Startup {
+    STARTUP.get_or_init(Startup::from_env)
+}
+
+/// True when the proxy loads and forwards but installs no vtable hooks at all.
+/// Bisect switch for the framerate regression: separates "a hooked call is
+/// expensive" from "the proxy's mere presence is expensive", which reading the
+/// code could not.
+pub fn nohooks() -> bool {
+    startup().nohooks
+}
+
+/// Exact match against the parsed skip list, not substring: `Map` must not
+/// also skip `Unmap`, or a bisect that names one silently drops both.
+pub fn hook_skipped(name: &str) -> bool {
+    startup().skip_hooks.iter().any(|n| n == name.trim())
+}
+
+/// The skip list as a comma-separated string, for the read-only HUD section.
+pub fn skip_hooks_list() -> String {
+    startup().skip_hooks.join(",")
+}
+
+/// Milliseconds after load at which to arm the dump gate without a keypress.
+/// Injected keypresses do not register with the F10 poll (verified: an injected
+/// 0x79 produced no MARKER line), so a run driven without a person at the
+/// keyboard would otherwise be impossible to instrument at all.
+pub fn dump_arm_ms() -> Option<u64> {
+    startup().dump_arm_ms
+}
+
+/// FC3_TAA_HUDTEST: open the HUD at load. Temporary verification hook — the
+/// render path cannot be exercised from a script because F10 needs a real
+/// keypress (GetAsyncKeyState ignores injected keys).
+pub fn hudtest() -> bool {
+    startup().hudtest
+}
+
+// ---------------------------------------------------------------------------
 // Unit tests: the diagnostic-mode name/code mapping. Pure — no section access.
 // ---------------------------------------------------------------------------
 #[cfg(test)]
@@ -782,5 +870,36 @@ mod tests {
         assert_eq!(norm_sign(0.0), 1.0);
         assert_eq!(norm_sign(-0.0), 1.0); // -0.0 < 0.0 is false
         assert_eq!(norm_sign(7.0), 1.0);
+    }
+
+    #[test]
+    fn nohooks_requires_exactly_the_string_one() {
+        // Same contract as parse_eq1: only "1" disables the hooks.
+        assert!(parse_nohooks("1"));
+        assert!(!parse_nohooks("0"));
+        assert!(!parse_nohooks(""));
+        assert!(!parse_nohooks("true"));
+        assert!(!parse_nohooks(" 1"));
+    }
+
+    #[test]
+    fn skip_hooks_trims_elements_and_drops_empties() {
+        assert_eq!(
+            parse_skip_hooks(" Map , Unmap ,"),
+            vec!["Map".to_string(), "Unmap".to_string()]
+        );
+        assert!(parse_skip_hooks("").is_empty());
+        assert!(parse_skip_hooks(",,,").is_empty());
+        assert_eq!(parse_skip_hooks("Map"), vec!["Map".to_string()]);
+    }
+
+    #[test]
+    fn dump_arm_trims_then_parses_as_u64() {
+        assert_eq!(parse_dump_arm("30000"), Some(30000));
+        assert_eq!(parse_dump_arm(" 12 "), Some(12));
+        assert_eq!(parse_dump_arm(""), None);
+        assert_eq!(parse_dump_arm("abc"), None);
+        assert_eq!(parse_dump_arm("-1"), None);
+        assert_eq!(parse_dump_arm("18446744073709551616"), None); // overflows u64
     }
 }

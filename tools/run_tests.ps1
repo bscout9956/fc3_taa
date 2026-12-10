@@ -104,7 +104,20 @@ if ($Part -eq "all" -or $Part -eq "smoke") {
             $script:fail = $true
             return
         }
-        $smokeExe = Join-Path $root "target\i686-pc-windows-msvc\release\smoketest.exe"
+        $smokeBuilt = Join-Path $root "target\i686-pc-windows-msvc\release\smoketest.exe"
+        # Canonical runtime location: smoketest_bin\smoketest.exe, next to the proxy
+        # DLLs it loads. A stale copy left here once ran instead of the fresh build
+        # and reported a false PASS from a previous run's log hits; deploy every run
+        # and md5-verify, so exactly one exe exists and it is always this build.
+        $smokeExe = Join-Path $bin "smoketest.exe"
+        Copy-Item $smokeBuilt $smokeExe -Force
+        $hb = (Get-FileHash $smokeBuilt -Algorithm MD5).Hash
+        $hd = (Get-FileHash $smokeExe -Algorithm MD5).Hash
+        if ($hb -ne $hd) {
+            Write-Host "smoketest deploy md5 mismatch: built=$hb deployed=$hd" -ForegroundColor Red
+            $script:fail = $true
+            return
+        }
 
         # Run from smoketest_bin: LoadLibraryA("d3d11.dll") must resolve to the
         # proxy copy there, not the system DLL. smoketest rotates proxy.log itself.

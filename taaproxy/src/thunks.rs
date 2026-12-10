@@ -1,0 +1,1503 @@
+//! FFI shims: the hooked D3D11/DXGI methods and their per-hook diagnostic state.
+//!
+//! Every thunk forwards to the native function through its `ORIG_*` static in
+//! `hooks`, then runs the discovery logging / camera decode / dump machinery this
+//! crate exists for. The state here is private to the shims: map records,
+//! lifecycle counters, dump budgets, draw-workload tables.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use crate::hooks::{
+    ensure_device_hooks, ensure_obs_hooks, hook_slot, ORIG_CLEAR_DSV, ORIG_CREATE_DEFERRED,
+    ORIG_CREATE_DSV, ORIG_CREATE_SC, ORIG_CREATE_SRV, ORIG_CREATE_TEX2D, ORIG_DRAW, ORIG_DRAW_AUTO,
+    ORIG_DRAW_I_IND, ORIG_DRAW_II_IND, ORIG_DRAW_INDEXED, ORIG_DRAW_INDEXED_INSTANCED,
+    ORIG_DRAW_INSTANCED, ORIG_GET_IMM_CTX, ORIG_MAP, ORIG_OMSET_RT, ORIG_OMSET_RTUAV,
+    ORIG_OM_SET_DSS, ORIG_PRESENT, ORIG_PSCB, ORIG_PSR, ORIG_SET_VIEWPORTS, ORIG_UNMAP,
+    ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
+};
+use crate::{
+    camera, cb_dump_count, cb_note_bind, cb_seen, check_budget_gen, diag, dump_trace, fnv1a,
+    gamestate, hexn, hud, log, log_once_static_suppressed, looks_like_matrix, matrix_res, Ptr,
+    repeat_static, res_byte_width, taa, usr_budget, verbose, CB_DUMP_TOTAL, CAND_DUMP_TOTAL,
+    EARLY_DUMP_TOTAL, HOT_DUMP_TOTAL, LAST_DSV, MAP_TYPE_SEEN, USR_DUMP_PER_RES, HRESULT,
+};
+
+static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
+
+static DSVCREATE_LOGGED: AtomicU32 = AtomicU32::new(0);
+static GETIMM_LOGGED: AtomicU32 = AtomicU32::new(0);
+static DEFERRED_LOGGED: AtomicU32 = AtomicU32::new(0);
+static OMSET_NONULL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static OMSET_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static PSCB_BUDGET: AtomicU32 = AtomicU32::new(5000);
+static VSCB_BUDGET: AtomicU32 = AtomicU32::new(5000);
+// Map lines are logged once each; the menu run produced 12.9M of them (1.27 GB
+// log). The map_info record stays unconditional, only the log line is budgeted.
+static MAP_LOG_BUDGET: AtomicU32 = AtomicU32::new(50000);
+// Per-resource Map record: res -> (data ptr, map type). Replaces the old global
+// LAST_MAP_PTR, which misattributed Unmaps when Maps were interleaved.
+#[derive(Clone, Copy)]
+struct MapRec {
+    data: Ptr,
+    map_type: u32,
+}
+unsafe impl Send for MapRec {}
+unsafe impl Sync for MapRec {}
+static MAP_INFO: OnceLock<Mutex<std::collections::HashMap<usize, MapRec>>> = OnceLock::new();
+fn map_info() -> &'static Mutex<std::collections::HashMap<usize, MapRec>> {
+    MAP_INFO.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+// State-changing calls (viewports, OMSetRenderTargets) were logged on every
+// change, but the game alternates between a large set of configs, so "changed"
+// fired thousands of times a second and produced a 1 GB log that buried the CB
+// dumps. Logging each distinct config once instead keeps every transition that
+// matters and drops the repeats.
+static SEEN_VP: OnceLock<Mutex<std::collections::HashSet<([u32; 24], u32)>>> = OnceLock::new();
+static SEEN_DSV: OnceLock<Mutex<std::collections::HashSet<(usize, u32)>>> = OnceLock::new();
+const SEEN_MAX: usize = 8192;
+fn seen_vp(key: ([u32; 24], u32)) -> bool {
+    let set = SEEN_VP.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let mut s = set.lock().unwrap();
+    if s.len() >= SEEN_MAX {
+        return false;
+    }
+    s.insert(key)
+}
+fn seen_dsv(key: (usize, u32)) -> bool {
+    let set = SEEN_DSV.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let mut s = set.lock().unwrap();
+    if s.len() >= SEEN_MAX {
+        return false;
+    }
+    s.insert(key)
+}
+// Last (start_slot, cb_ptr) pair for PSSetConstantBuffers dedup.
+static LAST_PSCB: Mutex<Option<(u32, usize)>> = Mutex::new(None);
+// Last (start_slot, cb_ptr) pair for VSSetConstantBuffers dedup.
+static LAST_VSCB: Mutex<Option<(u32, usize)>> = Mutex::new(None);
+
+// Return types follow um/d3d11.h exactly: Map returns HRESULT (8693) and every
+// method below it that we hook returns void — Unmap (8707),
+// PSSetConstantBuffers (8715), OMSetRenderTargets (8878),
+// OMSetRenderTargetsAndUnorderedAccessViews (8888), RSSetViewports (8978),
+// UpdateSubresource (9022). Declaring these as HRESULT does not break stdcall
+// cleanup, so it cannot cause stack drift, but it misstates the COM ABI.
+type MapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut *mut c_void) -> HRESULT;
+type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
+type OmSetRtFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void);
+type OmSetRtUavFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void, u32, u32, *const *mut c_void, *const u32);
+type SetViewportsFn = unsafe extern "system" fn(*mut c_void, u32, *const f32);
+type UpdateSubresFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *const c_void, *const u8, u32, u32);
+type PscbFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
+type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT;
+
+/// d3d11.h:1283 D3D11_MAP_FLAG_DO_NOT_WAIT. A flag OR'd into the map type, not a type
+/// of its own, so it has to be masked off before comparing against D3D11_MAP values.
+const D3D11_MAP_DO_NOT_WAIT: u32 = 0x0010_0000;
+/// One-shot log for a camera-shaped buffer that arrived through a read-only mapping.
+static READMAP_LOGGED: AtomicBool = AtomicBool::new(false);
+
+// um/d3d11.h:1333 D3D11_BOX — field order as laid out in memory.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct D3D11Box {
+    left: u32,
+    top: u32,
+    front: u32,
+    right: u32,
+    bottom: u32,
+    back: u32,
+}
+
+// Resources whose size we could not establish. The dump is skipped each time;
+// this keeps that visible in the log without repeating a line per frame.
+static NO_SIZE_LOGGED: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+
+/// Byte count the caller's source array must hold for an UpdateSubresource,
+/// derived from the box extents and row pitch (d3d11.h UpdateSubresource layout:
+/// `depth` slices of `rows` rows, row_pitch bytes each). None when the box is
+/// null (whole subresource, extents unknown), the row pitch is zero (tightly
+/// packed, pixel size unknown), or the extents are empty.
+///
+/// A null box is recoverable for buffers: the whole subresource is copied
+/// tightly packed, so the source array is exactly ByteWidth long. That case is
+/// handled by the caller via res_byte_width, not here — the box alone cannot
+/// tell us the element size.
+fn subresource_byte_bound(p_dst_box: *const c_void, row_pitch: u32) -> Option<usize> {
+    if p_dst_box.is_null() || row_pitch == 0 {
+        return None;
+    }
+    let b = unsafe { *(p_dst_box as *const D3D11Box) };
+    // D3D11_BOX right/bottom/back are EXCLUSIVE, not inclusive: MSDN states "the values
+    // for right, bottom, and back are each one pixel past the end of the pixels that are
+    // included in the box region". The +1 here therefore overestimated by a row and a
+    // depth slice, and this value sizes a slice built straight from p_src_data — so it
+    // could read past the caller's array.
+    let rows = b.bottom.saturating_sub(b.top);
+    let depth = b.back.saturating_sub(b.front);
+    if rows == 0 || depth == 0 {
+        return None;
+    }
+    let n = (row_pitch as usize)
+        .saturating_mul(rows as usize)
+        .saturating_mul(depth as usize);
+    if n == 0 {
+        return None;
+    }
+    Some(n)
+}
+
+/// Logs `why` once per resource and reports false, so a skipped dump stays
+/// visible without printing per frame.
+fn log_no_size_once(res: usize, why: &str) -> bool {
+    let mut seen = NO_SIZE_LOGGED
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap();
+    if seen.contains(&res) {
+        return false;
+    }
+    seen.insert(res);
+    log(format!("diag: {why} res={res:#x} — hex dump skipped"));
+    true
+}
+
+pub(crate) unsafe extern "system" fn thunk_map(
+    this: *mut c_void,
+    p_resource: *mut c_void,
+    sub_resource: u32,
+    map_type: u32,
+    map_flags: u32,
+    pp_data: *mut *mut c_void,
+) -> HRESULT {
+    let f: MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
+    let hr = f(this, p_resource, sub_resource, map_type, map_flags, pp_data);
+    // Unmap needs this record to attribute a dump, so with tracing off there is
+    // nothing to record and no lock is taken at all — unless the camera watch is on,
+    // which needs the mapped pointer too and must work in the shipping configuration.
+    if !dump_trace() {
+        if camera::watch_enabled() && hr == 0 && !pp_data.is_null() {
+            let data = *(pp_data);
+            map_info()
+                .lock()
+                .unwrap()
+                .insert(p_resource as usize, MapRec { data: Ptr(data), map_type });
+            unsafe {
+                ml_map(p_resource as usize, data, map_type);
+                ml_summary();
+            }
+        }
+        return hr;
+    }
+    if hr == 0 && !pp_data.is_null() {
+        let data = *(pp_data);
+        map_info().lock().unwrap().insert(
+            p_resource as usize,
+            MapRec { data: Ptr(data), map_type },
+        );
+        unsafe {
+            ml_map(p_resource as usize, data, map_type);
+            ml_summary();
+        }
+        let mb = MAP_LOG_BUDGET.load(Ordering::Relaxed);
+        if mb > 0 && verbose() {
+            MAP_LOG_BUDGET.store(mb - 1, Ordering::Relaxed);
+            log(format!(
+                "map res={:p} sub={sub_resource} type={map_type} flags={map_flags} data={:p}",
+                p_resource, data
+            ));
+        }
+    }
+    hr
+}
+
+// ---------------------------------------------------------------------------
+// Map/Unmap lifecycle for shader-bound constant buffers
+// ---------------------------------------------------------------------------
+//
+// One question only: does Unmap fire once the game is up, or does the resource stay
+// mapped? The persistent-map probe found the camera resource still in `map_info()` on
+// 155 of 517 scans with a changing data pointer, which is *consistent with* "never
+// unmapped" but does not prove it — a Map immediately followed by its Unmap would also
+// be caught sometimes. This measures the lifecycle instead of inferring it.
+//
+// Keyed by resource identity rather than data pointer, and it records a Map that arrives
+// before the previous mapping was closed: that is precisely the ambiguity a data-pointer
+// key hides, and it is one of the two explanations still open.
+//
+// Note what `cb_seen()` does and does not mean. It says a resource was bound to a shader
+// stage at some point; it does not say it is still bound when the mapping happens. The
+// stage and slot are recorded separately so the two facts are not conflated.
+#[derive(Default, Clone, Copy)]
+struct MapLife {
+    maps: u64,
+    unmaps: u64,
+    /// Maps that arrived while a previous mapping of the same resource was still open.
+    remap_before_unmap: u64,
+    open: bool,
+    last_data: usize,
+    last_type: u32,
+    width: usize,
+    /// 0 = never seen bound. 1 = vertex stage, 2 = pixel stage.
+    stage: u32,
+    slot: u32,
+}
+
+static MAPLIFE: OnceLock<Mutex<std::collections::HashMap<usize, MapLife>>> = OnceLock::new();
+fn maplife() -> &'static Mutex<std::collections::HashMap<usize, MapLife>> {
+    MAPLIFE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Counts are kept even when the per-event lines are rate-limited.
+static ML_MAPS: AtomicU64 = AtomicU64::new(0);
+static ML_UNMAPS: AtomicU64 = AtomicU64::new(0);
+static ML_REMAP: AtomicU64 = AtomicU64::new(0);
+/// Distinct resources that have had a detailed line written.
+static ML_DETAIL: AtomicU64 = AtomicU64::new(0);
+
+/// Menu and gameplay are separated in analysis rather than by a flag: the log interleaves
+/// `present #N` lines from the resolve image, so any lifecycle line can be placed against
+/// the present count at the moment it was written.
+unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
+    if !cb_seen().lock().map_or(false, |s| s.contains(&res)) {
+        return;
+    }
+    let mut g = match maplife().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    let e = g.entry(res).or_insert_with(MapLife::default);
+    e.maps += 1;
+    ML_MAPS.fetch_add(1, Ordering::Relaxed);
+    let w = res_byte_width(res as *mut c_void).unwrap_or(0) as usize;
+    e.width = w;
+    if let Ok(mut g) = WIDTH_HIST.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock() {
+        *g.entry(w as u64).or_insert(0) += 1;
+    }
+    if e.open {
+        e.remap_before_unmap += 1;
+        ML_REMAP.fetch_add(1, Ordering::Relaxed);
+    }
+    e.open = true;
+    e.last_data = data as usize;
+    e.last_type = map_type;
+    if ML_DETAIL.fetch_add(1, Ordering::Relaxed) < 6 {
+        log(format!(
+            "ml: MAP res={res:#x} data={:p} type={map_type} width={w} stage={} slot={} maps={}",
+            data, e.stage, e.slot, e.maps
+        ));
+    }
+}
+
+unsafe fn ml_unmap(res: usize) {
+    if !cb_seen().lock().map_or(false, |s| s.contains(&res)) {
+        return;
+    }
+    let mut g = match maplife().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if let Some(e) = g.get_mut(&res) {
+        e.unmaps += 1;
+        e.open = false;
+        ML_UNMAPS.fetch_add(1, Ordering::Relaxed);
+        if ML_DETAIL.fetch_add(1, Ordering::Relaxed) < 12 {
+            log(format!(
+                "ml: UNMAP res={res:#x} tracked_data={:p} type={} width={} stage={} slot={} maps={} unmaps={}",
+                e.last_data as *mut c_void,
+                e.last_type,
+                e.width,
+                e.stage,
+                e.slot,
+                e.maps,
+                e.unmaps
+            ));
+        }
+    }
+}
+
+/// Record a shader-stage binding. Separate from the mapping lifecycle on purpose.
+unsafe fn ml_bind(res: usize, stage: u32, slot: u32) {
+    let mut g = match maplife().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if let Some(e) = g.get_mut(&res) {
+        if e.stage == 0 {
+            e.stage = stage;
+            e.slot = slot;
+        }
+    }
+}
+
+/// Width histogram of the mapped shader-bound buffers. `note()` is only reached when
+/// `w >= camera::MIN_LEN`, so a camera that arrives in a smaller buffer is silently
+/// dropped and the decode counter freezes without any error. This is what would show it.
+static WIDTH_HIST: OnceLock<Mutex<std::collections::HashMap<u64, u64>>> = OnceLock::new();
+
+unsafe fn ml_summary() {
+    if ML_MAPS.load(Ordering::Relaxed) % 100_000 != 0 || ML_MAPS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let hist = WIDTH_HIST.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut top: Vec<(u64, u64)> = match hist.lock() {
+        Ok(mut g) => {
+            let v: Vec<(u64, u64)> = g.iter().map(|(k, v)| (*k, *v)).collect();
+            g.clear();
+            v
+        }
+        Err(_) => return,
+    };
+    top.sort_by(|a, b| b.1.cmp(&a.1));
+    top.truncate(10);
+    let parts: Vec<String> = top
+        .iter()
+        .map(|(w, n)| format!("{w}:{n}"))
+        .collect();
+    log(format!(
+        "ml: totals maps={} unmaps={} remap={} widths[min_len={}] {}",
+        ML_MAPS.load(Ordering::Relaxed),
+        ML_UNMAPS.load(Ordering::Relaxed),
+        ML_REMAP.load(Ordering::Relaxed),
+        camera::MIN_LEN,
+        parts.join(" ")
+    ));
+}
+
+/// Budget for the "mapped buffer we could not size" probe in thunk_unmap.
+static PROBE_NOSIZE: AtomicU64 = AtomicU64::new(0);
+/// Budget for the UpdateSubresource camera probe in thunk_update_subresource.
+static PROBE_USR: AtomicU64 = AtomicU64::new(0);
+/// Proof the UpdateSubresource probe's filter is actually reached.
+static PROBE_USR_SEEN: AtomicU64 = AtomicU64::new(0);
+/// Budget for the "why was this 896-byte buffer rejected" explanation in thunk_unmap.
+static EXPLAIN_N: AtomicU64 = AtomicU64::new(0);
+/// Unmap calls since the last persistent-mapping scan.
+static PROBE_SCAN: AtomicU64 = AtomicU64::new(0);
+
+/// A constant buffer that is mapped once and never unmapped never reaches `note()`, so
+/// the decode counter would freeze exactly as observed while the camera keeps moving.
+/// Those records survive in `map_info()`; scan them and see whether one is the camera.
+unsafe fn probe_persistent() {
+    let Ok(g) = map_info().lock() else { return };
+    let mut shown = 0usize;
+    for (&res, r) in g.iter() {
+        if r.data.0.is_null() || shown >= 8 {
+            continue;
+        }
+        let w = res_byte_width(res as *mut c_void).unwrap_or(0) as usize;
+        if w < camera::MIN_LEN || w > 4096 {
+            continue;
+        }
+        shown += 1;
+        let slice: &[u8] = unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
+        log(format!(
+            "probe: persistent res={res:#x} len={w} type={} data={:p} {}",
+            r.map_type, r.data.0, camera::explain(slice)
+        ));
+        camera::note(res, r.map_type, r.data.0 as usize, unsafe {
+            std::slice::from_raw_parts(r.data.0 as *const u8, w)
+        });
+    }
+}
+
+pub(crate) unsafe extern "system" fn thunk_unmap(
+    this: *mut c_void,
+    p_resource: *mut c_void,
+    sub_resource: u32,
+) {
+    let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
+    if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed) % 20000 == 0 {
+        unsafe { probe_persistent() };
+    }
+    if camera::watch_enabled() {
+        unsafe { ml_unmap(p_resource as usize) };
+    }
+    // The camera watch is deliberately independent of the dump machinery. It needs only
+    // the mapped pointer, which is still valid here because the original Unmap runs at
+    // the very end of this function — so the decode can run with tracing off, which is
+    // the configuration that has to keep full framerate.
+    // The record is peeked rather than removed when tracing is on, so the diagnostic
+    // path below still finds it.
+    if camera::watch_enabled() {
+        let rec = map_info()
+            .lock()
+            .ok()
+            .and_then(|mut m| {
+                if dump_trace() {
+                    m.get(&(p_resource as usize)).copied()
+                } else {
+                    m.remove(&(p_resource as usize))
+                }
+            });
+        if let Some(r) = rec {
+            let w = res_byte_width(p_resource).unwrap_or(0) as usize;
+            // A mapped buffer whose size we never learned is dropped here without a word.
+            // The camera freeze has exactly this shape if the in-world camera CB is a
+            // resource this image never registered, so make the drop visible rather than
+            // leaving it as an unexplained silence.
+            // The first twelve all landed before the first present, so a plain budget
+            // hides every in-world skip. Report the running count instead: the rate says
+            // whether this path is carrying anything once the game is up.
+            let n = PROBE_NOSIZE.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 12 || n % 500 == 0 {
+                log(format!(
+                    "probe: unmap res={:p} type={} skipped, width unknown, skip #{}",
+                    p_resource, r.map_type, n
+                ));
+            }
+            if !r.data.0.is_null() {
+                if w >= camera::MIN_LEN {
+                    // The width histogram shows 896-byte shader-bound buffers mapped and
+                    // unmapped in-world — the camera's own size — while the decode counter
+                    // stays frozen. So they arrive and are rejected. `note()` logs a
+                    // rejection only once per resource, which hides exactly this case.
+                    if EXPLAIN_N.fetch_add(1, Ordering::Relaxed) < 30 {
+                        let sl: &[u8] =
+                            unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
+                        let why = camera::explain(sl);
+                        log(format!(
+                            "ml: explain res={:p} w={w} type={} {}",
+                            p_resource, r.map_type, why
+                        ));
+                    }
+                    camera::note(
+                        p_resource as usize,
+                        r.map_type,
+                        r.data.0 as usize,
+                        unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) },
+                    );
+                    // Jitter goes in after the decode, so the camera the resolve is
+                    // handed is the unjittered one and the offset cannot leak into the
+                    // reprojection's own matrices. No-op unless FC3_TAA_JITTER is set.
+                    //
+                    // Only a writable mapping may be modified in place. D3D11_MAP
+                    // (d3d11.h:1273) is READ=1 WRITE=2 READ_WRITE=3 WRITE_DISCARD=4
+                    // WRITE_NO_OVERWRITE=5, and D3D11_MAP_FLAG_DO_NOT_WAIT=0x100000 is
+                    // OR'd in as a flag rather than a type, so the flag has to be masked
+                    // off before the comparison — a WRITE_DISCARD|DO_NOT_WAIT mapping is
+                    // writable and must not be mistaken for a read-only one.
+                    let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
+                    if matches!(map_kind, 2 | 3 | 4 | 5) {
+                        camera::patch_jitter(p_resource as usize, r.data.0 as usize, w);
+                    } else if !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
+                        // A camera arriving through a read-only map would be silently
+                        // un-jittered, so make that visible rather than leaving it as a
+                        // puzzle about why the offset never lands.
+                        log(format!(
+                            "cam: jitter patch refused res={:p} type={} — not a writable \
+                             mapping (first of many)",
+                            p_resource, r.map_type
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    // Everything below is diagnostic. With tracing off this hook is a bare
+    // forward, which is what restored full framerate (127.1 FPS vs 7.7).
+    if !dump_trace() {
+        f(this, p_resource, sub_resource);
+        return;
+    }
+    // D3D11_MAP: 1=READ 2=WRITE 3=READ_WRITE 4=WRITE_DISCARD 5=WRITE_NO_OVERWRITE.
+    // Type 4 is the CB upload path (verified against pscb pointers). Types 2/5 are
+    // dumped too: the earlier "they carry font/UI text" verdict came from menu-only
+    // runs, and the camera matrix is absent from every type=4 dump (20400 of them
+    // across two logs), so types 2/5 are the only untested upload channel.
+    // Data pointer is looked up per-resource (no global misattribution).
+    // Remove rather than read: the record is stale the moment Unmap runs, and
+    // leaving it behind grows the map with pointers into an unmapped buffer.
+    let rec = map_info().lock().unwrap().remove(&(p_resource as usize));
+    if let Some(r) = rec {
+        // D3D11_MAP (d3d11.h:1273): 1=READ 2=WRITE 3=READ_WRITE 4=WRITE_DISCARD
+        // 5=WRITE_NO_OVERWRITE. DO_NOT_WAIT is a separate flag (0x100000), not a type.
+        // No map-type filter. Type 4 (WRITE_DISCARD) is the verified CB upload path, but
+        // the 2/3/4/5 whitelist was chosen without any evidence about which other types
+        // occur — the `map res=` line that would show it is verbose-gated and the game run
+        // does not set FC3_TAA_VERBOSE. A camera CB mapped WRITE_NO_OVERWRITE (5), or
+        // WRITE_DISCARD with the DO_NOT_WAIT flag set, would have been invisible.
+        // The CB-shaped/gate/budget checks below are what bound the volume, not the type.
+        let cb_upload = true;
+        let type_bit = 1u32 << r.map_type.min(31);
+        if type_bit != 0 && MAP_TYPE_SEEN.fetch_or(type_bit, Ordering::Relaxed) & type_bit == 0 {
+            log(format!("diag: map type {} seen (first CB-shaped unmap)", r.map_type));
+        }
+        // A constant buffer is often smaller than the old fixed 1 KB read, so
+        // establish the real size first and consume no budget when it is unknown.
+        let width = res_byte_width(p_resource);
+        // CB_SEEN only learns about buffers bound at the two hooked stages
+        // (VSSetConstantBuffers, PSSetConstantBuffers), so a camera CB bound at a
+        // stage we do not hook would be invisible forever. Map/Unmap is
+        // stage-agnostic, so also accept any CB-shaped buffer — the only channel
+        // that can see every upload. Non-CB-sized buffers are skipped so staging
+        // and vertex data cannot crowd the dump budget out.
+        let cb_sized = width.map_or(false, |w| w >= 64 && w <= 4096);
+        let in_cb = cb_seen().lock().unwrap().contains(&(p_resource as usize));
+        let w = match width {
+            Some(w) => w,
+            None => {
+                if cb_upload && !r.data.0.is_null() {
+                    log_no_size_once(p_resource as usize, "mapped resource is not an ID3D11Buffer");
+                }
+                0
+            }
+        };
+        // A resource is "hot" once any dump of it has been seen carrying view or
+        // projection structure. Blanket dumping spread ~9500 dumps over 1509 resources
+        // (~6 each) and capped the interesting ones, so the camera view matrix was
+        // sampled 8 times — too few to establish per-frame continuity. Promotion spends
+        // the budget on buffers that already proved matrix-bearing instead.
+        let hot = matrix_res().lock().unwrap().contains(&(p_resource as usize));
+        let tag = if hot {
+            "hot"
+        } else if in_cb {
+            "cb"
+        } else {
+            "cand"
+        };
+        // Each tier draws on its own reserve. Sharing one counter let the 20 known CBs
+        // drain the whole budget before a single widened-set resource was sampled,
+        // which turned the experiment into a silent no-op rather than a negative result.
+        check_budget_gen();
+        let total = if hot {
+            HOT_DUMP_TOTAL.load(Ordering::Relaxed)
+        } else if in_cb {
+            CB_DUMP_TOTAL.load(Ordering::Relaxed)
+        } else {
+            CAND_DUMP_TOTAL.load(Ordering::Relaxed)
+        };
+        // The F10 gate exists to spend the budget on gameplay, but the projection matrix
+        // is written only at startup and on resize — long before the operator reaches the
+        // world — so a gated dump can never observe it. View matrices *were* found in
+        // gated in-world dumps, which makes a missing projection look like absence rather
+        // than an unsampled window. An ungated early allowance covers boot and resize.
+        let gate_open = diag::dump_gate_open();
+        let early_left = EARLY_DUMP_TOTAL.load(Ordering::Relaxed);
+        let allowed = gate_open || early_left > 0;
+        if cb_upload && !r.data.0.is_null() && (in_cb || cb_sized) && w > 0 {
+            let n = (1024usize).min(w as usize);
+            // A buffer that keeps handing back identical bytes cannot carry a per-frame
+            // camera matrix, and one constant buffer burned 1000 dumps of the cb budget
+            // for a single distinct payload. Checked before any budget is spent.
+            if repeat_static(p_resource as usize, fnv1a(r.data.0 as *const u8, n)) {
+                log_once_static_suppressed(p_resource as usize);
+            } else if total > 0 && allowed {
+                let mut counts = cb_dump_count().lock().unwrap();
+                // Known CBs keep the full budget; the widened set gets a small
+                // per-resource allowance so the dumps spread across many resources
+                // instead of exhausting on the first few.
+                // 8 was tried for the widened set and starved it: the buffers that
+                // carried view matrices in an earlier run were cand-tier and were
+                // dropped below the threshold needed to sample them at all.
+                let cap = if hot { 3000u32 } else if in_cb { 1000u32 } else { 128u32 };
+                let entry = counts.entry(p_resource as usize).or_insert(cap);
+                if *entry > 0 {
+                    *entry -= 1;
+                    drop(counts);
+                    if hot {
+                        HOT_DUMP_TOTAL.store(total - 1, Ordering::Relaxed);
+                    } else if in_cb {
+                        CB_DUMP_TOTAL.store(total - 1, Ordering::Relaxed);
+                    } else {
+                        CAND_DUMP_TOTAL.store(total - 1, Ordering::Relaxed);
+                    }
+                    if !gate_open {
+                        EARLY_DUMP_TOTAL.store(early_left - 1, Ordering::Relaxed);
+                    }
+                    let hex = hexn(r.data.0 as *const u8, n);
+                    if !hot && looks_like_matrix(r.data.0 as *const u8, n) {
+                        matrix_res().lock().unwrap().insert(p_resource as usize);
+                        log(format!("diag: res={:p} promoted to hot (matrix structure seen)", p_resource));
+                    }
+                    log(format!(
+                        "unmap {tag} res={:p} sub={sub_resource} type={} data={:p} bytes={n}/{w} hex={hex}",
+                        p_resource, r.map_type, r.data.0
+                    ));
+                }
+            }
+        }
+    }
+    f(this, p_resource, sub_resource)
+}
+
+pub(crate) unsafe extern "system" fn thunk_omset_rt(
+    this: *mut c_void,
+    num_views: u32,
+    pp_rtvs: *const *mut c_void,
+    p_dsv: *mut c_void,
+) {
+    let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
+    let last = LAST_DSV.load(Ordering::Relaxed);
+    LAST_DSV.store(p_dsv, Ordering::Relaxed);
+    // ReShade's unbind trigger: whatever the outgoing attachment held is gone the
+    // moment the renderer moves on, so copy it out while it is still readable.
+    if last != p_dsv {
+        crate::taa::snapshot_dsv(this, last);
+    }
+    // Share the bound DSV with the resolve image: this context hook runs in
+    // `[d3d11.dll]`, but the readback/resolve runs in `[dxgi.dll]`, whose own
+    // LAST_DSV static is never set. See camera.rs OFF_DSV.
+    crate::camera::publish_dsv(p_dsv);
+    // [dsv2] unconditional (capped) bind log: on native the verbose gate hid
+    // whether this thunk fires at all, and LAST_DSV staying null was ambiguous
+    // between "never called" and "shared section broken".
+    if p_dsv.is_null() {
+        let k = OMSET_NULL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 10 {
+            log(format!("omset_rt-null#{k} this={:p} num={} prev={:p}", this, num_views, last));
+        }
+    } else {
+        crate::camera::publish_dsv_nonnull(p_dsv);
+        let k = OMSET_NONULL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        // High cap on purpose: the in-world bind sequence is the evidence for which
+        // attachment the scene draws into, and a 40-line budget was exhausted at
+        // world load before any in-world bind was ever logged.
+        if k < 4000 {
+            log(format!("omset_rt#{k} this={:p} num={} dsv={:p} prev={:p}", this, num_views, p_dsv, last));
+        }
+    }
+    if verbose() && seen_dsv((p_dsv as usize, num_views)) {
+        log(format!(
+            "omset_rt num={num_views} dsv={:p} prev={:p}",
+            p_dsv, last
+        ));
+    }
+    f(this, num_views, pp_rtvs, p_dsv)
+}
+
+pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
+    this: *mut c_void,
+    num_rtvs: u32,
+    pp_rtvs: *const *mut c_void,
+    p_dsv: *mut c_void,
+    uav_start: u32,
+    num_uavs: u32,
+    pp_uavs: *const *mut c_void,
+    p_uav_initial_counts: *const u32,
+) {
+    let f: OmSetRtUavFn = std::mem::transmute(ORIG_OMSET_RTUAV.load(Ordering::Relaxed));
+    let last = LAST_DSV.load(Ordering::Relaxed);
+    // Unconditional, matching thunk_omset_rt: a null DSV must clear the tracked
+    // pointer, otherwise depth tracking keeps reporting a view that is no longer
+    // bound and the TAA resolve reprojects against a dead depth buffer.
+    LAST_DSV.store(p_dsv, Ordering::Relaxed);
+    crate::camera::publish_dsv(p_dsv);
+    if last != p_dsv {
+        crate::taa::snapshot_dsv(this, last);
+    }
+    if p_dsv != last && !p_dsv.is_null() {
+        log(format!(
+            "omset_rt_uav numRTV={num_rtvs} dsv={:p} uavStart={uav_start} numUAV={num_uavs} prev={:p}",
+            p_dsv, last
+        ));
+    }
+    f(this, num_rtvs, pp_rtvs, p_dsv, uav_start, num_uavs, pp_uavs, p_uav_initial_counts)
+}
+
+pub(crate) unsafe extern "system" fn thunk_set_viewports(
+    this: *mut c_void,
+    num_viewports: u32,
+    p_viewports: *const f32,
+) {
+    let f: SetViewportsFn = std::mem::transmute(ORIG_SET_VIEWPORTS.load(Ordering::Relaxed));
+    if !p_viewports.is_null() && num_viewports >= 1 {
+        let n = (num_viewports.min(4)) as usize;
+        let mut arr = [0u32; 24];
+        for i in 0..n {
+            let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
+            for j in 0..6 {
+                arr[i * 6 + j] = vp[j].to_bits();
+            }
+        }
+        if seen_vp((arr, num_viewports)) {
+            let mut s = format!("set_viewports n={num_viewports}");
+            for i in 0..n {
+                let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
+                s.push_str(&format!(" [{i}]={vp:?}"));
+            }
+            log(s);
+        }
+    }
+    f(this, num_viewports, p_viewports)
+}
+
+pub(crate) unsafe extern "system" fn thunk_update_subresource(
+    this: *mut c_void,
+    p_dst_resource: *mut c_void,
+    dst_sub_resource: u32,
+    p_dst_box: *const c_void,
+    p_src_data: *const u8,
+    src_row_pitch: u32,
+    src_depth_pitch: u32,
+) {
+    let f: UpdateSubresFn = std::mem::transmute(ORIG_UPDATE_SUBRES.load(Ordering::Relaxed));
+    if !p_src_data.is_null() {
+        // Per-dst-resource budget (~8 dumps each) so one busy resource can't
+        // exhaust a global budget before CB-sized (sub=0) updates are seen.
+        // The source array only has to hold the box extents at row pitch, which is
+        // frequently far under the old fixed 256-byte read.
+        // Two tiers: the box/row-pitch bound when the box is present, else the
+        // buffer's own ByteWidth (a null box copies the whole subresource tightly
+        // packed). Which tier resolves decides whether the skipped set is buffers
+        // or textures — textures carry no ByteWidth and still skip.
+        let by_box = subresource_byte_bound(p_dst_box, src_row_pitch);
+        let mut bound_tier = "box";
+        let bound = match by_box {
+            Some(b) => Some(b),
+            None if p_dst_box.is_null() => {
+                bound_tier = "desc";
+                res_byte_width(p_dst_resource).map(|w| w as usize)
+            }
+            None => {
+                bound_tier = "box";
+                None
+            }
+        };
+        let mut budgets = usr_budget().lock().unwrap();
+        let entry = budgets
+            .entry(p_dst_resource as usize)
+            .or_insert_with(|| USR_DUMP_PER_RES.load(Ordering::Relaxed));
+        let dump = *entry > 0;
+        if dump {
+            *entry -= 1;
+        }
+        drop(budgets);
+        // Probe: once in-world the camera stops arriving through Map/Unmap (the decode
+        // counter froze around present 2040 while the view kept moving), so UpdateSubresource
+        // is the remaining candidate for how the camera reaches the GPU. Restricted to
+        // CB-sized sources that are actually bound to a shader stage, which keeps this a
+        // narrow scan instead of a decode of every upload in the frame.
+        if camera::watch_enabled()
+            && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
+        {
+            // A probe that never fires proves nothing, so record that it ran.
+            if PROBE_USR_SEEN.fetch_add(1, Ordering::Relaxed) < 6 {
+                log(format!(
+                    "probe: usr candidate res={:p} bound={:?} row={}",
+                    p_dst_resource, bound, src_row_pitch
+                ));
+            }
+        }
+        if camera::watch_enabled()
+            && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
+            && PROBE_USR.fetch_add(1, Ordering::Relaxed) < 4096
+        {
+            if let Some(b) = bound {
+                let n = b.min(4096);
+                if n >= camera::MIN_LEN {
+                    camera::note(
+                        p_dst_resource as usize,
+                        4,
+                        p_src_data as usize,
+                        unsafe { std::slice::from_raw_parts(p_src_data, n) },
+                    );
+                }
+            }
+        }
+        if dump {
+            match bound {
+                Some(b) => {
+                    let n = (256usize).min(b);
+                    log(format!(
+                        "usr dst={:p} sub={dst_sub_resource} row={src_row_pitch} depth={src_depth_pitch} bound={bound_tier} bytes={n}/{b} hex={}",
+                        p_dst_resource,
+                        hexn(p_src_data, n)
+                    ));
+                }
+                None => {
+                    log_no_size_once(
+                        p_dst_resource as usize,
+                        match bound_tier {
+                            "desc" => "UpdateSubresource byte bound unknown (null box and resource is not a buffer / no ByteWidth)",
+                            _ => "UpdateSubresource byte bound unknown (non-null box with zero row pitch)",
+                        },
+                    );
+                }
+            }
+        }
+    }
+    f(this, p_dst_resource, dst_sub_resource, p_dst_box, p_src_data, src_row_pitch, src_depth_pitch)
+}
+
+pub(crate) unsafe extern "system" fn thunk_pscb(
+    this: *mut c_void,
+    start_slot: u32,
+    num_buffers: u32,
+    pp_cbs: *const *mut c_void,
+) {
+    let f: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
+    if !pp_cbs.is_null() {
+        // Track every CB bound to a PS slot, regardless of log budget: these
+        // are the resources whose type=4 uploads we want to dump.
+        let n = num_buffers.min(16);
+        for i in 0..n {
+            let cb = unsafe { *pp_cbs.add(i as usize) };
+            if !cb.is_null() {
+                cb_seen().lock().unwrap().insert(cb as usize);
+                cb_note_bind(cb as usize);
+                let slot = (start_slot + i) as usize;
+                unsafe { ml_bind(cb as usize, 2, slot as u32) };
+                diag::hook_bind(true, slot, cb);
+            }
+        }
+    }
+    diag::publish_slots();
+    let budget = PSCB_BUDGET.load(Ordering::Relaxed);
+    if budget > 0 && verbose() && !pp_cbs.is_null() {
+        let cb = unsafe { *pp_cbs };
+        let key = (start_slot, cb as usize);
+        let mut last = LAST_PSCB.lock().unwrap();
+        if last.as_ref() != Some(&key) {
+            *last = Some(key);
+            drop(last);
+            PSCB_BUDGET.store(budget - 1, Ordering::Relaxed);
+            log(format!(
+                "pscbs slot={start_slot} n={num_buffers} cb={:p}",
+                cb
+            ));
+        }
+    }
+    f(this, start_slot, num_buffers, pp_cbs)
+}
+
+// VSSetConstantBuffers (slot 7, verified from d3d11.h ID3D11DeviceContextVtbl).
+// View/projection matrices are typically bound here, not to the PS — this hook
+// was missing in v3, which is why the menu-only run captured no FOV matrix.
+pub(crate) unsafe extern "system" fn thunk_vscb(
+    this: *mut c_void,
+    start_slot: u32,
+    num_buffers: u32,
+    pp_cbs: *const *mut c_void,
+) {
+    let f: PscbFn = std::mem::transmute(ORIG_VSCB.load(Ordering::Relaxed));
+    if !pp_cbs.is_null() {
+        // Track every CB bound to a VS slot, regardless of log budget: these
+        // are the resources whose type=4 uploads we want to dump.
+        let n = num_buffers.min(16);
+        for i in 0..n {
+            let cb = unsafe { *pp_cbs.add(i as usize) };
+            if !cb.is_null() {
+                cb_seen().lock().unwrap().insert(cb as usize);
+                cb_note_bind(cb as usize);
+                let slot = (start_slot + i) as usize;
+                unsafe { ml_bind(cb as usize, 1, slot as u32) };
+                diag::hook_bind(false, slot, cb);
+            }
+        }
+    }
+    diag::publish_slots();
+    let budget = VSCB_BUDGET.load(Ordering::Relaxed);
+    if budget > 0 && verbose() && !pp_cbs.is_null() {
+        let cb = unsafe { *pp_cbs };
+        let key = (start_slot, cb as usize);
+        let mut last = LAST_VSCB.lock().unwrap();
+        if last.as_ref() != Some(&key) {
+            *last = Some(key);
+            drop(last);
+            VSCB_BUDGET.store(budget - 1, Ordering::Relaxed);
+            log(format!(
+                "vscbs slot={start_slot} n={num_buffers} cb={:p}",
+                cb
+            ));
+        }
+    }
+    f(this, start_slot, num_buffers, pp_cbs)
+}
+
+pub(crate) unsafe extern "system" fn thunk_present(
+    this: *mut c_void,
+    sync_interval: u32,
+    flags: u32,
+) -> HRESULT {
+    let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
+    let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if verbose() && (n <= 10 || n % 120 == 0) {
+        log(format!("present #{n} sync={sync_interval} flags={flags}"));
+    }
+    diag::present_crosscheck(n);
+    // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
+    // read the back buffer and write the result back into it before DXGI takes it.
+    taa::on_present(this);
+    // Publish where the game is (main menu vs world) into the shared section, so an
+    // external automation harness can read it without opening the game. Throttled:
+    // five volatile reads per present is needless, and the words only change a
+    // handful of times per session.
+    if n % 30 == 0 {
+        gamestate::poll();
+    }
+    // The HUD goes after the resolve and before the original Present, so it lands
+    // on top of the resolved output rather than under it.
+    unsafe { hud::render_frame(this) };
+    f(this, sync_interval, flags)
+}
+
+// HRESULT ID3D11Device::CreateTexture2D(This, const D3D11_TEXTURE2D_DESC*,
+//   const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**) — slot 5.
+// Only purpose: find the game's depth-stencil texture so the TAA resolve can
+// decide whether depth-based reprojection is possible (taa.rs).
+pub(crate) unsafe extern "system" fn thunk_create_texture2d(
+    this: *mut c_void,
+    p_desc: *const taa::Tex2DDesc,
+    p_initial_data: *const c_void,
+    pp_texture: *mut *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(
+        *mut c_void, *const taa::Tex2DDesc, *const c_void, *mut *mut c_void,
+    ) -> HRESULT = std::mem::transmute(ORIG_CREATE_TEX2D.load(Ordering::Relaxed));
+    let hr = f(this, p_desc, p_initial_data, pp_texture);
+    if hr == 0 && !p_desc.is_null() && !pp_texture.is_null() {
+        let desc = *p_desc;
+        let tex = *pp_texture;
+        // Every texture, not only the depth-stencil ones: the bind-flag filter is a
+        // guess about where the scene depth lives, and the wide sweep needs the rest.
+        taa::note_any_texture(tex, &desc);
+        if desc.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
+            taa::note_depth_texture(tex, &desc);
+        }
+    }
+    hr
+}
+
+// IDXGIFactory::CreateSwapChain(This, IUnknown* pDevice, const DXGI_SWAP_CHAIN_DESC*,
+// IDXGISwapChain**) — vtable slot 10 (verified from SDK dxgi.h: IUnknown 0-2,
+// IDXGIObject 3-6, EnumAdapters 7, MakeWindowAssociation 8, GetWindowAssociation 9,
+// CreateSwapChain 10; IDXGIFactory2::CreateSwapChainForHwnd is slot 15, no clash).
+//
+// The thunk forwards to the native legacy CreateSwapChain first. Native DXGI is
+// strict about the desc: BufferUsage must carry real DXGI_USAGE bits
+// (RENDER_TARGET_OUTPUT = 0x20, dxgi.h) — a bogus value like 0x2 comes back
+// E_INVALIDARG — and DXGI_MODE_DESC puts Format BEFORE ScanlineOrdering/Scaling
+// (dxgitype.h). If the native legacy call ever fails, the thunk performs the
+// legacy->DESC1 conversion itself and calls IDXGIFactory2::CreateSwapChainForHwnd,
+// obtained by QueryInterface rather than by assuming the raw object's slot 15 is
+// that method. Verified in-game: FC3's desc (1280x720 fmt=87 usage=0x60) succeeds
+// through the native legacy path with hr=0x0.
+type CreateScFn = unsafe extern "system" fn(
+    *mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT;
+
+// Legacy DXGI_SWAP_CHAIN_DESC (slot 10) and the DESC1/DESCFs it converts to.
+#[repr(C)]
+#[derive(Clone, Copy)]
+// DXGI_MODE_DESC (dxgitype.h): Width, Height, RefreshRate, Format,
+// ScanlineOrdering, Scaling — Format comes BEFORE the ordering/scaling fields.
+struct LegacyModeDesc {
+    width: u32, height: u32,
+    refresh_num: u32, refresh_den: u32,
+    format: i32, scanline: i32, scaling: i32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LegacySampleDesc { count: u32, quality: u32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LegacySwapChainDesc {
+    buffer: LegacyModeDesc,       // @0, 28 bytes
+    sample: LegacySampleDesc,     // @28, 8 bytes
+    usage: u32,                   // @36
+    buffer_count: u32,            // @40
+    output_window: *mut c_void,   // @44 (HWND)
+    windowed: i32,                // @48
+    effect: i32,                  // @52
+    scaling: i32,                 // @56
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Desc1 {
+    width: u32, height: u32, format: i32, stereo: i32,
+    sample_count: u32, sample_quality: u32,
+    buffer_usage: u32, buffer_count: u32,
+    scaling: i32, swap_effect: i32, alpha_mode: i32, flags: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DescFs { refresh_num: u32, refresh_den: u32, scanline: i32, scaling: i32, windowed: i32 }
+
+type CreateScHwndFn = unsafe extern "system" fn(
+    *mut c_void, *mut c_void, *mut c_void, *const Desc1, *const DescFs,
+    *mut c_void, *mut *mut c_void) -> HRESULT;
+
+// IID_IDXGIFactory2 — dxgi1_2.h: DEFINE_GUID(IID_IDXGIFactory2, 0x50c83a1c, 0xe072,
+// 0x4c48, 0x87,0xb0,0x36,0x30,0xfa,0x36,0xa6,0xd0).
+const IID_IDXGIFACTORY2: taa::Guid = taa::Guid {
+    data1: 0x50c83a1c,
+    data2: 0xe072,
+    data3: 0x4c48,
+    data4: [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
+};
+
+// dxgi1_2.h IDXGIFactory2Vtbl: ... IsCurrent=13, IsWindowedStereoEnabled=14,
+// CreateSwapChainForHwnd=15. Verified two ways — the vtbl member order in the
+// header and the winapi IDXGIFactory2Vtbl field order — and independently by the
+// runtime log where slot 15 succeeded with these exact parameters.
+const FAC_CREATE_SWAP_CHAIN_FOR_HWND: usize = 15;
+
+static SC_DESC_DUMPED: AtomicBool = AtomicBool::new(false);
+
+/// Record a freshly created swapchain and make sure its Present slot is wrapped.
+unsafe fn adopt_swapchain(sc: *mut c_void) {
+    SWAPCHAIN.store(sc, Ordering::Relaxed);
+    let vtable = *(sc as *mut *mut c_void);
+    if !vtable.is_null() && SC_VTABLE.load(Ordering::Relaxed) != vtable {
+        // Record the vtable only once the slot is verified hooked; otherwise a
+        // failed patch would mark this vtable done and never retry it.
+        if hook_slot("Present(factory)", sc, 8, thunk_present as *mut c_void, &ORIG_PRESENT) {
+            SC_VTABLE.store(vtable, Ordering::Relaxed);
+        }
+    }
+    log(format!("factory CreateSwapChain -> sc={:p}", sc));
+}
+
+pub(crate) unsafe extern "system" fn thunk_create_swapchain(
+    this: *mut c_void,
+    p_device: *mut c_void,
+    p_desc: *const c_void,
+    pp_swap_chain: *mut *mut c_void,
+) -> HRESULT {
+    if p_desc.is_null() || pp_swap_chain.is_null() {
+        return 0x80070057u32 as i32; // E_INVALIDARG
+    }
+    // The creation description is the only place the game window is guaranteed to
+    // appear: IDXGISwapChain has no GetWindow. The HUD needs it to subclass.
+    unsafe { hud::note_hwnd(p_desc) };
+    // The device behind this swapchain is the first place this image sees the game's
+    // D3D11 device, and it is early: CreateSwapChain runs inside
+    // D3D11CreateDeviceAndSwapChain, before the renderer caches vtable entries.
+    // Hooking here puts this image's CreateTexture2D / CreateDSV / CreateSRV /
+    // GetImmediateContext thunks in the call chain for everything the game does
+    // afterwards. Hooking later instead — at the first Present, via
+    // swapchain GetDevice — misses every resource created before that, which is
+    // why the diagnostic sweep in this image saw only the HUD's own textures.
+    unsafe { ensure_device_hooks(p_device) };
+    // One-shot raw dump: DXGI_SWAP_CHAIN_DESC is 64 bytes and DESC1 is 48, so 48
+    // covers either and stays inside both. Lets the layout above be checked
+    // against real bytes instead of inferred.
+    if !SC_DESC_DUMPED.swap(true, Ordering::Relaxed) {
+        let bytes = unsafe { std::slice::from_raw_parts(p_desc as *const u8, 48) };
+        let mut s = String::with_capacity(48 * 3);
+        for (i, b) in bytes.iter().enumerate() {
+            s.push_str(&format!("{:02x} ", b));
+            if i % 16 == 15 {
+                s.push('\n');
+            }
+        }
+        log(format!("thunk CreateSwapChain desc[0..48]:\n{s}"));
+    }
+
+    // Forward to the native legacy CreateSwapChain first, and only reach for the
+    // DESC1 conversion if that call really fails. The game's own desc succeeds
+    // through the native path (hr=0x0 in-game), so the fallback stays just that:
+    // a fallback.
+    let orig = ORIG_CREATE_SC.load(Ordering::Relaxed);
+    if !orig.is_null() {
+        let f: CreateScFn = std::mem::transmute(orig);
+        let mut sc: *mut c_void = std::ptr::null_mut();
+        let hr = f(this, p_device, p_desc, &mut sc);
+        if hr == 0 && !sc.is_null() {
+            log(format!("thunk CreateSwapChain legacy-orig hr=0x0"));
+            *(pp_swap_chain) = sc;
+            unsafe { adopt_swapchain(sc) };
+            return hr;
+        }
+        log(format!(
+            "thunk CreateSwapChain legacy-orig hr={hr:#x}; falling back to slot15"
+        ));
+    }
+    let legacy: LegacySwapChainDesc =
+        unsafe { std::ptr::read(p_desc as *const LegacySwapChainDesc) };
+    let desc1 = Desc1 {
+        width: legacy.buffer.width,
+        height: legacy.buffer.height,
+        format: legacy.buffer.format,
+        stereo: 0,
+        sample_count: legacy.sample.count,
+        sample_quality: legacy.sample.quality,
+        buffer_usage: legacy.usage,
+        buffer_count: legacy.buffer_count,
+        scaling: 0, // DXGI_SCALING_STRETCH
+        swap_effect: legacy.effect,
+        alpha_mode: 0, // DXGI_ALPHA_MODE_IGNORE
+        flags: 0,
+    };
+    let desc_fs = DescFs {
+        refresh_num: legacy.buffer.refresh_num,
+        refresh_den: legacy.buffer.refresh_den,
+        scanline: legacy.buffer.scanline,
+        scaling: legacy.buffer.scaling,
+        windowed: legacy.windowed,
+    };
+    let hwnd = legacy.output_window;
+    // Ask the factory for IDXGIFactory2 explicitly instead of assuming that slot
+    // 15 of whatever object handed us the call happens to be
+    // CreateSwapChainForHwnd. The QI proves the interface, so the slot index is
+    // meaningful rather than a guess.
+    let fac2 = taa::qi(this, &IID_IDXGIFACTORY2);
+    if fac2.is_null() {
+        log("thunk CreateSwapChain: factory does not QI to IDXGIFactory2; cannot convert");
+        return 0x80004002u32 as i32; // E_NOINTERFACE
+    }
+    let orig15 = *taa::vt(fac2).add(FAC_CREATE_SWAP_CHAIN_FOR_HWND);
+    if orig15.is_null() {
+        log("thunk CreateSwapChain: IDXGIFactory2 slot15 null; cannot convert");
+        taa::release(fac2);
+        return 0x80070057u32 as i32; // E_INVALIDARG
+    }
+    let f15: CreateScHwndFn = std::mem::transmute(orig15);
+    let mut sc1: *mut c_void = std::ptr::null_mut();
+    let hr = f15(fac2, p_device, hwnd, &desc1, &desc_fs, std::ptr::null_mut(), &mut sc1);
+    log(format!(
+        "thunk CreateSwapChain legacy({}x{} fmt={} win={} eff={}) -> factory2.CreateSwapChainForHwnd hr={hr:#x}",
+        desc1.width, desc1.height, desc1.format, desc_fs.windowed, desc1.swap_effect
+    ));
+    if hr == 0 && !sc1.is_null() {
+        *(pp_swap_chain) = sc1;
+        unsafe { adopt_swapchain(sc1) };
+    }
+    taa::release(fac2);
+    hr
+}
+
+// void ID3D11DeviceContext::ClearDepthStencilView(This, ID3D11DepthStencilView*,
+//   UINT, FLOAT, UINT8) — slot 53.
+//
+// The snapshot has to be taken before the original call. On the same immediate
+// context a copy issued here is ordered ahead of the clear, so it preserves the scene
+// depth the clear is about to destroy; the clear does not retroactively change it.
+// UINT8 occupies a full slot under the x86 ABI, so it is carried as u32 to keep the
+// pass-through bit-identical to whatever the game passed.
+pub(crate) unsafe extern "system" fn thunk_clear_dsv(
+    this: *mut c_void,
+    dsv: *mut c_void,
+    clear_flags: u32,
+    depth: f32,
+    stencil: u32,
+) {
+    taa::note_clear_dsv(this, dsv, clear_flags, depth, stencil);
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
+        std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
+    f(this, dsv, clear_flags, depth, stencil);
+}
+
+/// [dsv2] Log every DSV the device creates with its source resource pointer, so
+/// the scene's depth binding can be tied back to a tracked depth texture.
+pub(crate) unsafe extern "system" fn thunk_create_dsv(
+    this: *mut c_void,
+    p_resource: *mut c_void,
+    p_desc: *const c_void,
+    pp_dsv: *mut *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(ORIG_CREATE_DSV.load(Ordering::Relaxed));
+    let hr = f(this, p_resource, p_desc, pp_dsv);
+    if hr == 0 && !pp_dsv.is_null() {
+        note_dsv_tex(*pp_dsv, p_resource);
+    }
+    let k = DSVCREATE_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if k < 24 {
+        let dsv = if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv };
+        log(format!("dsvcreate#{k} res={:p} hr={hr:#x} dsv={:p}", p_resource, dsv));
+    }
+    hr
+}
+
+/// [dsv2] Log every context the device hands out via GetImmediateContext and
+/// observation-hook it. The returned context may carry a heap vtable (the first
+/// one does), so the vtable is logged with it.
+// SRV creation and binding: the engine sampling its own depth is the moment the
+// scene depth is provably present, and it needs no draw-call hooks to observe.
+pub(crate) unsafe extern "system" fn thunk_create_srv(
+    this: *mut c_void,
+    p_resource: *mut c_void,
+    p_desc: *const c_void,
+    pp_srv: *mut *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(ORIG_CREATE_SRV.load(Ordering::Relaxed));
+    let hr = f(this, p_resource, p_desc, pp_srv);
+    if hr == 0 && !pp_srv.is_null() {
+        note_srv_tex(*pp_srv, p_resource);
+    }
+    hr
+}
+
+pub(crate) unsafe extern "system" fn thunk_psr(
+    this: *mut c_void,
+    start_slot: u32,
+    num_views: u32,
+    pp_views: *const *mut c_void,
+) {
+    let f: unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void) =
+        std::mem::transmute(ORIG_PSR.load(Ordering::Relaxed));
+    if !pp_views.is_null() {
+        for i in 0..num_views.min(32) {
+            crate::taa::psr_snapshot(this, *pp_views.add(i as usize));
+        }
+    }
+    f(this, start_slot, num_views, pp_views)
+}
+
+pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx: *mut *mut c_void) {
+    let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
+        std::mem::transmute(ORIG_GET_IMM_CTX.load(Ordering::Relaxed));
+    f(this, pp_ctx);
+    if !pp_ctx.is_null() {
+        let ctx = *pp_ctx;
+        let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 20 {
+            let vt = if ctx.is_null() { std::ptr::null_mut() } else { *(ctx as *mut *mut c_void) };
+            log(format!("getimmctx#{k} dev={:p} ctx={:p} vt={:p}", this, ctx, vt));
+        }
+        ensure_obs_hooks(ctx);
+    }
+}
+
+/// [dsv2] Same for deferred contexts: the renderer may bind on a deferred context
+/// and execute via ExecuteCommandList, which no existing hook observes.
+pub(crate) unsafe extern "system" fn thunk_create_deferred(
+    this: *mut c_void,
+    flags: u32,
+    pp_ctx: *mut *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(ORIG_CREATE_DEFERRED.load(Ordering::Relaxed));
+    let hr = f(this, flags, pp_ctx);
+    let k = DEFERRED_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if k < 20 {
+        let ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
+        log(format!("deferred#{k} dev={:p} flags={flags} hr={hr:#x} ctx={:p}", this, ctx));
+    }
+    if hr == 0 && !pp_ctx.is_null() {
+        ensure_obs_hooks(*pp_ctx);
+    }
+    hr
+}
+
+// --- geometry workload per bound DSV ----------------------------------------
+// "Which attachment receives the world's depth" is a question about draw calls,
+// not about bindings: a DSV can stay bound all frame with depth writes off, and
+// the buffer that gets the scene may not be the one bound at Present. Slots come
+// from um/d3d11.h ID3D11DeviceContext, anchored on the numbering the runtime
+// already verifies (Map=14, OMSetRenderTargets=33, ClearDepthStencilView=53).
+
+static LAST_DSS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static DSS_LOGGED: AtomicU32 = AtomicU32::new(0);
+// Per-context draw counters: which context actually issues geometry, and whether
+// a DSV was bound when it did. An empty table with binds present means the
+// geometry lives on a context the hooks never saw.
+static DRAW_PER_CTX: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
+    OnceLock::new();
+// DSV view -> source texture. The rebind snapshot needs the texture behind the
+// view that is about to be replaced; CreateDepthStencilView is the only place
+// that pairing is visible.
+static DSV_TEX: OnceLock<Mutex<std::collections::HashMap<usize, usize>>> = OnceLock::new();
+
+pub(crate) fn note_dsv_tex(view: *mut c_void, tex: *mut c_void) {
+    if view.is_null() || tex.is_null() {
+        return;
+    }
+    let mut m = DSV_TEX.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+    if m.len() < 64 {
+        m.insert(view as usize, tex as usize);
+    }
+}
+
+static SRV_TEX: OnceLock<Mutex<std::collections::HashMap<usize, usize>>> = OnceLock::new();
+
+pub(crate) fn note_srv_tex(srv: *mut c_void, tex: *mut c_void) {
+    if srv.is_null() || tex.is_null() {
+        return;
+    }
+    let mut m = SRV_TEX.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+    if m.len() < 512 {
+        m.insert(srv as usize, tex as usize);
+    }
+}
+
+pub(crate) fn srv_texture(srv: *mut c_void) -> *mut c_void {
+    match SRV_TEX.get() {
+        Some(m) => match m.lock().unwrap().get(&(srv as usize)) {
+            Some(t) => *t as *mut c_void,
+            None => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+
+pub(crate) fn dsv_texture(view: *mut c_void) -> *mut c_void {
+    match DSV_TEX.get() {
+        Some(m) => match m.lock().unwrap().get(&(view as usize)) {
+            Some(t) => *t as *mut c_void,
+            None => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+// Draw workload grouped by bound DSV view: draws, and vertices/indices submitted.
+static DSV_WORK: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
+    OnceLock::new();
+
+type DrawIndexedFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, i32);
+type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32);
+type DrawIndexedInstancedFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32);
+type DrawInstancedFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32);
+type OmSetDssFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
+
+// Draw-hook visibility counters. An empty workload table is ambiguous between
+// "the hook never fires" and "draws run with no DSV bound", and the two have
+// different fixes, so count every call and every call with a bound DSV.
+static DRAWS_SEEN: AtomicU64 = AtomicU64::new(0);
+static DRAWS_WITH_DSV: AtomicU64 = AtomicU64::new(0);
+static DRAW_CTXS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+
+unsafe fn note_draw(this: *mut c_void, dsv: *mut c_void, n: u64) {
+    DRAWS_SEEN.fetch_add(1, Ordering::Relaxed);
+    let mut seen = DRAW_CTXS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+    let k = this as usize;
+    if !seen.contains(&k) && seen.len() < 8 {
+        seen.push(k);
+    }
+    drop(seen);
+    if dsv.is_null() {
+        return;
+    }
+    DRAWS_WITH_DSV.fetch_add(1, Ordering::Relaxed);
+    let mut pc = DRAW_PER_CTX
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap();
+    let e = pc.entry(k).or_insert((0, 0));
+    e.0 += 1;
+    e.1 += 1;
+    drop(pc);
+    let mut m = DSV_WORK
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap();
+    let e = m.entry(dsv as usize).or_insert((0, 0));
+    e.0 += 1;
+    e.1 += n;
+}
+
+/// (draw calls seen, draw calls with a bound DSV, contexts that saw draws).
+pub(crate) fn draw_stats() -> (u64, u64, Vec<usize>) {
+    let ctxs = match DRAW_CTXS.get() {
+        Some(m) => m.lock().unwrap().clone(),
+        None => Vec::new(),
+    };
+    (
+        DRAWS_SEEN.load(Ordering::Relaxed),
+        DRAWS_WITH_DSV.load(Ordering::Relaxed),
+        ctxs,
+    )
+}
+
+pub(crate) unsafe extern "system" fn thunk_draw_indexed(
+    this: *mut c_void,
+    p_index_buffer: *mut c_void,
+    count: u32,
+    start: u32,
+    base: i32,
+) {
+    let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
+    f(this, p_index_buffer, count, start, base)
+}
+
+pub(crate) unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, start: u32) {
+    let f: DrawFn = std::mem::transmute(ORIG_DRAW.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
+    f(this, count, start)
+}
+
+pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
+    this: *mut c_void,
+    count_per_instance: u32,
+    instance_count: u32,
+    start_index: u32,
+    base_vertex: i32,
+    start_instance: u32,
+) {
+    let f: DrawIndexedInstancedFn =
+        std::mem::transmute(ORIG_DRAW_INDEXED_INSTANCED.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
+    f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance)
+}
+
+pub(crate) unsafe extern "system" fn thunk_draw_instanced(
+    this: *mut c_void,
+    count_per_instance: u32,
+    instance_count: u32,
+    start_vertex: u32,
+    start_instance: u32,
+) {
+    let f: DrawInstancedFn = std::mem::transmute(ORIG_DRAW_INSTANCED.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
+    f(this, count_per_instance, instance_count, start_vertex, start_instance)
+}
+
+// Indirect draws: the CPU never sees a vertex count, so they are counted as one
+// draw each with zero vertices. If the renderer is GPU-driven these are the only
+// geometry entry points that exist, and the direct-draw hooks would see nothing.
+pub(crate) unsafe extern "system" fn thunk_draw_auto(this: *mut c_void) {
+    let f: unsafe extern "system" fn(*mut c_void) =
+        std::mem::transmute(ORIG_DRAW_AUTO.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    f(this)
+}
+
+pub(crate) unsafe extern "system" fn thunk_draw_ii_ind(
+    this: *mut c_void,
+    p_index_buffer: *mut c_void,
+    p_args: *mut c_void,
+) {
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) =
+        std::mem::transmute(ORIG_DRAW_II_IND.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    f(this, p_index_buffer, p_args)
+}
+
+pub(crate) unsafe extern "system" fn thunk_draw_i_ind(this: *mut c_void, p_args: *mut c_void, offset: u32) {
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) =
+        std::mem::transmute(ORIG_DRAW_I_IND.load(Ordering::Relaxed));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    f(this, p_args, offset)
+}
+
+pub(crate) unsafe extern "system" fn thunk_om_set_dss(this: *mut c_void, dss: *mut c_void, stencil_ref: u32) {
+    let f: OmSetDssFn = std::mem::transmute(ORIG_OM_SET_DSS.load(Ordering::Relaxed));
+    let prev = LAST_DSS.load(Ordering::Relaxed);
+    LAST_DSS.store(dss, Ordering::Relaxed);
+    if dss != prev {
+        let k = DSS_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 40 {
+            log(format!("omset_dss#{k} dss={:p} prev={:p} stencil_ref={}", dss, prev, stencil_ref));
+        }
+    }
+    f(this, dss, stencil_ref)
+}
+
+/// Per-DSV draw workload snapshot, for the resolve image's Present hook.
+pub(crate) fn dsv_work_snapshot() -> Vec<(usize, u64, u64)> {
+    match DSV_WORK.get() {
+        Some(m) => m.lock().unwrap().iter().map(|(k, v)| (*k, v.0, v.1)).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// (context, draws with a bound DSV, draws total) per hooked context.
+pub(crate) fn draw_per_ctx() -> Vec<(usize, u64, u64)> {
+    match DRAW_PER_CTX.get() {
+        Some(m) => m.lock().unwrap().iter().map(|(k, v)| (*k, v.0, v.1)).collect(),
+        None => Vec::new(),
+    }
+}
+
+pub(crate) fn dsv_work_reset() {
+    if let Some(m) = DSV_WORK.get() {
+        m.lock().unwrap().clear();
+    }
+}

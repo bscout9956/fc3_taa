@@ -7,6 +7,31 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-10 doc merge — this is the single living doc.** The older narrative docs are
+> archived in `research/docs/` (current state does not depend on them): `TAA_MOD_NOTES.md`
+> (session log 8–48), `TAA_AUDIT.md` (audit — its live §10 short version is summarized
+> below), `FXAA_FINDINGS.md` (completed FXAA investigation), `REVERSE-TIPS.md` (RE
+> methodology). Two RE ground-truth references stay living and are cited throughout:
+> `GHIDRA_FINDINGS.md` (binary RE) and `INPUT_INVENTORY.md` (input automation).
+
+> **2026-12-10 update — stale smoketest.exe gave a false PASS; canonical path logged.**
+> `smoketest_bin\smoketest.exe` had been sitting as a pre-workspace-migration build
+> (mtime 2026-12-10 00:55). Run directly, it printed the pre-fix PASS text
+> ("DXVK -> Vulkan"; source and the binary's own string table say "native D3D11")
+> and its log check echoed hits from *previous* runs — a PASS verifying nothing
+> about the run that printed it. **Not** an ACL/Defender/policy issue: the proxy
+> wrote `logs/proxy.log` correctly throughout (full hook chain, current timestamps).
+> Fix: all smoketest exes deleted, `cargo clean -p fc3-tools`, rebuilt from current
+> source, and **`smoketest_bin\smoketest.exe` is the single canonical runtime
+> location** (md5 `bd41c761493b17401f58b18831d47046` at deploy time);
+> `run_tests.ps1 -Part smoke` now deploys the fresh build there with an md5 check
+> every run, so a stale copy cannot shadow it. Verified fresh: "native D3D11" PASS,
+> 11 log hits all from that run, Present#1-4 hr=0x0, exit 0. Watch item: the
+> stale-exe run showed an intermittent TLS-destruction panic on an unnamed proxy
+> thread at process exit (`cannot access a Thread Local Storage value during or
+> after destruction`); it did not reproduce on the fresh run — a teardown race,
+> not a deterministic break.
+
 > **2026-12-09 update — DXVK REMOVED; the mod runs on native Windows D3D11.**
 > Branch `remove-dxvk`. The proxy (`taaproxy`, deployed as `d3d11.dll` + `dxgi.dll`) now
 > resolves and forwards to the **native system DLLs by full path**
@@ -1026,7 +1051,7 @@ tracers. Probe tools must stay bitness-safe: the game is 32-bit, so module and
 `MEMORY_BASIC_INFORMATION` layouts differ from a 64-bit caller's defaults.
 ## 14. Session 48 — native depth: written but not there when we look
 
-Full write-up in `TAA_AUDIT.md` §10. The short version, for anyone picking this up:
+Full write-up in `research/docs/TAA_AUDIT.md` §10. The short version, for anyone picking this up:
 
 **The scene depth is not missing.** The engine writes it into the 1280x720
 `fmt=44` (R24G8_TYPELESS) depth attachment. Read at the moment the DSV leaves the OM
@@ -1087,7 +1112,7 @@ output merger separates them cleanly:
 `capture_depth` overwrote the capture on every unbind, so the resolve sampled whichever
 attachment unbound last — always a cleared one. **Fix:** probe by content, capture only
 from attachments that pass, and rank screen-shaped attachments above square ones so a
-shadow map cannot win. See `TAA_AUDIT.md` §10.7 for the criteria and the verification.
+shadow map cannot win. See `research/docs/TAA_AUDIT.md` §10.7 for the criteria and the verification.
 
 Verified in-world on build `8ecf8a2a`, md5-identical on all five loaded copies:
 mode 2 is a real mask (terrain valid, sky invalid), mode 5 is a mixed reason map, and
@@ -1107,7 +1132,7 @@ printing both made a two-run debugging detour unnecessary.
 not assumed. The scene depth (1280x720) carries near/left terrain but is sparse in the
 sky band and on the right horizon where the elevated ridge sits, and no other attachment
 (512x512, 640x360) carries the ridge bands — reproducible across runs 21–24
-(`TAA_AUDIT.md` §10.9). Rotation parallax confirms the ridges are rendered in-scene;
+(`research/docs/TAA_AUDIT.md` §10.9). Rotation parallax confirms the ridges are rendered in-scene;
 strafe parallax is not separable from zero at night noise. A separate 256x256 depth
 attachment *does* carry the ridge-band content (b0L 5.6%, b1L 83.2%) with an identical
 signature in run21 and the clean run24 — the strongest candidate for the ridge's layer.

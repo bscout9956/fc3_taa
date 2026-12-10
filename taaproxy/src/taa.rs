@@ -1081,7 +1081,7 @@ pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() {
         return;
     }
-    snapshot_tex(ctx, crate::dsv_texture(dsv));
+    snapshot_tex(ctx, crate::thunks::dsv_texture(dsv));
 }
 
 /// Snapshot a depth candidate texture by content moment rather than by bind: the
@@ -1091,7 +1091,7 @@ pub unsafe fn psr_snapshot(ctx: *mut c_void, srv: *mut c_void) {
     if srv.is_null() {
         return;
     }
-    let tex = crate::srv_texture(srv);
+    let tex = crate::thunks::srv_texture(srv);
     if tex.is_null() || !is_depth_candidate(tex) {
         return;
     }
@@ -3495,7 +3495,7 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         crate::DEVICE.store(dev, Ordering::Relaxed);
         // Depth discovery has to happen in this image, not just in the one that
         // saw D3D11CreateDevice.
-        crate::ensure_device_hooks(dev);
+        crate::hooks::ensure_device_hooks(dev);
     }
     let mut ctx = crate::CTX.load(Ordering::Relaxed);
     if ctx.is_null() && !dev.is_null() {
@@ -3513,97 +3513,38 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
     // [dsv2] The resolve image needs its own observation chain too: if the scene
     // binds a DSV on a context this image never hooked, LAST_DSV stays null here
     // and the readback reports "no DSV bound yet" even though the game binds one.
-    crate::ensure_obs_hooks(ctx);
+    crate::hooks::ensure_obs_hooks(ctx);
     // This image runs the resolve, so it needs its own clear hook: the depth capture
     // is only usable here, where BACK_W is known and the SRV can be bound.
-    crate::ensure_clear_hook(ctx);
+    crate::hooks::ensure_clear_hook(ctx);
     (dev, ctx)
 }
 
-/// Called from thunk_present, before the frame is handed to DXGI.
-pub unsafe fn on_present(swapchain: *mut c_void) {
-    if !enabled() {
-        return;
-    }
-    note_swapchain(swapchain);
+// ---------------------------------------------------------------------------
+// on_present phases. Each helper below is one phase of the resolve, extracted
+// verbatim from the single-function form; on_present is the orchestrator that
+// owns the ordering and the early returns.
+// ---------------------------------------------------------------------------
 
-    let (dev, ctx) = device_and_context(swapchain);
-    if dev.is_null() || ctx.is_null() {
-        return;
-    }
-    if !ensure_init(dev) {
-        return;
-    }
+/// The temporal-path resources this frame's resolve draws with, gathered once.
+struct ResolveRes {
+    idx: usize,
+    other: usize,
+    render_tex: *mut c_void,
+    render_rtv: *mut c_void,
+    history_srv: *mut c_void,
+    src_tex: *mut c_void,
+    cur_srv: *mut c_void,
+}
 
-    // Back buffer as a texture, straight out of the swapchain.
-    let f_get_buffer: GetBufferFn = std::mem::transmute(*vt(swapchain).add(SC_GET_BUFFER));
-    let mut surface: *mut c_void = std::ptr::null_mut();
-    let hr = f_get_buffer(swapchain, 0, &IID_ID3D11_TEXTURE2D, &mut surface);
-    if hr != 0 || surface.is_null() {
-        if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
-            SKIP_LOGGED.store(SKIP_LOGGED.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-            log(format!("taa: GetBuffer(ID3D11Texture2D) hr={} — resolve skipped", hr_name(hr)));
-        }
-        return;
-    }
-    // GetBuffer handed us an owned reference; `_surf_ref` drops it when this
-    // function returns, whatever path that is. `surface` stays as the raw alias
-    // the rest of the resolve uses.
-    let _surf_ref = OwnedRef(surface);
-
-    let mut desc = Tex2DDesc::default();
-    let f_tex_desc: TexGetDescFn = std::mem::transmute(*vt(surface).add(TEX_GET_DESC));
-    f_tex_desc(surface, &mut desc);
-
-    if desc.sample_count > 1 {
-        if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
-            SKIP_LOGGED.store(SKIP_LOGGED.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-            log(format!(
-                "taa: back buffer is {}x MSAA; 2D resolve not applicable — skipped",
-                desc.sample_count
-            ));
-        }
-        return;
-    }
-    if desc.width == 0 || desc.height == 0 {
-        return;
-    }
-
-    // Depth is probed on the first presents after the game creates a depth
-    // texture; probe_depth retries within a bounded budget, and needs the back
-    // buffer dimensions to reject a depth texture that belongs to another size.
-    BACK_W.store(desc.width, Ordering::Relaxed);
-    BACK_H.store(desc.height, Ordering::Relaxed);
-    probe_depth(dev, desc.width, desc.height);
-    // The capture described this frame and has now been consumed. Clearing it here
-    // rather than at the end keeps every early return below from leaving a stale
-    // frame's depth available to the next present.
-    CAPTURED.store(0, Ordering::Relaxed);
-
-    if !ensure_history(dev, desc.width, desc.height, desc.format) {
-        return;
-    }
-    // A pause lifted while the pass was off left history holding a pre-pause
-    // rendering. Requested here and performed after `save_state`, on the thread that
-    // owns the context, still before the first resolve reads it.
-    if CLEAR_REQUESTED.swap(0, Ordering::Relaxed) != 0 {
-        HIST_CLEAR_PENDING.store(true, Ordering::Relaxed);
-    }
-    if !ensure_source(dev, desc.width, desc.height, desc.format) {
-        return;
-    }
-    if histcopy_enabled() && !ensure_hist_copy(dev, desc.width, desc.height, desc.format) {
-        return;
-    }
-
-    let use_depth = DEPTH_MODE.load(Ordering::Relaxed) == 2;
-
-    // Isolation modes swap the resolve shader for a trivial one and drop
-    // everything the trivial one does not need: `const` binds no SRV, no sampler
-    // and no constant buffer; `pass` binds only the mirror at t0. The RT, blend,
-    // depth, rasteriser, viewport and scissor setup below is identical in every
-    // mode, so a failure here narrows the cause to the copy chain or the state
-    // path rather than the temporal math.
+/// Pick the resolve shader pair for the active mode. Isolation modes swap the
+/// resolve shader for a trivial one and drop everything the trivial one does not
+/// need: `const` binds no SRV, no sampler and no constant buffer; `pass` binds
+/// only the mirror at t0. The RT, blend, depth, rasteriser, viewport and scissor
+/// setup in the caller is identical in every mode, so a failure there narrows the
+/// cause to the copy chain or the state path rather than the temporal math.
+/// Returns (vs, ps, n_srvs, mode, diag).
+unsafe fn pick_resolve_shaders(use_depth: bool) -> (*mut c_void, *mut c_void, usize, &'static str, bool) {
     let mode = diag_mode();
     let diag = mode != "off";
     let (vs, ps, n_srvs) = if mode == "const" {
@@ -3629,13 +3570,12 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     } else {
         (VS_NODEPTH_OBJ.load(Ordering::Relaxed), PS_NODEPTH_OBJ.load(Ordering::Relaxed), 2usize)
     };
-    if vs.is_null() || ps.is_null() {
-        if diag {
-            log(format!("taa: diag mode {mode} requested but its shaders are missing — resolve skipped"));
-        }
-        return;
-    }
+    (vs, ps, n_srvs, mode, diag)
+}
 
+/// Gather the history/source resources for this frame's ping-pong slot. None if
+/// any of them is missing — the caller then has nothing to draw with.
+unsafe fn gather_resolve_resources() -> Option<ResolveRes> {
     let idx = (HIST_INDEX.load(Ordering::Relaxed) & 1) as usize;
     let other = 1 - idx;
     let render_tex = HIST_TEX[idx].load(Ordering::Relaxed);
@@ -3655,19 +3595,23 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         || cur_srv.is_null()
         || src_tex.is_null()
     {
-        return;
+        return None;
     }
+    Some(ResolveRes {
+        idx,
+        other,
+        render_tex,
+        render_rtv,
+        history_srv,
+        src_tex,
+        cur_srv,
+    })
+}
 
-    // Pull this frame's pixels into our own mirror before touching the pipeline:
-    // the resolve draws into render_tex and then copies back over `surface`, so
-    // the back buffer must be sampled before that happens.
-    let f_copy_in: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-    f_copy_in(ctx, src_tex, surface);
-    let n = RESOLVES.load(Ordering::Relaxed);
-
-    // Opening the readback diagnostic in the HUD arms a window a few frames ahead,
-    // so an in-world click yields data on its own. The transition is what matters,
-    // not the level: a checkbox left on for the whole session arms once.
+/// Opening the readback diagnostic in the HUD arms a window a few frames ahead,
+/// so an in-world click yields data on its own. The transition is what matters,
+/// not the level: a checkbox left on for the whole session arms once.
+unsafe fn arm_readback_window(n: u32) {
     let rb_on = diag_readback();
     if rb_on != (RB_ARM_WAS.load(Ordering::Relaxed) != 0) {
         RB_ARM_WAS.store(rb_on as u32, Ordering::Relaxed);
@@ -3679,143 +3623,121 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             ));
         }
     }
+}
 
-    // Identity of the resources the temporal path depends on, logged once. The
-    // mode-3 pulse proved the history sample hands back the current frame while every
-    // other gate checks out (SRV bind readback, ping-pong parity, cbuffer layout, draw
-    // state), so what is left is whether these are actually distinct objects. Pointers
-    // settle it without another instrument.
+/// Identity of the resources the temporal path depends on, logged once. The
+/// mode-3 pulse proved the history sample hands back the current frame while every
+/// other gate checks out (SRV bind readback, ping-pong parity, cbuffer layout, draw
+/// state), so what is left is whether these are actually distinct objects. Pointers
+/// settle it without another instrument.
+unsafe fn log_resource_identity(r: &ResolveRes) {
     if !IDENT_LOGGED.swap(true, Ordering::Relaxed) {
-        let hist_tex = HIST_TEX[other].load(Ordering::Relaxed);
+        let hist_tex = HIST_TEX[r.other].load(Ordering::Relaxed);
         log(format!(
             "taa: [ident] render_tex={:p} hist_tex={:p} src_tex={:p} cur_srv={:p} hist_srv={:p} \
              render_ne_hist={} hist_eq_src={}",
-            render_tex,
+            r.render_tex,
             hist_tex,
-            src_tex,
-            cur_srv,
-            history_srv,
-            render_tex != hist_tex,
-            hist_tex == src_tex,
+            r.src_tex,
+            r.cur_srv,
+            r.history_srv,
+            r.render_tex != hist_tex,
+            hist_tex == r.src_tex,
         ));
     }
+}
 
-    if diag_readback() && rb_wanted(n) {
-        readback_stats(dev, ctx, src_tex, desc.width, desc.height, desc.format, "in", n);
+/// Opening the vtdump window: dump the raw context slots around the getter block
+/// (caller gates on n < 3). VSGetConstantBuffers (72) is the one call in save_state
+/// that dies on return, while its immediate neighbours 73..77 all return fine, so
+/// either the slot holds something that is not that function or the callee pops a
+/// different amount than we pushed. Pointers settle which: a data/zero slot vs a
+/// code slot next to the ones that work.
+unsafe fn vtdump_trace(ctx: *mut c_void) {
+    log("taa: [trace] params uploaded, saving state");
+    eprintln!("[trace] params uploaded, vtdump-begin");
+    log("taa: [trace] vtdump-begin");
+    // Dump the raw slots around the getter block. VSGetConstantBuffers (72)
+    // is the one call in save_state that dies on return, while its immediate
+    // neighbours 73..77 all return fine, so either the slot holds something
+    // that is not that function or the callee pops a different amount than we
+    // pushed. Pointers settle which: a data/zero slot vs a code slot next to
+    // the ones that work.
+    let dv = vt(ctx);
+    let mut d = format!(
+        "taa: [vtdump] vt={:p} ref_psssetshader={:p}",
+        dv,
+        *dv.add(CTX_PS_SHADER)
+    );
+    for i in 64..100 {
+        d.push_str(&format!(" {}={:p}", i, *dv.add(i)));
     }
+    eprintln!("[trace] vtdump-built len={}", d.len());
+    log("taa: [trace] vtdump-built");
+    match std::fs::write("C:/vibedev/fc3_taa/vtdump.log", format!("{d}\n")) {
+        Ok(()) => log("taa: [vtdump] direct write ok"),
+        Err(e) => log(format!("taa: [vtdump] direct write failed: {e}")),
+    }
+    eprintln!("[trace] vtdump-file-written");
+    log(&d);
+    eprintln!("[trace] vtdump-logged");
+    log("taa: [trace] vtdump-logged");
+}
 
-    // Test 1: copy the back buffer into the mirror and straight back out again,
-    // touching no pipeline state and drawing nothing. If the frame is black here
-    // the copies themselves are, and nothing downstream can be the cause.
-    if diag_blit() {
-        f_copy_in(ctx, surface, src_tex);
-        RESOLVES.store(n + 1, Ordering::Relaxed);
-        return;
-    }
-
-    // Diagnostic modes read no constant buffer at all, so nothing is uploaded.
-    let history_weight = history_weight();
-    if !diag && !upload_params(ctx, desc.width, desc.height, history_weight) {
-        return;
-    }
-
-    if n < 3 {
-        log("taa: [trace] params uploaded, saving state");
-        eprintln!("[trace] params uploaded, vtdump-begin");
-        log("taa: [trace] vtdump-begin");
-        // Dump the raw slots around the getter block. VSGetConstantBuffers (72)
-        // is the one call in save_state that dies on return, while its immediate
-        // neighbours 73..77 all return fine, so either the slot holds something
-        // that is not that function or the callee pops a different amount than we
-        // pushed. Pointers settle which: a data/zero slot vs a code slot next to
-        // the ones that work.
-        let dv = vt(ctx);
-        let mut d = format!(
-            "taa: [vtdump] vt={:p} ref_psssetshader={:p}",
-            dv,
-            *dv.add(CTX_PS_SHADER)
-        );
-        for i in 64..100 {
-            d.push_str(&format!(" {}={:p}", i, *dv.add(i)));
-        }
-        eprintln!("[trace] vtdump-built len={}", d.len());
-        log("taa: [trace] vtdump-built");
-        match std::fs::write("C:/vibedev/fc3_taa/vtdump.log", format!("{d}\n")) {
-            Ok(()) => log("taa: [vtdump] direct write ok"),
-            Err(e) => log(format!("taa: [vtdump] direct write failed: {e}")),
-        }
-        eprintln!("[trace] vtdump-file-written");
-        log(&d);
-        eprintln!("[trace] vtdump-logged");
-        log("taa: [trace] vtdump-logged");
-    }
-    eprintln!("[trace] entering save_state");
-    let saved = if nostate() {
-        eprintln!("[trace] NOSTATE: save_state skipped");
-        SavedState::default()
-    } else {
-        save_state(ctx, n < 3)
-    };
-    eprintln!("[trace] save_state returned");
-    if n < 3 {
-        log("taa: [trace] state saved");
-    }
-    // History clear, deferred from earlier in this Present. It binds its own render
-    // targets and leaves the OM target null; running it after the snapshot means the
-    // restore below puts the game's own OM state back over it.
-    if HIST_CLEAR_PENDING.swap(false, Ordering::Relaxed) {
-        clear_history();
-    }
+/// Discriminator for the black-frame question (caller gates on n < 3). The
+/// readback after the setters reports zero viewports; reading them *before* we
+/// touch anything separates two very different stories:
+///   vp_before non-zero, vp_after zero -> our RSSetViewports is actively
+///                                        clearing the state, so stop fighting.
+///   vp_before also zero               -> the game reaches Present with no
+///                                        viewport at all; setting one is
+///                                        correct and the fault is elsewhere.
+unsafe fn trace_vp_before(ctx: *mut c_void) {
     let v = vt(ctx);
-
-    // Discriminator for the black-frame question. The readback after the setters
-    // reports zero viewports; reading them *before* we touch anything separates
-    // two very different stories:
-    //   vp_before non-zero, vp_after zero -> our RSSetViewports is actively
-    //                                        clearing the state, so stop fighting.
-    //   vp_before also zero               -> the game reaches Present with no
-    //                                        viewport at all; setting one is
-    //                                        correct and the fault is elsewhere.
-    if n < 3 {
-        // Capacity must be 2, not 0: RSGetViewports/RSGetScissorRects take an
-        // in/out count that is clamped to the array capacity, so passing 0 returns
-        // 0 no matter what is actually bound and says nothing. save_state uses 2
-        // and demonstrably gets real data back from the same state.
-        let f_get_vp0: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
-        let mut vp0_n = 2u32;
-        let mut vp0 = [Viewport::default(), Viewport::default()];
-        f_get_vp0(ctx, &mut vp0_n, vp0.as_mut_ptr());
-        let cnt = (vp0_n as usize).min(2);
-        let mut s = String::from("taa: [trace] vp_before n=");
-        s.push_str(&vp0_n.to_string());
-        for i in 0..cnt {
-            s.push_str(&format!(
-                " [{}]=({},{}) {}x{} d{}..{}",
-                i,
-                vp0[i].x,
-                vp0[i].y,
-                vp0[i].width,
-                vp0[i].height,
-                vp0[i].min_depth,
-                vp0[i].max_depth
-            ));
-        }
-        log(&s);
+    // Capacity must be 2, not 0: RSGetViewports/RSGetScissorRects take an
+    // in/out count that is clamped to the array capacity, so passing 0 returns
+    // 0 no matter what is actually bound and says nothing. save_state uses 2
+    // and demonstrably gets real data back from the same state.
+    let f_get_vp0: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
+    let mut vp0_n = 2u32;
+    let mut vp0 = [Viewport::default(), Viewport::default()];
+    f_get_vp0(ctx, &mut vp0_n, vp0.as_mut_ptr());
+    let cnt = (vp0_n as usize).min(2);
+    let mut s = String::from("taa: [trace] vp_before n=");
+    s.push_str(&vp0_n.to_string());
+    for i in 0..cnt {
+        s.push_str(&format!(
+            " [{}]=({},{}) {}x{} d{}..{}",
+            i,
+            vp0[i].x,
+            vp0[i].y,
+            vp0[i].width,
+            vp0[i].height,
+            vp0[i].min_depth,
+            vp0[i].max_depth
+        ));
     }
+    log(&s);
+}
 
+/// OM state for the resolve: bind the render target, the isolation clear for
+/// `const`/`vb` modes, blend off, depth test off.
+///
+/// Isolation: in `const` mode clear the render target to green *before* the
+/// magenta triangle draws over it, so the two colours separate the causes:
+///   all green            -> RT bind, clear and copy-back all work; the draw does not.
+///   all magenta          -> both work; the earlier all-black was the bad triangle.
+///   green + magenta wedge-> both work, but the geometry still misses part.
+///   black                -> the RT binding or the copy-back is broken, and the
+///                           draw is irrelevant.
+/// ClearRenderTargetView is immune to culling, topology, vertex shaders and
+/// input layout, so a green screen cannot be explained by any of those.
+unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void, mode: &str) {
+    let v = vt(ctx);
     let f_set_rt: OmRtFn = std::mem::transmute(*v.add(CTX_OM_RT));
     let one_rt: [*mut c_void; 1] = [render_rtv];
     f_set_rt(ctx, 1, one_rt.as_ptr(), std::ptr::null_mut());
 
-    // Isolation: in `const` mode clear the render target to green *before* the
-    // magenta triangle draws over it, so the two colours separate the causes:
-    //   all green            -> RT bind, clear and copy-back all work; the draw does not.
-    //   all magenta          -> both work; the earlier all-black was the bad triangle.
-    //   green + magenta wedge-> both work, but the geometry still misses part.
-    //   black                -> the RT binding or the copy-back is broken, and the
-    //                           draw is irrelevant.
-    // ClearRenderTargetView is immune to culling, topology, vertex shaders and
-    // input layout, so a green screen cannot be explained by any of those.
     if mode == "const" || mode == "vb" {
         let f_clear: ClearRtvFn = std::mem::transmute(*v.add(CTX_CLEAR_RT));
         let green = [0.0f32, 1.0f32, 0.0f32, 1.0f32];
@@ -3831,14 +3753,17 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // Depth test off: we are writing colour into our own texture.
     let f_ds: OmDsFn = std::mem::transmute(*v.add(CTX_OM_DS));
     f_ds(ctx, std::ptr::null_mut(), 0);
+}
 
-    // Raw depth dump. Placed here because the depth-stencil is unbound at this point,
-    // so the copy is not reading a resource that is simultaneously bound for writing.
-    //
-    // The lane means are not per-channel colour: R24G8_TYPELESS has an
-    // implementation-defined byte layout, so read them as "is any of this 0xFF" rather
-    // than as R/G/B. A cleared D24S8 gives 0xFF in every depth byte; a buffer the game
-    // actually wrote has structure and lower means.
+/// Raw depth diagnostics, placed after the OM state is set because the
+/// depth-stencil is unbound at this point, so the copy is not reading a resource
+/// that is simultaneously bound for writing.
+///
+/// The lane means are not per-channel colour: R24G8_TYPELESS has an
+/// implementation-defined byte layout, so read them as "is any of this 0xFF" rather
+/// than as R/G/B. A cleared D24S8 gives 0xFF in every depth byte; a buffer the game
+/// actually wrote has structure and lower means.
+unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
     // Does the copy the resolve actually reads hold depth? The capture is proxy-owned and
     // is never bound as a DSV, so reading it here is the safe half of the readback — the
     // unsafe half was copying DSV-bound attachments from inside OMSetRenderTargets, which
@@ -3919,18 +3844,18 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         // Binding is not proof of writes: the attachment that gets the scene may
         // not be the one bound at Present, and a bound DSV with depth writes off
         // never receives any.
-        let work = crate::dsv_work_snapshot();
+        let work = crate::thunks::dsv_work_snapshot();
         log(format!("taa: [dsvwork] frame={n} entries={}", work.len()));
         for &(dsv, draws, verts) in work.iter().take(16) {
             log(format!("taa: [dsvwork] dsv={:#x} draws={} verts={}", dsv, draws, verts));
         }
-        crate::dsv_work_reset();
-        let (ds, dw, ctxs) = crate::draw_stats();
+        crate::thunks::dsv_work_reset();
+        let (ds, dw, ctxs) = crate::thunks::draw_stats();
         log(format!(
             "taa: [drawstats] frame={n} seen={} with_dsv={} ctxs={:?}",
             ds, dw, ctxs
         ));
-        for &(c, d, t) in crate::draw_per_ctx().iter().take(12) {
+        for &(c, d, t) in crate::thunks::draw_per_ctx().iter().take(12) {
             log(format!("taa: [drawctx] ctx={:#x} with_dsv={} draws={}", c, d, t));
         }
         // The rebind snapshot: what the outgoing attachment held at the moment it
@@ -3946,7 +3871,19 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             );
         }
     }
+}
 
+/// Bind the RS state and the VS/PS pair; unbind tessellation/geometry stages the
+/// game left on for the duration of the resolve.
+///
+/// The resolve binds only VS and PS, so a tessellation or geometry stage the
+/// game left bound would still run on our draw. Unbind those stages for the
+/// duration of the resolve; restore_state re-binds them afterwards. Their
+/// SRVs, samplers and constant buffers are deliberately left alone: with no
+/// shader attached, they are inert. Only stages the game actually had bound are
+/// touched, so no NULL bind is issued where nothing was bound.
+unsafe fn bind_resolve_shaders(ctx: *mut c_void, vs: *mut c_void, ps: *mut c_void, saved: &SavedState) {
+    let v = vt(ctx);
     let f_rs: RsStateFn = std::mem::transmute(*v.add(CTX_RS_STATE));
     f_rs(ctx, RS_CULL_NONE.load(Ordering::Relaxed));
 
@@ -3956,12 +3893,6 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     f_set_vs(ctx, vs, nulls.as_ptr(), 0);
     f_set_ps(ctx, ps, nulls.as_ptr(), 0);
 
-    // The resolve binds only VS and PS, so a tessellation or geometry stage the
-    // game left bound would still run on our draw. Unbind those stages for the
-    // duration of the resolve; restore_state re-binds them afterwards. Their
-    // SRVs, samplers and constant buffers are deliberately left alone: with no
-    // shader attached, they are inert. Only stages the game actually had bound are
-    // touched, so no NULL bind is issued where nothing was bound.
     if !nostate() {
         let null_shader: *mut c_void = std::ptr::null_mut();
         if !saved.gs.is_null() {
@@ -3977,10 +3908,13 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             f_set_dsh(ctx, null_shader, nulls.as_ptr(), 0);
         }
     }
+}
 
-    // t0 = current frame, t1 = history, t2 = depth (depth variant only). The
-    // diag `pass` shader wants t0 alone; `const` wants no textures at all.
-    let mut srvs: [*mut c_void; 3] = [cur_srv, history_srv, std::ptr::null_mut()];
+/// t0 = current frame, t1 = history, t2 = depth (depth variant only). The
+/// diag `pass` shader wants t0 alone; `const` wants no textures at all.
+unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, diag: bool, n_srvs: usize) {
+    let v = vt(ctx);
+    let mut srvs: [*mut c_void; 3] = [r.cur_srv, r.history_srv, std::ptr::null_mut()];
     if use_depth && !diag {
         srvs[2] = DEPTH_SRV.load(Ordering::Relaxed);
     }
@@ -3988,88 +3922,100 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         let f_set_srv: PsSrvSetFn = std::mem::transmute(*v.add(CTX_PS_SRV));
         f_set_srv(ctx, 0, n_srvs as u32, srvs.as_ptr());
     }
+}
 
-    // D3D11 nulls shader-resource slots automatically when a resource is bound as
-    // a render target or UAV, so "we set the SRV" is not proof it is still set.
-    // Read the slots back and log what actually survived. The getter hands back
-    // AddRef'd references, so they are released again here.
-    if n < 3 {
-        let f_get_srv: PsSrvFn = std::mem::transmute(*v.add(CTX_PS_GET_SRV));
-        let mut bound: [*mut c_void; 3] = [std::ptr::null_mut(); 3];
-        if n_srvs > 0 {
-            f_get_srv(ctx, 0, n_srvs as u32, bound.as_mut_ptr());
-        }
-        // Report only the slots this mode actually declares, so a "0" always
-        // means "the binding did not survive" rather than "we never asked".
-        let mut flags = String::new();
-        for i in 0..n_srvs {
-            if i > 0 {
-                flags.push(',');
-            }
-            flags.push(if bound[i].is_null() { '0' } else { '1' });
-        }
-        log(format!(
-            "taa: [trace] PS slots after bind: mode={mode} n_srvs={n_srvs} wanted=({:p},{:p},{}) bound=({flags})",
-            cur_srv,
-            history_srv,
-            if use_depth && !diag { "depth" } else { "unused" },
-        ));
-        for b in bound.iter() {
-            release(*b);
-        }
+/// D3D11 nulls shader-resource slots automatically when a resource is bound as
+/// a render target or UAV, so "we set the SRV" is not proof it is still set.
+/// Read the slots back and log what actually survived (caller gates on n < 3).
+/// The getter hands back AddRef'd references, so they are released again here.
+unsafe fn trace_srv_bind(
+    ctx: *mut c_void,
+    r: &ResolveRes,
+    use_depth: bool,
+    diag: bool,
+    n_srvs: usize,
+    mode: &str,
+) {
+    let v = vt(ctx);
+    let f_get_srv: PsSrvFn = std::mem::transmute(*v.add(CTX_PS_GET_SRV));
+    let mut bound: [*mut c_void; 3] = [std::ptr::null_mut(); 3];
+    if n_srvs > 0 {
+        f_get_srv(ctx, 0, n_srvs as u32, bound.as_mut_ptr());
     }
-
-    // Diag shaders declare neither a sampler nor a constant buffer.
-    if !diag {
-        let f_set_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_SAMPLERS));
-        let samp = SAMPLER.load(Ordering::Relaxed);
-        let samp_lin = SAMPLER_LINEAR.load(Ordering::Relaxed);
-        let samplers: [*mut c_void; 2] = [samp, samp_lin];
-        f_set_samp(ctx, 0, 2, samplers.as_ptr());
-
-        let f_set_pscb: PsCbFn = std::mem::transmute(*v.add(CTX_PS_CB));
-        let cb = CB.load(Ordering::Relaxed);
-        let cbs: [*mut c_void; 1] = [cb];
-        f_set_pscb(ctx, 0, 1, cbs.as_ptr());
-    }
-
-    let f_topo: TopologyFn = std::mem::transmute(*v.add(CTX_TOPOLOGY));
-    f_topo(ctx, TOPOLOGY_TRIANGLELIST);
-
-    // `vb` mode replaces the whole vertex stage: our own vertex buffer and our own
-    // input layout, so the game's stale IL/VB bindings cannot influence the fetch.
-    // This is the one stage no getter readback has covered yet — every other stage
-    // (RT, blend, depth, RS, viewport, scissor, topology, both shaders) has been
-    // read back correct while the draw still painted nothing.
-    let vb = DIAG_VB_BUF.load(Ordering::Relaxed);
-    let il = DIAG_VB_IL.load(Ordering::Relaxed);
-    if mode == "vb" {
-        if vb.is_null() || il.is_null() {
-            log("taa: DIAG=vb requested but the vertex buffer or input layout is missing — resolve skipped");
-            if !nostate() {
-                restore_state(ctx, &saved);
-            }
-            return;
+    // Report only the slots this mode actually declares, so a "0" always
+    // means "the binding did not survive" rather than "we never asked".
+    let mut flags = String::new();
+    for i in 0..n_srvs {
+        if i > 0 {
+            flags.push(',');
         }
-        let f_set_vb: SetVbFn = std::mem::transmute(*v.add(CTX_IA_SET_VB));
-        let vbs: [*mut c_void; 1] = [vb];
-        let stride: [u32; 1] = [8];
-        let offset: [u32; 1] = [0];
-        f_set_vb(ctx, 0, 1, vbs.as_ptr(), stride.as_ptr(), offset.as_ptr());
-
-        let f_set_il: SetIlFn = std::mem::transmute(*v.add(CTX_IA_SET_IL));
-        f_set_il(ctx, il);
+        flags.push(if bound[i].is_null() { '0' } else { '1' });
     }
+    log(format!(
+        "taa: [trace] PS slots after bind: mode={mode} n_srvs={n_srvs} wanted=({:p},{:p},{}) bound=({flags})",
+        r.cur_srv,
+        r.history_srv,
+        if use_depth && !diag { "depth" } else { "unused" },
+    ));
+    for b in bound.iter() {
+        release(*b);
+    }
+}
 
-    // Viewport and scissor are asserted *last*, immediately before the draw, so no
-    // intermediate call can clobber them. A degenerate scissor rect clips every
-    // pixel of a Draw while leaving ClearRenderTargetView untouched, which is
-    // exactly the "clear paints, draw does not" symptom being chased here.
+/// Bind the linear samplers and the pixel constant buffer. Diag shaders declare
+/// neither a sampler nor a constant buffer, so this is skipped for them.
+unsafe fn bind_resolve_samplers_cb(ctx: *mut c_void, diag: bool) {
+    if diag {
+        return;
+    }
+    let v = vt(ctx);
+    let f_set_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_SAMPLERS));
+    let samp = SAMPLER.load(Ordering::Relaxed);
+    let samp_lin = SAMPLER_LINEAR.load(Ordering::Relaxed);
+    let samplers: [*mut c_void; 2] = [samp, samp_lin];
+    f_set_samp(ctx, 0, 2, samplers.as_ptr());
+
+    let f_set_pscb: PsCbFn = std::mem::transmute(*v.add(CTX_PS_CB));
+    let cb = CB.load(Ordering::Relaxed);
+    let cbs: [*mut c_void; 1] = [cb];
+    f_set_pscb(ctx, 0, 1, cbs.as_ptr());
+}
+
+/// `vb` mode replaces the whole vertex stage: our own vertex buffer and our own
+/// input layout, so the game's stale IL/VB bindings cannot influence the fetch.
+/// This is the one stage no getter readback has covered yet — every other stage
+/// (RT, blend, depth, RS, viewport, scissor, topology, both shaders) has been
+/// read back correct while the draw still painted nothing.
+/// False when the vertex buffer or input layout is missing; the caller then
+/// restores and bails.
+unsafe fn bind_vb_il(ctx: *mut c_void, vb: *mut c_void, il: *mut c_void) -> bool {
+    if vb.is_null() || il.is_null() {
+        log("taa: DIAG=vb requested but the vertex buffer or input layout is missing — resolve skipped");
+        return false;
+    }
+    let v = vt(ctx);
+    let f_set_vb: SetVbFn = std::mem::transmute(*v.add(CTX_IA_SET_VB));
+    let vbs: [*mut c_void; 1] = [vb];
+    let stride: [u32; 1] = [8];
+    let offset: [u32; 1] = [0];
+    f_set_vb(ctx, 0, 1, vbs.as_ptr(), stride.as_ptr(), offset.as_ptr());
+
+    let f_set_il: SetIlFn = std::mem::transmute(*v.add(CTX_IA_SET_IL));
+    f_set_il(ctx, il);
+    true
+}
+
+/// Viewport and scissor are asserted *last*, immediately before the draw, so no
+/// intermediate call can clobber them. A degenerate scissor rect clips every
+/// pixel of a Draw while leaving ClearRenderTargetView untouched, which is
+/// exactly the "clear paints, draw does not" symptom being chased here.
+unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
+    let v = vt(ctx);
     let mut vp = Viewport {
         x: 0.0,
         y: 0.0,
-        width: desc.width as f32,
-        height: desc.height as f32,
+        width: w as f32,
+        height: h as f32,
         min_depth: 0.0,
         max_depth: 1.0,
     };
@@ -4080,177 +4026,189 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let full = ScissorRect {
         left: 0,
         top: 0,
-        right: desc.width as i32,
-        bottom: desc.height as i32,
+        right: w as i32,
+        bottom: h as i32,
     };
     let scissors = [full, full];
     f_sc(ctx, 1, scissors.as_ptr());
+}
 
-    let trace = n < 3;
-    // Read the pipeline state back *after* setting it. A setter that silently
-    // rejects its argument would otherwise look identical to a draw that ran.
-    if trace {
-        let f_get_topo: GetTopologyFn = std::mem::transmute(*v.add(CTX_IA_GET_TOPOLOGY));
-        let mut topo = 0u32;
-        f_get_topo(ctx, &mut topo);
+/// Read the pipeline state back *after* setting it (caller gates on trace). A
+/// setter that silently rejects its argument would otherwise look identical to a
+/// draw that ran.
+unsafe fn trace_state_readback(
+    ctx: *mut c_void,
+    r: &ResolveRes,
+    vs: *mut c_void,
+    ps: *mut c_void,
+    il: *mut c_void,
+    vb: *mut c_void,
+    mode: &str,
+    w: u32,
+    h: u32,
+) {
+    let v = vt(ctx);
+    let f_get_topo: GetTopologyFn = std::mem::transmute(*v.add(CTX_IA_GET_TOPOLOGY));
+    let mut topo = 0u32;
+    f_get_topo(ctx, &mut topo);
 
-        let f_get_vp: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
-        let mut vp_n = 2u32;
-        let mut vp_back = [Viewport::default(), Viewport::default()];
-        f_get_vp(ctx, &mut vp_n, vp_back.as_mut_ptr());
-        let vp_cnt = (vp_n as usize).min(2);
+    let f_get_vp: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
+    let mut vp_n = 2u32;
+    let mut vp_back = [Viewport::default(), Viewport::default()];
+    f_get_vp(ctx, &mut vp_n, vp_back.as_mut_ptr());
+    let vp_cnt = (vp_n as usize).min(2);
 
-        let f_get_rt: GetOmRtFn = std::mem::transmute(*v.add(CTX_OM_GET_RT));
-        let mut rt0: *mut c_void = std::ptr::null_mut();
-        let mut ds0: *mut c_void = std::ptr::null_mut();
-        f_get_rt(ctx, 1, &mut rt0, &mut ds0);
+    let f_get_rt: GetOmRtFn = std::mem::transmute(*v.add(CTX_OM_GET_RT));
+    let mut rt0: *mut c_void = std::ptr::null_mut();
+    let mut ds0: *mut c_void = std::ptr::null_mut();
+    f_get_rt(ctx, 1, &mut rt0, &mut ds0);
 
-        let f_get_rs: GetRsFn = std::mem::transmute(*v.add(CTX_RS_GET_STATE));
-        let mut rs_back: *mut c_void = std::ptr::null_mut();
-        f_get_rs(ctx, &mut rs_back);
+    let f_get_rs: GetRsFn = std::mem::transmute(*v.add(CTX_RS_GET_STATE));
+    let mut rs_back: *mut c_void = std::ptr::null_mut();
+    f_get_rs(ctx, &mut rs_back);
 
-        let rs_wanted = RS_CULL_NONE.load(Ordering::Relaxed);
-        let mut vp_desc = String::new();
-        for i in 0..vp_cnt {
-            vp_desc.push_str(&format!(
-                "[{}]=({},{}) {}x{} d{}..{} ",
-                i,
-                vp_back[i].x,
-                vp_back[i].y,
-                vp_back[i].width,
-                vp_back[i].height,
-                vp_back[i].min_depth,
-                vp_back[i].max_depth
-            ));
-        }
-        log(format!(
-            "taa: [trace] state readback topo={} (want {}) vp={} {}rt=({}) rs=({}) rs_want=({}) ds=({})",
-            topo,
-            TOPOLOGY_TRIANGLELIST,
-            vp_n,
-            vp_desc,
-            if rt0 == render_rtv {
-                "matches"
-            } else {
-                "MISMATCH"
-            },
-            if rs_back.is_null() { "null" } else { "set" },
-            if rs_wanted.is_null() { "null" } else { "set" },
-            if ds0.is_null() { "null" } else { "set" },
+    let rs_wanted = RS_CULL_NONE.load(Ordering::Relaxed);
+    let mut vp_desc = String::new();
+    for i in 0..vp_cnt {
+        vp_desc.push_str(&format!(
+            "[{}]=({},{}) {}x{} d{}..{} ",
+            i,
+            vp_back[i].x,
+            vp_back[i].y,
+            vp_back[i].width,
+            vp_back[i].height,
+            vp_back[i].min_depth,
+            vp_back[i].max_depth
         ));
-        // A null VS or PS makes Draw a no-op regardless of viewport, so prove the
-        // shaders stuck on the context instead of only proving they were created.
-        let f_get_vs: GetShaderFn = std::mem::transmute(*v.add(CTX_VS_GET_SHADER));
-        let mut vs_back: *mut c_void = std::ptr::null_mut();
-        let f_get_ps: GetShaderFn = std::mem::transmute(*v.add(CTX_PS_GET_SHADER));
-        let mut ps_back: *mut c_void = std::ptr::null_mut();
-        let mut cls: *mut c_void = std::ptr::null_mut();
-        let mut ncls = 0u32;
-        f_get_vs(ctx, &mut vs_back, &mut cls, &mut ncls);
-        f_get_ps(ctx, &mut ps_back, &mut cls, &mut ncls);
-        log(format!(
-            "taa: [trace] shaders vs=({} want {}) ps=({} want {})",
-            if vs_back.is_null() {
-                "null"
-            } else if vs_back == vs {
-                "matches"
-            } else {
-                "MISMATCH"
-            },
-            if vs.is_null() { "null" } else { "set" },
-            if ps_back.is_null() {
-                "null"
-            } else if ps_back == ps {
-                "matches"
-            } else {
-                "MISMATCH"
-            },
-            if ps.is_null() { "null" } else { "set" },
-        ));
-        // The vertex fetch is the one stage no getter used to cover. Prove the VB
-        // and IL actually stuck on the context, not merely that we asked for them.
-        let f_get_il: GetIlFn = std::mem::transmute(*v.add(CTX_IA_GET_IL));
-        let mut il_back: *mut c_void = std::ptr::null_mut();
-        f_get_il(ctx, &mut il_back);
-
-        let f_get_vb: GetVbFn = std::mem::transmute(*v.add(CTX_IA_GET_VB));
-        let mut vb_back: *mut c_void = std::ptr::null_mut();
-        let mut vb_stride = 0u32;
-        let mut vb_off = 0u32;
-        f_get_vb(ctx, 0, 1, &mut vb_back, &mut vb_stride, &mut vb_off);
-
-        log(format!(
-            "taa: [trace] ia mode={} il=({} want {}) vb=({} stride={} off={} want {})",
-            mode,
-            if il_back.is_null() {
-                "null"
-            } else if il_back == il {
-                "matches"
-            } else {
-                "MISMATCH"
-            },
-            if il.is_null() { "null" } else { "set" },
-            if vb_back.is_null() {
-                "null"
-            } else if vb_back == vb {
-                "matches"
-            } else {
-                "MISMATCH"
-            },
-            vb_stride,
-            vb_off,
-            if vb.is_null() { "null" } else { "set" },
-        ));
-
-        // A stale sub-rectangle scissor would also clip the triangle away.
-        let f_get_sc: GetScissorsFn = std::mem::transmute(*v.add(CTX_RS_GET_SCISSORS));
-        let mut sc_n = 2u32;
-        let mut sc_back = [ScissorRect::default(), ScissorRect::default()];
-        f_get_sc(ctx, &mut sc_n, sc_back.as_mut_ptr());
-        let sc_cnt = (sc_n as usize).min(2);
-        let mut sc_desc = String::new();
-        for i in 0..sc_cnt {
-            sc_desc.push_str(&format!(
-                "[{}]=({},{})-({},{}) ",
-                i,
-                sc_back[i].left,
-                sc_back[i].top,
-                sc_back[i].right,
-                sc_back[i].bottom
-            ));
-        }
-        log(format!(
-            "taa: [trace] scissors n={} {} want (0,0)-({},{}); vp_back n={} (0,0) {}x{}",
-            sc_n,
-            sc_desc,
-            desc.width,
-            desc.height,
-            vp_n,
-            vp_back[0].width,
-            vp_back[0].height,
-        ));
-
-        release(rt0);
-        release(ds0);
-        release(rs_back);
-        release(vs_back);
-        release(ps_back);
     }
-    if trace {
-        log("taa: [trace] state set, drawing");
+    log(format!(
+        "taa: [trace] state readback topo={} (want {}) vp={} {}rt=({}) rs=({}) rs_want=({}) ds=({})",
+        topo,
+        TOPOLOGY_TRIANGLELIST,
+        vp_n,
+        vp_desc,
+        if rt0 == r.render_rtv {
+            "matches"
+        } else {
+            "MISMATCH"
+        },
+        if rs_back.is_null() { "null" } else { "set" },
+        if rs_wanted.is_null() { "null" } else { "set" },
+        if ds0.is_null() { "null" } else { "set" },
+    ));
+    // A null VS or PS makes Draw a no-op regardless of viewport, so prove the
+    // shaders stuck on the context instead of only proving they were created.
+    let f_get_vs: GetShaderFn = std::mem::transmute(*v.add(CTX_VS_GET_SHADER));
+    let mut vs_back: *mut c_void = std::ptr::null_mut();
+    let f_get_ps: GetShaderFn = std::mem::transmute(*v.add(CTX_PS_GET_SHADER));
+    let mut ps_back: *mut c_void = std::ptr::null_mut();
+    let mut cls: *mut c_void = std::ptr::null_mut();
+    let mut ncls = 0u32;
+    f_get_vs(ctx, &mut vs_back, &mut cls, &mut ncls);
+    f_get_ps(ctx, &mut ps_back, &mut cls, &mut ncls);
+    log(format!(
+        "taa: [trace] shaders vs=({} want {}) ps=({} want {})",
+        if vs_back.is_null() {
+            "null"
+        } else if vs_back == vs {
+            "matches"
+        } else {
+            "MISMATCH"
+        },
+        if vs.is_null() { "null" } else { "set" },
+        if ps_back.is_null() {
+            "null"
+        } else if ps_back == ps {
+            "matches"
+        } else {
+            "MISMATCH"
+        },
+        if ps.is_null() { "null" } else { "set" },
+    ));
+    // The vertex fetch is the one stage no getter used to cover. Prove the VB
+    // and IL actually stuck on the context, not merely that we asked for them.
+    let f_get_il: GetIlFn = std::mem::transmute(*v.add(CTX_IA_GET_IL));
+    let mut il_back: *mut c_void = std::ptr::null_mut();
+    f_get_il(ctx, &mut il_back);
+
+    let f_get_vb: GetVbFn = std::mem::transmute(*v.add(CTX_IA_GET_VB));
+    let mut vb_back: *mut c_void = std::ptr::null_mut();
+    let mut vb_stride = 0u32;
+    let mut vb_off = 0u32;
+    f_get_vb(ctx, 0, 1, &mut vb_back, &mut vb_stride, &mut vb_off);
+
+    log(format!(
+        "taa: [trace] ia mode={} il=({} want {}) vb=({} stride={} off={} want {})",
+        mode,
+        if il_back.is_null() {
+            "null"
+        } else if il_back == il {
+            "matches"
+        } else {
+            "MISMATCH"
+        },
+        if il.is_null() { "null" } else { "set" },
+        if vb_back.is_null() {
+            "null"
+        } else if vb_back == vb {
+            "matches"
+        } else {
+            "MISMATCH"
+        },
+        vb_stride,
+        vb_off,
+        if vb.is_null() { "null" } else { "set" },
+    ));
+
+    // A stale sub-rectangle scissor would also clip the triangle away.
+    let f_get_sc: GetScissorsFn = std::mem::transmute(*v.add(CTX_RS_GET_SCISSORS));
+    let mut sc_n = 2u32;
+    let mut sc_back = [ScissorRect::default(), ScissorRect::default()];
+    f_get_sc(ctx, &mut sc_n, sc_back.as_mut_ptr());
+    let sc_cnt = (sc_n as usize).min(2);
+    let mut sc_desc = String::new();
+    for i in 0..sc_cnt {
+        sc_desc.push_str(&format!(
+            "[{}]=({},{})-({},{}) ",
+            i,
+            sc_back[i].left,
+            sc_back[i].top,
+            sc_back[i].right,
+            sc_back[i].bottom
+        ));
     }
-    // ID3D11DeviceContext::Draw(VertexCount, StartVertexLocation). Both the
-    // diag and resolve shaders are a single oversized fullscreen triangle, so
-    // the count is 3 and there is no base offset.
-    //
-    // An earlier session passed (0, 0) after reading "SV_VertexID became 3, 4, 5"
-    // as proof that the second argument was not a vertex count. That observation
-    // is exactly correct D3D11 behaviour, not an anomaly: BaseVertexLocation is
-    // *added* to the vertex index, so (0, 3) feeds 3, 4, 5 while drawing nothing,
-    // because the count was 0. The count was simply never set, which is why the
-    // context state read back perfect while the draw painted nothing and no error
-    // was logged. ClearRenderTargetView is unaffected by any of this, which
-    // is what made "clear paints, draw does not" the surviving symptom.
+    log(format!(
+        "taa: [trace] scissors n={} {} want (0,0)-({},{}); vp_back n={} (0,0) {}x{}",
+        sc_n,
+        sc_desc,
+        w,
+        h,
+        vp_n,
+        vp_back[0].width,
+        vp_back[0].height,
+    ));
+
+    release(rt0);
+    release(ds0);
+    release(rs_back);
+    release(vs_back);
+    release(ps_back);
+}
+
+/// ID3D11DeviceContext::Draw(VertexCount, StartVertexLocation). Both the
+/// diag and resolve shaders are a single oversized fullscreen triangle, so
+/// the count is 3 and there is no base offset.
+///
+/// An earlier session passed (0, 0) after reading "SV_VertexID became 3, 4, 5"
+/// as proof that the second argument was not a vertex count. That observation
+/// is exactly correct D3D11 behaviour, not an anomaly: BaseVertexLocation is
+/// *added* to the vertex index, so (0, 3) feeds 3, 4, 5 while drawing nothing,
+/// because the count was 0. The count was simply never set, which is why the
+/// context state read back perfect while the draw painted nothing and no error
+/// was logged. ClearRenderTargetView is unaffected by any of this, which
+/// is what made "clear paints, draw does not" the surviving symptom.
+unsafe fn draw_resolve(ctx: *mut c_void, trace: bool) {
+    let v = vt(ctx);
     let f_draw: DrawFn = std::mem::transmute(*v.add(CTX_DRAW));
     f_draw(ctx, RESOLVE_VERT_COUNT, 0);
     if trace {
@@ -4258,13 +4216,17 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             "taa: [trace] draw returned (VertexCount={RESOLVE_VERT_COUNT} StartVertexLocation=0)"
         ));
     }
+}
 
+/// With the gate on, hand this frame's result to the SRV-only history texture now,
+/// before anything samples it. This is the whole of the fix: the resolve keeps
+/// drawing into HIST_TEX, which is never sampled, and the next frame reads a texture
+/// that was only ever written by CopyResource and only ever sampled as an SRV.
+/// Then copy the resolved texture into the back buffer so the game's frame is
+/// what actually gets presented.
+unsafe fn copy_resolve_out(ctx: *mut c_void, surface: *mut c_void, render_tex: *mut c_void, trace: bool) {
+    let v = vt(ctx);
     let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
-
-    // With the gate on, hand this frame's result to the SRV-only history texture now,
-    // before anything samples it. This is the whole of the fix: the resolve keeps
-    // drawing into HIST_TEX, which is never sampled, and the next frame reads a texture
-    // that was only ever written by CopyResource and only ever sampled as an SRV.
     if histcopy_enabled() {
         let hist_tex = HIST_COPY_TEX.load(Ordering::Relaxed);
         if hist_tex.is_null() {
@@ -4273,13 +4235,267 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             f_copy(ctx, hist_tex, render_tex);
         }
     }
-
-    // Copy the resolved texture into the back buffer so the game's frame is
-    // what actually gets presented.
     f_copy(ctx, surface, render_tex);
     if trace {
         log("taa: [trace] copied back");
     }
+}
+
+/// Post-restore readbacks (caller gates on rb). The copy-back only reads the
+/// render target, so its bytes are still the post-draw contents; reading now
+/// means our RT binding is already gone.
+///
+/// In mode 5 the render target *is* the reason map, so its byte-lane means say
+/// nothing the histogram cannot say exactly. One readback, one stall.
+unsafe fn post_resolve_readbacks(
+    dev: *mut c_void,
+    ctx: *mut c_void,
+    r: &ResolveRes,
+    w: u32,
+    h: u32,
+    fmt: u32,
+    n: u32,
+) {
+    if show_reason_map() {
+        readback_reason_hist(dev, ctx, r.render_tex, w, h, fmt, n);
+    } else {
+        readback_stats(dev, ctx, r.render_tex, w, h, fmt, "resolved", n);
+        // The texture the shader actually sampled for history. Comparing this line
+        // against "in" and "resolved" separates the three stories the pulse test
+        // cannot: history holding the current frame (aliasing), holding nothing
+        // (never written), or holding a genuine previous resolve (feeding).
+        // Read back the texture the shader actually sampled. With the gate on that is
+        // the SRV-only copy, not the ping-pong slot, or this line reports a resource
+        // nothing ever looked at.
+        let hist_rb = if histcopy_enabled() {
+            HIST_COPY_TEX.load(Ordering::Relaxed)
+        } else {
+            HIST_TEX[r.other].load(Ordering::Relaxed)
+        };
+        readback_stats(dev, ctx, hist_rb, w, h, fmt, "hist", n);
+    }
+}
+
+/// The camera self-check, on the same cadence (caller gates on
+/// n < 3 || (n + 1) % 300 == 0). It reports the decode's own numbers in-game
+/// rather than trusting the offline analysis: vp*pos must come out as
+/// (0, 0, m23, 0), and decodes/rejects say whether the Unmap hook is seeing the
+/// buffer at all. Without this line a silent no-op is indistinguishable from a
+/// working decode.
+unsafe fn report_camera(n: u32) {
+    // The frame indices ride on this line rather than in camera::report(), which
+    // runs after the index has already advanced and so can only report the wrong
+    // pair. u32::MAX prints as none: no camera decode yet, so no matrices either.
+    let camf = |v: u32| if v == u32::MAX { "none".to_string() } else { v.to_string() };
+    let frames = format!(
+        " camframe={}/{} (cur/prev) stale={}",
+        camf(CAMF_CUR.load(Ordering::Relaxed)),
+        camf(CAMF_PREV.load(Ordering::Relaxed)),
+        if CAM_STALE.load(Ordering::Relaxed) { "yes" } else { "no" }
+    );
+    // Jitter patch outcomes, counted in the section by the image that hooks Unmap.
+    // The rate between two of these lines is the answer to "is the offset actually
+    // changing every frame": ~1 per present is right, ~0 means the sequence is stuck,
+    // ~2 means it is applied twice.
+    let (pok, pskip) = crate::camera::patch_stats();
+    let patches = format!(" patch=ok:{} skip={}", pok, pskip);
+    match crate::camera::report() {
+        Some(r) => log(format!("taa: cam #{} {}{}{}", n + 1, r, frames, patches)),
+        // Log the reason too. An absent line is ambiguous; this says whether the
+        // decode ran, whether the two DLL images share a section, and how many
+        // buffers were rejected on the way.
+        None => log(format!(
+            "taa: cam #{} none ({}){}{}",
+            n + 1, crate::camera::diagnose(), frames, patches
+        )),
+    }
+}
+
+/// Called from thunk_present, before the frame is handed to DXGI.
+pub unsafe fn on_present(swapchain: *mut c_void) {
+    if !enabled() {
+        return;
+    }
+    note_swapchain(swapchain);
+
+    let (dev, ctx) = device_and_context(swapchain);
+    if dev.is_null() || ctx.is_null() {
+        return;
+    }
+    if !ensure_init(dev) {
+        return;
+    }
+
+    // Back buffer as a texture, straight out of the swapchain.
+    let f_get_buffer: GetBufferFn = std::mem::transmute(*vt(swapchain).add(SC_GET_BUFFER));
+    let mut surface: *mut c_void = std::ptr::null_mut();
+    let hr = f_get_buffer(swapchain, 0, &IID_ID3D11_TEXTURE2D, &mut surface);
+    if hr != 0 || surface.is_null() {
+        if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
+            SKIP_LOGGED.store(SKIP_LOGGED.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+            log(format!("taa: GetBuffer(ID3D11Texture2D) hr={} — resolve skipped", hr_name(hr)));
+        }
+        return;
+    }
+    // GetBuffer handed us an owned reference; `_surf_ref` drops it when this
+    // function returns, whatever path that is. `surface` stays as the raw alias
+    // the rest of the resolve uses.
+    let _surf_ref = OwnedRef(surface);
+
+    let mut desc = Tex2DDesc::default();
+    let f_tex_desc: TexGetDescFn = std::mem::transmute(*vt(surface).add(TEX_GET_DESC));
+    f_tex_desc(surface, &mut desc);
+
+    if desc.sample_count > 1 {
+        if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
+            SKIP_LOGGED.store(SKIP_LOGGED.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+            log(format!(
+                "taa: back buffer is {}x MSAA; 2D resolve not applicable — skipped",
+                desc.sample_count
+            ));
+        }
+        return;
+    }
+    if desc.width == 0 || desc.height == 0 {
+        return;
+    }
+
+    // Depth is probed on the first presents after the game creates a depth
+    // texture; probe_depth retries within a bounded budget, and needs the back
+    // buffer dimensions to reject a depth texture that belongs to another size.
+    BACK_W.store(desc.width, Ordering::Relaxed);
+    BACK_H.store(desc.height, Ordering::Relaxed);
+    probe_depth(dev, desc.width, desc.height);
+    // The capture described this frame and has now been consumed. Clearing it here
+    // rather than at the end keeps every early return below from leaving a stale
+    // frame's depth available to the next present.
+    CAPTURED.store(0, Ordering::Relaxed);
+
+    if !ensure_history(dev, desc.width, desc.height, desc.format) {
+        return;
+    }
+    // A pause lifted while the pass was off left history holding a pre-pause
+    // rendering. Requested here and performed after `save_state`, on the thread that
+    // owns the context, still before the first resolve reads it.
+    if CLEAR_REQUESTED.swap(0, Ordering::Relaxed) != 0 {
+        HIST_CLEAR_PENDING.store(true, Ordering::Relaxed);
+    }
+    if !ensure_source(dev, desc.width, desc.height, desc.format) {
+        return;
+    }
+    if histcopy_enabled() && !ensure_hist_copy(dev, desc.width, desc.height, desc.format) {
+        return;
+    }
+
+    let use_depth = DEPTH_MODE.load(Ordering::Relaxed) == 2;
+
+    let (vs, ps, n_srvs, mode, diag) = pick_resolve_shaders(use_depth);
+    if vs.is_null() || ps.is_null() {
+        if diag {
+            log(format!("taa: diag mode {mode} requested but its shaders are missing — resolve skipped"));
+        }
+        return;
+    }
+
+    let r = match gather_resolve_resources() {
+        Some(r) => r,
+        None => return,
+    };
+
+    // Pull this frame's pixels into our own mirror before touching the pipeline:
+    // the resolve draws into render_tex and then copies back over `surface`, so
+    // the back buffer must be sampled before that happens.
+    let f_copy_in: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+    f_copy_in(ctx, r.src_tex, surface);
+    let n = RESOLVES.load(Ordering::Relaxed);
+
+    arm_readback_window(n);
+
+    log_resource_identity(&r);
+
+    if diag_readback() && rb_wanted(n) {
+        readback_stats(dev, ctx, r.src_tex, desc.width, desc.height, desc.format, "in", n);
+    }
+
+    // Test 1: copy the back buffer into the mirror and straight back out again,
+    // touching no pipeline state and drawing nothing. If the frame is black here
+    // the copies themselves are, and nothing downstream can be the cause.
+    if diag_blit() {
+        f_copy_in(ctx, surface, r.src_tex);
+        RESOLVES.store(n + 1, Ordering::Relaxed);
+        return;
+    }
+
+    // Diagnostic modes read no constant buffer at all, so nothing is uploaded.
+    let history_weight = history_weight();
+    if !diag && !upload_params(ctx, desc.width, desc.height, history_weight) {
+        return;
+    }
+
+    if n < 3 {
+        vtdump_trace(ctx);
+    }
+    eprintln!("[trace] entering save_state");
+    let saved = if nostate() {
+        eprintln!("[trace] NOSTATE: save_state skipped");
+        SavedState::default()
+    } else {
+        save_state(ctx, n < 3)
+    };
+    eprintln!("[trace] save_state returned");
+    if n < 3 {
+        log("taa: [trace] state saved");
+    }
+    // History clear, deferred from earlier in this Present. It binds its own render
+    // targets and leaves the OM target null; running it after the snapshot means the
+    // restore below puts the game's own OM state back over it.
+    if HIST_CLEAR_PENDING.swap(false, Ordering::Relaxed) {
+        clear_history();
+    }
+    let v = vt(ctx);
+
+    if n < 3 {
+        trace_vp_before(ctx);
+    }
+
+    set_resolve_om_state(ctx, r.render_rtv, mode);
+
+    diag_rawdepth_pass(dev, ctx, n);
+
+    bind_resolve_shaders(ctx, vs, ps, &saved);
+
+    bind_resolve_srvs(ctx, &r, use_depth, diag, n_srvs);
+
+    if n < 3 {
+        trace_srv_bind(ctx, &r, use_depth, diag, n_srvs, mode);
+    }
+
+    bind_resolve_samplers_cb(ctx, diag);
+
+    let f_topo: TopologyFn = std::mem::transmute(*v.add(CTX_TOPOLOGY));
+    f_topo(ctx, TOPOLOGY_TRIANGLELIST);
+
+    let vb = DIAG_VB_BUF.load(Ordering::Relaxed);
+    let il = DIAG_VB_IL.load(Ordering::Relaxed);
+    if mode == "vb" && !bind_vb_il(ctx, vb, il) {
+        if !nostate() {
+            restore_state(ctx, &saved);
+        }
+        return;
+    }
+
+    set_viewport_scissor(ctx, desc.width, desc.height);
+
+    let trace = n < 3;
+    if trace {
+        trace_state_readback(ctx, &r, vs, ps, il, vb, mode, desc.width, desc.height);
+    }
+    if trace {
+        log("taa: [trace] state set, drawing");
+    }
+    draw_resolve(ctx, trace);
+
+    copy_resolve_out(ctx, surface, r.render_tex, trace);
     let rb = diag_readback() && rb_wanted(n);
     if rb {
         // This is what actually gets presented.
@@ -4293,33 +4509,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         log("taa: [trace] state restored");
     }
     if rb {
-        // The copy-back only reads the render target, so its bytes are still the
-        // post-draw contents; reading now means our RT binding is already gone.
-        //
-        // In mode 5 the render target *is* the reason map, so its byte-lane means say
-        // nothing the histogram cannot say exactly. One readback, one stall.
-        if show_reason_map() {
-            readback_reason_hist(dev, ctx, render_tex, desc.width, desc.height, desc.format, n);
-        } else {
-            readback_stats(dev, ctx, render_tex, desc.width, desc.height, desc.format, "resolved", n);
-            // The texture the shader actually sampled for history. Comparing this line
-            // against "in" and "resolved" separates the three stories the pulse test
-            // cannot: history holding the current frame (aliasing), holding nothing
-            // (never written), or holding a genuine previous resolve (feeding).
-            // Read back the texture the shader actually sampled. With the gate on that is
-            // the SRV-only copy, not the ping-pong slot, or this line reports a resource
-            // nothing ever looked at.
-            let hist_rb = if histcopy_enabled() {
-                HIST_COPY_TEX.load(Ordering::Relaxed)
-            } else {
-                HIST_TEX[other]
-                    .load(Ordering::Relaxed)
-            };
-            readback_stats(dev, ctx, hist_rb, desc.width, desc.height, desc.format, "hist", n);
-        }
+        post_resolve_readbacks(dev, ctx, &r, desc.width, desc.height, desc.format, n);
     }
 
-    HIST_INDEX.store(idx as u32 + 1, Ordering::Relaxed);
+    HIST_INDEX.store(r.idx as u32 + 1, Ordering::Relaxed);
     RESOLVES.store(n + 1, Ordering::Relaxed);
     if n < 5 || (n + 1) % 300 == 0 {
         log(format!(
@@ -4327,38 +4520,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             n + 1, desc.width, desc.height, desc.format, use_depth
         ));
     }
-    // The camera self-check, on the same cadence. It reports the decode's own numbers
-    // in-game rather than trusting the offline analysis: vp*pos must come out as
-    // (0, 0, m23, 0), and decodes/rejects say whether the Unmap hook is seeing the
-    // buffer at all. Without this line a silent no-op is indistinguishable from a
-    // working decode.
     if n < 3 || (n + 1) % 300 == 0 {
-        // The frame indices ride on this line rather than in camera::report(), which
-        // runs after the index has already advanced and so can only report the wrong
-        // pair. u32::MAX prints as none: no camera decode yet, so no matrices either.
-        let camf = |v: u32| if v == u32::MAX { "none".to_string() } else { v.to_string() };
-        let frames = format!(
-            " camframe={}/{} (cur/prev) stale={}",
-            camf(CAMF_CUR.load(Ordering::Relaxed)),
-            camf(CAMF_PREV.load(Ordering::Relaxed)),
-            if CAM_STALE.load(Ordering::Relaxed) { "yes" } else { "no" }
-        );
-        // Jitter patch outcomes, counted in the section by the image that hooks Unmap.
-        // The rate between two of these lines is the answer to "is the offset actually
-        // changing every frame": ~1 per present is right, ~0 means the sequence is stuck,
-        // ~2 means it is applied twice.
-        let (pok, pskip) = crate::camera::patch_stats();
-        let patches = format!(" patch=ok:{} skip={}", pok, pskip);
-        match crate::camera::report() {
-            Some(r) => log(format!("taa: cam #{} {}{}{}", n + 1, r, frames, patches)),
-            // Log the reason too. An absent line is ambiguous; this says whether the
-            // decode ran, whether the two DLL images share a section, and how many
-            // buffers were rejected on the way.
-            None => log(format!(
-                "taa: cam #{} none ({}){}{}",
-                n + 1, crate::camera::diagnose(), frames, patches
-            )),
-        }
+        report_camera(n);
     }
 }
 

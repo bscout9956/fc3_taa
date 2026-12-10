@@ -289,7 +289,7 @@ thread_local! {
 /// which is the only way to learn whether the ImGui/DX11 sequence survives the
 /// native chain.
 pub fn test_force_open() {
-    if std::env::var_os("FC3_TAA_HUDTEST").is_some() {
+    if crate::cfg::hudtest() {
         HUD_VISIBLE.store(true, Ordering::Relaxed);
         crate::log("taa: [hud] TEST BUILD: forced open");
     }
@@ -1971,7 +1971,7 @@ fn cb_section(ui: &Ui) {
     }
 
     ui.separator();
-    let (closed, reads, binds_seen, deadline) = crate::cbcan_status();
+    let (closed, reads, binds_seen, deadline) = crate::diag::cbcan_status();
     ui.text(format!(
         "dense scan: {}  reads={}  bind calls={}",
         if closed { "closed" } else { "armed/open" },
@@ -2001,9 +2001,9 @@ fn startup_section(ui: &Ui) {
     );
     ui.text(format!(
         "FC3_TAA_NOHOOKS = {} (no hooks installed at all)",
-        crate::nohooks_enabled()
+        crate::cfg::nohooks()
     ));
-    let skip = crate::skip_hooks_list();
+    let skip = crate::cfg::skip_hooks_list();
     ui.text(format!(
         "FC3_TAA_SKIP_HOOKS = {}",
         if skip.is_empty() { "(none)" } else { &skip }
