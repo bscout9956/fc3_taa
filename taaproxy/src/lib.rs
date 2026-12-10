@@ -2436,6 +2436,9 @@ unsafe extern "system" fn thunk_create_texture2d(
     if hr == 0 && !p_desc.is_null() && !pp_texture.is_null() {
         let desc = *p_desc;
         let tex = *pp_texture;
+        // Every texture, not only the depth-stencil ones: the bind-flag filter is a
+        // guess about where the scene depth lives, and the wide sweep needs the rest.
+        taa::note_any_texture(tex, &desc);
         if desc.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
             taa::note_depth_texture(tex, &desc);
         }
@@ -2544,6 +2547,15 @@ unsafe extern "system" fn thunk_create_swapchain(
     // The creation description is the only place the game window is guaranteed to
     // appear: IDXGISwapChain has no GetWindow. The HUD needs it to subclass.
     unsafe { hud::note_hwnd(p_desc) };
+    // The device behind this swapchain is the first place this image sees the game's
+    // D3D11 device, and it is early: CreateSwapChain runs inside
+    // D3D11CreateDeviceAndSwapChain, before the renderer caches vtable entries.
+    // Hooking here puts this image's CreateTexture2D / CreateDSV / CreateSRV /
+    // GetImmediateContext thunks in the call chain for everything the game does
+    // afterwards. Hooking later instead — at the first Present, via
+    // swapchain GetDevice — misses every resource created before that, which is
+    // why the diagnostic sweep in this image saw only the HUD's own textures.
+    unsafe { ensure_device_hooks(p_device) };
     // One-shot raw dump: DXGI_SWAP_CHAIN_DESC is 64 bytes and DESC1 is 48, so 48
     // covers either and stays inside both. Lets the layout above be checked
     // against real bytes instead of inferred.
