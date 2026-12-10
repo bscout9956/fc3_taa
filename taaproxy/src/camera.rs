@@ -5,7 +5,8 @@
 //! search missed it. What it stores is a per-frame 896-byte buffer holding:
 //!
 //!   * floats 0..15  — `P * R`, with **no translation in the matrix**
-//!   * floats 152..155 — the camera position as a point (`w = 1`)
+//!   * floats 152..154 — the camera position (x, y, z); float 155 is a separate dynamic
+//!     field, not the position's `w` (Run-1 measurement; see the decode guards)
 //!
 //! Because floats 0..15 are `P * R`, the projection's own entries are readable off the
 //! data rather than hardcoded:
@@ -246,14 +247,14 @@ pub(crate) fn shared_mut() -> Option<*mut u8> {
     shared()
 }
 
-/// Index of the camera position's `w`, which is 1 for a point.
+/// Index of the camera position's first component (x); the position is floats 152..154.
 const POS_IDX: usize = 152;
 
 /// Loose enough to accept float noise, tight enough to reject arbitrary buffers.
 const ORTHO_TOL: f32 = 1e-3;
 
-/// Smallest mapped buffer that can hold the camera: the position's `w` is the last
-/// float the decode reads.
+/// Smallest mapped buffer that can hold the camera. The position is floats 152..154 and
+/// the decode reads the projection rows at 0..15; the extra floats are a conservative margin.
 pub const MIN_LEN: usize = (POS_IDX + 4) * 4;
 
 #[derive(Clone, Copy)]
@@ -508,7 +509,10 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             } else {
                 unsafe { publish(res, &cam) };
             }
-            if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 {
+            // Heartbeat every 2048 decodes on top of the fixed milestones: a hot
+            // resource's decode timeline then has points dense enough to say WHEN
+            // it stopped decoding, which the five milestones alone cannot.
+            if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 || n % 2048 == 0 {
                 log(format!(
                     "cam: decode #{n} res={res:#x} len={} bound={} bindf={} now={} m00={:.6} m11={:.6}                      m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
                     data.len(), if bound { 1 } else { 0 },
@@ -519,7 +523,8 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             }
         }
         Err(why) => {
-            if let Some(p) = shared() {
+            let sec = shared();
+            if let Some(p) = sec {
                 unsafe { write_u64(p, OFF_REJECTS, read_u64(p, OFF_REJECTS) + 1) };
             }
             // The first rejection of each distinct *resource*, then every REJECT_LOG_EVERYth
@@ -552,11 +557,54 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                 let posrow: Vec<String> = (POS_IDX..POS_IDX + 5)
                     .map(|i| format!("{:08x}", g(i).to_bits()))
                     .collect();
+                // --- measurement fields (session 53) ---
+                // Why this line can now answer "what is being rejected, and against what":
+                //  * tol/pwdev: the (now non-gating) pos_w tolerance and float 155's
+                //    deviation from 1.0, kept purely as a diagnostic of that dynamic field.
+                //  * nz: nonzero float count over the matrix head and the position row.
+                //    nz=0 means the buffer was mapped but never written (the §11.0
+                //    zero-position case); nz>0 with a failing guard means written content
+                //    the guard rejects — the two causes, told apart on one line.
+                //  * wasdec: how many times THIS resource decoded successfully before.
+                //    >0 is the "decoded at scene init, starts failing in gameplay" case
+                //    that a first-rejection-only log hides.
+                //  * pubres/same/pubf/nxt/age: which resource published the camera the
+                //    resolve is stuck on, whether this reject IS that resource, and how
+                //    stale the published camera is (nxt - pubframe) at this instant. Every
+                //    reject line is now placed on the frozen-camera timeline.
+                //  * pub/d: the published camera's m00/m11 and this candidate's deltas, so
+                //    "is the rejected 896-byte buffer the scene camera or a different
+                //    structure sharing its size" (§2c) is answered per line: d near zero
+                //    means same projection scalars, an order of magnitude off means not.
+                let tol = pos_w_tol();
+                let pw = g(POS_IDX + 3);
+                let nz = (0..16usize).chain(POS_IDX..POS_IDX + 4)
+                    .filter(|&i| g(i) != 0.0)
+                    .count();
+                let wasdec = decode_counts().lock().map_or(0, |g| g.get(&res).copied().unwrap_or(0));
+                let (pubres, pubf, pub_m00, pub_m11) = match sec {
+                    Some(p) => unsafe {
+                        (
+                            read_u64(p, OFF_RES),
+                            read_u32(p, OFF_PUBFRAME),
+                            read_f32(p, OFF_CAM),
+                            read_f32(p, OFF_CAM + 4),
+                        )
+                    },
+                    None => (0u64, 0u32, 0.0f32, 0.0f32),
+                };
+                let nxt = unsafe { frame_index() };
                 log(format!(
                     "cam: reject #{rn} res={res:#x} len={} type={map_type} why={why} \
+                     tol={} pwdev={} nz={} wasdec={} \
+                     pubres={pubres:#x} same={} pubf={} nxt={} age={} \
+                     pub=({:.6},{:.6}) d=({:.6},{:.6}) \
                      pos_w={} f3={} f7={} f15={} f11={:.6} m00={:.6} m11abs={:.6} n3={:.6} \
                      head=[{}] posrow=[{}]",
-                    data.len(), g(POS_IDX + 3), g(3), g(7), g(15), g(11), m00, m11a, n3,
+                    data.len(), tol, (pw - 1.0).abs(), nz, wasdec,
+                    (res as u64) == pubres, pubf, nxt, nxt.wrapping_sub(pubf),
+                    pub_m00, pub_m11, m00 - pub_m00, m11a - pub_m11.abs(),
+                    pw, g(3), g(7), g(15), g(11), m00, m11a, n3,
                     head.join(" "), posrow.join(" ")
                 ));
             }
@@ -660,37 +708,27 @@ pub fn diagnose() -> String {
 /// `Err` carries the guard that rejected the buffer, so a live rejection can be
 /// attributed instead of merely counted. Counting alone proved nothing: 241k buffers
 /// were rejected and the first one seen was 896 bytes — the camera's own size.
-/// Tolerance on the position row's w, which the guard wants to be 1.0. `0` (the default)
-/// keeps the original exact comparison.
-///
-/// One in-world buffer accounted for 6.3M rejects and failed *only* this test, at
-/// `pos_w=1.0548656`, while carrying exactly the scene camera's projection scalars
-/// (`m00=0.804380 m11=1.430009`, unit row 3). So either that field is legitimately not 1
-/// and the guard is wrong, or the buffer is not the camera. Setting this admits it; the
-/// `posrow=` bytes in the reject line are what decides which.
+/// Position-W tolerance. No longer gates acceptance: Run-1 measurement showed float 155
+/// is a dynamic field (drifts to ~1.20-1.27 in gameplay, shared across several buffers),
+/// not the position's `w`, so gating on it rejected the real scene camera after 947k good
+/// decodes. Retained only so the reject log can still report the deviation (`pwdev=`).
 fn pos_w_tol() -> f32 {
     crate::cfg::pos_w_tol()
 }
 
 fn decode(f: &[f32]) -> Result<Camera, &'static str> {
-    decode_with(f, pos_w_tol(), m11_sign())
+    decode_with(f, m11_sign())
 }
 
-/// Pure core of [`decode`]: the two settings the guards consume (`pos_w_tol`,
-/// `m11_sign`) arrive as parameters instead of being read from the cfg section,
-/// so every guard below is unit-testable without shared state. `decode` is the
-/// only production caller and reads them exactly as before.
-fn decode_with(f: &[f32], pos_w_tol: f32, m11_sign: f32) -> Result<Camera, &'static str> {
-    // A point, not a direction.
-    let pw = f[POS_IDX + 3];
-    let tol = pos_w_tol;
-    if tol > 0.0 {
-        if !((pw - 1.0).abs() <= tol) {
-            return Err("pos_w");
-        }
-    } else if pw != 1.0 {
-        return Err("pos_w");
-    }
+/// Pure core of [`decode`]: `m11_sign` arrives as a parameter instead of being read from
+/// the cfg section, so every guard below is unit-testable without shared state. `decode`
+/// is the only production caller.
+fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
+    // Float 155, immediately after the position at 152..154, used to be gated as the
+    // position's `w` == 1.0. Run-1 measurement disproved that: it is a dynamic field that
+    // drifts to ~1.20-1.27 during gameplay and is shared across buffers, so it identifies
+    // no camera, and the gate rejected the real scene camera. The structural guards below
+    // are what single out the camera; arbitrary buffers fail them.
     // P*R carries no translation, so the matrix's w column is empty except for m23.
     if f[3] != 0.0 || f[7] != 0.0 || f[15] != 0.0 {
         return Err("w_col");
@@ -1157,20 +1195,15 @@ fn log_patch_signature(cam: &Camera, res: usize) {
 
 /// The cheapest of decode()'s guards, tested before reading the whole buffer.
 ///
-/// Five volatile reads reject nearly every buffer on this path: the position's `w` must
-/// be exactly 1.0, the matrix's w column must be empty, and `m23` must sit within a
-/// projection's range (about -zn). Only a buffer that passes all five pays for the full
-/// 156-float read and the orthonormality check.
-/// Cheap pre-filter, so it has to agree with `decode()` about the position row's w. It
-/// did not: the hint kept the exact `== 1.0` test while `decode()` had been given a
-/// tolerance, and the result was `jitter patch skipped … shape hint failed` on the very
-/// buffer that decodes — the offset was never written to the camera at all.
+/// Four volatile reads reject nearly every buffer on this path: the matrix's w column must
+/// be empty, and `m23` must sit within a projection's range (about -zn). Only a buffer that
+/// passes all four pays for the full 156-float read and the orthonormality check.
+/// Cheap pre-filter, so it has to agree with `decode()` about which cheap guards to run.
+/// It used to also test the position row's `w` (float 155); that field is dynamic and is no
+/// longer a decode gate, so the hint dropped it too — if the two disagreed the jitter patch
+/// would skip the very buffer that decodes.
 unsafe fn camera_shape_hint(p: *mut u8) -> bool {
-    let pw = read_f32(p, (POS_IDX + 3) * 4);
-    let tol = pos_w_tol();
-    let pw_ok = if tol > 0.0 { (pw - 1.0).abs() <= tol } else { pw == 1.0 };
-    pw_ok
-        && read_f32(p, 3 * 4) == 0.0
+    read_f32(p, 3 * 4) == 0.0
         && read_f32(p, 7 * 4) == 0.0
         && read_f32(p, 15 * 4) == 0.0
         && read_f32(p, 11 * 4).abs() < 1.0
@@ -1356,8 +1389,8 @@ mod tests {
         (a - b).abs() <= 1e-6
     }
 
-    fn expect_err(f: &[f32], tol: f32, sign: f32) -> &'static str {
-        match decode_with(f, tol, sign) {
+    fn expect_err(f: &[f32], sign: f32) -> &'static str {
+        match decode_with(f, sign) {
             Err(guard) => guard,
             Ok(_) => panic!("expected rejection, got Ok"),
         }
@@ -1366,7 +1399,7 @@ mod tests {
     #[test]
     fn decode_round_trips_a_camera() {
         let cam = valid_cam();
-        let out = decode_with(&encode(&cam, 1.0), 0.2, 1.0).expect("valid buffer decodes");
+        let out = decode_with(&encode(&cam, 1.0), 1.0).expect("valid buffer decodes");
         assert!(close(out.m00, cam.m00) && close(out.m11, cam.m11));
         assert!(close(out.m22, cam.m22) && close(out.m23, cam.m23));
         for i in 0..3 {
@@ -1393,7 +1426,7 @@ mod tests {
             ],
             pos: [1254.0, -37.5, 89.25],
         };
-        let out = decode_with(&encode(&cam, 1.0), 0.2, 1.0).expect("decodes");
+        let out = decode_with(&encode(&cam, 1.0), 1.0).expect("decodes");
         assert!(close(out.m00, cam.m00) && close(out.m11, cam.m11));
         assert!(close(out.m22, cam.m22) && close(out.m23, cam.m23));
         for i in 0..3 {
@@ -1404,14 +1437,14 @@ mod tests {
     }
 
     #[test]
-    fn decode_rejects_pos_w_outside_tolerance() {
+    fn decode_ignores_position_w_float_155() {
+        // Regression for the Run-1 reject: float 155 is a dynamic field, not the position's
+        // `w`. The real scene camera was rejected once it drifted to ~1.26. Any value there
+        // must still decode — the structural guards, not this float, decide acceptance.
         let cam = valid_cam();
-        // tol=0.2 (the shipped default): 1.5 is outside, 1.1 is inside.
-        assert_eq!(expect_err(&encode(&cam, 1.5), 0.2, 1.0), "pos_w");
-        assert!(decode_with(&encode(&cam, 1.1), 0.2, 1.0).is_ok());
-        // tol=0 keeps the original exact ==1.0 comparison (session 41's guard).
-        assert_eq!(expect_err(&encode(&cam, 1.0001), 0.0, 1.0), "pos_w");
-        assert!(decode_with(&encode(&cam, 1.0), 0.0, 1.0).is_ok());
+        for pw in [1.0f32, 1.1, 1.2578, 1.5, 0.0, -3.0, 12.0] {
+            assert!(decode_with(&encode(&cam, pw), 1.0).is_ok(), "pos_w={pw} must decode");
+        }
     }
 
     #[test]
@@ -1419,7 +1452,7 @@ mod tests {
         let cam = valid_cam();
         let mut f = encode(&cam, 1.0);
         f[3] = 1.0; // P*R carries no translation; a nonzero w column is not it.
-        assert_eq!(expect_err(&f, 0.2, 1.0), "w_col");
+        assert_eq!(expect_err(&f, 1.0), "w_col");
     }
 
     #[test]
@@ -1429,7 +1462,7 @@ mod tests {
         f[0] = 0.0;
         f[1] = 0.0;
         f[2] = 0.0; // m00 decodes to 0, below the 1e-4 floor.
-        assert_eq!(expect_err(&f, 0.2, 1.0), "norms");
+        assert_eq!(expect_err(&f, 1.0), "norms");
     }
 
     #[test]
@@ -1437,11 +1470,11 @@ mod tests {
         let cam = valid_cam();
         let mut f = encode(&cam, 1.0);
         f[11] = 2.0; // m23 is about -zn; anything >= 1 is not this buffer.
-        assert_eq!(expect_err(&f, 0.2, 1.0), "m22m23");
+        assert_eq!(expect_err(&f, 1.0), "m22m23");
         // m22 collapsing to zero (row2 head orthogonal to row3 head) also fails.
         let mut cam0 = valid_cam();
         cam0.m22 = 0.0;
-        assert_eq!(expect_err(&encode(&cam0, 1.0), 0.2, 1.0), "m22m23");
+        assert_eq!(expect_err(&encode(&cam0, 1.0), 1.0), "m22m23");
     }
 
     #[test]
@@ -1450,7 +1483,7 @@ mod tests {
         // not a player location; publishing it latched a frozen resolve once.
         let mut cam = valid_cam();
         cam.pos = [0.0, 0.0, 0.0];
-        assert_eq!(expect_err(&encode(&cam, 1.0), 0.2, 1.0), "identity");
+        assert_eq!(expect_err(&encode(&cam, 1.0), 1.0), "identity");
     }
 
     #[test]
@@ -1463,7 +1496,7 @@ mod tests {
         f[12] = 0.0;
         f[13] = 0.0;
         f[14] = -2.0;
-        assert_eq!(expect_err(&f, 0.2, 1.0), "ortho_norm");
+        assert_eq!(expect_err(&f, 1.0), "ortho_norm");
     }
 
     #[test]
@@ -1481,18 +1514,18 @@ mod tests {
             ],
             pos: [100.0, 200.0, 300.0],
         };
-        assert_eq!(expect_err(&encode(&cam, 1.0), 0.2, 1.0), "ortho_dot");
+        assert_eq!(expect_err(&encode(&cam, 1.0), 1.0), "ortho_dot");
     }
 
     #[test]
     fn decode_applies_m11_sign() {
         let cam = valid_cam(); // r[1] = (0,1,0), m11 = 1.4
         // s = -1 flips the decoded row and negates m11.
-        let out = decode_with(&encode(&cam, 1.0), 0.2, -1.0).expect("decodes");
+        let out = decode_with(&encode(&cam, 1.0), -1.0).expect("decodes");
         assert!(close(out.m11, -1.4));
         assert!(close(out.r[1][1], -1.0));
         // s = +1 leaves it untouched.
-        let out2 = decode_with(&encode(&cam, 1.0), 0.2, 1.0).expect("decodes");
+        let out2 = decode_with(&encode(&cam, 1.0), 1.0).expect("decodes");
         assert!(close(out2.m11, 1.4));
         assert!(close(out2.r[1][1], 1.0));
     }
