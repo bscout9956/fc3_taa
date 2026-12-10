@@ -360,4 +360,209 @@ Open question: native run 2's hw-scaling blur shows accumulation happening on th
 real path, while the reason map says every pixel is sky-accepted. Whether the
 real-path reprojection is also running sky-only on native is unresolved. Next
 experiment: run modes 2/5 in the same session as the hw sweep (or add a depth
-readback) to confirm whether real-path depth sampling is degraded too.
+readback) to confirm whether real-path depth sampling is degraded too.## 10. Native depth read — root cause narrowed to read *timing*, not resource identity
+
+Session of 2026-12-09, goal "fix the native depth read". Build deployed for every
+experiment below: md5 `6c3c4e645a0b4a79147a2cf8f0c5dd2e`, identical on all five
+loaded copies (`taaproxy/target/.../taaproxy.dll`, `smoketest_bin/d3d11.dll`,
+`smoketest_bin/dxgi.dll`, game `bin/d3d11.dll`, game `bin/dxgi.dll`); smoketest PASS.
+
+### 10.1 The vtable question is closed — the proxy's slots are correct
+
+An earlier suspicion that every `ID3D11DeviceContext` slot constant was off by +3
+was wrong, and the error was in the extraction script, not the proxy. Counting the
+C++ `struct ID3D11DeviceChild : public IUnknown` declaration lists only `GetDevice`;
+the actual layout is `ID3D11DeviceChildVtbl`, which carries **seven** base slots:
+
+```
+0 QueryInterface  1 AddRef  2 Release  3 GetDevice
+4 GetPrivateData  5 SetPrivateData  6 SetPrivateDataInterface
+```
+
+So `VSSetConstantBuffers` starts at 7, `CopyResource` is 47, `ClearDepthStencilView`
+is 53 — matching the proxy's constants exactly. Consequences: the "only ~2 depth
+clears, none per frame" measurement is a real measurement, and the `Draw` hook is at
+the right slot, which makes `[drawstats] seen=1` against ~1110 in-game draw calls a
+genuine anomaly (the hook is installed on a context that is not the one drawing)
+rather than a wrong index.
+
+### 10.2 The wide sweep, and what it ruled out
+
+With a complete texture list, **no 1280x720 depth-format texture holds varying depth
+at Present.** Every `fmt=44` (R24G8_TYPELESS) 1280x720 buffer reads either all-zero
+or `(255,255,255,0)` (depth 1.0). The DSV bound at Present reads all-far. The
+dominant in-world DSV — bound ~5200 times, backed by a 1280x720 `fmt=44` texture —
+also reads uniform depth 1.0 at every Present-time observation.
+
+That ruled out "we were looking at the wrong 1280x720 attachment", and pointed at
+either "depth is never written" or "depth is written and wiped before we look".
+
+### 10.3 The decisive measurement: the depth *is* written
+
+ReShade's generic depth addon (`evidence/ref/reshade_generic_depth_addon.cpp`) treats
+a depth reset as three kinds of event, not one — `ClearDepthStencilView`, a
+fullscreen draw, **and unbinding the DSV** — and copies the depth *before* the reset.
+FC3 never calls `ClearDepthStencilView` per frame, so the unbind is the only reset we
+can observe without working draw hooks. The proxy snapshotted at unbind but only ever
+logged *which* texture left the OM stage, never *what it held*.
+
+Adding a content report at the unbind (`snapshot_tex` → `readback_stats`, capped at
+3 per source) settled it. Within a single frame the same 1280x720 texture reads:
+
+```
+snap…_3ea7b4a4 1280x720 mean=(255,255,255,0)   <- all far
+snap…_3ea7b4a4 1280x720 mean=(128,126,246,130) <- varying depth, stencil to 132
+snap…_3ea7b4a4 1280x720 mean=(128,126,246,130) <- varying depth
+```
+
+The 640x360 attachment shows the same far→varying progression. So **the engine does
+write scene depth into the 1280x720 attachment**; it is simply not there at the moment
+the resolve samples it. The §9 addendum's "reads cleared/far everywhere" was a
+sampling-time artefact, not a missing depth buffer.
+
+### 10.4 State at the end of that session — superseded by §10.7
+
+With the capture path active the resolve now reports `depth=true` and
+`depth reprojection AVAILABLE via SRV format 46 src=capture`, and the depth SRV probe
+succeeds (`fmt=46 hr=0x0`). **SHOWDEPTH mode 2 is still all magenta**
+(`evidence/goal_native/mode2_run14.png`), so the sampled depth is still invalid
+everywhere. The remaining gap is that `capture_depth` overwrites `CAPTURE_TEX` on
+*every* unbind, so the copy the resolve reads is whatever the last unbind happened to
+catch — and the far moments are among them. Identifying which unbind follows the
+geometry pass needs draw-call attribution, which the broken `[drawstats]` path does
+not currently provide.
+
+### 10.5 Two crashes caused by the diagnostics themselves
+
+- Run 12: `dxgi.dll` `0xc0000005`. The new snapshot content report passed
+  `crate::DEVICE` into `readback_stats` unguarded; in the resolve image that static
+  can be null and `ensure_staging` dereferences it. `capture_depth` two lines above
+  already guards for exactly this. Fixed by guarding on non-null `dev`/`ctx`.
+- Run 13: `nvwgf2um.dll` (NVIDIA driver) `0xc0000005`, with the log's final lines
+  inside a readback. Doing `CopyResource` + `Map` on a DSV-bound depth attachment
+  from inside `OMSetRenderTargets` destabilises the driver. The diagnostic is
+  informative but not safe to leave armed; run 14 therefore used `FLAGS_A=0x1`
+  (TAA only) and stayed stable to resolve #600.
+
+### 10.6 Tooling fixes made this session
+
+- `tools/fc3_ctl.py`: `focus()` called `user32.GetCurrentThreadId()`, which is a
+  kernel32 export — the lookup raised `AttributeError` and killed the whole `enter`
+  path. Now `ctypes.windll.kernel32.GetCurrentThreadId()`.
+- `tools/fc3_ctl.py`: when `AttachThreadInput` fails (the hosting console will not
+  accept the attach), `SetForegroundWindow` silently returns 0 and the game never
+  takes focus. A synthetic ALT tap releases the foreground lock for one call; with it,
+  focus is taken reliably.
+
+### 10.7 The fix — content-gated capture (VERIFIED, build `8ecf8a2a`)
+
+**Root cause.** The unbind trigger answers *which attachment just left the output
+merger*, not *which attachment holds this frame's depth*. FC3 keeps nineteen
+depth-stencil attachments. Probed by content at the moment each one leaves the OM
+stage, most read **one or two distinct pixel values** — cleared, never drawn into —
+while exactly one 1280x720 reads **73,066 distinct values with 46% of pixels off the
+mode**. `capture_depth` overwrote `CAPTURE_TEX` on *every* unbind, so the copy the
+resolve sampled was whichever attachment happened to unbind last, and the cleared ones
+were among them. The depth was never missing; it was out of scope at the moment we
+looked, and the selection rule could not tell the two apart.
+
+**Fix.** Decide by content instead of by timing. `depth_verdict` probes an attachment
+when it leaves the OM stage — one staged readback, re-probed every 120 resolved frames
+so a verdict taken during a level transition cannot stick — and `snapshot_tex` captures
+only from attachments that pass. `writes_depth()` requires at least 32 distinct pixel
+values *and* at least 2% of pixels off the mode: a clear value repeats, but a buffer
+that is 98% sky would still pass a distinct-only test. `capture_rank` prefers
+screen-shaped attachments (aspect within 2% of the back buffer) over square ones and,
+within a class, the larger — so a 512x512 shadow map cannot displace a screen depth.
+
+**Two bugs in the gate itself**, both caught by the log rather than by reasoning, and
+both counter errors in the same pixel loop: the first divided the dominant-pixel count
+by *all* pixels instead of the histogrammed fifth, so every cleared buffer looked
+written; the second used the running total as the histogram stride, so the histogram
+held a single entry and every buffer looked cleared. Both were visible at once in the
+`[dgate]` lines as `dominant 1/1` and `dominant 184320/184320`.
+
+**Verification** — run 18, pid 14356, build `8ecf8a2abb361e38e4a2d82ec834bdc2` deployed
+to all five loaded copies with identical md5, smoketest PASS:
+
+| done-when item | result |
+|---|---|
+| mode 2 depth-validity mask | real mask — terrain and vegetation valid, sky invalid; `evidence/goal_native/mode2_run18.png`, reproduced independently in run 17 |
+| mode 5 reason map | mixed (sky-invalid and valid regions, plus a third reason), no longer all-white R_SKYDIR; `evidence/goal_native/mode5_run18.png`, corroborated by run 17 |
+| readback cross-check | `[xchk]` reads source and capture back-to-back: `1280x720 src=42dc9d24 cap=42dcf5a4 distinct 73066 vs 73066 dominant 99414/184320 vs 99414/184320 -> AGREE`, from both proxy images |
+| real path not sky-only | resolve reports `depth=true`, and mode 5 carries non-sky rejection reasons |
+
+**On the coverage number.** Measured over the client area, mode 2 is 21.4% valid and
+74.2% invalid. The DXVK-era ~97% is not a comparable figure and should not be read as
+a regression: that measurement was taken **indoors**, where the sky barely appears. On
+an outdoor night view the sky occupies a large part of the frame and has no depth by
+construction. The captured buffer's own statistics are consistent with a real depth
+field (lane means 196/201/247, stencil up to 132).
+
+**Open, and not blocking.** The distant mountain ridges are covered only sparsely — the
+speckle above the horizon in the mode-2 mask. The captured 1280x720 attachment does not
+carry them; whether a different attachment does is unmeasured. Draw-call attribution
+also remains unavailable: the geometry never traverses a hooked context, so
+workload-based selection is still not an option.
+
+### 10.8 Harness fix — `enter` polls instead of sleeping
+
+`tools/fc3_ctl.py enter` slept a fixed 170 s before checking state. The world loads in
+about 20 s on an SSD, so most of that was idle, and the sleep existed only because a
+short wait could report a false negative. It now polls the state readout every 3 s and
+returns the moment the state confirms, with a 90 s ceiling. AGENTS.md updated to match.
+
+### 10.9 The distant ridges — in-scene, depth in a separate attachment (runs 21–24)
+
+The validity mask covers the far mountain ridges only sparsely above the horizon. Are
+they ordinary geometry the captured attachment fails to carry, or a separate backdrop
+that needs its own reprojection domain? The vision API was down this session, so every
+image measurement is numeric (numpy/PIL over `cap_rect.py` captures); three night-spawn
+runs, horizon in view. TAA was armed mid-run with `tools/cfg_set.py setbits 1` — note
+`cfg_knobs.py` fails with err 5 because it omits `restype=c_void_p` and truncates the
+64-bit section handle; `cfg_set.py` sets the signatures correctly.
+
+**Parallax** (best-shift ±40/±24; boxes sky / ridge / fore):
+
+| move | sky | ridge | fore | reading |
+|---|---|---|---|---|
+| rotate in place | mad 2.7→1.8 @ window corner | 8.6→5.9 @ corner | 21.5→20.3 | all content moved past ±40 px — ridges are rendered in-scene, not a frozen overlay |
+| rotate back | 0.30 | 0.60 | 5.24 | view restored; camera control verified |
+| strafe (translate) | 2.35 (noise floor) | 3.10→2.32 @ (+12,−6) | 18.5→18.1 | sky pure, fore changed non-rigidly, ridge barely above the ~2.3 night-noise floor |
+
+Rotation puts the ridges in the rendered scene. Strafe parallax is *not* separable from
+zero at night noise (ridge Δ ≈ 0.8 MAD over the floor) — distant-mesh parallax is small
+even when present, so optics here establish "in-scene," not "at infinity."
+
+**Spatial content** — scene depth (1280x720), frame=0 probe, reproducible run21 ≈ run23:
+
+| band (rows) | left half | right half | reading |
+|---|---|---|---|
+| b0 sky (0–179) | 1455 distinct, 7.9% off | 1, 0.0% | sparse above the horizon |
+| b1 horizon (180–359) | 12716, 62.1% | 145, 1.4% | terrain on the left, none on the right |
+| b2/b3 fore (360–719) | 95–100% | 65–100% | rich terrain |
+
+The captured depth carries near/left terrain but is sparse in the sky band and on the
+right horizon — exactly where the elevated ridge silhouette sits. The 512x512 fields hold
+foreground only (b2L 39.7%) and the 640x360 the lower-right only; neither carries the
+ridge bands. But a separate **256x256** depth attachment does: rich sky/ridge-band content
+(b0L 5.6%, b1L 83.2%, distinct 7882) with an *identical* band signature in run21 and the
+clean run24 (new build `24b3f8f6`) — absent only from the two compromised mid-run states.
+It is the strongest candidate for the ridge's actual depth layer.
+
+**Caveats.** The rich content is the frame=0 (load-moment) probe; steady-state re-probes
+read cleared, because a re-probe samples a post-clear unbind while the content-gated
+capture keeps the written moment — a clean steady-state in-view depth read was not
+obtained. run23's mode-2 mask came back blank (the resolve rejected its capture,
+"depth 640x360 != back buffer"), unlike §14b's verified mask; most likely interference
+from this build's in-progress sweep instrumentation, not a confirmed capture regression.
+
+**Verdict (stop rule).** The ridges are rendered in-scene (rotation parallax) and their
+depth is *not* in the captured 1280x720 scene depth — the mask is sparse over them because
+that attachment lacks the depth, not because the reprojection math is wrong. The ridge
+depth instead lives in a separate, reproducible 256x256 attachment. This matches option
+(b): a separate backdrop/composited (or distinct distant-terrain) layer with its own depth,
+so the single scene-depth domain the mask is built from cannot cover the ridges. Valid
+coverage there would need a second reprojection domain — or extending the capture to that
+256x256 attachment. The 256x256's exact rendering role is not pinned down further this
+session. Evidence recorded; no mask redesign.
