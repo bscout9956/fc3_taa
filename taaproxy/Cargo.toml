@@ -6,24 +6,12 @@ edition = "2021"
 [lib]
 name = "taaproxy"
 # cdylib is the shipped artifact (deployed as d3d11.dll / dxgi.dll). rlib is added
-# so the integration tests under tests/ can link the crate; it does not change the
-# deployed binary or its export surface.
+# so the integration tests under tests/ can link the crate; it does not change
+# the deployed binary or its export surface.
 crate-type = ["cdylib", "rlib"]
 
-[profile.release]
-opt-level = 2
-
-# Dear ImGui 1.92 (docking branch) via dear-imgui-rs 0.23.0, vendored under vendor/
-# because upstream dear-imgui-sys has no pregenerated bindings for i686-pc-windows-msvc.
-# The vendored dear-imgui-build-support/src/binding/mod.rs carries a small local patch
-# adding i686-pc-windows-msvc to the 32-bit (non-Windows-layout) ABI target table;
-# the cimgui C API is extern "C" cdecl and forces wchar32 on all platforms, so the
-# 32-bit binding layout is correct for 32-bit Windows MSVC. Re-apply that patch if the
-# vendored crates are ever re-vendored from crates.io.
+# Workspace members live in the root Cargo.toml; so do [profile.release] and
+# [patch.crates-io] (workspace-root-only sections).
 [dependencies]
 dear-imgui-rs = { path = "vendor/dear-imgui-rs", default-features = false }
 dear-imgui-sys = { path = "vendor/dear-imgui-sys", features = ["backend-shim-dx11", "backend-shim-win32", "build-from-source"] }
-
-[patch.crates-io]
-dear-imgui-sys = { path = "vendor/dear-imgui-sys" }
-dear-imgui-build-support = { path = "vendor/dear-imgui-build-support" }

@@ -1,0 +1,17 @@
+[package]
+name = "fc3-shaderc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Offline HLSL -> DXBC compiler (replaces tools/compile_hlsl.rs). The lib is
+# also #[path]-included by taaproxy/build.rs so the proxy build compiles
+# tools/*.hlsl into OUT_DIR/shaders/ itself -- invoking cargo inside a build
+# script would deadlock on the workspace target-dir lock.
+[lib]
+name = "shaderc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "compile_hlsl"
+path = "src/main.rs"

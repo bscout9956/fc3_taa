@@ -24,10 +24,11 @@
 // current and previous frames were rendered with different jitter offsets and
 // tells it those offsets via gJitterCur / gJitterPrev.
 //
-// Built offline by tools/compile_hlsl.rs, which drives D3DCompile from
-// C:\Windows\SysWOW64\d3dcompiler_47.dll and writes the DXBC bytecode to .cso
-// files. The proxy embeds those .cso blobs with include_bytes! so the game
-// never loads the D3D compiler at runtime.
+// Built at build time by taaproxy/build.rs (tools/shaderc), which drives
+// D3DCompile from C:\Windows\System32\d3dcompiler_47.dll and writes the DXBC
+// bytecode to .cso files in OUT_DIR/shaders/. The proxy embeds those .cso
+// blobs with include_bytes! so the game never loads the D3D compiler at
+// runtime.
 //
 // Compile-time permutation:
 //   DEPTH_REJECTION=1  (default) full 3D reprojection + depth-discontinuity

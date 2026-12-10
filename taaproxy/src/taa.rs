@@ -228,28 +228,29 @@ pub(crate) const IID_ID3D11_TEXTURE2D: Guid = Guid {
 };
 
 // ---------------------------------------------------------------------------
-// Shader bytecode, compiled offline by tools/compile_hlsl.rs from
-// tools/taa_resolve.hlsl. DXBC is architecture-neutral, so these x64-compiled
-// blobs load fine into the 32-bit game's device.
+// Shader bytecode, compiled at build time by taaproxy/build.rs (tools/shaderc,
+// D3DCompile from d3dcompiler_47.dll) from tools/*.hlsl into OUT_DIR/shaders/.
+// DXBC is architecture-neutral, so these x64-compiled blobs load fine into the
+// 32-bit game's device.
 // ---------------------------------------------------------------------------
 
-static VS_DEPTH: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/taa_vs_depth.cso"));
-static PS_DEPTH: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/taa_ps_depth.cso"));
-static VS_NODEPTH: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/taa_vs_nodepth.cso"));
-static PS_NODEPTH: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/taa_ps_nodepth.cso"));
+static VS_DEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_vs_depth.cso"));
+static PS_DEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_ps_depth.cso"));
+static VS_NODEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_vs_nodepth.cso"));
+static PS_NODEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_ps_nodepth.cso"));
 
 // Diagnostic shaders for the black-frame isolation tests. They ignore the
 // DEPTH_REJECTION permutation, so only the nodepth blobs are embedded; both
 // variants are byte-identical for these sources.
-static DIAG_CONST_VS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/diagconst_vs_nodepth.cso"));
-static DIAG_CONST_PS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/diagconst_ps_nodepth.cso"));
-static DIAG_PASS_VS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/diagpass_vs_nodepth.cso"));
-static DIAG_PASS_PS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/diagpass_ps_nodepth.cso"));
+static DIAG_CONST_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagconst_vs_nodepth.cso"));
+static DIAG_CONST_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagconst_ps_nodepth.cso"));
+static DIAG_PASS_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagpass_vs_nodepth.cso"));
+static DIAG_PASS_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagpass_ps_nodepth.cso"));
 // Same fullscreen triangle as diagconst, but the corners come from a POS vertex
 // attribute instead of SV_VertexID, so the vertex fetch is exercised through a
 // real vertex buffer and a matching input layout.
-static DIAG_VB_VS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/diagvb_vs_nodepth.cso"));
-static DIAG_VB_PS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/shaders/diagvb_ps_nodepth.cso"));
+static DIAG_VB_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagvb_vs_nodepth.cso"));
+static DIAG_VB_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagvb_ps_nodepth.cso"));
 
 // ---------------------------------------------------------------------------
 // POD structs. Layouts were checked against the SDK headers; every one is
@@ -1055,14 +1056,21 @@ unsafe fn depth_verdict(
 /// reprojection; a square one is a shadow or atlas map and its depth belongs to
 /// another camera. Compared against the back buffer, which is the resolution the
 /// resolve samples at.
-fn screen_shaped(w: u32, h: u32) -> bool {
-    let (bw, bh) = back_size();
+/// Pure core: is (w,h) within 2% aspect of (bw,bh)? A zero-sized back buffer is
+/// never screen-shaped; a zero attachment dimension gives a NaN/inf ratio, which
+/// fails the comparison.
+fn shaped_like_back(w: u32, h: u32, bw: u32, bh: u32) -> bool {
     if bw == 0 || bh == 0 {
         return false;
     }
     let a = (w as f64) / (h as f64);
     let b = (bw as f64) / (bh as f64);
     (a - b).abs() / b < 0.02
+}
+
+fn screen_shaped(w: u32, h: u32) -> bool {
+    let (bw, bh) = back_size();
+    shaped_like_back(w, h, bw, bh)
 }
 
 /// Rebind snapshot: copy the outgoing depth attachment into the proxy-owned
@@ -4362,6 +4370,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
 mod tests {
     use super::*;
 
+    // Serializes the tests that drive back_size() through the BACK_W/BACK_H
+    // atomics; cargo runs unit tests in parallel threads.
+    static BACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn identity_is_the_multiplicative_unit() {
         let i = identity();
@@ -4396,6 +4408,7 @@ mod tests {
     fn capture_rank_prefers_screen_shape_then_size() {
         // Drive back_size() through the private atomics, then restore the
         // previous values so parallel tests never inherit them.
+        let _guard = BACK_LOCK.lock().unwrap();
         let (ow, oh) = back_size();
         BACK_W.store(640, Ordering::Relaxed);
         BACK_H.store(360, Ordering::Relaxed);
@@ -4413,6 +4426,104 @@ mod tests {
 
         BACK_W.store(ow, Ordering::Relaxed);
         BACK_H.store(oh, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn hr_name_is_the_twos_complement_32bit_hex_form() {
+        // hr_name is a formatter, not a name table: HRESULT is i32 and the log
+        // shows the canonical 32-bit two's-complement hex — "0x" prefix,
+        // lowercase digits, zero-padded to 8 (width 10 including the prefix).
+        // The table pins the codes as the loader/DXGI reports them.
+        assert_eq!(hr_name(0), "0x00000000"); // S_OK
+        assert_eq!(hr_name(1), "0x00000001"); // S_FALSE
+        assert_eq!(hr_name(0x80004005u32 as i32), "0x80004005"); // E_FAIL
+        assert_eq!(hr_name(0x80000005u32 as i32), "0x80000005"); // E_UNEXPECTED
+        assert_eq!(hr_name(0x80070057u32 as i32), "0x80070057"); // E_INVALIDARG
+        assert_eq!(hr_name(0x8007000Eu32 as i32), "0x8007000e"); // E_OUTOFMEMORY
+        assert_eq!(hr_name(0x887A0001u32 as i32), "0x887a0001"); // DXGI_ERROR_INVALID_CALL
+        assert_eq!(hr_name(i32::MIN), "0x80000000");
+    }
+
+    #[test]
+    fn screen_shaped_boundaries_and_ties() {
+        // Exact aspect tie: same ratio as the back buffer at any scale.
+        assert!(shaped_like_back(640, 360, 640, 360)); // same size
+        assert!(shaped_like_back(1280, 720, 640, 360)); // 2x
+        assert!(shaped_like_back(320, 180, 640, 360)); // half
+        // Equal w/h ties only when the back buffer is square too.
+        assert!(shaped_like_back(1000, 1000, 800, 800));
+        assert!(!shaped_like_back(1000, 1000, 640, 360)); // square vs 16:9
+        // Near-16:9 inside the 2% band: 1366x768 is ~0.05% off 1920x1080.
+        assert!(shaped_like_back(1366, 768, 1920, 1080));
+        assert!(shaped_like_back(1280, 720, 1920, 1080));
+        // Band edge is strict: exactly 2% off is OUT, just under is IN.
+        assert!(shaped_like_back(101, 100, 100, 100)); // 1% off -> in
+        assert!(!shaped_like_back(102, 100, 100, 100)); // exactly 2% -> out
+        // Degenerate back sizes: never screen-shaped (guarded before the divide).
+        assert!(!shaped_like_back(640, 360, 0, 360));
+        assert!(!shaped_like_back(640, 360, 640, 0));
+        // Degenerate attachment dims: NaN/inf ratios are never "close".
+        assert!(!shaped_like_back(0, 0, 640, 360));
+        assert!(!shaped_like_back(640, 0, 640, 360));
+    }
+
+    #[test]
+    fn capture_rank_edges() {
+        let _guard = BACK_LOCK.lock().unwrap();
+        let (ow, oh) = back_size();
+        BACK_W.store(640, Ordering::Relaxed);
+        BACK_H.store(360, Ordering::Relaxed);
+
+        // Equal pixel count, different shape class: shape decides, not size.
+        // 480x480 and 640x360 are both 230400 px; screen-shaped wins.
+        assert_eq!(480 * 480, 640 * 360);
+        assert!(capture_rank(640, 360) > capture_rank(480, 480));
+
+        // Ties inside the screen class rank by pixel count exactly.
+        assert_eq!(capture_rank(640, 360), capture_rank(640, 360));
+        assert_eq!(
+            capture_rank(1280, 720),
+            capture_rank(640, 360) + (1280 * 720 - 640 * 360) as u64
+        );
+
+        // Zero-sized attachments rank 0 — the same value that means "nothing
+        // proven captured yet", so they can never displace a real capture.
+        assert_eq!(capture_rank(0, 0), 0);
+        assert_eq!(capture_rank(0, 360), 0);
+        assert!(capture_rank(1, 1) > capture_rank(0, 0));
+
+        // The pixel term is u64: large sizes do not wrap.
+        assert!(capture_rank(1 << 20, 1 << 20) > capture_rank((1 << 20) - 1, (1 << 20) - 1));
+
+        // Documented arithmetic edge: the shape bit is 1<<40, so a square
+        // attachment with more than ~2^40 pixels outranks a small screen-shaped
+        // one. Unreachable in practice, but the ranking is pure arithmetic.
+        assert!(capture_rank((1 << 20) + 1, (1 << 20) + 1) > capture_rank(640, 360));
+
+        BACK_W.store(ow, Ordering::Relaxed);
+        BACK_H.store(oh, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn taa_wrappers_forward_to_the_shared_cfg() {
+        // The resolve reads these three through taa.rs's private wrappers; pin
+        // that they forward to the shared section instead of re-deriving
+        // defaults locally. Values are restored: the section is process-wide.
+        let dt0 = crate::cfg::depth_threshold();
+        let hw0 = crate::cfg::history_weight();
+        let dm0 = crate::cfg::diag_mode_code();
+
+        crate::cfg::set_depth_threshold(0.75);
+        crate::cfg::set_history_weight(0.25);
+        crate::cfg::set_diag_mode(2);
+
+        assert_eq!(depth_threshold(), 0.75);
+        assert_eq!(history_weight(), 0.25);
+        assert_eq!(diag_mode(), "pass");
+
+        crate::cfg::set_depth_threshold(dt0);
+        crate::cfg::set_history_weight(hw0);
+        crate::cfg::set_diag_mode(dm0);
     }
 }
 

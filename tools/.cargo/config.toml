@@ -1,0 +1,5 @@
+# Cargo config applies per cwd: this only affects builds run from tools/.
+# The probes are 32-bit by design; static CRT keeps the binaries self-contained
+# (no vcruntime140.dll dependency next to them).
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

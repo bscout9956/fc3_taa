@@ -155,18 +155,14 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     // over jittered FXAA'd frames (gradient energy 4.52 / 3.38 / 2.34 at
     // hw 0 / 0.5 / 0.9 — TAA_AUDIT.md §3). 0.5 halves that at the cost of some
     // convergence; it is the audit's recommended starting point, not a cure.
-    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map(|v| v.clamp(0.0, 1.0)).unwrap_or(0.5).to_bits();
+    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map(clamp_hw).unwrap_or(0.5).to_bits();
     w[OFF_DT / 4] = env_f32("FC3_TAA_DT").unwrap_or(0.2).to_bits();
     // 0.2, not 0.0: the per-sample field at float 155 sits near 1.086, so the
     // exact ==1.0 test rejected the real camera 6.3M times and left the resolve
     // on its jitter-only fallback (session 41; re-confirmed by the audit run,
     // which decoded 715k cameras at posw=0.2). TAA_AUDIT.md §5.
     w[OFF_POSW / 4] = env_f32("FC3_TAA_POSW").unwrap_or(0.2).to_bits();
-    w[OFF_M11SIGN / 4] = match env_str("FC3_TAA_M11SIGN").as_deref() {
-        Some("-1") => -1.0f32,
-        _ => 1.0,
-    }
-    .to_bits();
+    w[OFF_M11SIGN / 4] = parse_m11sign(env_str("FC3_TAA_M11SIGN").as_deref()).to_bits();
     w[OFF_CBREAD_MAX / 4] = env_u32("FC3_TAA_CBREAD_MAX").unwrap_or(4000);
     w[OFF_CBCAN_BINDS / 4] = env_u32("FC3_TAA_CBCAN_BINDS").unwrap_or(4000);
     let ms = env_u64("FC3_TAA_CBCAN_MS").unwrap_or(2000);
@@ -180,11 +176,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     w[OFF_USR_BUDGET / 4] = env_u32("FC3_TAA_USR_BUDGET").unwrap_or(8);
     w[OFF_BUDGET_GEN / 4] = 0;
     let frames: Vec<u32> = match env_str("FC3_TAA_RBFRAMES") {
-        Some(v) => v
-            .split(',')
-            .filter_map(|s| s.trim().parse::<u32>().ok())
-            .take(RBFRAMES_MAX)
-            .collect(),
+        Some(v) => parse_frames(&v),
         None => RB_FRAMES_DEFAULT.to_vec(),
     };
     let n = frames.len().min(RBFRAMES_MAX) as u32;
@@ -199,24 +191,83 @@ fn env_str(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+// Pure parse cores. The env_* wrappers below are thin I/O around these, so the
+// semantics every knob depends on are unit-testable without touching the
+// process environment (which is global and would race parallel tests).
+
+fn parse_eq1(v: &str) -> bool {
+    v == "1"
+}
+
+fn parse_ne0(v: &str) -> bool {
+    v != "0"
+}
+
+fn parse_f32(v: &str) -> Option<f32> {
+    v.trim().parse::<f32>().ok()
+}
+
+fn parse_u32(v: &str) -> Option<u32> {
+    v.parse().ok()
+}
+
+fn parse_u64(v: &str) -> Option<u64> {
+    v.parse().ok()
+}
+
+/// The M11 sign knob accepts exactly "-1"; anything else (including unset,
+/// empty, or "-1.0") is +1.
+fn parse_m11sign(s: Option<&str>) -> f32 {
+    match s {
+        Some("-1") => -1.0,
+        _ => 1.0,
+    }
+}
+
+/// History weight is clamped to [0,1] everywhere it enters the section (env
+/// seed and HUD write alike), so the resolve never blends outside that range.
+fn clamp_hw(v: f32) -> f32 {
+    v.clamp(0.0, 1.0)
+}
+
+/// The HUD writes a raw field value; only a strictly negative sign selects
+/// -1, everything else (including -0.0) normalizes to +1.
+fn norm_sign(sign: f32) -> f32 {
+    if sign < 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+/// Comma-separated frame list: each element trimmed, unparseable elements
+/// dropped, list capped at RBFRAMES_MAX. An empty or garbage string yields an
+/// empty list, which rb_frames() then reads as "use the defaults".
+fn parse_frames(s: &str) -> Vec<u32> {
+    s.split(',')
+        .filter_map(|e| e.trim().parse::<u32>().ok())
+        .take(RBFRAMES_MAX)
+        .collect()
+}
+
 fn env_eq1(name: &str) -> bool {
-    std::env::var(name).map(|v| v == "1").unwrap_or(false)
+    std::env::var(name).map(|v| parse_eq1(&v)).unwrap_or(false)
 }
 
 fn env_ne0(name: &str, default: bool) -> bool {
-    std::env::var(name).map(|v| v != "0").unwrap_or(default)
+    std::env::var(name).map(|v| parse_ne0(&v)).unwrap_or(default)
 }
 
 fn env_f32(name: &str) -> Option<f32> {
-    std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok())
+    std::env::var(name).ok().and_then(|v| parse_f32(&v))
 }
 
 fn env_u32(name: &str) -> Option<u32> {
-    std::env::var(name).ok().and_then(|v| v.parse().ok())
+    std::env::var(name).ok().and_then(|v| parse_u32(&v))
 }
 
 fn env_u64(name: &str) -> Option<u64> {
-    std::env::var(name).ok().and_then(|v| v.parse().ok())
+    std::env::var(name).ok().and_then(|v| parse_u64(&v))
 }
 
 fn diag_code(s: Option<&str>) -> u32 {
@@ -519,7 +570,7 @@ pub fn set_diag_mode(code: u32) {
 }
 
 pub fn set_history_weight(v: f32) {
-    let v = v.clamp(0.0, 1.0);
+    let v = clamp_hw(v);
     set_f32(OFF_HW, v);
     log(format!("cfg: hw = {}", v));
 }
@@ -528,7 +579,7 @@ pub fn set_depth_threshold(v: f32) { set_f32(OFF_DT, v); log(format!("cfg: dt = 
 pub fn set_pos_w_tol(v: f32) { set_f32(OFF_POSW, v); log(format!("cfg: posw = {}", v)); }
 
 pub fn set_m11_sign(sign: f32) {
-    let v = if sign < 0.0 { -1.0 } else { 1.0 };
+    let v = norm_sign(sign);
     set_f32(OFF_M11SIGN, v);
     log(format!("cfg: m11sign = {}", v));
 }
@@ -641,5 +692,95 @@ mod tests {
         assert_eq!(diag_code(Some("nonsense")), 0);
         assert_eq!(diag_name(0), "off");
         assert_eq!(diag_name(99), "off");
+    }
+
+    #[test]
+    fn eq1_requires_exactly_the_string_one() {
+        // The resolve-gating knobs (FC3_TAA, *_PASS, *_BLIT, *_RB, *_RAWDEPTH,
+        // *_CLEARDEPTH, *_NOSTATE, *_CBREAD, *_CBCAN) use this: only "1" arms.
+        assert!(parse_eq1("1"));
+        assert!(!parse_eq1("0"));
+        assert!(!parse_eq1(""));
+        assert!(!parse_eq1("true"));
+        assert!(!parse_eq1("01"));
+        assert!(!parse_eq1(" 1"));
+        assert!(!parse_eq1("1 "));
+    }
+
+    #[test]
+    fn ne0_accepts_anything_but_zero() {
+        // The diagnostic toggles (HISTCOPY, CAM, CAMSEL, JITTER, CAMPROV,
+        // VERBOSE, DUMP, DUMPGATE) use this: anything but the exact "0" arms.
+        assert!(!parse_ne0("0"));
+        assert!(parse_ne0("1"));
+        assert!(parse_ne0(""));
+        assert!(parse_ne0("true"));
+        assert!(parse_ne0(" 0")); // whitespace matters: only exact "0" is off
+        assert!(parse_ne0("00"));
+    }
+
+    #[test]
+    fn f32_trims_then_parses() {
+        assert_eq!(parse_f32("0.5"), Some(0.5));
+        assert_eq!(parse_f32("  0.5  "), Some(0.5));
+        assert_eq!(parse_f32("1e3"), Some(1000.0));
+        assert_eq!(parse_f32("-0.2"), Some(-0.2));
+        assert_eq!(parse_f32(""), None);
+        assert_eq!(parse_f32("abc"), None);
+        assert_eq!(parse_f32("0.5.5"), None);
+    }
+
+    #[test]
+    fn u32_and_u64_do_not_trim() {
+        // The asymmetry with parse_f32 is deliberate and must survive: a
+        // padded integer field is invalid, a padded float field is not.
+        assert_eq!(parse_u32("4000"), Some(4000));
+        assert_eq!(parse_u32(" 4000"), None);
+        assert_eq!(parse_u32("-1"), None);
+        assert_eq!(parse_u32("4294967296"), None); // overflows u32
+        assert_eq!(parse_u32(""), None);
+        assert_eq!(parse_u64("2000"), Some(2000));
+        assert_eq!(parse_u64(" 2000"), None);
+        assert_eq!(parse_u64("18446744073709551616"), None); // overflows u64
+        assert_eq!(parse_u64("-2000"), None);
+    }
+
+    #[test]
+    fn frames_split_trim_and_cap() {
+        assert_eq!(parse_frames("0,1,2"), vec![0, 1, 2]);
+        assert_eq!(parse_frames(" 1 , 2 "), vec![1, 2]); // per-element trim
+        assert_eq!(parse_frames("1,,2"), vec![1, 2]); // empty element dropped
+        assert_eq!(parse_frames("abc"), Vec::<u32>::new()); // garbage -> empty
+        assert_eq!(parse_frames(""), Vec::<u32>::new());
+        // Capped at RBFRAMES_MAX (6); extras are dropped, not rejected.
+        assert_eq!(parse_frames("1,2,3,4,5,6,7,8"), vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn m11sign_accepts_only_the_exact_string_minus_one() {
+        assert_eq!(parse_m11sign(Some("-1")), -1.0);
+        assert_eq!(parse_m11sign(Some("1")), 1.0);
+        assert_eq!(parse_m11sign(Some("-1.0")), 1.0);
+        assert_eq!(parse_m11sign(Some(" -1")), 1.0); // no trim on this knob
+        assert_eq!(parse_m11sign(Some("")), 1.0);
+        assert_eq!(parse_m11sign(None), 1.0);
+    }
+
+    #[test]
+    fn history_weight_clamps_to_unit_interval() {
+        assert_eq!(clamp_hw(-0.5), 0.0);
+        assert_eq!(clamp_hw(1.5), 1.0);
+        assert_eq!(clamp_hw(0.5), 0.5);
+        assert_eq!(clamp_hw(0.0), 0.0);
+        assert_eq!(clamp_hw(1.0), 1.0);
+    }
+
+    #[test]
+    fn sign_normalization_only_strict_negatives_flip() {
+        assert_eq!(norm_sign(-2.0), -1.0);
+        assert_eq!(norm_sign(-0.0001), -1.0);
+        assert_eq!(norm_sign(0.0), 1.0);
+        assert_eq!(norm_sign(-0.0), 1.0); // -0.0 < 0.0 is false
+        assert_eq!(norm_sign(7.0), 1.0);
     }
 }

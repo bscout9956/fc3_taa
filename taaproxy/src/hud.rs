@@ -1672,13 +1672,32 @@ fn status_lines(ui: &Ui) {
 // Isolation and output
 // ---------------------------------------------------------------------------
 
-fn resolve_mode_index() -> usize {
-    if cfg::diag_blit() {
+/// The registry mapping, pure: combo index -> the cfg effect it applies
+/// (diag_blit, diag_pass, diag mode code). Index order is the RESOLVE_MODES
+/// combo order. Mutually exclusive by construction: blit and pass are never
+/// both set (normal mode clears both), and the mode code is zero unless the
+/// mode is a diagnostic code itself. Out-of-range indices fall to the plain
+/// resolve (all off).
+fn resolve_mode_effect(idx: usize) -> (bool, bool, u32) {
+    match idx {
+        1 => (true, false, 0),
+        2 => (false, true, 0),
+        3 => (false, false, 1),
+        4 => (false, false, 2),
+        5 => (false, false, 3),
+        _ => (false, false, 0),
+    }
+}
+
+/// The inverse, pure: cfg flags -> combo index. Precedence is blit over pass
+/// over code, mirroring the exclusive branches of apply_resolve_mode.
+fn resolve_index_from_flags(blit: bool, pass: bool, code: u32) -> usize {
+    if blit {
         1
-    } else if cfg::diag_pass() {
+    } else if pass {
         2
     } else {
-        match cfg::diag_mode_code() {
+        match code {
             1 => 3,
             2 => 4,
             3 => 5,
@@ -1687,40 +1706,15 @@ fn resolve_mode_index() -> usize {
     }
 }
 
+fn resolve_mode_index() -> usize {
+    resolve_index_from_flags(cfg::diag_blit(), cfg::diag_pass(), cfg::diag_mode_code())
+}
+
 fn apply_resolve_mode(idx: usize) {
-    // Mutually exclusive by construction: every branch clears the other two.
-    match idx {
-        1 => {
-            cfg::set_diag_blit(true);
-            cfg::set_diag_pass(false);
-            cfg::set_diag_mode(0);
-        }
-        2 => {
-            cfg::set_diag_blit(false);
-            cfg::set_diag_pass(true);
-            cfg::set_diag_mode(0);
-        }
-        3 => {
-            cfg::set_diag_blit(false);
-            cfg::set_diag_pass(false);
-            cfg::set_diag_mode(1);
-        }
-        4 => {
-            cfg::set_diag_blit(false);
-            cfg::set_diag_pass(false);
-            cfg::set_diag_mode(2);
-        }
-        5 => {
-            cfg::set_diag_blit(false);
-            cfg::set_diag_pass(false);
-            cfg::set_diag_mode(3);
-        }
-        _ => {
-            cfg::set_diag_blit(false);
-            cfg::set_diag_pass(false);
-            cfg::set_diag_mode(0);
-        }
-    }
+    let (blit, pass, code) = resolve_mode_effect(idx);
+    cfg::set_diag_blit(blit);
+    cfg::set_diag_pass(pass);
+    cfg::set_diag_mode(code);
 }
 
 fn isolation_section(ui: &Ui) {
@@ -2015,4 +2009,68 @@ fn startup_section(ui: &Ui) {
         if skip.is_empty() { "(none)" } else { &skip }
     ));
     ui.text("Change either by relaunching with the environment set.");
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests: the resolve-mode registry mapping and the knob lists. Pure —
+// no cfg section access, no ImGui.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_mode_effects_are_exclusive_and_in_range() {
+        // Index order is the RESOLVE_MODES combo order.
+        assert_eq!(resolve_mode_effect(0), (false, false, 0)); // normal
+        assert_eq!(resolve_mode_effect(1), (true, false, 0)); // blit
+        assert_eq!(resolve_mode_effect(2), (false, true, 0)); // pass
+        assert_eq!(resolve_mode_effect(3), (false, false, 1)); // const
+        assert_eq!(resolve_mode_effect(4), (false, false, 2)); // pass-through
+        assert_eq!(resolve_mode_effect(5), (false, false, 3)); // vb
+        // Out-of-range never enables anything.
+        assert_eq!(resolve_mode_effect(6), (false, false, 0));
+        assert_eq!(resolve_mode_effect(usize::MAX), (false, false, 0));
+        for idx in 0..=5 {
+            let (blit, pass, code) = resolve_mode_effect(idx);
+            // Never both set (idx 0 clears both), and the mode code is zero
+            // unless the mode is a diagnostic code itself (indices 3..5).
+            assert!(!(blit && pass), "idx {}: blit/pass not exclusive", idx);
+            if idx < 3 {
+                assert_eq!(code, 0, "idx {}: unexpected diag code", idx);
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_index_recovers_cfg_flags_with_blit_over_pass_precedence() {
+        assert_eq!(resolve_index_from_flags(true, true, 3), 1); // blit wins
+        assert_eq!(resolve_index_from_flags(true, false, 0), 1);
+        assert_eq!(resolve_index_from_flags(false, true, 3), 2); // pass beats code
+        assert_eq!(resolve_index_from_flags(false, false, 1), 3);
+        assert_eq!(resolve_index_from_flags(false, false, 2), 4);
+        assert_eq!(resolve_index_from_flags(false, false, 3), 5);
+        assert_eq!(resolve_index_from_flags(false, false, 0), 0);
+        assert_eq!(resolve_index_from_flags(false, false, 99), 0);
+    }
+
+    #[test]
+    fn registry_round_trip_index_to_flags_and_back() {
+        for idx in 0..=5 {
+            let (blit, pass, code) = resolve_mode_effect(idx);
+            assert_eq!(resolve_index_from_flags(blit, pass, code), idx);
+        }
+    }
+
+    #[test]
+    fn knob_lists_have_the_pinned_lengths() {
+        assert_eq!(RESOLVE_MODES.len(), 6);
+        assert_eq!(SHOWDEPTH_MODES.len(), 6);
+        assert_eq!(TIERS.len(), 5);
+        assert_eq!(RB_SLOTS, 6);
+        // Tier order is the HUD display order and the cfg wrapper order
+        // (cb, cand, early, hot, usr).
+        let names: Vec<&str> = TIERS.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, vec!["CB", "candidate", "early", "hot", "UpdateSubresource"]);
+    }
 }
