@@ -39,8 +39,8 @@ module — `python tools/peimports.py <path>/farcry3_d3d11.exe`. A session that 
 logic, FC3_d3d11.dll is the renderer" analysed the wrong 40 MB binary. Both are near-identical engine
 builds, so conclusions transfer *structurally* but **RVAs never do** — they are per-module.
 
-Only `FC3_d3d11.dll` is in the analysed Ghidra project (`/c/vibedev/ghidra_fc3/fc3.gpr`, 1.3 GB), so
-it is also the cheap one to query.
+Only `FC3_d3d11.dll` is in the analysed Ghidra project (`/c/vibedev/ghidra_fc3/`, `fc3.gpr` +
+`fc3.rep`, 1.3 GB), so it is also the cheap one to query.
 
 Full path prefix: `Y:/SteamLibrary/steamapps/common/Far Cry 3/bin/`
 
@@ -115,7 +115,8 @@ Python is not available (GhidraScriptLoadException)
 ```
 
 Cause: `JAVA_HOME` is `C:\Program Files\OpenJDK\jdk-25`, and PyGhidra does not initialise on 25. The
-only other JDKs installed are Adoptium **17.0.17** and a JRE 8, and Ghidra 12.2 ignores a
+other JDKs installed are OpenJDK **22.0.2** (`C:\Program Files\OpenJDK\jdk-22.0.2`), Adoptium
+**17.0.17** and a JRE 8; Ghidra 12.2 ignores a
 `JAVA_HOME_OVERRIDE` pointing at a Java home it does not support — so exporting 17 changes nothing and
 there is no 21 to fall back to. Do not spend time on this; `support/launch.properties` has an empty
 `JAVA_HOME_OVERRIDE=` and setting the env var has no effect.
@@ -207,8 +208,9 @@ From `GHIDRA_FINDINGS.md`, all verified:
 
 ### Superseded: do not trust `GHIDRA_FINDINGS.md` §6's FOV reasoning
 
-§6 still says *"the widest FOV (102.4°) is almost certainly the culling camera"*. That
-inference was **tested and is wrong.** The runtime experiment (session 42) showed the
+§6 originally said *"the widest FOV (102.4°) is almost certainly the culling camera"*. That
+inference was **tested and is wrong**, and is now struck through and marked superseded in §6
+itself. The runtime experiment (session 42) showed the
 projection the proxy publishes moves 1:1 with the user's `FOVScaleFactor`, so it *is*
 the main scene camera. Camera selection is closed — do not build FOV-based selection, and
 do not re-run that experiment.
@@ -250,8 +252,7 @@ From `AGENTS.md` and the project's own history:
   each other, forcing repeated full prompt processing.
 - **Never `rm -rf`.** It trips the harness. `rm -f` on single files.
 - **Saves are read-only. Never start a NEW GAME.** `data_win32/` is read-only.
-- **Never touch** `dxvk_d3d11.dll`, `dxvk_dxgi.dll`, `bin_backup_*.dll`,
-  `tools/src.zip`, `diag_for_gemini.zip`.
+
 - **Build clean, verify the md5.** Never trust a binary's age. The proxy ships as
   `d3d11.dll` *and* `dxgi.dll` — both copies must be overwritten and both md5s verified,
   or two proxies with different code interleave into one log.
@@ -269,14 +270,13 @@ From `AGENTS.md` and the project's own history:
 ```bash
 cd /c/vibedev/fc3_taa
 mv -f logs/proxy.log logs/proxy_<tag>.log          # rotate first
-export FC3_TAA_VERBOSE=1 FC3_TAA_POSW=0.25
-pwsh -NoProfile -File tools/launch_game.ps1 -Taa 1 -Cam 1 -Camsel 1 -Posw 0.25 -Hw 0.9 -Jit 1
+pwsh -NoProfile -File tools/launch_game.ps1        # diagnostics are HUD controls (F10);
+                                                   # the script clears inherited FC3_TAA_* env
 sleep 90
 tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" | tail -1        # get the PID
 ./harness/.venv/Scripts/python.exe tools/ui_click.py <PID> 0 0 --settle 800 --out evidence/x.png
 ```
 
-With the no-splash mod the game reaches the world in roughly 60–90 s without clicking.
 `ui_click.py` reports the window rect — **use it**; a hardcoded capture box has silently
 captured the wrong area twice, once after the desktop geometry changed and once after the
 window was moved.

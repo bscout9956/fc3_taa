@@ -35,7 +35,7 @@ From `GHIDRA_FINDINGS.md` §9 and `CURRENT-ISSUES.md` §"input leak" (both verif
   - Clicking CONTINUE directly does not select; hover + SELECT does (older note) — but
     newer runs select CONTINUE directly once the cursor is parked first.
   - F10 press: down and up in **separate** SendInput calls (proxy polls at 20 ms).
-- Status: works, but needs vision (sweeps + diffs) and ~60–90 s of waiting.
+- Status: works, but needs vision (sweeps + diffs).
 
 ### tools/ui_click.py — click + capture helper
 - Three click paths in one file:

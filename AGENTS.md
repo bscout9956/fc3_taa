@@ -27,7 +27,7 @@ Canonical run, from a clean process:
 cd /c/vibedev/fc3_taa
 mv logs/proxy.log logs/proxy_<run>.log          # always rotate before a run
 pwsh -NoProfile -File tools/launch_game.ps1     # the only supported launcher
-sleep 55                                        # proxy.log appears ~26 s in; world later
+sleep 55                                        # wait before polling state
 tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" //FO CSV //NH   # get the pid
 ./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status <pid>
 ./harness/.venv/Scripts/python.exe tools/fc3_ctl.py enter  <pid>   # polls until in-game
@@ -49,12 +49,10 @@ module name) so its sibling `fc3_state.py` resolves. Exit codes:
   game at all. SendInput is the only injection method that works.
 - **Hold keys.** Down and up are separate SendInput calls with a hold between them; the
   proxy polls `GetAsyncKeyState` every 20 ms, and a batched move+down+up only hovers.
-- **`enter` polls the state readout, it does not sleep a fixed span.** The world loads
-  in ~20 s on an SSD; the old 170 s sleep was idle time, and it existed only because a
-  short wait could report a false negative. Polling returns as soon as the state
-  confirms and only gives up at the ceiling (default 90 s, `--wait` to change). A
-  timeout is not proof of failure — confirm with a follow-up `status` before reporting
-  one.
+- **`enter` polls the state readout, it does not sleep a fixed span.** Polling returns
+  as soon as the state confirms and only gives up at the ceiling (default 90 s, `--wait`
+  to change). A timeout is not proof of failure — confirm with a follow-up `status`
+  before reporting one.
 
 ### Reading game state
 

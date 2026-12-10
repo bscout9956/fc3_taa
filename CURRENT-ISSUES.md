@@ -4,7 +4,7 @@ Written 2026-12-08. Purpose: give a fresh session enough context to run a **targ
 reverse-engineering session in Ghidra without re-deriving anything already established, and
 without re-opening leads that are closed.
 
-Read `DIAG_FOR_GPT6.md` for the full experimental history. This file is the *current* picture
+This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
 > **2026-12-09 update — DXVK REMOVED; the mod runs on native Windows D3D11.**
@@ -40,9 +40,8 @@ only, and it supersedes older conclusions where they disagree.
 > 1. Steam running and logged in (`C:\Program Files (x86)\Steam\steam.exe` auto-logins).
 > 2. Ubisoft Connect running and logged in (`upc.exe`; if it shows "re-enter your
 >    password", the operator must type it — injected input does not register).
-> 3. `pwsh -NoProfile -File tools/launch_game.ps1`. **The game sits at the launcher/menu
->    ~26 s before D3D11 init** — `logs/proxy.log` only appears then; do not conclude
->    failure earlier.
+> 3. `pwsh -NoProfile -File tools/launch_game.ps1`. `logs/proxy.log` only appears once
+>    the game reaches D3D11 init; do not conclude failure earlier.
 > 4. The resolve starts disabled (compiled default). Arm it by ticking "Enable resolve"
 >    in the HUD (F10, real keypress) or by setting FLAGS_A bits in the shared section
 >    `Local\FC3TAA_Cfg` from outside (word at offset 4: B_TAA=1<<0, B_CAM=1<<8,
@@ -68,10 +67,11 @@ only, and it supersedes older conclusions where they disagree.
 > - **Q2/Q4 construction & depth-clear chains are not xref-traceable** for the same
 >   reason; the runtime proxy is the instrument for those.
 > - **Three-cameras (§4) explained:** scene VP + culling VP (+ a Direct variant and a
->   water/reflection provider) exist by design. The widest runtime FOV (102.4°) is
->   almost certainly the **culling** camera, not the scene camera. See
->   `GHIDRA_FINDINGS.md` §6 for the proxy recommendation (jitter every decoded
->   camera CB, or pick by gameplay FOV and exclude the widest).
+>   water/reflection provider) exist by design. The "widest runtime FOV (102.4°) is
+>   almost certainly the culling camera" reading from this update was **tested in
+>   session 42 and is wrong** — the projection that tracks `FOVScaleFactor` is the
+>   scene camera, and it is the one the proxy already publishes (§4, item 2 below).
+>   Camera selection is settled; do not select by FOV.
 
 > **2026-12-08 update — diagnostics HUD shipped, and its input leak root-caused.**
 > `taaproxy/src/hud.rs` + `taaproxy/src/hooks.rs` render a Dear ImGui overlay in the
@@ -517,8 +517,7 @@ md5sum <all five> | awk '{print $1}' | sort -u    # exactly ONE hash, and it mus
 cd smoketest_bin && FC3_TAA=1 FC3_TAA_VERBOSE=1 ./smoketest.exe   # expect SMOKE TEST PASS
 ```
 
-Current build md5: `61d45d8a4f11ec5c0c9f219fcf5beb3c` (2026-12-09 game-state publishing,
-all five copies; previous `9e188008...` native migration). Branch `remove-dxvk`.
+
 
 The state word lives at shared-section offset **132** (`OFF_STATE`, plus `OFF_PAUSE_SEEN`
 at 136) -- free space between `OFF_TAA_OFF` (128) and `OFF_DSV` (200), written by
@@ -534,7 +533,7 @@ The script's only switches are `Exe`, `WorkDir`, `NoHooks`, `SkipHooks`, `DumpAr
 other diagnostic is a HUD widget (F10). The resolve starts **disabled**; arm it after launch
 via the HUD's "Enable resolve" checkbox, or from outside by setting the FLAGS_A bits in the
 shared section (see the 2026-12-09 update at the top). Steam and Ubisoft Connect must be
-running and logged in first, and `logs/proxy.log` only appears ~26 s after launch.
+running and logged in first.
 
 ```bash
 cd /c/vibedev/fc3_taa
@@ -549,7 +548,7 @@ pwsh -NoProfile -File tools/launch_game.ps1
 ./harness/.venv/Scripts/python.exe tools/ui_click.py <PID> 0 0 --key 0x0D --mode sendinput --settle 800   # Enter, twice
 ```
 
-The menu is flaky — press twice. `Enter` works if the window is focused. Then wait ~170 s.
+The menu is flaky — press twice. `Enter` works if the window is focused.
 Desktop scaling is **100%**, so screen px == render px (1280×720).
 
 `logs/proxy.log` **appends across runs** — rotate with `mv logs/proxy.log logs/proxy_sNN.log`
@@ -562,13 +561,13 @@ before launching.
 * `data_win32/` and saves are **read-only**. **Never start a new game** — NEW GAME is visible on
   the CONTINUE menu.
 * No `winapi` crate — hand-declared `extern "system"`.
-* The crate is a `cdylib` with **no test harness**. Verify via `tools/` + smoketest.
+* The crate is a `cdylib` (+ `rlib` since session 52). Tests run via `tools/run_tests.ps1`
+  (`cargo test --target i686-pc-windows-msvc`; plain host `cargo test` fails by design) plus
+  the smoketest tier — see §17–§19.
 * `WebSearch` is broken (403). `FetchURL` works.
 * No `objdump`, `dumpbin`, `strings`, or `bc` available.
 * **Never `rm -rf`** — trips the user's harness.
-* ~~Never touch `dxvk_d3d11.dll` / `dxvk_dxgi.dll`.~~ **Retired 2026-12-09:** DXVK is
-  removed from the project entirely; the mod runs on native D3D11 (see the top update).
-* Leave operator files alone: `tools/src.zip`, `diag_for_gemini.zip`, `bin_backup_*.dll`.
+
 * `evidence/` and `logs/` are gitignored by design.
 * Keep disk bounded — the user warned against writing tens of GB to the NVMe.
 * **No subagents** (llama.cpp KV-cache contention).
@@ -606,11 +605,11 @@ before launching.
    resolves, identical in five separate runs), so the resolve reprojects against one of four that
    all moved — worth revisiting only if the history fix does not resolve the jitter.
 2b. **Run the gated camera-selection experiment (`FC3_TAA_CAMSEL=1`, built 2026-12-08).** The
-   static RE shows the engine uploads scene VP + culling VP (+ Direct/water variants) by design,
-   and the widest runtime FOV (102.4°) is the culling camera. Jitter already covers *every*
-   decoded camera CB (`patch_jitter` is per-resource, not per-winner), so the only open question is
-   **which camera the resolve reprojects against**. `FC3_TAA_CAMSEL=1` restricts `publish()` to
-   cameras the driver actually bound to a hooked shader stage (`res_bound_at_stage`, i.e. the
+   static RE shows the engine uploads scene VP + culling VP (+ Direct/water variants) by design.
+   Jitter already covers *every* decoded camera CB (`patch_jitter` is per-resource, not per-winner),
+   so the only open question is **which camera the resolve reprojects against**.
+   `FC3_TAA_CAMSEL=1` restricts `publish()` to cameras the driver actually bound to a hooked
+   shader stage (`res_bound_at_stage`, i.e. the
    `CB_SEEN` set from the VSSet/PSSetConstantBuffers hooks) instead of last-Unmap-wins, logs one
    skip line per distinct never-bound buffer, counts decodes per resource, and warns if a frame
    decoded cameras but published none. **Default off; unset = previous behaviour unchanged.**
@@ -1118,8 +1117,8 @@ reprojection domain (or extending the capture to the 256x256). Draw-call attribu
 remains unavailable — the geometry never traverses a hooked context — so workload-based
 depth selection is still not an option.
 
-**Harness.** `fc3_ctl.py enter` now polls the state readout instead of sleeping 170 s;
-the world loads in ~20 s. AGENTS.md updated.
+**Harness.** `fc3_ctl.py enter` now polls the state readout instead of sleeping 170 s.
+AGENTS.md updated.
 
 ---
 

@@ -8,7 +8,7 @@ Status: **complete** — code-level audit, in-game verification, and committed
 defaults all done. Rev 2 (2026-12-09): §3/§4 mechanism revised after operator
 evidence that the game's FXAA was already off. Rev 3 (2026-12-09, branch
 `reaudit-no-dxvk`): re-audit after DXVK removal — see §9. This file supersedes nothing; where it disagrees with
-`CURRENT-ISSUES.md` or `DIAG_FOR_GPT6.md`, the code citations here are current
+`CURRENT-ISSUES.md`, the code citations here are current
 as of build `9387b0e182ece86cc30c51f792b0b8be` (deployed on all five paths:
 `smoketest_bin/d3d11.dll`, `smoketest_bin/dxgi.dll`, game `bin/d3d11.dll`,
 game `bin/dxgi.dll`, plus the build artifact — all five md5s verified equal).
@@ -207,7 +207,7 @@ on `evidence/audit/hud_defaults2.png`:
 | Jitter | B_JITTER | off at boot | **off at boot, armed with resolve**: TAA without jitter has no sub-pixel sampling to accumulate; `set_taa_enabled` (cfg.rs:478) arms it (and camera decode) when resolve is switched on, and logs it |
 | History-copy experiment ("Experimental History") | B_HISTCOPY | off | **off, do not default**: session 44 disproved its mechanism ("do not re-try"); it is a texture+copy cost for a dead theory. Answer to the open question: it should NOT be the default |
 | Decode camera uploads | B_CAM | off at boot | **off at boot, armed with resolve**: without the camera watch the shader falls back to jitter-only reprojection (smear on any camera move) |
-| Bound-camera selection | B_CAMSEL | off | **off**: camera identity is settled (session 41: FOVScaleFactor tracks user FOV → the bound camera IS the scene camera); selection logic would only add failure modes |
+| Bound-camera selection | B_CAMSEL | off | **off**: camera identity is settled (session 42: FOVScaleFactor tracks user FOV → the bound camera IS the scene camera); selection logic would only add failure modes |
 | Position-W tolerance | OFF_POSW | **0.2** | **0.2, was 0.0**: session 41's exact `==1.0` test rejected the real camera 6.3M times and left resolve on its jitter-only fallback; the audit run decoded 715k cameras at 0.2 |
 | M11 sign | OFF_M11SIGN | +1 | keep +1; no counter-evidence |
 | Software cursor | HUD-local | on | fine |
@@ -507,9 +507,8 @@ workload-based selection is still not an option.
 
 ### 10.8 Harness fix — `enter` polls instead of sleeping
 
-`tools/fc3_ctl.py enter` slept a fixed 170 s before checking state. The world loads in
-about 20 s on an SSD, so most of that was idle, and the sleep existed only because a
-short wait could report a false negative. It now polls the state readout every 3 s and
+`tools/fc3_ctl.py enter` slept a fixed 170 s before checking state. The sleep existed
+only because a short wait could report a false negative. It now polls the state readout every 3 s and
 returns the moment the state confirms, with a 90 s ceiling. AGENTS.md updated to match.
 
 ### 10.9 The distant ridges — in-scene, depth in a separate attachment (runs 21–24)

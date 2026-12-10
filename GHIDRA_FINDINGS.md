@@ -271,9 +271,10 @@ pos, same near plane). The static findings explain this and bear directly on it:
   `CViewportShaderParameterProviderDirect` variant and a
   `WaterCameraPlaneParameterProvider` (water/reflection). Multiple view cameras
   are expected — the three runtime projections are **not** a bug.
-- **The widest FOV (102.4°) is almost certainly the culling camera** — culling
-  frustums are deliberately wider than the view frustum to avoid false culling.
-  It is **not** the camera geometry is drawn with.
+- ~~The widest FOV (102.4°) is almost certainly the culling camera.~~ **SUPERSEDED
+  (session 42):** the `FOVScaleFactor` experiment showed the projection the proxy
+  publishes moves 1:1 with the user's FOV, so the bound camera *is* the main scene
+  camera. Camera selection is closed — see CURRENT-ISSUES.md open-question item 2.
 - `WorldViewProjectionMatrix` is post-FX region blur (§2b), ruled out.
 
 **Actionable recommendation (for the proxy, not implemented here):** the jitter
@@ -282,10 +283,8 @@ position and near plane and differ only in FOV, and because jittering a *culling
 or *reflection* camera is harmless (culling does not rasterize; reflections are
 already approximate), the robust fix is to **apply the jitter patch to every
 decoded camera CB, not just the first** — this removes the camera-selection
-ambiguity entirely. If instead a single camera must be chosen, prefer the one
-whose FOV matches the gameplay FOV (~65°, m00≈1.57) and exclude the widest
-(culling). This is a policy change in the existing decode/patch machinery, not a
-rewrite around a guessed engine interface.
+ambiguity entirely. This is a policy change in the existing decode/patch machinery,
+not a rewrite around a guessed engine interface.
 
 ---
 

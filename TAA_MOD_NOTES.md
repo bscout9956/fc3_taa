@@ -3537,7 +3537,7 @@ Ubisoft password gate).** 1) Steam running and logged in
 (`C:\Program Files (x86)\Steam\steam.exe`, auto-login). 2) Ubisoft Connect running and logged in
 (`upc.exe`; if it shows "re-enter your Ubisoft account password", the operator must type it —
 injected input does not register). 3) `pwsh -NoProfile -File tools/launch_game.ps1`. The game
-sits at the launcher/menu **~26 s before D3D11 init**, so `logs/proxy.log` only appears then.
+sits at the launcher/menu before D3D11 init, so `logs/proxy.log` only appears then.
 
 **Runtime flags.** Two shared sections, easy to confuse: settings live in `Local\FC3TAA_Cfg`
 (FLAGS_A word at offset 4: B_TAA=1<<0, B_CAM=1<<8, B_JITTER=1<<10; `cfg.rs`), the resolve pause
