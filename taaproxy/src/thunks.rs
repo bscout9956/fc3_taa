@@ -1399,7 +1399,11 @@ pub(crate) fn om_per_ctx() -> Vec<(usize, u64)> {
 static DSV_WORK: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
     OnceLock::new();
 
-type DrawIndexedFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, i32);
+// DrawIndexed takes no index-buffer parameter — the bound IB comes from
+// IASetIndexBuffer state. The signature was once declared with a phantom
+// leading pointer, which misaligned every stdcall cleanup through this hook
+// and crashed the first real caller (the ImGui DX11 backend's first frame).
+type DrawIndexedFn = unsafe extern "system" fn(*mut c_void, u32, u32, i32);
 type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32);
 type DrawIndexedInstancedFn =
     unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32);
@@ -1457,14 +1461,13 @@ pub(crate) fn draw_stats() -> (u64, u64, Vec<usize>) {
 
 pub(crate) unsafe extern "system" fn thunk_draw_indexed(
     this: *mut c_void,
-    p_index_buffer: *mut c_void,
-    count: u32,
+    index_count: u32,
     start: u32,
     base: i32,
 ) {
     let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
-    f(this, p_index_buffer, count, start, base)
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), index_count as u64);
+    f(this, index_count, start, base)
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, start: u32) {
