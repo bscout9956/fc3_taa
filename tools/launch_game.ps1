@@ -45,7 +45,10 @@ param(
     [string]$S58cap = '0',
     # Show-depth mode for the run (writes FC3_TAA_SHOWDEPTH and enables resolve).
     # Off by default; set to e.g. 2 to match the marker-mode baseline.
-    [string]$Showdepth = '0'
+    [string]$Showdepth = '0',
+    # Force the diagnostics HUD open at load (FC3_TAA_HUDTEST). The F10 poll needs a
+    # real keypress, so an unattended HUD verification run has to open it via env.
+    [string]$Hudtest = '0'
 )
 
 # Start from a clean slate. A shell that ran an older version of this script, or an
@@ -60,6 +63,7 @@ if ($SkipHooks -ne '') { $env:FC3_TAA_SKIP_HOOKS = $SkipHooks }
 if ($DumpArmMs -ne '0') { $env:FC3_TAA_DUMPARM_MS = $DumpArmMs }
 if ($Qiprobe -ne '0') { $env:FC3_TAA_QIPROBE = $Qiprobe }
 if ($S58cap -ne '0') { $env:FC3_TAA_S58CAP = $S58cap }
+if ($Hudtest -ne '0') { $env:FC3_TAA_HUDTEST = $Hudtest }
 if ($Showdepth -ne '0') {
     $env:FC3_TAA_SHOWDEPTH = $Showdepth
     # The Present-side readback of the PoC lives inside on_present, which returns

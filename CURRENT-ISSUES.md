@@ -7,6 +7,56 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-11 update — RESOLVED: the merged build's HUD render path crashed on the
+> first font-atlas upload (bad DrawIndexed hook signature); fixed and the tabbed HUD
+> revamp is now verified live.**
+>
+> The tabbed HUD (`draw_panel` → five-tab ImGui tab bar in `hud.rs`) builds clean
+> (i686 release) and all unit tests pass, but a live run with the HUD force-opened
+> (`FC3_TAA_HUDTEST=1`, new `-Hudtest` passthrough in `tools/launch_game.ps1`)
+> crashes FC3 with `0xc0000005` — **the fault offset equals the font-atlas SRV
+> pointer exactly** (the CPU reached the SRV address as a code address), right
+> after `managed texture created 512x128`, inside the ImGui DX11 backend draw pass.
+> **Control:** the pre-revamp (HEAD) layout crashes identically, so the tabbed
+> layout did not cause it — logs `logs/proxy_hudtabs_crash1.log` (revamped) and
+> `logs/proxy_hudtabs_control_crash.log` (HEAD), WER report ids 6de30855 / 7a508faf.
+> Last known-good native HUD render is 2026-12-09 (`evidence/native_ingame_hud.png`),
+> two days **before** the single-image merge (`1bff6d6`, 2026-12-11).
+>
+> **ROOT CAUSE FOUND (diagnosis only; fix deliberately not applied).**
+> `thunks.rs`: `type DrawIndexedFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, i32)`
+> declares **this+4** parameters, but the real `ID3D11DeviceContext::DrawIndexed(UINT IndexCount,
+> UINT StartIndexLocation, INT BaseVertexLocation)` is **this+3** (SDK 10.0.26100.0 d3d11.h —
+> verified; the extra leading `*mut c_void` is a phantom "index buffer" parameter that
+> DrawIndexed never had). The "obs DrawIndexed" hook on context vtable slot 12
+> (`hooks.rs`, added in the 12-10/12-11 depth investigation, *after* the last good HUD
+> run) patches the game's immediate context — the same context the ImGui DX11 backend
+> renders through. On the HUD's first frame the backend binds the font-atlas SRV
+> (PSSetShaderResources traced OK), then calls `DrawIndexed(159, 0, 0)`; the 5-arg thunk
+> reads a 4th argument that was never pushed (traced garbage `base=608612864`) and its
+> stdcall epilogue pops 4 bytes more than the caller pushed, so control returns into a
+> stack-resident value — the backend's `texture_srv` local, i.e. the atlas SRV pointer.
+> Hence `0xc0000005` with **fault offset == that run's own atlas SRV, in 5/5 crash runs**
+> (WER + the run's `managed texture created ... srv=` line; logs
+> `proxy_hudtabs_crash1/control_crash/diag1/diag2/diag3.log`). The game itself survives
+> because the engine issues ~zero DrawIndexed on hooked contexts (the s69 census noted
+> exactly that) — the HUD backend is the first real caller. All sibling draw thunks
+> (`Draw`, `DrawAuto`, `DrawInstanced`, `DrawIndexedInstanced`, the two indirect draws)
+> have correct arity; `thunk_draw_ii_ind`'s pointer/u32 mix-up is arity-safe (same
+> 4-byte slot) and harmless.
+>
+> **FIX APPLIED AND VERIFIED (2026-12-11, operator-approved).** Dropped the phantom
+> parameter in `thunks.rs`: `DrawIndexedFn` is now `fn(*mut c_void, u32, u32, i32)` with
+> the thunk `(this, index_count, start, base)`. Side benefit: `note_draw` had been
+> counting `StartIndexLocation` as the draw count; it now counts `IndexCount`.
+> Verification run (deployed md5 `49f2a87a476019a5eb7735e6c153f508`, normal launch,
+> **no skipped hooks**, `FC3_TAA_HUDTEST=1`): game alive past 60 s, zero panics,
+> `[hud] frame #1/#2 draw valid=true lists=2`, and the five-tab HUD captured in
+> `evidence/hud_tabs_fixed.png` (tab bar TAA / Isolation / Logging / Constant-buffer /
+> Startup-only, shared readouts in the header strip, TAA tab fully rendered). The
+> earlier skip-hook run (`-SkipHooks "obs DrawIndexed"`, `evidence/hud_tabs_run1.png`)
+> had already isolated the layout as correct; the fixed build needs no workaround.
+
 > **2026-12-11 update (Approach 3, part 4) — s58cap PoC RUN: the recovery path is
 > FOUND. Fresh 1280x720 depth IS capturable at the unbind moment with an async
 > copy, continuously in-world.** *(Part 3's "merged build observes post-clear" is

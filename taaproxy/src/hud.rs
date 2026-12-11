@@ -34,9 +34,7 @@ use dear_imgui_rs::sys as sys;
 use dear_imgui_rs::sys::backend_shim::{dx11, win32};
 use dear_imgui_rs::internal::RawWrapper;
 use dear_imgui_rs::texture::get_format_bytes_per_pixel;
-use dear_imgui_rs::{
-    BackendFlags, Condition, Context, TextureFormat, TextureId, TreeNodeFlags, Ui,
-};
+use dear_imgui_rs::{BackendFlags, Condition, Context, TextureFormat, TextureId, Ui};
 use dear_imgui_rs::render::{
     SnapshotTextureId, SynchronousRendererConsumer, TextureFeedback, TextureOp, TextureRequest,
     TextureUploadIdentity, TextureUploadRect,
@@ -1424,10 +1422,12 @@ fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {
 // ---------------------------------------------------------------------------
 // The UI.
 //
-// Organised by what the operator is trying to find out, not by which module owns the
-// knob: TAA behaviour, isolation and output, logging and readbacks, constant-buffer
-// capture, and the startup-only configuration. Every control writes through `cfg`,
-// which logs the change, so a captured log reconstructs the run.
+// A tabbed layout: one tab per area — TAA behaviour, isolation and output, logging and
+// readbacks, constant-buffer capture, and the startup-only configuration. The shared
+// readouts (resolve count, depth mode, back size, camera/patch status, mouse position)
+// live in a header strip above the tab bar, so switching tabs never hides them.
+// Every control writes through `cfg`, which logs the change, so a captured log
+// reconstructs the run.
 //
 // Two rules the expensive paths force, and both come from the plan:
 //
@@ -1544,28 +1544,46 @@ fn draw_panel(ui: &Ui) {
         .size([470.0, 640.0], Condition::FirstUseEver)
         .build(|| {
             ui.text_colored([1.0, 0.85, 0.35, 1.0], "FC3 TAA proxy — diagnostics");
-            let (bw, bh) = taa::back_size();
-            ui.text(format!(
-                "resolve #{}  depth={}  back {}x{}",
-                taa::resolve_count(),
-                taa::depth_mode_name(),
-                bw,
-                bh
-            ));
+            status_strip(ui);
             ui.separator();
-            taa_section(ui);
-            ui.separator();
-            isolation_section(ui);
-            ui.separator();
-            logging_section(ui);
-            ui.separator();
-            cb_section(ui);
-            ui.separator();
-            startup_section(ui);
+            // The tab tokens are RAII: Drop calls igEndTabItem / igEndTabBar, so each
+            // one must stay bound for the whole body of its tab.
+            if let Some(_bar) = ui.tab_bar("hud_tabs") {
+                if let Some(_tab) = ui.tab_item("TAA") {
+                    taa_section(ui);
+                }
+                if let Some(_tab) = ui.tab_item("Isolation and output") {
+                    isolation_section(ui);
+                }
+                if let Some(_tab) = ui.tab_item("Logging and readbacks") {
+                    logging_section(ui);
+                }
+                if let Some(_tab) = ui.tab_item("Constant-buffer capture") {
+                    cb_section(ui);
+                }
+                if let Some(_tab) = ui.tab_item("Startup-only") {
+                    startup_section(ui);
+                }
+            }
             ui.separator();
             ui.text("F10 closes this HUD; input returns to the game.");
             ui.text("Hidden costs one atomic load per frame.");
         });
+}
+
+/// Readouts that belong to no single tab: resolve progress, back-buffer shape, camera
+/// and patch health, and where ImGui thinks the pointer is. Drawn above the tab bar
+/// so they stay on screen while the operator switches tabs.
+fn status_strip(ui: &Ui) {
+    let (bw, bh) = taa::back_size();
+    ui.text(format!(
+        "resolve #{}  depth={}  back {}x{}",
+        taa::resolve_count(),
+        taa::depth_mode_name(),
+        bw,
+        bh
+    ));
+    status_lines(ui);
 }
 
 // ---------------------------------------------------------------------------
@@ -1573,10 +1591,6 @@ fn draw_panel(ui: &Ui) {
 // ---------------------------------------------------------------------------
 
 fn taa_section(ui: &Ui) {
-    if !ui.collapsing_header("TAA", TreeNodeFlags::DEFAULT_OPEN) {
-        return;
-    }
-
     let mut enabled = cfg::taa_enabled();
     if ui.checkbox("Enable resolve", &mut enabled) {
         cfg::set_taa_enabled(enabled);
@@ -1635,9 +1649,6 @@ fn taa_section(ui: &Ui) {
     if ui.radio_button("M11 sign -1", sign < 0.0) && sign >= 0.0 {
         cfg::set_m11_sign(-1.0);
     }
-
-    ui.separator();
-    status_lines(ui);
 }
 
 fn status_lines(ui: &Ui) {
@@ -1714,10 +1725,6 @@ fn apply_resolve_mode(idx: usize) {
 }
 
 fn isolation_section(ui: &Ui) {
-    if !ui.collapsing_header("Isolation and output", TreeNodeFlags::NONE) {
-        return;
-    }
-
     // Sits here because it is about what reaches the screen, like the SHOWDEPTH
     // selector below — not because it has anything to do with TAA isolation.
     let mut soft = SOFT_CURSOR.load(Ordering::Relaxed);
@@ -1824,10 +1831,6 @@ fn commit_rb_frames() {
 // ---------------------------------------------------------------------------
 
 fn logging_section(ui: &Ui) {
-    if !ui.collapsing_header("Logging and readbacks", TreeNodeFlags::NONE) {
-        return;
-    }
-
     let mut verbose = cfg::verbose();
     if ui.checkbox("Verbose hook logging", &mut verbose) {
         cfg::set_verbose(verbose);
@@ -1890,10 +1893,6 @@ fn set_tier(i: usize, v: u32, reset: bool) {
 }
 
 fn cb_section(ui: &Ui) {
-    if !ui.collapsing_header("Constant-buffer capture", TreeNodeFlags::NONE) {
-        return;
-    }
-
     let mut cbread = cfg::cbread();
     if ui.checkbox("CB readback (GPU sync)", &mut cbread) {
         cfg::set_cbread(cbread);
@@ -1988,9 +1987,6 @@ fn cb_section(ui: &Ui) {
 // ---------------------------------------------------------------------------
 
 fn startup_section(ui: &Ui) {
-    if !ui.collapsing_header("Startup-only (read-only)", TreeNodeFlags::NONE) {
-        return;
-    }
     ui.text_colored(
         [0.7, 0.7, 0.7, 1.0],
         "Hooks are installed once, at load. These cannot change at runtime."
