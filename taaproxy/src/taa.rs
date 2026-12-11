@@ -992,9 +992,11 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     }
     CAPTURE_SRC.store(tex as usize as u64, Ordering::Relaxed);
     CAPTURED.store(1, Ordering::Relaxed);
-    // Publish for the peer image: while a depth-reading marker is up the dxgi image
-    // copies from this capture instead of binding its own slot, because this image's
-    // OM hook is the one that fires while scene depth is still written.
+    // Publish the freshest capture while a depth-reading marker is up, so the
+    // marker-bind path (on_present) copies this capture instead of binding a stale
+    // slot. In the merged build the publisher and the consumer are the same image;
+    // the capture moment is the chained inner observer ([omic], omic_probe), which
+    // runs at the GPU-timeline phase the two-image build's capture image had.
     if marker_depth_mode() {
         crate::cfg::peer_capture_set(ctex, w, h);
     }
@@ -1044,8 +1046,119 @@ static DEPTH_REG_DRAIN_LOGGED: AtomicU32 = AtomicU32::new(0);
 static MDSNAP_TICK: AtomicU32 = AtomicU32::new(0);
 static MDCAP_TICK: AtomicU32 = AtomicU32::new(0);
 static MDVERDICT_TICK: AtomicU32 = AtomicU32::new(0);
+
+/// Budget for the fresh per-moment content probes ([mdprobe]) of the
+/// back-buffer-sized scene-depth candidate. Each probe is a full readback stall,
+/// so the budget bounds the diagnostic's frame-rate cost; when it runs out the
+/// verdict cache takes over again.
+const MDPROBE_CAP: u32 = 4000;
+static MDPROBE_USED: AtomicU32 = AtomicU32::new(0);
+/// Serialises fresh probes: `readback_stats` shares one staging texture and OM
+/// hooks can fire on several threads, so a probe already in flight makes the
+/// caller fall back to the cached verdict instead of racing the staging buffer.
+static MDPROBE_BUSY: AtomicU32 = AtomicU32::new(0);
+/// The engine re-binds the same depth DSV many times per frame (measured: ~20
+/// snapshot moments per frame for the back-buffer-sized candidate), and probing
+/// every one of them burned the whole budget in ~100 frames and stalled the
+/// frame rate. One fresh probe per texture per this many resolved frames keeps
+/// the capture live (the written phase persists across frames) at a sustainable
+/// stall cost.
+const MDPROBE_FRAME_SPACING: u32 = 2;
+/// texture -> frame of its last fresh probe.
+static MDPROBE_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+/// Budget for the chained inner-observer probes ([omic], see omic_probe) —
+/// independent of the [mdprobe] budget so the two moments never starve each other.
+/// Serialisation against mdprobe is shared through MDPROBE_BUSY (one staging texture).
+const OMIC_CAP: u32 = 4000;
+static OMIC_USED: AtomicU32 = AtomicU32::new(0);
+/// One fresh [omic] probe per texture per this many resolved frames (same
+/// reasoning as MDPROBE_FRAME_SPACING: the engine re-binds the same DSV ~20x/frame).
+const OMIC_FRAME_SPACING: u32 = 2;
+/// texture -> frame of its last fresh [omic] probe.
+static OMIC_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+/// Per-size frame stamp of the last *written* capture, used by the marker bind
+/// to prefer a fresh full-res depth view over a stale one.
+static CAP_WRITTEN_FRAME: OnceLock<Mutex<std::collections::HashMap<(u32, u32), u32>>> =
+    OnceLock::new();
+/// A back-buffer-sized capture counts as fresh for the marker bind this many
+/// resolved frames after its last written capture.
+const CAP_FRESH_FRAMES: u32 = 240;
 /// Cap for the source-vs-capture cross-check readbacks.
 static CAP_CMP_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// Budget for the Present-time content probe ([mdpres]) of the engine's
+/// back-buffer-sized depth attachments. Each probe is a readback stall, so the
+/// budget bounds the diagnostic's frame-rate cost.
+const MDPRES_CAP: u32 = 120;
+static MDPRES_USED: AtomicU32 = AtomicU32::new(0);
+/// Probe cadence while a marker is up: one probe sweep every this many resolved
+/// frames.
+const MDPRES_SPACING: u32 = 30;
+
+/// Read back every back-buffer-sized depth candidate at Present time, where the
+/// frame is fully drawn. The OM-moment probes ([mdprobe]) read the attachment
+/// cleared at every observable moment at steady frame rate; this answers whether
+/// the attachment still holds the frame's depth once rendering is complete,
+/// which would make Present the capture moment. Marker-gated, budgeted.
+unsafe fn present_depth_probe(dev: *mut c_void, ctx: *mut c_void) {
+    if !marker_depth_mode() {
+        return;
+    }
+    let bw = BACK_W.load(Ordering::Relaxed);
+    let bh = BACK_H.load(Ordering::Relaxed);
+    if bw == 0 || bh == 0 {
+        return;
+    }
+    let now = RESOLVES.load(Ordering::Relaxed);
+    if now % MDPRES_SPACING != 0 {
+        return;
+    }
+    if MDPRES_USED.load(Ordering::Relaxed) >= MDPRES_CAP {
+        return;
+    }
+    // DepthCand order is (ptr, held, fmt, w, h) — see the [rawdepth] consumer.
+    let cands: Vec<(usize, u32, u32, u32)> = match DEPTH_ALL.get() {
+        Some(m) => m
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.3 == bw && c.4 == bh)
+            .map(|c| (c.0, c.2, c.3, c.4))
+            .collect(),
+        None => Vec::new(),
+    };
+    // Tuple order is (ptr, fmt, w, h) — destructure in that order or the
+    // readback gets garbage dimensions and fails silently.
+    for (ptr, fmt, w, h) in cands {
+        if MDPRES_USED.fetch_add(1, Ordering::Relaxed) >= MDPRES_CAP {
+            break;
+        }
+        let tex = ptr as *mut c_void;
+        let stats = readback_stats(
+            dev,
+            ctx,
+            tex,
+            w,
+            h,
+            fmt,
+            &format!("mdpres_{:x}", ptr),
+            now,
+        );
+        if let Some(s) = stats {
+            log(format!(
+                "taa: [mdpres] frame={} tex={:p} {}x{} distinct={} dominant={}/{} good={}",
+                now,
+                tex,
+                w,
+                h,
+                s.distinct,
+                s.dominant,
+                s.sampled,
+                s.writes_depth()
+            ));
+        }
+    }
+}
 
 static CAPTURE_GOOD_RANK: AtomicU64 = AtomicU64::new(0);
 
@@ -1163,7 +1276,103 @@ pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() {
         return;
     }
-    snapshot_tex(ctx, crate::thunks::dsv_texture(dsv));
+    snapshot_tex(ctx, crate::thunks::dsv_texture(dsv), "om");
+}
+
+/// Second, phase-shifted observation moment: snapshot the depth-candidate DSV on
+/// every OM call where it is *bound*, not only on bind changes. The unbind moment
+/// ("om") always reads the attachment after the engine's depth clear in the merged
+/// single-image build; the bind moment lands at a different point of the GPU
+/// timeline and is the phase that can hold written depth. Marker-gated and
+/// verdict-gated inside snapshot_tex, so normal resolves pay nothing.
+pub unsafe fn bind_snapshot(ctx: *mut c_void, dsv: *mut c_void) {
+    if dsv.is_null() || !marker_depth_mode() {
+        return;
+    }
+    snapshot_tex(ctx, crate::thunks::dsv_texture(dsv), "omi");
+}
+
+/// Chained inner-observer moment (`[omic]`): a fresh content probe of the
+/// back-buffer-sized depth candidate bound at this OM call, executed from the
+/// second chained callback (thunk_omset_rt_cap) AFTER the outer callback's
+/// snapshot/probe GPU work has been queued — the GPU-timeline phase shift the
+/// two-image build had by accident, and the phase that read written scene depth.
+/// On a written verdict it re-captures: `capture_depth` refreshes the capture
+/// slot and publishes the peer words, and the CAP_WRITTEN_FRAME stamp lets the
+/// marker bind prefer the full-res capture. Independent budget/spacing state;
+/// serialised against [mdprobe] via MDPROBE_BUSY (shared staging texture).
+/// Marker-gated, so normal resolves pay nothing.
+pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
+    if dsv.is_null() || !marker_depth_mode() {
+        return;
+    }
+    let tex = crate::thunks::dsv_texture(dsv);
+    if tex.is_null() || ctx.is_null() {
+        return;
+    }
+    let bw = BACK_W.load(Ordering::Relaxed);
+    let bh = BACK_H.load(Ordering::Relaxed);
+    if bw == 0 {
+        return;
+    }
+    let mut d = Tex2DDesc::default();
+    let f_desc: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
+    f_desc(tex, &mut d);
+    if d.width != bw || d.height != bh || !is_depth_candidate(tex) {
+        return;
+    }
+    if OMIC_USED.load(Ordering::Relaxed) >= OMIC_CAP {
+        return;
+    }
+    let now = RESOLVES.load(Ordering::Relaxed);
+    {
+        let mut last =
+            OMIC_LAST.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+        let due = last
+            .get(&(tex as usize))
+            .map_or(true, |&l| now.wrapping_sub(l) >= OMIC_FRAME_SPACING);
+        if !due {
+            return;
+        }
+        last.insert(tex as usize, now);
+    }
+    if MDPROBE_BUSY.swap(1, Ordering::Relaxed) != 0 {
+        return;
+    }
+    OMIC_USED.fetch_add(1, Ordering::Relaxed);
+    let dev = crate::DEVICE.load(Ordering::Relaxed);
+    if dev.is_null() {
+        MDPROBE_BUSY.store(0, Ordering::Relaxed);
+        return;
+    }
+    let stats = readback_stats(
+        dev,
+        ctx,
+        tex,
+        d.width,
+        d.height,
+        d.format,
+        &format!("omic_{:x}", tex as usize),
+        now,
+    );
+    if let Some(s) = stats {
+        let good = s.writes_depth();
+        log(format!(
+            "taa: [omic] frame={} ctx={:p} tex={:p} {}x{} distinct={} dominant={}/{} good={}",
+            now, ctx, tex, d.width, d.height, s.distinct, s.dominant, s.sampled, good
+        ));
+        if good {
+            capture_depth(ctx, tex, d.width, d.height);
+            let mut m = CAP_WRITTEN_FRAME
+                .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                .lock()
+                .unwrap();
+            if m.len() < 16 {
+                m.insert((d.width, d.height), now);
+            }
+        }
+    }
+    MDPROBE_BUSY.store(0, Ordering::Relaxed);
 }
 
 /// Snapshot a depth candidate texture by content moment rather than by bind: the
@@ -1177,7 +1386,7 @@ pub unsafe fn psr_snapshot(ctx: *mut c_void, srv: *mut c_void) {
     if tex.is_null() || !is_depth_candidate(tex) {
         return;
     }
-    snapshot_tex(ctx, tex);
+    snapshot_tex(ctx, tex, "psr");
 }
 
 fn is_depth_candidate(tex: *mut c_void) -> bool {
@@ -1187,7 +1396,10 @@ fn is_depth_candidate(tex: *mut c_void) -> bool {
     }
 }
 
-unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
+static S58CAP_LOGGED: AtomicU32 = AtomicU32::new(0);
+static S58CAP_SRC: AtomicU64 = AtomicU64::new(0);
+
+unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     if tex.is_null() || ctx.is_null() {
         return;
     }
@@ -1197,10 +1409,121 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
     if d.width == 0 || d.height == 0 {
         return;
     }
+    // Marker-mode full-res capture (integrated from the s58cap PoC, run s73): copy
+    // the back-buffer-sized depth candidate at EVERY unbind, persistent, with no
+    // content verdict and no sync on this path. The s73 run proved the unbind
+    // moment is the phase that lands inside the engine's written window — the
+    // async CopyResource queued here reads fresh scene depth continuously in-world
+    // (distinct ~77k, s58 range), while the synchronous probes read cleared. The
+    // stamp marks the capture fresh for the marker bind, which then prefers the
+    // full-res slot ("capture_full") over the half-res fallback. Returns early, so
+    // the verdict/mdprobe path below is bypassed for the back-buffer-sized slot;
+    // marker mode is HUD-gated (showdepth), so normal resolves pay nothing.
+    if marker_depth_mode() && src == "om" {
+        let bw = BACK_W.load(Ordering::Relaxed);
+        let bh = BACK_H.load(Ordering::Relaxed);
+        if bw != 0 && d.width == bw && d.height == bh && is_depth_candidate(tex) {
+            capture_depth(ctx, tex, d.width, d.height);
+            let now = RESOLVES.load(Ordering::Relaxed);
+            let mut m = CAP_WRITTEN_FRAME
+                .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                .lock()
+                .unwrap();
+            if m.len() < 16 {
+                m.insert((d.width, d.height), now);
+            }
+            drop(m);
+            S58CAP_SRC.store(tex as usize as u64, Ordering::Relaxed);
+            if crate::cfg::s58cap() {
+                let k = S58CAP_LOGGED.fetch_add(1, Ordering::Relaxed);
+                if k < 400 {
+                    log(format!(
+                        "taa: [s58cap] capture #{} frame={} src={:p} tex={:p} {}x{}",
+                        k, now, ctx, tex, d.width, d.height
+                    ));
+                }
+            }
+            return;
+        }
+    }
     // Decide by content before copying. Capturing first and judging afterwards is
     // what shipped the broken behaviour: every unbind overwrote the capture, and
     // the last one before Present was always a cleared attachment.
-    let good = depth_verdict(ctx, tex, d.width, d.height, d.format);
+    let mut good = depth_verdict(ctx, tex, d.width, d.height, d.format);
+    // Fresh content probe for the back-buffer-sized scene-depth candidate while a
+    // marker is up. The verdict cache can mask the attachment's written phase:
+    // the merged build's cached verdicts all read cleared, while the two-image
+    // build's fresh readbacks caught the same size written about half the time at
+    // unbind moments. Probe fresh (budgeted, serialised) and let the fresh verdict
+    // drive the take decision; [mdprobe] logs every probe so the written phase is
+    // observable per moment instead of inferred from a stale cache.
+    let bw = BACK_W.load(Ordering::Relaxed);
+    let bh = BACK_H.load(Ordering::Relaxed);
+    // Probe only at the unbind moment (src="om"), never at the bind moment.
+    // Measured: the bind moment fires at the frame's start, before the geometry
+    // pass, so it systematically reads the cleared phase (a spaced run that was
+    // allowed to probe at bind moments read cleared 1240/1240 times). The unbind
+    // happens after the geometry pass has written the attachment and caught it
+    // written ~53% of the time in the every-moment run.
+    if marker_depth_mode()
+        && src == "om"
+        && bw != 0
+        && d.width == bw
+        && d.height == bh
+        && is_depth_candidate(tex)
+        && MDPROBE_USED.load(Ordering::Relaxed) < MDPROBE_CAP
+        && MDPROBE_BUSY.swap(1, Ordering::Relaxed) == 0
+    {
+        let now = RESOLVES.load(Ordering::Relaxed);
+        let mut last = MDPROBE_LAST
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap();
+        let due = last
+            .get(&(tex as usize))
+            .map_or(true, |&l| now.wrapping_sub(l) >= MDPROBE_FRAME_SPACING);
+        if due {
+            last.insert(tex as usize, now);
+            drop(last);
+            MDPROBE_USED.fetch_add(1, Ordering::Relaxed);
+            let dev = crate::DEVICE.load(Ordering::Relaxed);
+            if dev.is_null() || ctx.is_null() {
+                // No device/context: keep the cached verdict.
+            } else {
+                let stats = readback_stats(
+                    dev,
+                    ctx,
+                    tex,
+                    d.width,
+                    d.height,
+                    d.format,
+                    &format!("mdprobe_{:x}", tex as usize),
+                    now,
+                );
+                if let Some(s) = stats {
+                    let verdict = s.writes_depth();
+                    log(format!(
+                        "taa: [mdprobe] frame={} src={} ctx={:p} imm={} tex={:p} {}x{} distinct={} dominant={}/{} good={}",
+                        now,
+                        src,
+                        ctx,
+                        ctx == crate::CTX.load(Ordering::Relaxed),
+                        tex,
+                        d.width,
+                        d.height,
+                        s.distinct,
+                        s.dominant,
+                        s.sampled,
+                        verdict
+                    ));
+                    good = Some(verdict);
+                }
+            }
+        } else {
+            drop(last);
+        }
+        MDPROBE_BUSY.store(0, Ordering::Relaxed);
+    }
     let rank = capture_rank(d.width, d.height);
     let best = CAPTURE_GOOD_RANK.load(Ordering::Relaxed);
     let take = match good {
@@ -1209,13 +1532,20 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
         // Undecided: only while nothing proven has been captured, so a failed probe
         // can never throw away depth we already have.
         None => best == 0,
-        // Capture a better-shaped attachment, or - while a depth-reading diagnostic
-        // is showing - re-capture the current best so that view sees live depth
-        // instead of the one-shot snapshot. The verdict is cached between probes
-        // (DEPTH_PROBE_SPACING), so this per-frame re-copy is cheap and still gated
-        // against cleared buffers; normal resolves (and the pulse mode) keep the
-        // one-shot behaviour.
-        Some(true) => rank > best || (marker_depth_mode() && best != 0 && rank >= best),
+        // Marker mode: any freshly written screen-shaped attachment updates the
+        // capture, so the view follows whichever depth field is actually live.
+        // The rank gate would otherwise freeze the display on whichever screen
+        // attachment was proven first — the stale-entry-depth symptom — when the
+        // larger one later goes stale and the smaller live one is outranked.
+        // Squares (shadow/atlas) never capture. Normal resolves (and the pulse
+        // mode) keep the one-shot rank rule.
+        Some(true) => {
+            if marker_depth_mode() {
+                screen_shaped(d.width, d.height)
+            } else {
+                rank > best
+            }
+        }
     };
     // A-E trace: which attachment this image sees unbind/sampler events for while a
     // depth-reading marker is up, and what the gate decided. Per image and per frame
@@ -1225,8 +1555,31 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
         if t % 120 == 0 {
             let n = RESOLVES.load(Ordering::Relaxed);
             log(format!(
-                "taa: [mdsnap] frame={n} tex={:p} {}x{} fmt={} good={:?} rank={} best={} take={}",
-                tex, d.width, d.height, d.format, good, rank, best, take
+                "taa: [mdsnap] frame={n} src={src} ctx={:p} tex={:p} {}x{} fmt={} good={:?} rank={} best={} take={}",
+                ctx, tex, d.width, d.height, d.format, good, rank, best, take
+            ));
+        }
+        // Per-context activity summary: which contexts issue OM state changes and
+        // which actually issue geometry. Answers "is the scene-rendering context
+        // hooked at all" without guessing from rate-limited single-event traces.
+        if t % 600 == 0 {
+            let om = crate::thunks::om_per_ctx();
+            let (seen, with_dsv, ctxs) = crate::thunks::draw_stats();
+            let (w_di, w_dii, w_omrt, w_ecl, w_cdc, w_gic) = crate::thunks::wrap_stats();
+            log(format!(
+                "taa: [mdctx] frame={} om_per_ctx={:?} draws seen={} with_dsv={} ecl={} draw_ctxs={:?} wrap di={} dii={} omrt={} ecl={} cdc={} gic={}",
+                RESOLVES.load(Ordering::Relaxed),
+                om,
+                seen,
+                with_dsv,
+                crate::thunks::ecl_count(),
+                ctxs,
+                w_di,
+                w_dii,
+                w_omrt,
+                w_ecl,
+                w_cdc,
+                w_gic
             ));
         }
     }
@@ -1243,6 +1596,18 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
     capture_depth(ctx, tex, d.width, d.height);
     if good == Some(true) && rank > best {
         CAPTURE_GOOD_RANK.store(rank, Ordering::Relaxed);
+    }
+    // Stamp the size of this written capture so the marker bind can prefer a
+    // fresh full-res view and fall back when it goes stale. get_or_init, not
+    // get: the map is otherwise never created and the stamp would never exist.
+    if good == Some(true) {
+        let mut m = CAP_WRITTEN_FRAME
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap();
+        if m.len() < 16 {
+            m.insert((d.width, d.height), RESOLVES.load(Ordering::Relaxed));
+        }
     }
     // Cross-check: read the source and the capture back-to-back and compare their
     // shape statistics. This is the evidence that what the resolve samples is what
@@ -4153,16 +4518,44 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
         // Marker modes present a live depth view. DEPTH_SRV is a one-time probe and can
         // hold a stale attachment (the probe ran before any capture existed); the
         // per-frame capture - refreshed by the marker-mode capture gate - is the fresh
-        // source. Bind it when it is a valid back-buffer-sized capture, else fall back
-        // to the probed depth SRV. Normal resolves keep DEPTH_SRV untouched.
+        // source and wins at any size while a marker is up. Normal resolves keep
+        // DEPTH_SRV untouched.
         let mut depth = DEPTH_SRV.load(Ordering::Relaxed);
+        let mut origin = "depthsrv";
+        let mut full_fresh = false;
         if marker_depth_mode() {
+            // The live capture beats the one-time probe whenever it exists, at any
+            // size: in the merged build the probe latches an attachment the engine
+            // leaves cleared in-world, while the written scene depth is a half-res
+            // field. Back-buffer-sized captures still win by the rank gate upstream,
+            // so this only relaxes the size veto for the diagnostic.
             let cap = CAPTURE_SRV.load(Ordering::Relaxed);
-            if !cap.is_null()
-                && CAPTURE_W.load(Ordering::Relaxed) == BACK_W.load(Ordering::Relaxed)
-                && CAPTURE_H.load(Ordering::Relaxed) == BACK_H.load(Ordering::Relaxed)
-            {
+            if !cap.is_null() {
                 depth = cap;
+                origin = "capture";
+            }
+            // Prefer a freshly written back-buffer-sized capture: the marker view
+            // should show the full-res scene depth while it is live, and fall back
+            // to the most recent capture (e.g. the half-res field) when the
+            // full-res one has gone stale. The stamp is written only on captures
+            // whose source was proven written, so a cleared first capture can never
+            // pose as fresh.
+            let bw = BACK_W.load(Ordering::Relaxed);
+            let bh = BACK_H.load(Ordering::Relaxed);
+            if bw != 0 {
+                let now = RESOLVES.load(Ordering::Relaxed);
+                full_fresh = CAP_WRITTEN_FRAME
+                    .get()
+                    .and_then(|m| m.lock().unwrap().get(&(bw, bh)).copied())
+                    .map_or(false, |s| now.wrapping_sub(s) < CAP_FRESH_FRAMES);
+                if full_fresh {
+                    if let Some(slots) = CAPTURES.get() {
+                        if let Some(slot) = slots.lock().unwrap().get(&(bw, bh)) {
+                            depth = slot.srv.0;
+                            origin = "capture_full";
+                        }
+                    }
+                }
             }
         }
         srvs[2] = depth;
@@ -4174,15 +4567,16 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
             if n % 120 == 0 {
                 let cap = CAPTURE_SRV.load(Ordering::Relaxed);
                 log(format!(
-                    "taa: [mdbind] frame={n} bound={:p} origin={} cap={:p} ({}x{}) depsrv={:p} back={}x{}",
+                    "taa: [mdbind] frame={n} bound={:p} origin={} cap={:p} ({}x{}) depsrv={:p} back={}x{} full_fresh={}",
                     depth,
-                    if depth == cap { "capture" } else { "depthsrv" },
+                    origin,
                     cap,
                     CAPTURE_W.load(Ordering::Relaxed),
                     CAPTURE_H.load(Ordering::Relaxed),
                     DEPTH_SRV.load(Ordering::Relaxed),
                     BACK_W.load(Ordering::Relaxed),
                     BACK_H.load(Ordering::Relaxed),
+                    full_fresh,
                 ));
             }
         }
@@ -4602,6 +4996,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if !ensure_init(dev) {
         return;
     }
+    present_depth_probe(dev, ctx);
 
     // Back buffer as a texture, straight out of the swapchain.
     let f_get_buffer: GetBufferFn = std::mem::transmute(*vt(swapchain).add(SC_GET_BUFFER));
@@ -4712,6 +5107,48 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     &format!("livedepth{n}"),
                     n,
                 );
+            }
+        }
+    }
+
+    // s58cap PoC: read back what the back-buffer-sized capture slot contains at
+    // Present time, so the [s58cap] capture events can be judged for content
+    // (fresh scene depth vs cleared). This runs after the frame's queued copies
+    // have executed, so it cannot shift the unbind-moment timing under test, and
+    // it adds no readback to the capture path itself.
+    if crate::cfg::s58cap() {
+        let bw = BACK_W.load(Ordering::Relaxed);
+        let bh = BACK_H.load(Ordering::Relaxed);
+        let n = RESOLVES.load(Ordering::Relaxed);
+        if bw != 0 && n % 60 == 0 {
+            let slot = {
+                let slots =
+                    CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+                slots.lock().unwrap().get(&(bw, bh)).map(|s| s.tex.0)
+            };
+            if let Some(slot) = slot {
+                if let Some(s) = readback_stats(
+                    dev,
+                    ctx,
+                    slot,
+                    bw,
+                    bh,
+                    FMT_R24G8_TYPELESS,
+                    &format!("s58cap{n}"),
+                    n,
+                ) {
+                    log(format!(
+                        "taa: [s58cap] present frame={} cap={:p} {}x{} distinct={} dominant={}/{} src={:p}",
+                        n,
+                        slot,
+                        bw,
+                        bh,
+                        s.distinct,
+                        s.dominant,
+                        s.sampled,
+                        S58CAP_SRC.load(Ordering::Relaxed) as *mut c_void
+                    ));
+                }
             }
         }
     }

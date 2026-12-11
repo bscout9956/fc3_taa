@@ -14,8 +14,9 @@ use crate::thunks::{
     thunk_clear_dsv, thunk_create_deferred, thunk_create_dsv, thunk_create_srv,
     thunk_create_swapchain, thunk_create_texture2d, thunk_draw, thunk_draw_auto, thunk_draw_i_ind,
     thunk_draw_ii_ind, thunk_draw_indexed, thunk_draw_indexed_instanced, thunk_draw_instanced,
-    thunk_get_imm_ctx, thunk_map, thunk_om_set_dss, thunk_omset_rt, thunk_omset_rt_uav,
-    thunk_present, thunk_pscb, thunk_psr, thunk_set_viewports, thunk_unmap,
+    thunk_execute_command_list, thunk_get_imm_ctx, thunk_map, thunk_om_set_dss, thunk_omset_rt,
+    thunk_omset_rt_cap, thunk_omset_rt_uav, thunk_present, thunk_pscb, thunk_psr,
+    thunk_qi_probe_ctx, thunk_qi_probe_dev, thunk_set_viewports, thunk_unmap,
     thunk_update_subresource, thunk_vscb,
 };
 use crate::{cfg, log, CTX, DEVICE};
@@ -41,6 +42,12 @@ pub(crate) static SWAPCHAIN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_m
 pub(crate) static ORIG_MAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_UNMAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_OMSET_RT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+// Chain slot for the capture-observer thunk (thunk_omset_rt_cap), the second
+// OMSetRenderTargets callback restored after the merge deduped it away. Like
+// ORIG_OMSET_RT it is a single global with last-wins semantics across vtables;
+// in practice one context issues all OM events (s60/s67 [mdctx]), so the same
+// property has held for the primary slot without incident.
+pub(crate) static ORIG_OMSET_RT_CAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_OMSET_RTUAV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_SET_VIEWPORTS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_UPDATE_SUBRES: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -200,6 +207,8 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
         ctx,
         *(ctx as *mut *mut c_void)
     ));
+    // Chain the capture observer first so the slot order ends up rt -> cap -> native.
+    chain_capture_observer(ctx);
     hook_slot("obs OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
     hook_slot("obs OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
     hook_slot("obs ClearDepthStencilView", ctx, 53, thunk_clear_dsv as *mut c_void, &ORIG_CLEAR_DSV);
@@ -212,11 +221,84 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     hook_slot("obs DrawIndexedInstanced", ctx, 20, thunk_draw_indexed_instanced as *mut c_void, &ORIG_DRAW_INDEXED_INSTANCED);
     hook_slot("obs DrawInstanced", ctx, 21, thunk_draw_instanced as *mut c_void, &ORIG_DRAW_INSTANCED);
     hook_slot("obs OMSetDepthStencilState", ctx, 36, thunk_om_set_dss as *mut c_void, &ORIG_OM_SET_DSS);
-    hook_slot("obs PSSetShaderResources", ctx, 5, thunk_psr as *mut c_void, &ORIG_PSR);
+    // Slot 8 per the SDK vtable (slot 5 is SetPrivateData — hooking it there
+    // misreads GUID args as slot counts; fixed 2026-12-11 after slot audit).
+    hook_slot("obs PSSetShaderResources", ctx, 8, thunk_psr as *mut c_void, &ORIG_PSR);
     hook_slot("obs DrawAuto", ctx, 38, thunk_draw_auto as *mut c_void, &ORIG_DRAW_AUTO);
     hook_slot("obs DrawIndexedInstancedIndirect", ctx, 39, thunk_draw_ii_ind as *mut c_void, &ORIG_DRAW_II_IND);
     hook_slot("obs DrawInstancedIndirect", ctx, 40, thunk_draw_i_ind as *mut c_void, &ORIG_DRAW_I_IND);
+    hook_slot("obs ExecuteCommandList", ctx, 58, thunk_execute_command_list as *mut c_void, &ORIG_EXECUTE_COMMAND_LIST);
+    // QI probe: catch extended-interface wrappers the engine may draw through.
+    if cfg::qiprobe() {
+        hook_slot("obs QI", ctx, 0, thunk_qi_probe_ctx as *mut c_void, &ORIG_QI_CTX);
+    }
 }
+
+/// Chain the capture-observer thunk onto OMSetRenderTargets (slot 33) of `ctx`'s
+/// vtable, preserving whatever the slot held into `ORIG_OMSET_RT_CAP`.
+///
+/// This restores the two-image architecture's chained observation pair inside the
+/// merged image: the primary `thunk_omset_rt` is installed as the OUTER callback and
+/// this one sits between it and native, so every OM call runs the outer callback's
+/// snapshot/probe GPU work first and the inner capture probe is queued after it —
+/// the GPU-timeline phase shift the two-image build had by accident (two DLL images
+/// chaining the same slot). Must run BEFORE `hook_slot(..., 33, thunk_omset_rt, ...)`
+/// on each vtable so the chain order ends up slot -> rt -> cap -> native.
+/// Deduped per vtable (mirrors hook_slot's already-hooked guard); the global orig
+/// is last-wins across vtables, mirroring `ORIG_OMSET_RT`'s existing semantics.
+pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
+    if ctx.is_null() || cfg::nohooks() {
+        return;
+    }
+    let vtable = *(ctx as *mut *mut c_void);
+    if vtable.is_null() {
+        log("chain omset_rt_cap: null vtable");
+        return;
+    }
+    {
+        let mut seen = CHAIN_SEEN.lock().unwrap();
+        if seen.contains(&(vtable as usize)) {
+            return;
+        }
+        seen.push(vtable as usize);
+    }
+    let slot_addr = (vtable as *mut *mut c_void).add(33);
+    let new_fn = thunk_omset_rt_cap as *mut c_void;
+    let mut old_prot: u32 = 0;
+    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+        log(format!("chain omset_rt_cap: VirtualProtect failed err={err}"));
+        CHAIN_SEEN.lock().unwrap().pop();
+        return;
+    }
+    let mut p2: u32 = 0;
+    let old = *slot_addr;
+    if old == new_fn {
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        log(format!(
+            "chain omset_rt_cap slot=33: already chained on vtable={vtable:p}, skipping"
+        ));
+        return;
+    }
+    *slot_addr = new_fn;
+    if *slot_addr != new_fn {
+        *slot_addr = old;
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        log("chain omset_rt_cap slot=33: write did not stick, rolled back");
+        CHAIN_SEEN.lock().unwrap().pop();
+        return;
+    }
+    if VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2) == 0 {
+        log("chain omset_rt_cap slot=33: could not restore page protection");
+    }
+    ORIG_OMSET_RT_CAP.store(old, Ordering::Relaxed);
+    log(format!(
+        "chain omset_rt_cap slot=33 obj={:p} vtable={:p} old={:p}",
+        ctx, vtable, old
+    ));
+}
+
+static CHAIN_SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 pub(crate) static ORIG_DRAW_INDEXED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_DRAW: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -225,6 +307,56 @@ pub(crate) static ORIG_DRAW_INSTANCED: AtomicPtr<c_void> = AtomicPtr::new(std::p
 pub(crate) static ORIG_OM_SET_DSS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_CREATE_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_PSR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_EXECUTE_COMMAND_LIST: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_QI_CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_QI_DEV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// QI-probe variant of `hook_slot` for extended-interface wrappers: the native
+/// pointer can differ per wrapper object, so the original is stored in a
+/// (object, slot) map instead of a global static. Same write/verify/protect
+/// discipline as `hook_slot`.
+pub(crate) unsafe fn hook_wrap_slot(
+    name: &str,
+    obj: *mut c_void,
+    slot: usize,
+    new_fn: *mut c_void,
+    orig: &std::sync::Mutex<std::collections::HashMap<(usize, usize), usize>>,
+) -> bool {
+    if cfg::nohooks() || obj.is_null() {
+        return false;
+    }
+    let vtable = *(obj as *mut *mut c_void);
+    if vtable.is_null() {
+        return false;
+    }
+    let slot_addr = (vtable as *mut *mut c_void).add(slot);
+    let mut old_prot: u32 = 0;
+    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+        return false;
+    }
+    let old = *slot_addr;
+    if old == new_fn {
+        let mut p2: u32 = 0;
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        return true;
+    }
+    *slot_addr = new_fn;
+    if *slot_addr != new_fn {
+        *slot_addr = old;
+        let mut p2: u32 = 0;
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        log(format!("hook {name} slot={slot}: write did not stick, rolled back"));
+        return false;
+    }
+    let mut p2: u32 = 0;
+    VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+    orig.lock().unwrap().insert((obj as usize, slot), old as usize);
+    log(format!(
+        "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
+        obj, vtable, old
+    ));
+    true
+}
 pub(crate) static ORIG_DRAW_AUTO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_DRAW_II_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_DRAW_I_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -240,6 +372,8 @@ unsafe fn install_context_hooks(ctx: *mut c_void) -> bool {
     let mut ok = true;
     ok &= hook_slot("Map", ctx, 14, thunk_map as *mut c_void, &ORIG_MAP);
     ok &= hook_slot("Unmap", ctx, 15, thunk_unmap as *mut c_void, &ORIG_UNMAP);
+    // Chain the capture observer before the primary hook (see chain_capture_observer).
+    chain_capture_observer(ctx);
     ok &= hook_slot("OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
     ok &= hook_slot("OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
     ok &= hook_slot("RSSetViewports", ctx, 44, thunk_set_viewports as *mut c_void, &ORIG_SET_VIEWPORTS);
@@ -320,6 +454,11 @@ pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
     }
     if !hook_slot("CreateShaderResourceView", dev, 7, thunk_create_srv as *mut c_void, &ORIG_CREATE_SRV) {
         ok = false;
+    }
+    // QI probe: catch extended-interface wrappers (ID3D11Device1..4) the engine
+    // may use to create deferred contexts or fetch contexts past the base hooks.
+    if cfg::qiprobe() {
+        hook_slot("dev QI", dev, 0, thunk_qi_probe_dev as *mut c_void, &ORIG_QI_DEV);
     }
     if ok {
         DEV_HOOKED.store(1, Ordering::Relaxed);

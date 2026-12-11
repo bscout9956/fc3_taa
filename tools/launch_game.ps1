@@ -35,7 +35,17 @@ param(
     # HUD ignores injected keypresses, so these knobs cannot be toggled at runtime for a
     # run driven by the harness; env is the only reproducible path. Off by default so the
     # shipping launch (resolve disabled, probe off) is unchanged.
-    [string]$Measure = '0'
+    [string]$Measure = '0',
+    # QI probe (diagnostic): hook QueryInterface on every hooked context/device and
+    # count calls on extended-interface wrappers (ID3D11DeviceContext1..4). Off by
+    # default; the probe build ignores it unless set to 1.
+    [string]$Qiprobe = '0',
+    # s58-capture reproduction PoC (diagnostic): env-gated capture-at-unbind of the
+    # back-buffer-sized depth candidate, no verdict gate, no probe. Off by default.
+    [string]$S58cap = '0',
+    # Show-depth mode for the run (writes FC3_TAA_SHOWDEPTH and enables resolve).
+    # Off by default; set to e.g. 2 to match the marker-mode baseline.
+    [string]$Showdepth = '0'
 )
 
 # Start from a clean slate. A shell that ran an older version of this script, or an
@@ -48,6 +58,14 @@ Get-ChildItem Env: | Where-Object { $_.Name -like 'FC3_TAA_*' } | ForEach-Object
 if ($NoHooks -ne '0') { $env:FC3_TAA_NOHOOKS = $NoHooks }
 if ($SkipHooks -ne '') { $env:FC3_TAA_SKIP_HOOKS = $SkipHooks }
 if ($DumpArmMs -ne '0') { $env:FC3_TAA_DUMPARM_MS = $DumpArmMs }
+if ($Qiprobe -ne '0') { $env:FC3_TAA_QIPROBE = $Qiprobe }
+if ($S58cap -ne '0') { $env:FC3_TAA_S58CAP = $S58cap }
+if ($Showdepth -ne '0') {
+    $env:FC3_TAA_SHOWDEPTH = $Showdepth
+    # The Present-side readback of the PoC lives inside on_present, which returns
+    # early unless resolve is enabled; a showdepth run must enable it.
+    $env:FC3_TAA = '1'
+}
 if ($Measure -ne '0') {
     # Run-1 measurement config: resolve on, camera decode probe on, jitter on (required
     # for temporal sampling), verbose logging on. Set after the env-clear so it survives.
@@ -58,6 +76,9 @@ if ($Measure -ne '0') {
 }
 
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks' DUMPARM_MS=$DumpArmMs"
+if ($Qiprobe -ne '0') { Write-Host "launch: QIPROBE=$Qiprobe" }
+if ($S58cap -ne '0') { Write-Host "launch: S58CAP=$S58cap" }
+if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve enabled via env" }
 if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter+verbose armed via env" }
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 # FC3_TAA is no longer set here, so the resolve starts at its shipping default: off.

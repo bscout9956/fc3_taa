@@ -123,6 +123,16 @@ pub const B_DUMPGATE: u32 = 1 << 16;
 /// Motion-correct cyclic accumulation (box over the jitter cycle, each ring slot
 /// reprojected). Off by default so the EMA resolve is untouched until verified.
 pub const B_CYCLIC: u32 = 1 << 17;
+/// QueryInterface probe (diagnostic): hooks slot 0 on every hooked context and
+/// device to catch extended-interface wrappers (ID3D11DeviceContext1..4 /
+/// ID3D11Device1..4) through which the engine might submit geometry past the
+/// base vtable hooks. Off by default; FC3_TAA_QIPROBE=1 enables it.
+pub const B_QIPROBE: u32 = 1 << 18;
+/// s58-capture reproduction PoC (diagnostic): copies the back-buffer-sized depth
+/// candidate at every OMSetRenderTargets unbind with no verdict probe and no
+/// readback sync, reproducing the two-DLL build's inside-the-window capture. Off by
+/// default; FC3_TAA_S58CAP=1 enables it.
+pub const B_S58CAP: u32 = 1 << 19;
 
 const RBFRAMES_MAX: usize = 6;
 const RB_FRAMES_DEFAULT: [u32; RBFRAMES_MAX] = [0, 1, 2, 9, 49, 299];
@@ -165,6 +175,8 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_eq1("FC3_TAA_CBCAN") { flags |= B_CBCAN; }
     if env_ne0("FC3_TAA_DUMPGATE", true) { flags |= B_DUMPGATE; }
     if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
+    if env_ne0("FC3_TAA_QIPROBE", false) { flags |= B_QIPROBE; }
+    if env_eq1("FC3_TAA_S58CAP") { flags |= B_S58CAP; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
@@ -480,6 +492,7 @@ fn log_defaults_line() {
     if flag(B_DUMP) { parts.push("dump=1".into()); }
     if flag(B_CBREAD) { parts.push("cbread=1".into()); }
     if flag(B_CBCAN) { parts.push("cbcan=1".into()); }
+    if flag(B_QIPROBE) { parts.push("qiprobe=1".into()); }
     if !flag(B_DUMPGATE) { parts.push("dumpgate=0".into()); }
     let sd = rd_f32(OFF_SHOWDEPTH);
     if sd != 0.0 { parts.push(format!("showdepth={}", sd)); }
@@ -534,6 +547,10 @@ pub fn diag_clear() -> bool { flag(B_CLEARDEPTH) }
 pub fn histcopy() -> bool { flag(B_HISTCOPY) }
 /// Motion-correct cyclic accumulation on/off (B_CYCLIC).
 pub fn cyclic() -> bool { flag(B_CYCLIC) }
+/// QueryInterface probe on/off (B_QIPROBE, diagnostic).
+pub fn qiprobe() -> bool { flag(B_QIPROBE) }
+/// s58-capture reproduction PoC on/off (B_S58CAP, diagnostic).
+pub fn s58cap() -> bool { flag(B_S58CAP) }
 pub fn nostate() -> bool { flag(B_NOSTATE) }
 pub fn cam_watch() -> bool { flag(B_CAM) }
 pub fn cam_select() -> bool { flag(B_CAMSEL) }

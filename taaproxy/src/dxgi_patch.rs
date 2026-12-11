@@ -65,10 +65,10 @@ type CreateFactory2Fn = unsafe extern "system" fn(u32, *const u8, *mut *mut c_vo
 /// Allocate a slab holding the stolen five-byte prologue followed by a jmp
 /// back to `export + 5`. The prologue is position-independent, so a verbatim
 /// copy needs no relocation; the jmp back is computed at runtime.
-unsafe fn make_trampoline(export: *mut c_void) -> *mut c_void {
+unsafe fn make_trampoline(prefix: &str, export: *mut c_void) -> *mut c_void {
     let slab = VirtualAlloc(std::ptr::null_mut(), 32, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE);
     if slab.is_null() {
-        log(format!("dxgi patch: VirtualAlloc failed ({})", GetLastError()));
+        log(format!("{prefix}: VirtualAlloc failed ({})", GetLastError()));
         return std::ptr::null_mut();
     }
     std::ptr::copy_nonoverlapping(export as *const u8, slab as *mut u8, 5);
@@ -84,20 +84,20 @@ unsafe fn make_trampoline(export: *mut c_void) -> *mut c_void {
 /// Replace the first five bytes of `export` with a jmp to `thunk`, returning
 /// the trampoline that runs the original prologue, or null on any failure.
 /// Refuses to patch when the prologue is not the expected one.
-unsafe fn patch_export(name: &str, export: *mut c_void, thunk: *mut c_void) -> *mut c_void {
+unsafe fn patch_export(prefix: &str, name: &str, export: *mut c_void, thunk: *mut c_void) -> *mut c_void {
     let mut old = 0u32;
     if VirtualProtect(export, 5, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
-        log(format!("dxgi patch: {name}: VirtualProtect failed ({})", GetLastError()));
+        log(format!("{prefix}: {name}: VirtualProtect failed ({})", GetLastError()));
         return std::ptr::null_mut();
     }
     let mut prologue = [0u8; 5];
     std::ptr::copy_nonoverlapping(export as *const u8, prologue.as_mut_ptr(), 5);
     if prologue != EXPECTED_PROLOGUE {
-        log(format!("dxgi patch: {name}: unexpected prologue, refusing to patch"));
+        log(format!("{prefix}: {name}: unexpected prologue, refusing to patch"));
         VirtualProtect(export, 5, old, &mut old);
         return std::ptr::null_mut();
     }
-    let tramp = make_trampoline(export);
+    let tramp = make_trampoline(prefix, export);
     if tramp.is_null() {
         VirtualProtect(export, 5, old, &mut old);
         return std::ptr::null_mut();
@@ -106,23 +106,43 @@ unsafe fn patch_export(name: &str, export: *mut c_void, thunk: *mut c_void) -> *
     let rel: i32 = (thunk as usize).wrapping_sub(export as usize + 5) as i32;
     std::ptr::copy_nonoverlapping(&rel as *const i32 as *const u8, (export as *mut u8).offset(1), 4);
     VirtualProtect(export, 5, old, &mut old);
-    log(format!("dxgi patch: {name} export={export:p} -> thunk, trampoline={tramp:p}"));
+    log(format!("{prefix}: {name} export={export:p} -> thunk, trampoline={tramp:p}"));
     tramp
 }
 
-/// Resolve one export of the loaded real dxgi.dll, detour it to `thunk`, and
-/// store the trampoline in `slot`. Logs and leaves the export untouched on
-/// any failure.
-unsafe fn patch_one(name: &str, h: *mut c_void, thunk: *mut c_void, slot: &AtomicPtr<c_void>) {
+/// Load a system DLL by full path (a bare name would resolve back to this
+/// proxy in the game directory). Shared with `d3d11_patch`.
+pub(crate) unsafe fn load_system_dll(path: &std::path::Path) -> Option<*mut c_void> {
+    let Ok(cname) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) else {
+        return None;
+    };
+    let h = LoadLibraryA(cname.as_bytes().as_ptr());
+    if h.is_null() {
+        log(format!("patch: LoadLibraryA({}) failed ({})", path.display(), GetLastError()));
+        return None;
+    }
+    Some(h)
+}
+
+/// Resolve one export of a loaded module, detour it to `thunk`, and store the
+/// trampoline in `slot`. Logs and leaves the export untouched on any failure.
+/// `prefix` labels the log lines ("dxgi patch", "d3d11 patch", ...).
+pub(crate) unsafe fn patch_one(
+    prefix: &str,
+    name: &str,
+    h: *mut c_void,
+    thunk: *mut c_void,
+    slot: &AtomicPtr<c_void>,
+) {
     let Ok(cname) = std::ffi::CString::new(name) else {
         return;
     };
     let export = GetProcAddress(h, cname.as_bytes().as_ptr());
     if export.is_null() {
-        log(format!("dxgi patch: GetProcAddress({name}) failed"));
+        log(format!("{prefix}: GetProcAddress({name}) failed"));
         return;
     }
-    let tramp = patch_export(name, export, thunk);
+    let tramp = patch_export(prefix, name, export, thunk);
     if tramp.is_null() {
         return;
     }
@@ -191,16 +211,11 @@ pub(crate) unsafe fn patch_dxgi_exports() {
         return;
     }
     let path = system_dll_path("dxgi.dll");
-    let Ok(cname) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) else {
+    let Some(h) = load_system_dll(&path) else {
         return;
     };
-    let h = LoadLibraryA(cname.as_bytes().as_ptr());
-    if h.is_null() {
-        log(format!("dxgi patch: LoadLibraryA({}) failed", path.display()));
-        return;
-    }
     log(format!("dxgi patch: real dxgi.dll module={:p}", h));
-    patch_one("CreateDXGIFactory", h, thunk_dxgi_create_factory as *mut c_void, &TRAMP_FACTORY);
-    patch_one("CreateDXGIFactory1", h, thunk_dxgi_create_factory1 as *mut c_void, &TRAMP_FACTORY1);
-    patch_one("CreateDXGIFactory2", h, thunk_dxgi_create_factory2 as *mut c_void, &TRAMP_FACTORY2);
+    patch_one("dxgi patch", "CreateDXGIFactory", h, thunk_dxgi_create_factory as *mut c_void, &TRAMP_FACTORY);
+    patch_one("dxgi patch", "CreateDXGIFactory1", h, thunk_dxgi_create_factory1 as *mut c_void, &TRAMP_FACTORY1);
+    patch_one("dxgi patch", "CreateDXGIFactory2", h, thunk_dxgi_create_factory2 as *mut c_void, &TRAMP_FACTORY2);
 }

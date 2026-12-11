@@ -1,12 +1,15 @@
 //! FC3 TAA proxy: D3D11 + DXGI interception layer.
 //!
-//! The crate ships as a single DLL (`d3d11.dll`) and splits into five
+//! The crate ships as a single DLL (`d3d11.dll`) and splits into six
 //! modules:
 //!
 //! - `proxy`      — native DLL resolution and the `#[no_mangle]` exports;
 //! - `dxgi_patch` — in-process detour of the real `dxgi.dll`'s
 //!                  `CreateDXGIFactory*` exports, the single-DLL replacement
 //!                  for the old two-image deployment;
+//! - `d3d11_patch` — in-process detour of the real `d3d11.dll`'s
+//!                  `D3D11CreateDevice*` exports (QIPROBE-gated diagnostic):
+//!                  catches devices created bypassing the proxy's exports;
 //! - `hooks`      — vtable hook installation and the `ORIG_*` statics;
 //! - `thunks`     — the hooked methods themselves and their per-hook state;
 //! - this file    — logging, the shared device/context pointers, and the
@@ -44,6 +47,7 @@ mod gamepatch;
 pub mod gamestate;
 pub(crate) mod proxy;
 pub(crate) mod dxgi_patch;
+pub(crate) mod d3d11_patch;
 pub(crate) mod hooks;
 pub(crate) mod thunks;
 
@@ -216,6 +220,10 @@ pub(crate) fn init(first_call: &str) {
         // before). The budget atomics below are remaining-count counters; they seed
         // from the cfg values and re-arm when the HUD bumps the budget generation.
         cfg::ensure_initialised();
+        // Diagnostic detour on the real d3d11.dll's creation exports (gated on
+        // QIPROBE): catches devices built through the real module, bypassing
+        // the proxy's own exports. Needs cfg, so it runs after ensure_initialised.
+        unsafe { d3d11_patch::patch_d3d11_exports() };
         LOG_GEN_SEEN.store(cfg::budget_gen(), Ordering::Relaxed);
         reseed_dump_budgets("startup");
         diag::spawn_marker_thread();

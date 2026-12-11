@@ -13,7 +13,9 @@ use crate::hooks::{
     ensure_device_hooks, ensure_obs_hooks, hook_slot, ORIG_CLEAR_DSV, ORIG_CREATE_DEFERRED,
     ORIG_CREATE_DSV, ORIG_CREATE_SC, ORIG_CREATE_SRV, ORIG_CREATE_TEX2D, ORIG_DRAW, ORIG_DRAW_AUTO,
     ORIG_DRAW_I_IND, ORIG_DRAW_II_IND, ORIG_DRAW_INDEXED, ORIG_DRAW_INDEXED_INSTANCED,
-    ORIG_DRAW_INSTANCED, ORIG_GET_IMM_CTX, ORIG_MAP, ORIG_OMSET_RT, ORIG_OMSET_RTUAV,
+    ORIG_DRAW_INSTANCED, ORIG_EXECUTE_COMMAND_LIST, ORIG_GET_IMM_CTX, ORIG_MAP, ORIG_OMSET_RT,
+    ORIG_OMSET_RT_CAP,
+    ORIG_OMSET_RTUAV,
     ORIG_OM_SET_DSS, ORIG_PRESENT, ORIG_PSCB, ORIG_PSR, ORIG_SET_VIEWPORTS, ORIG_UNMAP,
     ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
 };
@@ -631,6 +633,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     p_dsv: *mut c_void,
 ) {
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
+    note_om_event(this);
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     // ReShade's unbind trigger: whatever the outgoing attachment held is gone the
@@ -638,6 +641,10 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     if last != p_dsv {
         crate::taa::snapshot_dsv(this, last);
     }
+    // Phase-shifted second observation moment (taa::bind_snapshot): in the merged
+    // single-image build the unbind moment reads cleared every time, so the bound
+    // moment of a depth-candidate DSV is observed too while a marker is up.
+    crate::taa::bind_snapshot(this, p_dsv);
     // Share the bound DSV with the resolve image: this context hook runs in
     // `[d3d11.dll]`, but the readback/resolve runs in `[dxgi.dll]`, whose own
     // LAST_DSV static is never set. See camera.rs OFF_DSV.
@@ -666,6 +673,30 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
             p_dsv, last
         ));
     }
+    f(this, num_views, pp_rtvs, p_dsv)
+}
+
+/// Inner capture-observer callback of the chained OMSetRenderTargets pair
+/// (see hooks::chain_capture_observer). Runs AFTER the outer `thunk_omset_rt`
+/// has queued its snapshot/probe GPU work, so this probe lands at the shifted
+/// GPU-timeline phase the two-image build observed by accident — the phase that
+/// read written scene depth (`[omic]` evidence, Phase-2 topology reproduction).
+/// Own budget/state, marker-gated inside `taa::omic_probe`; chains to native.
+pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
+    this: *mut c_void,
+    num_views: u32,
+    pp_rtvs: *const *mut c_void,
+    p_dsv: *mut c_void,
+) {
+    let orig = ORIG_OMSET_RT_CAP.load(Ordering::Relaxed);
+    if orig.is_null() {
+        // Chaining always stores the previous slot value; null would mean the
+        // slot was patched out from under us. Drop the call rather than jump nowhere.
+        log("omset_rt_cap: chain orig null, dropping call");
+        return;
+    }
+    crate::taa::omic_probe(this, p_dsv);
+    let f: OmSetRtFn = std::mem::transmute(orig);
     f(this, num_views, pp_rtvs, p_dsv)
 }
 
@@ -1344,6 +1375,26 @@ pub(crate) fn dsv_texture(view: *mut c_void) -> *mut c_void {
         None => std::ptr::null_mut(),
     }
 }
+
+// Per-context OMSetRenderTargets event counts: which contexts actually issue
+// output-merger state changes in-world. Paired with draw_stats() this answers
+// "is the scene-rendering context hooked and active at all".
+static OM_PER_CTX: OnceLock<Mutex<std::collections::HashMap<usize, u64>>> = OnceLock::new();
+
+pub(crate) fn note_om_event(this: *mut c_void) {
+    let mut m = OM_PER_CTX
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap();
+    *m.entry(this as usize).or_insert(0) += 1;
+}
+
+pub(crate) fn om_per_ctx() -> Vec<(usize, u64)> {
+    match OM_PER_CTX.get() {
+        Some(m) => m.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect(),
+        None => Vec::new(),
+    }
+}
 // Draw workload grouped by bound DSV view: draws, and vertices/indices submitted.
 static DSV_WORK: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
     OnceLock::new();
@@ -1476,6 +1527,32 @@ pub(crate) unsafe extern "system" fn thunk_draw_i_ind(this: *mut c_void, p_args:
     f(this, p_args, offset)
 }
 
+// ExecuteCommandList census: the draw hooks see ~zero geometry on every hooked
+// context while OM state changes churn on one of them, so the scene may render
+// by replaying command lists recorded elsewhere. Slot 58 = C++ declaration
+// index 51 + 7 base methods, cross-checked against the verified anchors
+// (Map=14, OMSetRenderTargets=33, ClearDepthStencilView=53).
+static ECL_SEEN: AtomicU64 = AtomicU64::new(0);
+static ECL_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) unsafe extern "system" fn thunk_execute_command_list(
+    this: *mut c_void,
+    p_command_list: *mut c_void,
+) {
+    let n = ECL_SEEN.fetch_add(1, Ordering::Relaxed);
+    let k = ECL_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if k < 5 {
+        log(format!("ecl#{} ctx={:p} list={:p}", n, this, p_command_list));
+    }
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
+        std::mem::transmute(ORIG_EXECUTE_COMMAND_LIST.load(Ordering::Relaxed));
+    f(this, p_command_list)
+}
+
+pub(crate) fn ecl_count() -> u64 {
+    ECL_SEEN.load(Ordering::Relaxed)
+}
+
 pub(crate) unsafe extern "system" fn thunk_om_set_dss(this: *mut c_void, dss: *mut c_void, stencil_ref: u32) {
     let f: OmSetDssFn = std::mem::transmute(ORIG_OM_SET_DSS.load(Ordering::Relaxed));
     let prev = LAST_DSS.load(Ordering::Relaxed);
@@ -1509,4 +1586,329 @@ pub(crate) fn dsv_work_reset() {
     if let Some(m) = DSV_WORK.get() {
         m.lock().unwrap().clear();
     }
+}
+// ---------------------------------------------------------------------------
+// QI probe (FC3_TAA_QIPROBE=1).
+//
+// Mystery: OMSetRenderTargets fires ~50x/frame on the first immediate context
+// while every hooked draw slot stays at ~0 calls across all 16 hooked contexts
+// (s69). Hypothesis: the engine QueryInterface's a context/device for an
+// extended interface (ID3D11DeviceContext1..4 / ID3D11Device1..4) and submits
+// geometry through the returned wrapper object, which carries its own vtable
+// that the base hooks never patch.
+//
+// This section hooks slot 0 (QueryInterface) on every hooked context and the
+// device, logs each distinct (object, IID) pair with the returned pointer, and
+// when a *different* object comes back for an extended D3D interface it patches
+// that wrapper's own vtable with counting thunks. Device-wrapper deferred
+// contexts are handed to ensure_obs_hooks so their workload becomes visible.
+// ---------------------------------------------------------------------------
+
+use crate::hooks::{hook_wrap_slot, ORIG_QI_CTX, ORIG_QI_DEV};
+
+static WRAP_ORIG: OnceLock<Mutex<std::collections::HashMap<(usize, usize), usize>>> =
+    OnceLock::new();
+static QI_LOG_SEEN: OnceLock<Mutex<std::collections::HashSet<(usize, [u8; 16])>>> =
+    OnceLock::new();
+static WRAP_VTS: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+
+// Wrapper call counters, keyed by kind.
+static WRAP_DI: AtomicU64 = AtomicU64::new(0);    // context wrapper DrawIndexed
+static WRAP_DII: AtomicU64 = AtomicU64::new(0);   // context wrapper DrawIndexedInstanced
+static WRAP_OMRT: AtomicU64 = AtomicU64::new(0);  // context wrapper OMSetRenderTargets
+static WRAP_ECL: AtomicU64 = AtomicU64::new(0);   // context wrapper ExecuteCommandList
+static WRAP_CDC: AtomicU64 = AtomicU64::new(0);   // device wrapper CreateDeferredContext
+static WRAP_GIC: AtomicU64 = AtomicU64::new(0);   // device wrapper GetImmediateContext
+static WRAP_FIRST_LOG: AtomicU32 = AtomicU32::new(0);
+
+// Slot-kind tags for the (object, slot) orig map — same indices as the vtable.
+const WK_DI: usize = 12;
+const WK_DII: usize = 20;
+const WK_OMRT: usize = 33;
+const WK_ECL: usize = 58;
+const WK_CDC: usize = 27;
+const WK_GIC: usize = 40;
+
+const fn guid_bytes(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> [u8; 16] {
+    [
+        (d1 & 0xff) as u8,
+        ((d1 >> 8) & 0xff) as u8,
+        ((d1 >> 16) & 0xff) as u8,
+        ((d1 >> 24) & 0xff) as u8,
+        (d2 & 0xff) as u8,
+        ((d2 >> 8) & 0xff) as u8,
+        (d3 & 0xff) as u8,
+        ((d3 >> 8) & 0xff) as u8,
+        d4[0],
+        d4[1],
+        d4[2],
+        d4[3],
+        d4[4],
+        d4[5],
+        d4[6],
+        d4[7],
+    ]
+}
+
+const IID_CTX: [u8; 16] =
+    guid_bytes(0xc0bfa96c, 0xe089, 0x44fb, [0x8e, 0xaf, 0x26, 0xf8, 0x79, 0x61, 0x90, 0xda]);
+const IID_CTX1: [u8; 16] =
+    guid_bytes(0xbb2c6faa, 0xb5fb, 0x4082, [0x8e, 0x6b, 0x38, 0x8b, 0x8c, 0xfa, 0x90, 0xe1]);
+const IID_CTX2: [u8; 16] =
+    guid_bytes(0x420d5b32, 0xb90c, 0x4da4, [0xbe, 0xf0, 0x35, 0x9f, 0x6a, 0x24, 0xa8, 0x3a]);
+const IID_CTX3: [u8; 16] =
+    guid_bytes(0xb4e3c01d, 0xe79e, 0x4637, [0x91, 0xb2, 0x51, 0x0e, 0x9f, 0x4c, 0x9b, 0x8f]);
+const IID_CTX4: [u8; 16] =
+    guid_bytes(0x917600da, 0xf58c, 0x4c33, [0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24]);
+const IID_DEV: [u8; 16] =
+    guid_bytes(0xdb6f6ddb, 0xac77, 0x4e88, [0x82, 0x53, 0x81, 0x9d, 0xf9, 0xbb, 0xf1, 0x40]);
+const IID_DEV1: [u8; 16] =
+    guid_bytes(0xa04bfb29, 0x08ef, 0x43d6, [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86]);
+const IID_DEV2: [u8; 16] =
+    guid_bytes(0x9d06dffa, 0xd1e5, 0x4d07, [0x83, 0xa8, 0x1b, 0xb1, 0x23, 0xf2, 0xf8, 0x41]);
+const IID_DEV3: [u8; 16] =
+    guid_bytes(0xa05c8c37, 0xd2c6, 0x4732, [0xb3, 0xa0, 0x9c, 0xe0, 0xb0, 0xdc, 0x9a, 0xe6]);
+const IID_DEV4: [u8; 16] =
+    guid_bytes(0x8992ab71, 0x02e6, 0x4b8d, [0xba, 0x48, 0xb0, 0x56, 0xdc, 0xda, 0x42, 0xc4]);
+const IID_MT: [u8; 16] =
+    guid_bytes(0x9b7e4e00, 0x342c, 0x4106, [0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0]);
+
+fn iid_name(b: &[u8; 16]) -> &'static str {
+    if *b == IID_CTX { return "ID3D11DeviceContext"; }
+    if *b == IID_CTX1 { return "ID3D11DeviceContext1"; }
+    if *b == IID_CTX2 { return "ID3D11DeviceContext2"; }
+    if *b == IID_CTX3 { return "ID3D11DeviceContext3"; }
+    if *b == IID_CTX4 { return "ID3D11DeviceContext4"; }
+    if *b == IID_DEV { return "ID3D11Device"; }
+    if *b == IID_DEV1 { return "ID3D11Device1"; }
+    if *b == IID_DEV2 { return "ID3D11Device2"; }
+    if *b == IID_DEV3 { return "ID3D11Device3"; }
+    if *b == IID_DEV4 { return "ID3D11Device4"; }
+    if *b == IID_MT { return "ID3D11Multithread"; }
+    "?"
+}
+
+fn iid_hex(b: &[u8; 16]) -> String {
+    b.iter().map(|x| format!("{:02x}", x)).collect()
+}
+
+unsafe fn read_iid(riid: *const u8) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    if !riid.is_null() {
+        std::ptr::copy_nonoverlapping(riid, out.as_mut_ptr(), 16);
+    }
+    out
+}
+
+fn wrap_orig(this: *mut c_void, slot: usize) -> *mut c_void {
+    match WRAP_ORIG.get() {
+        Some(m) => {
+            let g = m.lock().unwrap().get(&(this as usize, slot)).copied();
+            g.unwrap_or(0) as *mut c_void
+        }
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Hook a wrapper object's vtable for the given interface family.
+unsafe fn hook_wrapper(out: *mut c_void, is_ctx: bool) {
+    let vt = *(out as *mut *mut c_void);
+    if vt.is_null() {
+        return;
+    }
+    {
+        let mut seen = WRAP_VTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        if !seen.lock().unwrap().insert(vt as usize) {
+            return;
+        }
+    }
+    let map = WRAP_ORIG.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    log(format!(
+        "qi-wrap: hooking {} wrapper {:p} vtable={:p}",
+        if is_ctx { "context" } else { "device" },
+        out,
+        vt
+    ));
+    if is_ctx {
+        hook_wrap_slot("wrap DrawIndexed", out, WK_DI, w_thunk_draw_indexed as *mut c_void, map);
+        hook_wrap_slot("wrap DrawIndexedInstanced", out, WK_DII, w_thunk_draw_ii as *mut c_void, map);
+        hook_wrap_slot("wrap OMSetRenderTargets", out, WK_OMRT, w_thunk_omset_rt as *mut c_void, map);
+        hook_wrap_slot("wrap ExecuteCommandList", out, WK_ECL, w_thunk_ecl as *mut c_void, map);
+    } else {
+        hook_wrap_slot("wrap CreateDeferredContext", out, WK_CDC, w_thunk_create_deferred as *mut c_void, map);
+        hook_wrap_slot("wrap GetImmediateContext", out, WK_GIC, w_thunk_get_imm_ctx as *mut c_void, map);
+    }
+}
+unsafe fn qi_probe_impl(
+    this: *mut c_void,
+    riid: *const u8,
+    ppv: *mut *mut c_void,
+    orig: *mut c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(*mut c_void, *const u8, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(orig);
+    let hr = f(this, riid, ppv);
+    if hr != 0 || ppv.is_null() || riid.is_null() {
+        return hr;
+    }
+    let out = *ppv;
+    let iid = read_iid(riid);
+    let fresh = {
+        let mut seen = QI_LOG_SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        seen.lock().unwrap().insert((this as usize, iid))
+    };
+    if fresh {
+        let name = iid_name(&iid);
+        if name == "?" {
+            log(format!(
+                "qi: this={:p} riid={} out={:p} hr=0 (unknown IID)",
+                this,
+                iid_hex(&iid),
+                out
+            ));
+        } else if out != this {
+            log(format!(
+                "qi: this={:p} riid={} out={:p} hr=0 (WRAPPER)",
+                this, name, out
+            ));
+        } else {
+            log(format!("qi: this={:p} riid={} out=same hr=0", this, name));
+        }
+    }
+    // Extended-interface wrappers are separate objects; patch their vtables.
+    if out != this && !out.is_null() {
+        let is_ctx = iid == IID_CTX1 || iid == IID_CTX2 || iid == IID_CTX3 || iid == IID_CTX4;
+        let is_dev = iid == IID_DEV1 || iid == IID_DEV2 || iid == IID_DEV3 || iid == IID_DEV4;
+        if is_ctx || is_dev {
+            hook_wrapper(out, is_ctx);
+        }
+    }
+    hr
+}
+
+pub(crate) unsafe extern "system" fn thunk_qi_probe_ctx(
+    this: *mut c_void,
+    riid: *const u8,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    qi_probe_impl(this, riid, ppv, ORIG_QI_CTX.load(Ordering::Relaxed))
+}
+
+pub(crate) unsafe extern "system" fn thunk_qi_probe_dev(
+    this: *mut c_void,
+    riid: *const u8,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    qi_probe_impl(this, riid, ppv, ORIG_QI_DEV.load(Ordering::Relaxed))
+}
+
+unsafe fn wrap_first_log(tag: &str, this: *mut c_void, detail: &str) {
+    if WRAP_FIRST_LOG.fetch_add(1, Ordering::Relaxed) < 40 {
+        log(format!("wrap: {} this={:p} {}", tag, this, detail));
+    }
+}
+
+pub(crate) unsafe extern "system" fn w_thunk_draw_indexed(
+    this: *mut c_void,
+    p_idx: *mut c_void,
+    start: u32,
+    count: u32,
+    start_inst: u32,
+) {
+    WRAP_DI.fetch_add(1, Ordering::Relaxed);
+    wrap_first_log("DrawIndexed", this, &format!("count={} startInst={}", count, start_inst));
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32) =
+        std::mem::transmute(wrap_orig(this, WK_DI));
+    f(this, p_idx, start, count, start_inst)
+}
+
+pub(crate) unsafe extern "system" fn w_thunk_draw_ii(
+    this: *mut c_void,
+    count_per_instance: u32,
+    instance_count: u32,
+    start_idx: u32,
+    base_vertex: i32,
+    start_inst: u32,
+) {
+    WRAP_DII.fetch_add(1, Ordering::Relaxed);
+    wrap_first_log(
+        "DrawIndexedInstanced",
+        this,
+        &format!("cpi={} inst={}", count_per_instance, instance_count),
+    );
+    let f: unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32) =
+        std::mem::transmute(wrap_orig(this, WK_DII));
+    f(this, count_per_instance, instance_count, start_idx, base_vertex, start_inst)
+}
+
+pub(crate) unsafe extern "system" fn w_thunk_omset_rt(
+    this: *mut c_void,
+    num_views: u32,
+    pp_rtv: *const *mut c_void,
+    p_dsv: *mut c_void,
+) {
+    WRAP_OMRT.fetch_add(1, Ordering::Relaxed);
+    wrap_first_log("OMSetRenderTargets", this, &format!("num={}", num_views));
+    let f: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void) =
+        std::mem::transmute(wrap_orig(this, WK_OMRT));
+    f(this, num_views, pp_rtv, p_dsv)
+}
+
+pub(crate) unsafe extern "system" fn w_thunk_ecl(
+    this: *mut c_void,
+    p_list: *mut c_void,
+    restore_state: i32,
+) {
+    WRAP_ECL.fetch_add(1, Ordering::Relaxed);
+    wrap_first_log("ExecuteCommandList", this, "");
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, i32) =
+        std::mem::transmute(wrap_orig(this, WK_ECL));
+    f(this, p_list, restore_state)
+}
+
+pub(crate) unsafe extern "system" fn w_thunk_create_deferred(
+    this: *mut c_void,
+    flags: u32,
+    pp_deferred: *mut *mut c_void,
+) -> HRESULT {
+    WRAP_CDC.fetch_add(1, Ordering::Relaxed);
+    let f: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(wrap_orig(this, WK_CDC));
+    let hr = f(this, flags, pp_deferred);
+    if hr == 0 && !pp_deferred.is_null() && !(*pp_deferred).is_null() {
+        let ctx = *pp_deferred;
+        wrap_first_log("CreateDeferredContext", this, &format!("ctx={:p} flags={}", ctx, flags));
+        // Make the new context's workload visible to the normal observers.
+        ensure_obs_hooks(ctx);
+    }
+    hr
+}
+
+pub(crate) unsafe extern "system" fn w_thunk_get_imm_ctx(
+    this: *mut c_void,
+    pp_ctx: *mut *mut c_void,
+) -> HRESULT {
+    WRAP_GIC.fetch_add(1, Ordering::Relaxed);
+    let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(wrap_orig(this, WK_GIC));
+    let hr = f(this, pp_ctx);
+    if hr == 0 && !pp_ctx.is_null() && !(*pp_ctx).is_null() {
+        let ctx = *pp_ctx;
+        wrap_first_log("GetImmediateContext(wrapper)", this, &format!("ctx={:p}", ctx));
+        ensure_obs_hooks(ctx);
+    }
+    hr
+}
+
+/// (DrawIndexed, DrawIndexedInstanced, OMSetRT, ECL, CreateDeferred, GetImmCtx)
+/// seen on extended-interface wrappers.
+pub(crate) fn wrap_stats() -> (u64, u64, u64, u64, u64, u64) {
+    (
+        WRAP_DI.load(Ordering::Relaxed),
+        WRAP_DII.load(Ordering::Relaxed),
+        WRAP_OMRT.load(Ordering::Relaxed),
+        WRAP_ECL.load(Ordering::Relaxed),
+        WRAP_CDC.load(Ordering::Relaxed),
+        WRAP_GIC.load(Ordering::Relaxed),
+    )
 }

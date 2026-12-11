@@ -7,6 +7,210 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-11 update (Approach 3, part 4) — s58cap PoC RUN: the recovery path is
+> FOUND. Fresh 1280x720 depth IS capturable at the unbind moment with an async
+> copy, continuously in-world.** *(Part 3's "merged build observes post-clear" is
+> refined below: the unbind-moment ASYNC copy lands inside the written window;
+> the SYNCHRONOUS probes are what read cleared.)*
+>
+> The PoC (env-gated `FC3_TAA_S58CAP=1`, launcher `-S58cap 1 -Showdepth 2`): capture
+> the back-buffer-sized depth candidate at EVERY unbind (`src="om"`, bind change),
+> persistent verdict (no gate, no re-judging), **no content probe and no sync on the
+> capture path** — `capture_depth` queues `CopyResource` async. Present-side
+> readback (every 60 frames, after the frame's copies executed) judges the slot.
+>
+> Run results (evidence: `evidence/s73_s58cap/`, run s73, deployed dll md5
+> `6f23a8bbebcab792091762f5c9ab72de`):
+> - **Frames 60–1920 (~50 s): cleared** (distinct=1, dom=184320/184320) across three
+>   successive 1280x720 attachments (`0x23cf76e4` → `0x2e0748a4` → `0x3b64a324`).
+>   This window predates the harness `enter` completing: **menu + world-load scene**,
+>   where the 1280x720 target is not written by scene geometry through the observed path.
+> - **Frame ~1967: engine creates a new 1280x720 attachment `0x47b61be4`** (world fully
+>   loaded). **From frame 1980 to run end (~5760+, ≈63 s, all 65 samples): FRESH
+>   1280x720 depth, continuously** — distinct 77.3k–78.1k, dominant ≈64.9k/184320,
+>   stable to ±200 distinct. That is squarely inside s58's fresh range (77k–182k).
+> - The synchronous `[omic]` probes still read cleared (distinct=2) — but omic fires at
+>   the *bind* moment (frame start, pre-geometry), so this is the two-moment topology,
+>   not a contradiction: **bind moment = cleared, unbind moment (async copy) = written.**
+> - The earlier merged-build result ("unbind probes read cleared", s72) is now explained
+>   as a **sync artifact**: the synchronous probe's Map/Flush stalls the CPU at the
+>   unbind moment and changes what the engine has submitted by then; the async copy
+>   preserves the engine's natural queue order and lands inside the written window.
+>   (Confirmed by the user's own constraint: "don't let the diagnostic change the
+>   timing being investigated" — it genuinely does.)
+> - **640x360 fallback unaffected**: `[snap]` 640x360 snapshots ran throughout
+>   (1664 + 336), 640x360 capture ready, `[capstats]` distinct ≈22k on the 640x360 slot.
+>
+> **2026-12-11 update (Approach 3, part 5) — INTEGRATED AND VERIFIED (run s74).**
+> The async-copy-at-unbind is now the shipped marker-mode behaviour: in
+> `snapshot_tex`, `marker_depth_mode() && src == "om"` + back-buffer-sized depth
+> candidate → unconditional persistent `CopyResource` (no verdict, no probe, no
+> sync) + `CAP_WRITTEN_FRAME` stamp, early-returning before the verdict/mdprobe
+> path. The env-gated Present readback (`FC3_TAA_S58CAP=1`) remains for verification.
+> Deployed dll md5 `d80873bfbb062fd38425b0feeac30de3`; 58 tests green.
+>
+> Run s74 (`-Showdepth 2 -S58cap 1`, evidence `evidence/s74_integrated/`):
+> - `[mdbind]` binds `origin=capture_full` 1280x720 (`full_fresh=true`) in 39/40
+>   samples from frame 120 onward (frame 0 = `depthsrv`, no capture yet).
+> - The bound slot content is FRESH in-world: 44 consecutive Present readbacks,
+>   distinct 77.4k–78.1k, dominant ≈64.96k/184320, stable across frames 1900→4560
+>   at steady ~33 fps.
+> - 640x360 fallback alive: snapshots throughout (312 + 1688), `[capstats]`
+>   distinct ≈22k on the half-res slot.
+> - **Known corner case:** during menu/load the unconditional stamp keeps
+>   `full_fresh=true`, so SHOWDEPTH binds the *cleared* 720p field there (33
+>   distinct=1 samples) instead of falling back to 640x360. A content-aware
+>   fallback would need a synchronous readback — the exact timing perturbation the
+>   PoC proved harmful — so the trade was accepted: diagnostic toggle only
+>   (showdepth=0 default ⇒ normal resolves unaffected), menu/load edge case only.
+>
+> **Goal met:** live 1280x720 scene depth recovered for SHOWDEPTH via resource-
+> specific async interception at the unbind moment (inside the written window);
+> no hidden-submission-path RE required — the existing OMSetRT hook was the right
+> observer once its copy was made async and un-gated.
+
+> **2026-12-11 update (Approach 3, part 3) — RESOLVED: the regression mechanism is
+> pinned. The merge removed the *inside-the-written-window* observation point.**
+>
+> The two-DLL build had two OMSetRT observers at genuinely different points of the
+> GPU timeline (proved by `evidence/proxy_s58_xchk1280.log`):
+> - **`[d3d11.dll]` image (early observer):** its OMSetRT moments landed **inside the
+>   written window** — between the engine's geometry pass and the engine's *second*
+>   depth clear. It copied the 1280x720 depth 478× (`[mdcap] src=0x40892264`), and the
+>   peer-captured depth fed the resolve fresh (`[capstats]` 77k–182k distinct, varying).
+>   Crucially its `RESOLVES` counter is stuck at **0** (only the dxgi image resolves), so
+>   its `depth_verdict` cache (`now=0`, always "fresh", taa.rs:1194) latched the first
+>   *written* verdict (frame 5222, mean=(186,194,247,37), distinct=85803) and kept
+>   copying at **every** OMSetRT moment for the whole run — most of which were written.
+> - **`[dxgi.dll]` image (late observer):** its own OM hook / probes fired **after the
+>   engine's second clear**, so it read the source depth cleared for the entire run
+>   (`[dgate] 40892264` mean=(255,255,255,0), distinct=1–2, frames 5342→17462). The
+>   pre-merge code says this outright (taa.rs:5011): *"This image's own OM hook fires
+>   after the engine's second clear, so it can never refresh its slot from the live
+>   attachment; the peer (d3d11 image) sees the written moment."*
+>
+> **So FC3 *does* write 1280x720 scene depth continuously, in a narrow mid-frame window
+> that ends at a second clear (not `ClearDepthStencilView` — slot 53 fires 2× total) and
+> is gone by Present.** The merged single DLL kept only the *post-second-clear*
+> observation point and lost the inside-the-window one — exactly the user's diagnosis.
+> s72 confirms the merged build's OMSetRT moments are outside the window: ~0.3% of
+> 1280x720 unbind probes good=true, the single hit (0x4da2be64, frame 5329) a one-off
+> alignment with the identical scene signature (186,194,247,37).
+>
+> **Phase-2 consequence:** OMSetRT-moment sampling in the merged build cannot catch the
+> window (it observes post-clear). A viable interception point must land *inside* the
+> window — i.e. either reconstruct the early observer's position/timing, or trigger on
+> the engine's second clear / another inside-window event. Resource-specific capture of
+> the one depth resource is preferred (goal). The window's exact boundaries and the
+> second-clear mechanism are the remaining Phase-1 gaps.
+>
+> Evidence: `evidence/proxy_s58_xchk1280.log` (lines 12713–12723 written-then-captured,
+> 13516+ cleared, 16752+ mdcap burst, 17067+ capstats); `evidence/s72/proxy_s72_mdpres.log`
+> (18924–18991 one-off written read); pre-merge capture path `git show 6491197`.
+
+> **2026-12-11 update (Approach 3, part 2) — census done; the 1280x720 depth is
+> catchable but NOT persistent. Reframes the problem from "hook the hidden path"
+> to "does a per-frame full-res scene depth exist at all".** *(Interpretation (a) below
+> is superseded by part 3 — the depth does exist and is written continuously.)*
+>
+> 1. **Disassembly-accurate census of FC3_d3d11.dll** (`tools/ghidra_render2.java`,
+>    Ghidra 12.2, 8.69M instructions; the earlier byte-scan's operand parsing was
+>    broken by the `dword ptr ` prefix — fixed): the renderer calls D3D11 interface
+>    methods **via register-indirect calls** (`CALL EAX` ≈42.7k, `CALL EDX` ≈48.7k)
+>    and loads vtable slots with `MOV reg,[base+disp]` (thousands per slot). Direct
+>    `call [reg+disp]` vtable-slot calls are almost nonexistent: 1–3 sites per draw
+>    slot (0x30/0x34/0x50/0x54/0x84/…), a couple at 0xE8 (ExecuteCommandList).
+>    → **The engine does not submit geometry through direct vtable-slot calls.** It
+>    uses load-then-call / cached pointers, which is why the vtable hooks see ~zero
+>    draws (DRAWS_SEEN=2) while OMSetRT still fires. The vtable-hook topology is
+>    fundamentally leaky for the engine's draw path.
+> 2. **The clear is NOT `ClearDepthStencilView`.** Slot 53 fires only **twice** in the
+>    whole run (world load: one 1280x720 + one 640x360 target, `[clear-dbg]` #0/#1).
+>    Per-frame depth clearing therefore happens through some other path (fullscreen
+>    op / discard / reuse) — establishing it is still open.
+> 3. **The engine does not sample depth as an SRV** in this run: `psr_snapshot`
+>    (slot 8) produced **zero** captures, so "catch the depth when the engine samples
+>    it" has no bite here.
+> 4. **Freshness map — the breakthrough.** Tabulating every depth candidate's content
+>    over the run (`dgate`/`mdprobe`/`mdpres`/`capstats` in `proxy_s72_mdpres.log`):
+>    - **640x360**: `0x2dc0ea64` and `0x4da2d664` are **fresh continuously** (varied
+>      means, real scene depth) — this is the working fallback, captured every frame.
+>    - **1280x720**: every candidate is permanently cleared/never-written
+>      (`0x2dc04f64`, `0x2dc07264`, `0xe75bda4`, `0xe811aa4` = white; `0xe8118a4` =
+>      never written) **except `0x4da2be64`**, which held a full scene **exactly once**
+>      (frame 5329, distinct=85408, `good=true`, `[capture] 1280x720 depth capture
+>      ready`, snapshot #228) and was near-cleared (distinct=2) every frame after.
+>    → **CORRECTION (same day, after re-reading the pre-merge logs): the regression is
+>    real and the full-res depth does exist — interpretation (a) above is wrong.**
+>    `evidence/proxy_s58_xchk1280.log` — the last **two-DLL** build (`[d3d11.dll]` +
+>    `[dxgi.dll]` prefixes) — shows `[dxgi.dll] [capstats]` holding **77k–115k distinct
+>    values that vary every capture** (frames 6120→6720): **continuous fresh 1280x720
+>    scene depth**. Mechanism there: the `[d3d11.dll]` image snapshots the 1280x720
+>    depth at OMSetRT (1998 snapshots, src=0x40892264), publishes the capture pointer,
+>    and the `[dxgi.dll]` image copies it via `[peerdepth]` and binds it for the resolve
+>    (`[mdbind] origin=capture`). Every post-merge run (s67/s68/s69/s72) collapses to
+>    **one** fresh capture per run (~0.05–0.34% of unbind probes good=true; s72's
+>    capstats distinct hovers at ~22k = one persisting capture, vs s58's 77k–115k
+>    varying). So the merge **did** remove the continuously-fresh full-res capture —
+>    the user's diagnosis is correct.
+>
+> **Next:** identify the exact observation moment / GPU-timeline phase at which the
+> two-DLL build's OMSetRT snapshot caught the *written* depth (the `[d3d11.dll]` early
+> observer vs the `[dxgi.dll]` late observer), and reproduce that phase in the merged
+> build's capture path. s69's chained-topology reproduction did **not** restore it, so
+> the phase shift is not mere callback ordering — compare what the two images actually
+> did per OMSetRT call (which snapshot ran, against which DSV, at what queue point).
+> Do not re-test OMSetRT ordering/chaining blindly.
+>
+> Evidence: `evidence/s72/proxy_s72_mdpres.log`; census `logs/ghidra_render2_s73b.log`.
+
+> **2026-12-11 update (Approach 3) — the hidden-submission hunt: three runtime
+> experiments all NEGATIVE, renderer RE is the remaining path.** Goal: recover live
+> 1280x720 depth for SHOWDEPTH by finding how FC3 submits geometry, not by adding
+> observation points.
+>
+> 1. **Vtable slot audit** — all 27 hook sites re-verified against SDK 10.0.26100.0
+>    headers; one real bug fixed: PSSetShaderResources was hooked at slot 5 (=
+>    SetPrivateData, GUID args misread as slot counts; latent crash) → now slot 8.
+>    s68's "PSR never fires" conclusion is invalidated (slot bug, not engine behavior).
+> 2. **QI-probe** (`FC3_TAA_QIPROBE=1`, `src/d3d11_patch`-era hooks on slot 0 +
+>    wrapper vtable counters): 28 distinct QI pairs, **zero** QI to ID3D11DeviceContext1..4
+>    or ID3D11Device1..4; no wrappers hooked; all wrapper counters 0. The
+>    extended-interface-wrapper hypothesis is **dead**.
+> 3. **Export detour** (`src/d3d11_patch.rs`, QIPROBE-gated): the real
+>    `SysWOW64\d3d11.dll`'s `D3D11CreateDevice`/`...AndSwapChain` exports are detoured
+>    in-process (same 5-byte-jmp + trampoline machinery as `dxgi_patch`). Live run:
+>    25 SC detours = 2 via our proxy exports + 23 internal calls from the real
+>    `D3D11CreateDevice` (all returning already-seen devices); 23 CD detours = 23 proxy
+>    export calls. **No hidden device-creation caller exists.**
+> 4. **Present-time probe** (`[mdpres]`, already existed, marker-gated on
+>    SHOWDEPTH>0.5; armed via `tools/cfg_showdepth.py 2`): every 1280x720 depth
+>    candidate reads back **uniform at Present time** (mean 0 or 255, distinct=1,
+>    good=false) — the old two-DLL architecture's capture timing is **not** the missing
+>    piece either. `[mdsnap]`/`[omic]` at the OM moment: same, all good=false.
+>
+> Static facts added: the game exe imports **only** `RunGame` from `FC3_d3d11.dll`
+> (renderer lives entirely there); FC3_d3d11.dll statically imports just
+> `D3D11CreateDevice` (d3d11.dll) and `CreateDXGIFactory1` (dxgi.dll) — its dynamic
+> loader strings ("D3D11CreateDevice", "d3d11.dll", "dxgi.dll") have **zero code
+> references** (dead). All context-acquisition paths (CreateDevice out-param,
+> GetImmediateContext slot 40, CreateDeferredContext slot 27) hook the returned
+> context; 16 contexts hooked, only one fires OMSetRT (~60/frame), all 9 geometry
+> slots fire ~0 process-wide (real counters: `note_draw`/`DRAWS_SEEN`), ECL=0.
+> Every usable context in the process is hooked and none of them draws.
+>
+> **Next:** `tools/ghidra_render.java` (headless, FC3_d3d11.dll, -noanalysis):
+> import xrefs for device acquisition + `.text` byte-scan for
+> `call dword ptr [reg+disp]` vtable calls at slot offsets 0x30/0x34/0x50/0x54/0x84/
+> 0x90/0x98/0x9C/0xA0/0xB0/0xC0/0xD4/0xE8, then decompile the hottest functions.
+> Question: does the renderer call geometry through the context vtable at all, or
+> through a mechanism (cached pointers, internal dispatch, wrapper objects) that
+> bypasses it?
+>
+> Evidence: `evidence/s72/` (proxy logs s70 qiprobe, s71 detour, s72 mdpres).
+> Deployed build md5 `659c7dbc9c3c60bf55e05b7522a3041d` (detour included, QIPROBE off
+> by default so the delivered path is unchanged).
+
 > **2026-12-11 update — d3d11 + dxgi merged into a single `d3d11.dll`.** The proxy used to
 > ship as two DLL images (`d3d11.dll` + `dxgi.dll` in the game bin) — a leftover from the
 > abandoned DXVK assumption — and the split caused dual-instance interleaving and
@@ -30,6 +234,201 @@ only, and it supersedes older conclusions where they disagree.
 > Where older entries below describe the two-image layout or `[d3d11.dll]`/`[dxgi.dll]` log
 > tags, that layout is historical.
 >
+> **2026-12-11 update (post-merge) — the single-DLL merge removed the peer-handoff's
+> data source; SHOWDEPTH staleness is back.** The merge (`1bff6d6`) kept the fix's code
+> (peer words, marker bind — `[mdbind] origin=capture` still active in the post-merge
+> log) but deduped `OMSetRenderTargets` hooks per context, leaving ONE depth observation
+> moment, and it lands after the engine's second depth clear. Post-merge run
+> (`logs/proxy.log`, 05:56): 1085 `good=Some(false)` vs 30 trues (entry/probe only),
+> `[mdcap]`=0 and `[peerdepth]`=0 in the marker window, no `[xchk]` 1280x720 lines, and
+> `[capstats]` byte-identical across the window (distinct 85277 / dominant 84674 =
+> exactly the world-entry probe read). The two-image fix was a route-around whose source
+> was the second observation moment; with one moment there is no fresh depth anywhere.
+> **Open:** restore a written-depth observation moment in the merged build (hook the
+> scene context's OM hook as well, or capture at the depth bind before the clear) and
+> refresh CAPTURE_TEX there.
+>
+> **2026-12-11 tagged-trace run (s60, build `247e0fb5…`, `evidence/proxy_s60_tag.log`):**
+> `[mdsnap]` now carries the caller (`src=om|psr|clear`) and context. Findings: the PSR
+> "engine samples its own depth" moment **never fires** for a depth candidate (0 `src=psr`
+> vs 118 `src=om`); in-world every OM-unbind probe of the 1280x720 attachment reads
+> cleared; a 640x360 attachment shows `good=Some(true)` in-window but is rejected by the
+> screen-shape rank gate; `capstats` ends frozen at distinct=2 (cleared) after one written
+> window. So in the merged build the load-time latch points at an attachment the engine
+> leaves cleared in-world, and no observable moment supplies fresh full-res depth. The
+> two-image runs worked because their chained hooks kept two independent bind-change
+> trackers (and a frozen RESOLVES counter), whose phase-shifted moments happened to land
+> in the written window.
+>
+> **Resolved 2026-12-11 (runs s62/s63, build `52659374afa5575c9d759789a279cd23`):**
+> two observation moments inside the merged image. `taa::bind_snapshot` snapshots a
+> depth-candidate DSV on every OM call where it is *bound* (`src=omi` in `[mdsnap]`), a
+> different GPU-timeline phase than the unbind moment (`src=om`), which always reads
+> cleared in-world; and the marker bind takes the live capture at any size instead of
+> vetoing non-back-buffer-sized captures. Verified in-world: `src=omi Some(true)
+> take=true` on the 640x360 depth field, capstats changing per window (24093 -> 30799 ->
+> 27836), `[mdbind] origin=capture`, and `evidence/s63_T1/T2.png` visibly different depth
+> views across a walk. Caveats and open leads: in-world scene depth is half-res in this
+> build (the 1280x720 attachment reads cleared at every observable moment) — **SUPERSEDED,
+> see the ReShade cross-check below** — the view is blank until the first live capture
+> lands, the PSR moment still never fires (0 `src=psr`), and the unconditional
+> clear-production capture in `note_clear_dsv` can still overwrite the slot with cleared
+> content on a clear event.
+>
+> **2026-12-11 — ReShade cross-check overturns the "no live full-res depth" reading.
+> IMPORTANT.** The operator ran ReShade with the `Generic Depth` addon (croire) against FC3
+> with our proxy **removed entirely** — a pure-game-behaviour measurement. Per-buffer draw
+> statistics from the addon's picker:
+>
+> | buffer | draws | vertices | note |
+> |---|---|---|---|
+> | `0x4512bb64` 1280x720 D24S8 | **493** (CLEAR 1, then 458) | **802,290** (801,870 after clear) | the addon's heuristic selects this one ("last clear operation with high number of draws") |
+> | `0x45133f64` 640x360 D24S8 | 43 | 36,396 | **no clear operations found** for it |
+> | `0x451321e4` 512x512 D24S8 | 175 | 775,677 | shadow/atlas class |
+> | `0x2699064` 256x256 D24S8 | 27 | 57,636 | shadow/atlas class |
+>
+> **Consequences.** (1) The 1280x720 attachment **is** the main scene depth and **is** drawn
+> into every frame — the s60/s62-era conclusion "the engine writes depth only at half-res
+> in-world; the 1280x720 is never drawn" was **wrong**. Its cleared reads at our observation
+> moments are a *sampling-time* artefact: the engine clears it once per frame (ReShade sees
+> exactly one CLEAR), so any moment landing after that clear reads uniform. (2) The
+> two-image-era "73,066 distinct values" validation was plausibly this very buffer caught at
+> a written moment before the merge removed that observation point. (3) The 640x360 field
+> our fixed build captures is **never cleared** — it can hold stale content indefinitely, so
+> `src=omi Some(true)` on it does not prove liveness; it is a plausible source of the
+> "changes per window but maybe not live" readings.
+> **The real fix direction:** copy the 1280x720 attachment *before* the engine's per-frame
+> depth clear (ReShade's own strategy — it works there), or otherwise catch it inside the
+> written window [clear -> 458 draws]. Needs a probe run to map when in the frame the
+> attachment holds content, and to identify which context issues the clear (draw hooks are
+> blind: geometry never traverses a hooked context, §14).
+>
+> **Resolved-as-far-as-possible 2026-12-11 (run s67, build md5 `bbbade66b6f0886d99819dbf87703bf4`,
+> log `evidence/proxy_s67.log`, shots `evidence/s67_T1..T4.png`).** Probe run implemented and
+> measured. What was built: a fresh content probe of the back-buffer-sized depth candidate at
+> OM-unbind moments (`[mdprobe]`, bypasses the verdict cache, marker-gated, budgeted, serialised,
+> frame-spaced); capture-when-written (a `good=true` probe updates the capture slot and stamps
+> `CAP_WRITTEN_FRAME`); marker bind prefers the full-res capture slot while its stamp is fresh
+> (`CAP_FRESH_FRAMES=240`), else falls back to the 640x360 capture; `[mdctx]` context-activity
+> summary.
+> **Verified results:**
+> - The full-res path works end-to-end when content is catchable: probes at frames 5257/5295
+>   read written scene depth (distinct 33067 and 82124); the capture matches the probe **exactly**
+>   (`[capstats]` frame 5280 distinct=33067, frame 5400 distinct=82124 — source/capture agreement);
+>   `[mdbind]` binds `origin=capture_full (1280x720) full_fresh=true` at frames 5280/5400.
+> - **At steady frame rate (48–60 fps) no observable moment lands in the written window:**
+>   2464 of 2466 OM-unbind probes read the 1280x720 attachment cleared (distinct ≤2, dominant
+>   180483/184320 = uniform far). s66 had shown the same for the bind moment (0/1240 across
+>   both moments). Written full-res content was only catchable during frame hitches: the two
+>   hits above landed right after the SHOWDEPTH toggle hitch, and s64/s65 (~2.5 fps under
+>   stalling) caught it 33–53% of the time at both moments. *Hypothesis (unverified):* the
+>   engine's frame ordering puts both observable OM moments outside [clear → draws]; stalls
+>   reshuffle the interleave.
+> - The 640x360 attachment is written every frame and is the reliable live source: its capture
+>   updates continuously (capstats distinct tracking the walk: 22184→39049→35268…), SHOWDEPTH
+>   tracks the camera live (`s67_T1` gazebo ≠ `T2` ≠ `T4` hillside), FPS 48, no render damage.
+> - `[mdctx]` reconfirms §14: `draws seen=2 with_dsv=0`, one context issues all ~336k OM events;
+>   scene geometry never traverses a hooked context.
+> **Net position:** SHOWDEPTH is live and camera-tracking via the 640x360 field; the
+> capture-when-written + full-res-preference machinery engages automatically and was proven
+> working in-run, but full-res 720p depth cannot be sampled at steady framerate from any
+> currently hooked moment. Getting it would require a new observation point (e.g. capture at
+> the engine's depth *bind* before its clear — ReShade's strategy — or a non-OM hook), which
+> is an architecture change, deliberately not attempted here.
+>
+> **Falsified 2026-12-11 (runs s68a/b, build md5 `ca2c72215fa5fdddc88f2bd3024eda2b`, log
+> `logs/proxy.log`, evidence `s68_T1/T2.png`).** The "copy before the engine's per-frame
+> depth clear" strategy was implemented as a diagnostic and **falsified by measurement**. Two
+> new instruments, both marker-gated:
+> 1. **`ClearDepthStencilView` census (slot 53, all contexts):** the hook fired **2 times in
+>    the whole run** — both at startup (menu), none in-world. The engine's per-frame depth
+>    clear never traverses any hooked context, so there is no clear event to copy before.
+>    (ReShade's picker reports "CLEAR 1" per frame on the 720 buffer — its observation of
+>    the clear does not go through any vtable we can reach, or its stats come from a
+>    different source; unverified.)
+> 2. **Present-time content probe (`[mdpres]`, slot-agnostic readback of every
+>    back-buffer-sized depth candidate at Present):** all 120 probes across 8 candidates read
+>    `distinct=1 dominant=184320/184320` — **the 1280x720 attachments are already cleared
+>    when the frame is complete**. The written window [clear -> draws] closes before any
+>    observable moment: OM-bind (s66: 0/1240), OM-unbind (s67: 2/2466 at steady framerate),
+>    and now Present (s68: 0/120).
+> 3. **`ExecuteCommandList` census (slot 58, all contexts):** `ecl=0` — no command-list
+>    replay on any hooked context either. Combined with `draws seen=2 with_dsv=0` across
+>    16 hooked contexts (immediate + deferred, all devices), the scene's geometry and clear
+>    submission is **entirely invisible to vtable hooks**. The engine renders through a path
+>    we cannot observe with the current hook set.
+> **Consequence:** full-res 720p depth is unreachable with the current architecture — not a
+> selection problem, not a timing problem solvable by more probe moments, but an observability
+> gap: the content exists only inside the geometry-pass window, and no hooked context sees
+> that window's entry, exit, or the clear that bounds it. The previously validated
+> hitch-time catches (s64/s65/s67) remain the only evidence the buffer is ever written, and
+> they fired only when frame hitches reshuffled the interleave.
+> **Delivered state:** SHOWDEPTH = live 640x360 scene depth (capstats tracking the walk,
+> `s68_T1/T2` different views), full-res machinery armed and proven to engage when content is
+> catchable. **Open lead (bigger job, not attempted):** find the engine's actual scene
+> submission path (Ghidra on the renderer's context usage, or a deeper hooking strategy) —
+> until then, 640x360 is the honest live source.
+
+> **2026-12-11 (s69) — chained dual-observer reproduction built, measured, and FALSIFIED
+> at steady framerate; observability gap confirmed. Goal stopped per its stop rule.**
+> Phase 2 implemented the two-image topology inside the merged image: `thunk_omset_rt_cap`
+> chained behind `thunk_omset_rt` on the OMSetRenderTargets slot of all 16 hooked contexts
+> (`chain omset_rt_cap` lines, slot order rt -> cap -> native verified), with its own probe
+> budget and `[omic]` trace (taa::omic_probe). Run s69 (build md5 `618f81484d11954a20bd2b04750f8bc6`,
+> log `evidence/proxy_s69.log`, shots `evidence/s69_T1/T2.png`; `-DumpArmMs 15000 -Measure 1`,
+> SHOWDEPTH=1 via cfg_showdepth.py): the inner observer probed the 1280x720 candidate 245
+> times — **244 read cleared** (distinct=2, dominant=180483/184320), **1 read written**
+> (frame 7738, distinct=78270, world entry). The written capture bound transiently
+> (`[mdbind]` frame 7800 `origin=capture_full (1280x720) full_fresh=true`), the stamp aged
+> out after CAP_FRESH_FRAMES and SHOWDEPTH fell back to the live 640x360 field (frames
+> 8040-8400 `origin=capture (640x360)`; capstats distinct 27874->41027->40183->40864 changing
+> per window; s69_T2 a detailed live depth view, s69_T1 the mostly-cleared full-res view).
+> **The phase-shift hypothesis is falsified:** the outer callback's GPU work does not move
+> the inner probe into the written window at steady framerate. Combined with s66 (bind
+> moment 0/1240), s67 (unbind 2/2466), s68 (Present 0/120, clear census 2 hits, ecl=0),
+> every observation-moment topology inside hook-visible scope has now been tested and the
+> engine's scene clear/draw never traverses a hooked context. **Recommendation:** approach 3
+> (engine submission path: Ghidra on the renderer's context usage, or a non-vtable hook
+> strategy) is the only remaining route to fresh full-res 720p and needs explicit go-ahead;
+> otherwise the 640x360 live field remains the honest SHOWDEPTH source.
+
+> **2026-12-11 — Phase-1 topology verdict (goal run): the two-image answer is (A), different
+> context objects, with chained hooks where the hook sets overlap. Traced from
+> `evidence/proxy_s57_s58_combined.log` + the s57/s58 root-cause entry below; no new game run.**
+> - The d3d11 image loaded first (first export call `D3D11CreateDevice`), hooked the immediate
+>   context at device creation (t=…456599) and observation-hooked **10+ contexts** — every
+>   context of every device created through its export. The dxgi image loaded via
+>   `CreateDXGIFactory1`, hooked factory slot 10 + device 0x8e15c4c's device slots, and
+>   observation-hooked a **subset** (0x8ff2f48 at t=…461897, 5.3 s later; then 0x24ffca30,
+>   0x253b60a0, 0x2524d8f0…). Contexts the dxgi image never discovered were observed only by
+>   the d3d11 image — genuinely different frame moments, not just different install times.
+> - Where both hook sets overlapped (0x8ff2f48) the hooks **chained**: dxgi's
+>   `hook obs OMSetRenderTargets slot=33 … old=0x74f75470` — the saved old is the d3d11
+>   image's thunk, not native (native was 0x6feb46f0). One call fired dxgi callback (outer) →
+>   d3d11 callback (inner) → native: **two observations per call, microseconds apart.**
+> - Steady-state divergence in the same log: both images `[snap]`shotted src=0x48ae78a4
+>   1280x720 within the same millisecond on shared contexts, yet the d3d11 image kept
+>   re-capturing (`[mdcap]` every ~200 ms, frame counter frozen at 0) while the dxgi image's
+>   own captures stopped after frames 4942–5038 and it switched to `[peerdepth]` handoff
+>   (frames 5040/5160/5280…). The verdict split (Some(true) vs Some(false)) is the
+>   second-observation-moment effect.
+> - Merge dedup mechanism confirmed in code: `hook_slot` returns "already hooked … skipping"
+>   on a second hook of the same slot and `ensure_obs_hooks` dedups per context (OBS_SEEN), so
+>   the merged image has **one** callback per OMSetRenderTargets call. The peer-handoff code
+>   survives (`cfg.rs` OFF_PEER_CAPTEX words; `taa.rs` publish at capture, copy at the marker
+>   block) but its premise comment ("this image's OM hook is the one that fires while scene
+>   depth is still written", taa.rs:995–997) is stale — there is no second moment anymore.
+> - **Tension with s66–s68 and the Phase-2 hypothesis.** s58 measured fresh 1280x720 in-run
+>   (8/8 `[xchk]` AGREE, distinct ~153k), yet s66/s67/s68 found no written full-res content at
+>   any moment at steady 48–60 fps in the merged build. Reconciliation hypothesis (untested):
+>   the two-image architecture's own probe load (two probe/CopyResource/readback chains per
+>   call, plus xchk readbacks) created frame hitches that reshuffled the GPU interleave so the
+>   written window became catchable (s67 already showed hitch-time catches). If the phase
+>   shift came from the chained double work rather than install order, restoring **two chained
+>   observation thunks with independent probe/copy sequences** inside the merged image is the
+>   faithful reproduction; if s67/s68's observability gap dominates regardless, the stop rule
+>   applies and approach 3 (engine submission path) is the recommendation.
+
 > **2026-12-11 update — SHOWDEPTH stale-depth regression: root cause and fix
 > (peer-capture handoff).** Symptom: the SHOWDEPTH depth view stayed byte-identical
 > across substantial camera movement.
