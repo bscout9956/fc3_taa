@@ -422,6 +422,11 @@ struct TaaParams {
     jitter_prev: [f32; 4],
     resolve: [f32; 4],
     inv_res: [f32; 4],
+    /// World -> clip of the history frames k-1, k-2, k-3, transposed on upload like
+    /// view_proj_prev. Only the cyclic accumulation (gCyclic.x) reads these.
+    view_proj_m2: [[[f32; 4]; 4]; 3],
+    /// x = 1 enables the cyclic accumulation; 0 keeps the EMA.
+    cyclic: [f32; 4],
 }
 
 impl TaaParams {
@@ -439,6 +444,8 @@ impl TaaParams {
             // w = enable the depth reprojection path.
             resolve: [0.0, 0.2, 0.0, 0.0],
             inv_res: [1.0 / w as f32, 1.0 / h as f32, 0.0, 0.0],
+            view_proj_m2: [identity(), identity(), identity()],
+            cyclic: [0.0; 4],
         }
     }
 }
@@ -669,6 +676,33 @@ static SRC_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SRC_W: AtomicU32 = AtomicU32::new(0);
 static SRC_H: AtomicU32 = AtomicU32::new(0);
 static SRC_FMT: AtomicU32 = AtomicU32::new(0);
+
+// --- Motion-correct cyclic accumulation (gCyclic) -----------------------------
+// A mod-3 ring of raw-frame colour textures. The current frame is gCurTex (identity
+// reprojection), so the ring only has to carry frames k-1, k-2, k-3; each present copies
+// the raw mirror (SRC_TEX) into RING_TEX[FRAME_N % 3] AFTER the resolve, so at the resolve
+// for frame k the three slots hold k-1, k-2, k-3 and the binding order is
+// RING_TEX[(FRAME_N - 1 - j) % 3] for slot j. VP_HIST carries the matching view-projections
+// (index 0 = k-1, pushed from vp_prev each present). Both are invalidated on resize.
+static RING_TEX: [AtomicPtr<c_void>; 3] = [
+    AtomicPtr::new(std::ptr::null_mut()),
+    AtomicPtr::new(std::ptr::null_mut()),
+    AtomicPtr::new(std::ptr::null_mut()),
+];
+static RING_SRV: [AtomicPtr<c_void>; 3] = [
+    AtomicPtr::new(std::ptr::null_mut()),
+    AtomicPtr::new(std::ptr::null_mut()),
+    AtomicPtr::new(std::ptr::null_mut()),
+];
+static RING_W: AtomicU32 = AtomicU32::new(0);
+static RING_H: AtomicU32 = AtomicU32::new(0);
+static RING_FMT: AtomicU32 = AtomicU32::new(0);
+/// Frame counter for the ring; incremented once per present after the resolve copy.
+static FRAME_N: AtomicU32 = AtomicU32::new(0);
+/// View-projections of frames k-1, k-2, k-3 (transposed, ready to upload), newest first.
+/// OnceLock<Mutex<..>> matches the DEPTH_SEEN/ALL_TEX pattern in this file; rustc 1.96
+/// rejects a LazyLock static initializer for this nested-array type.
+static VP_HIST: OnceLock<Mutex<[[[f32; 4]; 4]; 3]>> = OnceLock::new();
 
 // Readback only: a USAGE_STAGING texture we copy a resource into so we can look
 // at its bytes. Created on demand and sized to whatever is read back, because
@@ -922,16 +956,32 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     // The slot for this size, not whichever size was created last: with a per-size
     // cache those diverge, and copying into the wrong one silently mislabels the
     // capture the resolve goes on to read.
-    let ctex = {
+    let (ctex, csrv) = {
         let slots = CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
         match slots.lock().unwrap().get(&(w, h)) {
-            Some(s) => s.tex.0,
+            Some(s) => (s.tex.0, s.srv.0),
             None => return,
         }
     };
     let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
     f_copy(ctx, ctex, tex);
     CAPTURE_TEX.store(ctex, Ordering::Relaxed);
+    // A-E trace: capture executions while a depth marker is up, so "the marker
+    // refreshes the snapshot" is observable per image rather than inferred.
+    if marker_depth_mode() {
+        let t = MDCAP_TICK.fetch_add(1, Ordering::Relaxed);
+        if t % 120 == 0 {
+            let n = RESOLVES.load(Ordering::Relaxed);
+            log(format!(
+                "taa: [mdcap] frame={n} src={:p} dst={:p} {}x{}",
+                tex, ctex, w, h
+            ));
+        }
+    }
+    // Keep the borrowed SRV alias in step with the copied texture. ensure_capture only
+    // stores CAPTURE_SRV when the slot is first created, so a later re-copy of a
+    // different size would otherwise leave CAPTURE_SRV viewing a stale slot.
+    CAPTURE_SRV.store(csrv, Ordering::Relaxed);
     CAPTURE_W.store(w, Ordering::Relaxed);
     CAPTURE_H.store(h, Ordering::Relaxed);
     if CAPTURE_FIRST_LOGGED.swap(1, Ordering::Relaxed) == 0 {
@@ -942,6 +992,12 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     }
     CAPTURE_SRC.store(tex as usize as u64, Ordering::Relaxed);
     CAPTURED.store(1, Ordering::Relaxed);
+    // Publish for the peer image: while a depth-reading marker is up the dxgi image
+    // copies from this capture instead of binding its own slot, because this image's
+    // OM hook is the one that fires while scene depth is still written.
+    if marker_depth_mode() {
+        crate::cfg::peer_capture_set(ctex, w, h);
+    }
 }
 
 static SNAP_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -980,6 +1036,14 @@ static DEPTH_VERDICT: OnceLock<Mutex<std::collections::HashMap<usize, (bool, u32
     OnceLock::new();
 static DEPTH_PROBE_LOGGED: AtomicU32 = AtomicU32::new(0);
 static DGATE_SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
+/// Cap for the depth-candidate registry drain logs.
+static DEPTH_REG_DRAIN_LOGGED: AtomicU32 = AtomicU32::new(0);
+/// Call counters for the A-E trace cadence. RESOLVES only advances in the image that
+/// presents, so a frame-based rate limit degenerates to "every call" in the d3d11
+/// image; a call counter gives both images the same every-120th-callback cadence.
+static MDSNAP_TICK: AtomicU32 = AtomicU32::new(0);
+static MDCAP_TICK: AtomicU32 = AtomicU32::new(0);
+static MDVERDICT_TICK: AtomicU32 = AtomicU32::new(0);
 /// Cap for the source-vs-capture cross-check readbacks.
 static CAP_CMP_LOGGED: AtomicU32 = AtomicU32::new(0);
 
@@ -1029,6 +1093,24 @@ unsafe fn depth_verdict(
         Some(v) => v,
     };
     let good = stats.writes_depth();
+    // A-E trace on the publishing side: the source's stats at probe time, gated on
+    // the marker and rate-limited by call count. Compared against [capstats] (the
+    // capture's stats at present time) this is the source/capture agreement proof,
+    // independent of the 64-line verdict log budget.
+    if marker_depth_mode() {
+        let t = MDVERDICT_TICK.fetch_add(1, Ordering::Relaxed);
+        if t % 120 == 0 {
+            log(format!(
+                "taa: [mdverdict] frame={now} {:x} {}x{} distinct={} dominant={}/{}",
+                key,
+                w,
+                h,
+                stats.distinct,
+                stats.dominant,
+                stats.sampled
+            ));
+        }
+    }
     DEPTH_VERDICT
         .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
         .lock()
@@ -1127,8 +1209,27 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
         // Undecided: only while nothing proven has been captured, so a failed probe
         // can never throw away depth we already have.
         None => best == 0,
-        Some(true) => rank > best,
+        // Capture a better-shaped attachment, or - while a depth-reading diagnostic
+        // is showing - re-capture the current best so that view sees live depth
+        // instead of the one-shot snapshot. The verdict is cached between probes
+        // (DEPTH_PROBE_SPACING), so this per-frame re-copy is cheap and still gated
+        // against cleared buffers; normal resolves (and the pulse mode) keep the
+        // one-shot behaviour.
+        Some(true) => rank > best || (marker_depth_mode() && best != 0 && rank >= best),
     };
+    // A-E trace: which attachment this image sees unbind/sampler events for while a
+    // depth-reading marker is up, and what the gate decided. Per image and per frame
+    // cadence: every 120 resolved frames.
+    if marker_depth_mode() {
+        let t = MDSNAP_TICK.fetch_add(1, Ordering::Relaxed);
+        if t % 120 == 0 {
+            let n = RESOLVES.load(Ordering::Relaxed);
+            log(format!(
+                "taa: [mdsnap] frame={n} tex={:p} {}x{} fmt={} good={:?} rank={} best={} take={}",
+                tex, d.width, d.height, d.format, good, rank, best, take
+            ));
+        }
+    }
     if !take {
         let k = DGATE_SKIP_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 24 {
@@ -1435,6 +1536,14 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     let key = tex as usize;
     if !all.iter().any(|c| c.0 == key) {
         if all.len() >= DEPTH_ALL_CAP {
+            let k = DEPTH_REG_DRAIN_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 8 {
+                log(format!(
+                    "taa: [mdcapall] frame={} registry full at {}, draining oldest",
+                    RESOLVES.load(Ordering::Relaxed),
+                    DEPTH_ALL_CAP
+                ));
+            }
             for c in all.drain(..) {
                 release(c.1.0);
             }
@@ -2433,6 +2542,73 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     true
 }
 
+/// The mod-3 raw-frame ring for the cyclic accumulation. BIND_SHADER_RESOURCE only (never
+/// a render target), byte-identical descriptor to the source mirror; released and
+/// recreated whenever size/format change, matching ensure_source's invalidation.
+unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
+    if RING_W.load(Ordering::Relaxed) == w
+        && RING_H.load(Ordering::Relaxed) == h
+        && RING_FMT.load(Ordering::Relaxed) == fmt
+        && !RING_TEX[0].load(Ordering::Relaxed).is_null()
+    {
+        return true;
+    }
+    for i in 0..3 {
+        release(RING_SRV[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
+        release(RING_TEX[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
+    }
+    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+    let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
+    let desc = Tex2DDesc {
+        width: w, height: h, mip_levels: 1, array_size: 1, format: fmt,
+        sample_count: 1, sample_quality: 0, usage: USAGE_DEFAULT,
+        bind_flags: BIND_SHADER_RESOURCE, cpu_access_flags: 0, misc_flags: 0,
+    };
+    let mut sdesc = SrvDesc::default();
+    sdesc.format = FMT_UNKNOWN;
+    sdesc.view_dimension = SRV_DIM_TEXTURE2D;
+    sdesc.most_detailed_mip = 0;
+    sdesc.mip_levels = u32::MAX;
+    for i in 0..3 {
+        let mut t = std::ptr::null_mut();
+        let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut t);
+        if hr != 0 || t.is_null() {
+            log(format!("taa: CreateTexture2D(ring{i}) hr={}", hr_name(hr)));
+            return false;
+        }
+        RING_TEX[i].store(t, Ordering::Relaxed);
+        let mut s = std::ptr::null_mut();
+        let hr = fsrv(dev, t, &sdesc, &mut s);
+        if hr != 0 || s.is_null() {
+            log(format!("taa: CreateSRV(ring{i}) hr={}", hr_name(hr)));
+            return false;
+        }
+        RING_SRV[i].store(s, Ordering::Relaxed);
+    }
+    RING_W.store(w, Ordering::Relaxed);
+    RING_H.store(h, Ordering::Relaxed);
+    RING_FMT.store(fmt, Ordering::Relaxed);
+    log(format!("taa: cyclic ring {}x{} fmt={}", w, h, fmt));
+    true
+}
+
+/// Push this present's previous-frame view-projection (transposed) into the ring history,
+/// newest first, so VP_HIST[0..3] describes frames k-1, k-2, k-3.
+fn push_vp_hist(vp_prev: &[[f32; 4]; 4]) {
+    let t = transpose_for_hlsl(*vp_prev);
+    let mut h = VP_HIST
+        .get_or_init(|| Mutex::new([identity(), identity(), identity()]))
+        .lock()
+        .unwrap();
+    h[2] = h[1];
+    h[1] = h[0];
+    h[0] = t;
+}
+
+fn cyclic_enabled() -> bool {
+    crate::cfg::cyclic()
+}
+
 /// The SRV-only texture that carries history when `FC3_TAA_HISTCOPY` is on. Created
 /// with BIND_SHADER_RESOURCE alone, so it can never be bound as a render target and the
 /// driver never has to reconcile a write with a read of the same resource.
@@ -3085,6 +3261,19 @@ fn show_reason_map() -> bool {
     crate::cfg::showdepth() > 4.5
 }
 
+/// The depth-reading diagnostic markers (`FC3_TAA_SHOWDEPTH` = 1 grayscale, 2
+/// validity mask, 4 linearised depth, 5 rejection reason). These present a
+/// marker and read live depth, but must NOT seed the marker into the TAA
+/// ping-pong history (it would ghost back when the mode turns off), and they
+/// want the depth capture kept fresh so the view is live, not a one-shot.
+/// `SHOWDEPTH=3` (history-feedback pulse) is deliberately excluded: it exists to
+/// show the marker decaying through history, so it feeds back and does not need
+/// a live depth capture.
+fn marker_depth_mode() -> bool {
+    let sd = crate::cfg::showdepth();
+    (sd > 0.5 && sd < 2.5) || sd > 3.5
+}
+
 /// Camera frame indices of the matrices the last upload used, for the `cam #N` line.
 /// Recorded here rather than recomputed because `frame_index()` advances inside
 /// `take_for_present`, so by the time the log line runs the index has already moved on.
@@ -3403,8 +3592,21 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     if let Some(ref m) = prov {
         p.inv_view_cur = transpose_for_hlsl(m.inv_view_cur);
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
+        push_vp_hist(&m.vp_prev);
         p.proj_cur = m.proj_cur;
         p.jitter_cur = m.jitter_cur;
+        // Cyclic accumulation: upload the ring's view-projections (frames k-1..k-3) and the
+        // enable flag. VP_HIST was just pushed, so [0..3] describes k-1..k-3.
+        p.cyclic[0] = if cyclic_enabled() { 1.0 } else { 0.0 };
+        {
+            let h = VP_HIST
+                .get_or_init(|| Mutex::new([identity(), identity(), identity()]))
+                .lock()
+                .unwrap();
+            for j in 0..3 {
+                p.view_proj_m2[j] = h[j];
+            }
+        }
         // Which two frames these matrices belong to. The resolve reprojects the current
         // frame onto the previous one, so prev == cur - 1 is what adjacency looks like;
         // anything else means history is being drawn from a frame the camera does not
@@ -3944,13 +4146,62 @@ unsafe fn bind_resolve_shaders(ctx: *mut c_void, vs: *mut c_void, ps: *mut c_voi
 /// diag `pass` shader wants t0 alone; `const` wants no textures at all.
 unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, diag: bool, n_srvs: usize) {
     let v = vt(ctx);
-    let mut srvs: [*mut c_void; 3] = [r.cur_srv, r.history_srv, std::ptr::null_mut()];
+    // t0=current, t1=history, t2=depth; the cyclic ring adds t3..t5 (raw frames k-1..k-3,
+    // bound newest-first). Only when the cyclic branch will actually run.
+    let cyclic = cyclic_enabled() && use_depth && !diag;
+    let mut srvs: [*mut c_void; 6] = [
+        r.cur_srv, r.history_srv, std::ptr::null_mut(),
+        std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
+    ];
     if use_depth && !diag {
-        srvs[2] = DEPTH_SRV.load(Ordering::Relaxed);
+        // Marker modes present a live depth view. DEPTH_SRV is a one-time probe and can
+        // hold a stale attachment (the probe ran before any capture existed); the
+        // per-frame capture - refreshed by the marker-mode capture gate - is the fresh
+        // source. Bind it when it is a valid back-buffer-sized capture, else fall back
+        // to the probed depth SRV. Normal resolves keep DEPTH_SRV untouched.
+        let mut depth = DEPTH_SRV.load(Ordering::Relaxed);
+        if marker_depth_mode() {
+            let cap = CAPTURE_SRV.load(Ordering::Relaxed);
+            if !cap.is_null()
+                && CAPTURE_W.load(Ordering::Relaxed) == BACK_W.load(Ordering::Relaxed)
+                && CAPTURE_H.load(Ordering::Relaxed) == BACK_H.load(Ordering::Relaxed)
+            {
+                depth = cap;
+            }
+        }
+        srvs[2] = depth;
+        // A-E trace: which depth resource the diagnostic shader actually binds and
+        // where it came from. Every 120 resolved frames so the marker window stays
+        // readable; the two images log independently and the line tag attributes them.
+        if marker_depth_mode() {
+            let n = RESOLVES.load(Ordering::Relaxed);
+            if n % 120 == 0 {
+                let cap = CAPTURE_SRV.load(Ordering::Relaxed);
+                log(format!(
+                    "taa: [mdbind] frame={n} bound={:p} origin={} cap={:p} ({}x{}) depsrv={:p} back={}x{}",
+                    depth,
+                    if depth == cap { "capture" } else { "depthsrv" },
+                    cap,
+                    CAPTURE_W.load(Ordering::Relaxed),
+                    CAPTURE_H.load(Ordering::Relaxed),
+                    DEPTH_SRV.load(Ordering::Relaxed),
+                    BACK_W.load(Ordering::Relaxed),
+                    BACK_H.load(Ordering::Relaxed),
+                ));
+            }
+        }
     }
-    if n_srvs > 0 {
+    let n = if cyclic { 6 } else { n_srvs };
+    if cyclic {
+        let k = FRAME_N.load(Ordering::Relaxed);
+        for j in 0..3usize {
+            srvs[3 + j] = RING_SRV[(k.wrapping_sub(1).wrapping_sub(j as u32) as usize) % 3]
+                .load(Ordering::Relaxed);
+        }
+    }
+    if n > 0 {
         let f_set_srv: PsSrvSetFn = std::mem::transmute(*v.add(CTX_PS_SRV));
-        f_set_srv(ctx, 0, n_srvs as u32, srvs.as_ptr());
+        f_set_srv(ctx, 0, n as u32, srvs.as_ptr());
     }
 }
 
@@ -4401,6 +4652,74 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // frame's depth available to the next present.
     CAPTURED.store(0, Ordering::Relaxed);
 
+    // A-E trace: while a depth-reading marker is up, read back what this image's
+    // capture slot and its held live reference contain at present time. Compared
+    // against the [mdsnap]/[dgate] source stats this separates "source already
+    // cleared", "capture lost it" and "binding picks the wrong resource".
+    if marker_depth_mode() {
+        // Peer handoff: copy the depth the peer image captured while scene depth was
+        // still written. This image's own OM hook fires after the engine's second
+        // clear, so it can never refresh its slot from the live attachment; the peer
+        // (d3d11 image) sees the written moment and publishes its capture pointer.
+        // Marker-only: normal resolves never take this path.
+        if let Some((peer, pw, ph)) = crate::cfg::peer_capture_get() {
+            if pw == desc.width && ph == desc.height {
+                let own = CAPTURE_TEX.load(Ordering::Relaxed);
+                if !own.is_null()
+                    && peer != own
+                    && CAPTURE_W.load(Ordering::Relaxed) == pw
+                    && CAPTURE_H.load(Ordering::Relaxed) == ph
+                {
+                    let f_copy_peer: CopyResourceFn =
+                        std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+                    f_copy_peer(ctx, own, peer);
+                    CAPTURE_SRC.store(peer as usize as u64, Ordering::Relaxed);
+                    let n = RESOLVES.load(Ordering::Relaxed);
+                    if n % 120 == 0 {
+                        log(format!(
+                            "taa: [peerdepth] frame={n} peer={:p} -> own={:p} {}x{}",
+                            peer, own, pw, ph
+                        ));
+                    }
+                }
+            }
+        }
+        let n = RESOLVES.load(Ordering::Relaxed);
+        if n % 120 == 0 {
+            let cap = CAPTURE_TEX.load(Ordering::Relaxed);
+            if !cap.is_null() {
+                if let Some(s) = readback_stats(
+                    dev,
+                    ctx,
+                    cap,
+                    CAPTURE_W.load(Ordering::Relaxed),
+                    CAPTURE_H.load(Ordering::Relaxed),
+                    FMT_R24G8_TYPELESS,
+                    &format!("caprb{n}"),
+                    n,
+                ) {
+                    log(format!(
+                        "taa: [capstats] frame={n} cap distinct={} dominant={}/{}",
+                        s.distinct, s.dominant, s.sampled
+                    ));
+                }
+            }
+            let live = DEPTH_TEX.load(Ordering::Relaxed);
+            if !live.is_null() {
+                readback_stats(
+                    dev,
+                    ctx,
+                    live,
+                    DEPTH_W.load(Ordering::Relaxed),
+                    DEPTH_H.load(Ordering::Relaxed),
+                    DEPTH_FMT.load(Ordering::Relaxed),
+                    &format!("livedepth{n}"),
+                    n,
+                );
+            }
+        }
+    }
+
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;
     }
@@ -4414,6 +4733,9 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         return;
     }
     if histcopy_enabled() && !ensure_hist_copy(dev, desc.width, desc.height, desc.format) {
+        return;
+    }
+    if cyclic_enabled() && !ensure_ring(dev, desc.width, desc.height, desc.format) {
         return;
     }
 
@@ -4526,6 +4848,16 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     draw_resolve(ctx, trace);
 
     copy_resolve_out(ctx, surface, r.render_tex, trace);
+    // Cyclic ring: store this frame's RAW pixels (the mirror, not the resolved output that
+    // copy_resolve_out just wrote over `surface`) for the next three resolves, then advance
+    // the frame counter. Done after the draw so the ring still held k-1..k-3 while this
+    // frame's resolve read it.
+    if cyclic_enabled() && !diag {
+        let slot = FRAME_N.load(Ordering::Relaxed) as usize % 3;
+        let f_copy_ring: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
+        f_copy_ring(ctx, RING_TEX[slot].load(Ordering::Relaxed), r.src_tex);
+        FRAME_N.store(FRAME_N.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    }
     let rb = diag_readback() && rb_wanted(n);
     if rb {
         // This is what actually gets presented.
@@ -4542,7 +4874,14 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         post_resolve_readbacks(dev, ctx, &r, desc.width, desc.height, desc.format, n);
     }
 
-    HIST_INDEX.store(r.idx as u32 + 1, Ordering::Relaxed);
+    // Marker-only depth modes (SHOWDEPTH 1/2/4/5) present a diagnostic marker but
+    // must not seed it into the ping-pong history, or the marker ghosts back as
+    // history when the mode turns off. Freezing the index keeps the history pinned
+    // to the last normal frame. Mode 3 (pulse) deliberately feeds back to show
+    // decay, and normal resolves advance as usual, so only marker modes skip this.
+    if !marker_depth_mode() {
+        HIST_INDEX.store(r.idx as u32 + 1, Ordering::Relaxed);
+    }
     RESOLVES.store(n + 1, Ordering::Relaxed);
     if n < 5 || (n + 1) % 300 == 0 {
         log(format!(

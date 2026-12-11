@@ -17,6 +17,7 @@ MAGIC = 0x46434366
 OFF_MAGIC = 0
 OFF_FLAGS_A = 4
 OFF_SHOWDEPTH = 12
+OFF_HW = 20
 OFF_RBFRAMES_N = 84
 OFF_RBFRAMES = 88
 SIZE = 1024
@@ -56,12 +57,18 @@ def main() -> int:
     flags_or = None
     showdepth = None
     frames = None
+    hw = None
+    show = False
     i = 0
     while i < len(sys.argv):
         if sys.argv[i] == "--flags":
             flags_or = int(sys.argv[i + 1], 0); i += 2
         elif sys.argv[i] == "--showdepth":
             showdepth = float(sys.argv[i + 1]); i += 2
+        elif sys.argv[i] == "--hw":
+            hw = float(sys.argv[i + 1]); i += 2
+        elif sys.argv[i] == "--show":
+            show = True; i += 1
         elif sys.argv[i] == "--frames":
             frames = [int(x) for x in sys.argv[i + 1].split(",")]; i += 2
         else:
@@ -81,6 +88,15 @@ def main() -> int:
         cur = struct.unpack_from("<f", buf, OFF_SHOWDEPTH)[0]
         struct.pack_into("<f", buf, OFF_SHOWDEPTH, showdepth)
         print(f"showdepth {cur} -> {showdepth}")
+    if hw is not None:
+        cur = struct.unpack_from("<f", buf, OFF_HW)[0]
+        struct.pack_into("<f", buf, OFF_HW, hw)
+        print(f"hw {cur} -> {hw}")
+    if show:
+        flags = struct.unpack_from("<I", buf, OFF_FLAGS_A)[0]
+        sd = struct.unpack_from("<f", buf, OFF_SHOWDEPTH)[0]
+        h = struct.unpack_from("<f", buf, OFF_HW)[0]
+        print(f"FLAGS_A={flags:#06x} SHOWDEPTH={sd} HW={h}")
     if frames:
         n = len(frames)
         struct.pack_into("<I", buf, OFF_RBFRAMES_N, n)

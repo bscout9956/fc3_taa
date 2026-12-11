@@ -7,6 +7,40 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-11 update — SHOWDEPTH stale-depth regression: root cause and fix
+> (peer-capture handoff).** Symptom: the SHOWDEPTH depth view stayed byte-identical
+> across substantial camera movement.
+> **Root cause (traced, not hypothesized; log `evidence/proxy_s57_s58_combined.log`):**
+> the two proxy images hook *different* context objects and their `OMSetRenderTargets`
+> hooks fire at different points in the frame. The d3d11 image's hook fires while scene
+> depth is still written (content verdict `Some(true)` → per-frame re-capture works);
+> the dxgi image's hook — the one that runs the resolve and binds depth — fires *after*
+> the engine's second depth clear (verdict `Some(false)` → capture skipped), so marker
+> mode bound a frozen one-shot `CAPTURE_SRV` from world entry. The live attachment reads
+> cleared at Present, so dxgi had no fresh source of its own.
+> **Fix (marker-gated only):** peer-capture handoff through `Local\FC3TAA_Cfg`. The d3d11
+> image's `capture_depth` publishes its captured texture pointer and dims (word layout:
+> CAPTEX u64 @128, CAPW @136, CAPH @140, PID @144; the pid guard kills stale pointers
+> from previous runs). The dxgi image's `on_present` marker block does
+> `CopyResource(own, peer)` before binding. Normal resolves never take this path, and
+> `DEPTH_SRV` is untouched outside marker mode.
+> **A–E trace tags (kept, rate-limited):** `[mdbind]` (bound identity + origin),
+> `[mdsnap]`, `[mdcap]`, `[capstats]`, `[caprb]`/`[livedepth]`, `[mdverdict]`,
+> `[mdcapall]`, `[xchk]` (back-to-back source-vs-capture readback, first 8 captures per
+> image), `[peerdepth]`.
+> **Verified** (build md5 `d22c5bc42b263e2c3ff8a20882c36c8d`, deployed to all five DLL
+> locations): run s58 — 8/8 `[xchk] 1280x720 … AGREE` in the marker window
+> (src=0x40892264, cap=0x40891b24; distinct e.g. 109308 vs 109308, dominant 49206/184320
+> vs 49206/184320 — non-uniform, matching); peer chain dxgi `peer=0x40891b24 ->
+> own=0x408911e4`, `[mdbind] origin=capture` (the bound SRV 0x40be918c wraps the own
+> texture — SRV and texture pointers necessarily differ); `[capstats]` distinct ~153k
+> and changing per window; `evidence/s58_T1/T2.png` show different geometry (gazebo vs
+> canopy) after walking. Earlier s56/s57 runs: capture contents changing per window,
+> screenshots tracking the scene, normal render intact with SHOWDEPTH OFF.
+> **Still open (out of scope for this fix):** history-accumulation quality — spatial
+> registration, temporal stability, softening (history blend vs resolution scaling),
+> and rejection consistency with actual scene depth. Do not assume a single root cause.
+
 > **2026-12-10 doc merge — this is the single living doc.** The older narrative docs are
 > archived in `research/docs/` (current state does not depend on them): `TAA_MOD_NOTES.md`
 > (session log 8–48), `TAA_AUDIT.md` (audit — its live §10 short version is summarized
@@ -1331,3 +1365,235 @@ silhouette, white sky) instead of uniform blue; mode 2 (`evidence/fix_sd2.png`) 
 geometry / magenta sky instead of uniform blue. Note mode 4's known tuning state: LINEAR_VIS_FAR
 = 200 compresses night-scene mid distances to near-black; that knob is documented in the shader
 comment, not a defect. Game closed after the run.
+
+## 2026-12-10 — §3/§4 mechanism: the accumulate is an inherent low-pass; misregistration is not the dominant cause
+
+**Offline simulator.** `tools/taa_sim.py` + `tools/taa_diag.py` reproduce the resolve's
+recurrence exactly as the shader writes it (`taa_resolve.hlsl:486-524`): EMA blend
+`lerp(cur, clamp(hist), hw)`, 3x3 current-frame clamp, linear history sampling at
+`p + Δ_k`, `Δ_k = J_{k-1} - J_k` (the same reprojected position `ClassifyReason` produces for
+a static camera). Synthetic scene, exact registration, no depth/camera error.
+
+**Results (W=320 H=180 ss=4, 48 frames, lap=mean|4c−neighbors|):**
+
+| condition | result |
+|---|---|
+| constant scene, hw 0.5 / 0.9 | preserved exactly (mean 0.50000, lap 0.00000) — no artifact |
+| hw sweep, jitter ON | lap 0.204 → 0.155 → 0.105 → 0.054 → 0.023 at hw 0/0.25/0.5/0.75/0.9 (ref 0.204): monotonic softening with hw |
+| hw sweep, jitter OFF | lap 0.204 at hw 0/0.5/0.9 — **sharp at every hw** |
+| frequency sweep | converged output is a LOW-PASS (frequencies eaten), not a shifted copy |
+| converged vs truth | rms error ~10x the single-frame render error |
+
+**Mechanism.** The history is re-sampled with linear interpolation at a sub-pixel offset that
+cycles with the jitter phase every frame (`Δ_k` oscillates ±0.5 px across the 2x2 grid). Linear
+interpolation is a low-pass; the EMA compounds that per-frame loss over its ~1/(1−hw) frame
+window. Steady-state amplitude at frequency f is `(1−hw)/(1 − hw·g(f))` with `g` the
+interpolation gain, so blur grows monotonically with hw and is worst at high frequencies — and
+it is present **with mathematically exact registration**. The phase shimmer is the same cycle:
+each jitter phase's resolved image is a slightly different (shifted, softened) copy, so the
+output never locks to one image.
+
+**Jitter-cancellation / prevUv audit (TAA_AUDIT §7.1 item 3) — done, math is correct.**
+`ReconstructView` (hlsl:148-172) removes `gJitterCur` in NDC before unprojecting; `vp_prev`
+bakes `J_{k-1}`; `jitter_check.py` measures reproj error 3.5e-15. The residual-offset
+hypothesis (audit B4) is **not** the dominant cause of the blur.
+
+**Reframing.** The game's hw=0.9/jitter-on blur (3.27 vs 7.02 native = 53% of ref) decomposes
+into (A) the inherent low-pass above — scene-dependent, reproduced by the simulator — plus
+(B) a reprojection-error component. The simulator's jitter-off case is perfectly sharp, but the
+game's jitter-off capture is 4.89/7.02 = 70%: that 30% gap is component B (real camera/depth
+reprojection error, or residual camera motion), which the simulator does not model. **The missing
+in-game controls size A vs B**: TAA-off baseline (scene truth), hw sweep jitter-OFF (isolates B),
+hw sweep jitter-ON (total). Controls are the next step; the fix follows from the split.
+
+### Control results (2026-12-10, in-game, pid 8108, gazebo crop 500,250,700,370)
+
+Night scene, single 27 s session (`tools/ctrl_sweep.py`), so all numbers are internally
+consistent. **Caveat: FC3 has a day/night cycle — absolute gradient energies are valid only
+within one short window; do not compare across runs separated by minutes.** The shape
+signatures below are scene-robust.
+
+| hw | grad jit-ON (frac of baseline) | grad jit-OFF (frac) |
+|---|---|---|
+| 0.00 | 6.101 (0.97) | 5.552 (0.88) |
+| 0.25 | 5.367 (0.85) | 5.468 (0.87) |
+| 0.50 | 4.710 (0.75) | 5.349 (0.85) |
+| 0.75 | 4.202 (0.67) | 5.287 (0.84) |
+| 0.90 | 2.938 (0.46) | 5.246 (0.83) |
+
+TAA-off baseline (raw jittered frame): grad 6.318. Burst MAD: jit-ON mean 0.910 / max 1.297;
+jit-OFF mean 0.002 / max 0.003.
+
+Readings, matching the simulator decomposition:
+- **jit-ON: monotonic softening with hw** (0.97→0.46). Component A (the accumulate low-pass)
+  dominates: 54% of baseline gone at hw=0.9. Reproduces audit B1 and the simulator.
+- **jit-OFF: near-flat** (0.88→0.83). Component B (reprojection/interpolation error) is small
+  (~5-17%), weakly hw-dependent — the "misregistration" the audit suspected is real but minor.
+- **Shimmer is phase-driven**: MAD 0.91 jit-ON vs 0.002 jit-OFF. A converged static output is
+  stable; the cycling is the jitter phase leaking through.
+- Static check: aligned-pair MAD on the gazebo crop 0.001/0.003 (grass crop sways 0.039/0.135,
+  so the gazebo is the clean subject).
+
+### Fix-candidate test (simulator, `taa_sim.py` primitives)
+
+- **Coherent cyclic (box) accumulation** — average the last N raw frames at the *same* texel
+  across the jitter cycle (the offsets ARE the temporal supersampling; do NOT re-align them to
+  one world point, that double-bilinear and blurs): N=4 gives lap 0.0832 (0.407 of ref) and
+  **phase-end MAD 0.000** — it kills the shimmer and is ~4x sharper than the EMA (0.092 of ref).
+  But it averages raw texels across time, so it **ghosts on camera/scene motion**; the EMA's
+  reprojection is what tracks motion. A motion-correct version needs per-frame reprojection of
+  N history buffers (motion vectors), which TAA_AUDIT §7 defers.
+- Therefore no accumulation swap is a free win: cyclic fixes static shimmer/blur but regresses
+  motion; the EMA handles motion but blurs+cycles static content. The real fix is the
+  reprojection-based cyclic accumulation (§7.3/§7.4 territory), not a one-line shader edit.
+
+### Motion cost of the cyclic swap (simulator, correct ref = scene at the current camera)
+
+RMS error vs the area-average target at the current camera position, 48 frames:
+
+| camera speed v | EMA hw=0.9 | EMA hw=0.5 | cyclic N=4 |
+|---|---|---|---|
+| 0.0 (static) | 0.0210 | 0.0248 | **0.0205** |
+| 0.25 | 0.0335 | 0.0307 | 0.0354 |
+| 0.5 | 0.0315 | 0.0318 | 0.0341 |
+| 1.0 | **0.0195** | 0.0230 | 0.0328 |
+
+Static: cyclic ties EMA on RMS and is ~4x sharper on gradient energy with zero shimmer.
+Motion: cyclic degrades ~1.7x at v=1.0 (raw-texel smear over the 4-frame window); the EMA's
+reprojection tracks motion. So the cyclic swap is a static win / motion loss, and the
+motion-correct cyclic (per-frame reprojection of N history buffers) is the only version that
+wins both — it needs the motion-vector machinery TAA_AUDIT §7 defers to after items 1-3.
+
+### Decision (2026-12-10)
+
+§7.1's question is answered: the blur-shimmer root cause is **the accumulate scheme** (EMA +
+2x2 cycling jitter + linear history resample = low-pass + phase cycling), **not** history
+misregistration (component B measured at 5-17%, minor). The fix is therefore not a registration
+patch but the accumulation refactor. Per repo sequencing (motion vectors deferred to after §7.1-3)
+the motion-correct cyclic accumulation is the next structural step; shipping the static-only
+cyclic as default would regress motion, so it is not shipped blind. No proxy source changed this
+session; the deployed build is unchanged (`0616d68a`, HEAD 4921b1c). Game closed after the runs
+per the new AGENTS.md GPU-contention rule.
+
+### Fix design (approved: motion-correct cyclic accumulation) — spec, not yet shipped
+
+Operator chose motion-correct cyclic. Clarified axes: motion correction = per-pixel displacement
+for the history frames (depth + camera reprojection, i.e. the motion-vector machinery, computed
+not necessarily stored); cyclic window = phase-invariance (N = jitter period = 4 for the 2x2
+grid); Halton = jitter-pattern sharpness only, independent and later (§7.4).
+
+Contained form (frame `k` is `gCurTex`, identity reprojection, so no ring slot for it):
+
+- **Buffers (taa.rs):** mod-3 ring of 3 raw-frame color textures holding frames k-1, k-2, k-3
+  (`ring[k%3] <- SRC_TEX` each present via the existing CopyResource path; modular indexing
+  avoids shifting). A 3-deep VP history: `vp_prev` gives frame k-1; push it each present to also
+  carry k-2, k-3. Create the 3 textures + SRVs next to HIST_COPY/SRC (owned refs, resize
+  invalidation, HIST_VALID-style clear handling — copy those guards exactly).
+- **cbuffer (TaaParams + HLSL b0):** add `float4x4 gViewProjM2[3]` (VP of frames k-1,k-2,k-3,
+  transposed on upload like view_proj_prev) and `float4 gCyclic` (x = enable). Keep layout in
+  lockstep between the Rust struct and the HLSL cbuffer (size_of memcpy depends on it).
+- **Textures (HLSL):** `Texture2D gRing[3] : register(t3);` bound in `bind_resolve_srvs`
+  (extend srvs to 7 slots, n_srvs up to 7; trace_srv_bind caps likewise).
+- **MainPS cyclic branch** (runtime on `gCyclic.x`, after the diag modes): slot 0 = `gCurTex` at
+  `uv`; slot j (1..3) = reproject `uv`+depth through `gInvViewCur` then `gViewProjM2[j-1]` to
+  `uv_j`, sample `gRing[(...)]` linear, average the in-bounds samples; if none in bounds, take
+  `cur`. No EMA, so no compounding low-pass and no phase cycling (the 4 samples span one jitter
+  cycle). Depth-discontinuity rejection stays global for v1 (per-slot needs prev-depth ring).
+- **Gate:** cfg bit (new FLAGS_A bit) so the EMA default is untouched until verified; verify
+  in-game (static: shimmer MAD -> ~0, grad up toward baseline; pan: no smear) then flip default.
+- **Expected:** static = sharp + phase-stable; motion = aligned (no raw-texel smear) because each
+  slot is reprojected. Cost: 3 extra full-res textures + 1 copy/present + 3 VP uploads.
+
+Not shipped this session: the refactor touches buffer lifecycle, cbuffer layout, SRV binding and
+the resolve draw of a working proxy; shipping it unverified would risk regressing the resolve, and
+the session's GPU budget favors closing. The spec above is mechanical to implement.
+
+## 2026-12-10 (session 54) — cyclic accumulation implemented and measured: it runs, but does NOT reduce shimmer; root cause is base-VP jitter misregistration
+
+Implemented the approved spec above, essentially verbatim: mod-3 ring of 3 raw-frame textures
+(`RING_TEX`/`RING_SRV`, `ensure_ring` mirroring `ensure_source`, copied from `SRC_TEX` after the
+resolve via the existing CopyResource path), a 3-deep `VP_HIST` pushed from `vp_prev` each present,
+cbuffer `gViewProjM2[3]` + `gCyclic` (Rust struct field order verified byte-identical to the HLSL
+cbuffer — both 16-byte packed, no padding), `bind_resolve_srvs` extended to 6 slots, and the
+MainPS cyclic branch (current = slot 0 identity, ring slots k-1/k-2/k-3 reprojected through
+`gInvViewCur` then `gViewProjM2[j]`, in-bounds samples averaged). Gated behind new FLAGS_A bit
+`B_CYCLIC` (1<<17, `FC3_TAA_CYCLIC`), off by default so the EMA path is untouched. HLSL had to use
+three separate textures `gRing0/1/2` (t3/t4/t5) instead of `Texture2D gRing[3]` — FXC rejects a
+loop-variable resource index (X3511/X3512), so the branch is fully unrolled with literal indices.
+
+Build/deploy: release i686, md5 `50bfd3302106ced99371ba87b4aa11d2`, deployed to all four loaded
+copies (smoketest_bin d3d11/dxgi, game bin d3d11/dxgi) + the build artifact, all five md5s verified
+equal. (Note: rustc 1.96 rejects a `LazyLock` static initializer for the nested-array `VP_HIST`
+type; used the file's existing `OnceLock<Mutex<..>>` pattern instead.)
+
+In-game verification (game launched `-Measure 1`, which arms the camera-decode probe via env —
+`FC3_TAA_CAM`/B_CAM is what enables decode, NOT B_CAMPROV):
+- `taa: cyclic ring 1280x720 fmt=87` appears once cyclic is armed; resolve runs #1→#24600 with no
+  panic; depth auto-decides usable (DEPTH_MODE=2); camera decodes and publishes
+  (`decodes=291485`, `camframe=1042/1041`, full pos/fwd/yaw/pitch) so `gResolve.w=1` and the
+  cyclic branch is reachable.
+- Shimmer measurement, daytime scene (mean brightness ~146), consecutive-frame mean-abs-diff on
+  static-geometry crops, EMA (cyclic off) vs cyclic (cyclic on), 4 frames each: ratio 1.01–1.24
+  (center 1.013, gazebo 1.058, terrain 1.237, full 1.149). **Cyclic does not reduce frame-to-frame
+  variation** — it is equal-or-slightly-worse than EMA. The MAD is dominated by scene animation
+  (clouds/foliage), so it cannot cleanly confirm a jitter-shimmer reduction either way.
+
+Root-cause gap found (the reason the box is not phase-invariant): in the Unmap hook,
+`camera::note()` decodes the camera **before** `camera::patch_jitter()` applies the jitter
+(`taaproxy/src/thunks.rs:401/467` note vs `:485` patch_jitter). So the published VPs — `vp_prev`,
+and therefore `VP_HIST`/`gViewProjM2` — are the **base** (unjittered) camera, while each ring frame
+was rendered with its own jitter added. Reprojecting a ring frame through its base VP lands ~the
+per-frame jitter (±0.25 px) away from where that frame actually put the world point, so the four
+box samples do not align to one world point at four jitter phases. The same base-VP gap applies to
+the EMA depth reprojection (`gViewProjPrev`).
+
+Next step (not done): make the cyclic reprojection jitter-aware — either compensate each ring
+slot's reprojected UV by that frame's jitter offset (the 2x2 grid is deterministic, `grid[k%4]`,
+so the shader can derive ring jitter without new uploads), or publish the jittered VP (decode after
+patch_jitter — but that also changes the EMA path). Then re-measure on a controlled/static scene
+(no animated clouds/foliage in the crop) to confirm phase-invariance.
+
+Default change (now BUILT + DEPLOYED): `cfg.rs` defaults B_TAA and B_JITTER **on**
+(`env_ne0(.., true)`; `FC3_TAA=0`/`FC3_TAA_JITTER=0` disables) — a TAA mod whose resolve ships
+disabled does nothing, and TAA-on/jitter-off is inert. Rebuilt release i686, md5
+`1ae9371594743d37e7c4dd9e7690a19d`, deployed to all five copies (md5s verified equal). Verified in
+game with a plain launch (no env, no `-Measure`): startup logs `taa=1 jitter=1`, the resolve runs
+from boot (#1800+) without being enabled, and no `cyclic ring` (cyclic stays opt-in). Cosmetic:
+the startup line still reads "env overrides:" although taa/jitter now come from the defaults, not
+the environment — pre-existing label, not fixed.
+
+## 2026-12-11 — plain launch leaves B_CAM off; control matrix re-confirmed; session 54's base-VP claim disproven
+
+**A plain launch does not arm the camera decode.** `launch_game.ps1` with no `-Measure`/env starts
+`FLAGS_A=0x10401` — B_TAA|B_JITTER|B_DUMPGATE but **not** B_CAM (1<<8). `watch_enabled()` =
+`cfg::cam_watch()` = `flag(B_CAM)`, seeded `env_ne0("FC3_TAA_CAM", false)`, so `note()` never runs:
+`taa: cam ... watch=false valid=0 decodes=0`, and the resolve logs `mode=off` with no VP to
+reproject through. The first ctrl_sweep of the session measured the raw frame (grad flat ~4.8,
+MAD ~0) — invalid. Enabling B_CAM live (`tools/cfg_knobs.py --flags 0x100` on section
+`Local\FC3TAA_Cfg`) starts the decode within a frame (`decodes` climbing 59k→297k,
+`camframe=822/821 cur/prev`, `stale=no`, `patch=ok:3369`, full pos/fwd/yaw/pitch), `upload_params`
+then sets `p.resolve[3]=1.0` and the temporal path is live. Session 54 armed decode via
+`-Measure 1`; a plain launch does not — decide whether the shipping default should arm it.
+
+**Control matrix re-confirmed** (pid 23248, gazebo crop 500,250,700,370, B_CAM on, same tool):
+TAA-off baseline grad 7.679. hw sweep jit-ON 1.00→0.91→0.87→0.75→0.62 of baseline (monotonic
+softening); jit-OFF 0.99→0.99→0.98→0.97→0.96 (near-flat). Burst MAD jit-ON mean 1.38 (vals
+0.8-1.87), jit-OFF mean 0.003. Shape signatures identical to §1335's pid-8108 run: component A
+(the inherent accumulate low-pass) dominates jit-ON, component B is small, shimmer is phase-driven.
+
+**Session 54's base-VP root cause (§1477) is wrong — do not re-litigate.** Its argument: because
+`note()` decodes before `patch_jitter()`, the published `vp_prev`/`VP_HIST`/`gViewProjM2` are the
+base camera. But `take_for_present` does not publish the decoded camera — it rebuilds:
+`cur = build_vp(&cam, jitter_ndc(k))`, and `build_vp` (camera.rs:820) bakes the offset into
+P[0][2]=-jx, P[1][2]=-jy before composing P*V. `vp_prev` is the previous present's `cur`, so it
+carries the previous frame's jitter; the frame index is read pre-advance precisely so the patcher
+and the rebuild agree on which offset was rendered. This is what §1335's prevUv audit already
+established (`vp_prev` bakes J_{k-1}, reproj error 3.5e-15 via `jitter_check.py`) and what the
+shader depends on (`gJitterPrev` stays zero; `ReconstructView` removes `gJitterCur`). The
+base-VP/misregistration hypothesis is disproven at the code level; §1335's conclusion stands —
+misregistration is not the dominant cause of the blur.
+
+**Open (unchanged from §1335):** the fix is the reprojection-based cyclic accumulation
+(§7.3/§7.4), not a shader one-liner. Session 54 shipped the motion-correct cyclic (B_CYCLIC) but
+its in-game measurement was inconclusive (daytime scene, MAD dominated by clouds/foliage). The
+controlled re-measure it called for — static gazebo crop, EMA vs cyclic MAD — is still owed.

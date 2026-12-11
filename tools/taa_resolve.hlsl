@@ -76,6 +76,16 @@ cbuffer TaaParams : register(b0)
 
     // xy = 1.0 / render target width, 1.0 / render target height.
     float4 gInvRes;
+
+    // World -> clip of the history frames k-1, k-2, k-3 (index 0,1,2), transposed on
+    // upload like gViewProjPrev. Used only by the motion-correct cyclic accumulation
+    // (gCyclic.x) to align each ring slot to the current frame; identity until the
+    // proxy fills them, so an unset slot is inert rather than wrong.
+    float4x4 gViewProjM2[3];
+
+    // x = 1 enables the cyclic accumulation (box average over one jitter cycle, each
+    // history slot reprojected); 0 keeps the exponential blend. y..w reserved.
+    float4 gCyclic;
 };
 
 /// Reference distance for the SHOWDEPTH=4 linearised view, in world units. Not the far
@@ -87,6 +97,13 @@ Texture2D gHistTex : register(t1);
 #if DEPTH_REJECTION == 1
 Texture2D gDepthTex : register(t2);
 #endif
+// Motion-correct cyclic ring: raw frames k-1 (gRing0), k-2 (gRing1), k-3 (gRing2). Bound
+// only when gCyclic.x > 0.5 and depth reprojection is on; the branch that samples them is
+// not taken otherwise, so unbound slots here are inert. Separate textures (not an array)
+// so every sample uses a literal resource index -- FXC rejects a loop-variable index here.
+Texture2D gRing0 : register(t3);
+Texture2D gRing1 : register(t4);
+Texture2D gRing2 : register(t5);
 
 // Point: current frame, depth, and the 3x3 neighbourhood gather.
 SamplerState gPointClamp : register(s0);
@@ -458,6 +475,61 @@ float4 MainPS(VSOut i) : SV_Target
     if (gResolve.z > 0.5)
     {
         return float4(depth, depth, depth, 1.0);
+    }
+
+    // --- Motion-correct cyclic accumulation (gCyclic.x) -----------------------
+    // Box average over one jitter cycle. Slot 0 is the current frame at uv (identity
+    // reprojection); slots 1..3 are the raw frames k-1..k-3 from the ring, each
+    // reprojected to the current frame through its own view-projection so motion is
+    // aligned by geometry rather than smeared by raw-texel averaging. There is no EMA
+    // here, so nothing compounds a per-frame interpolation low-pass, and because the
+    // four samples span exactly one 2x2 jitter cycle the result is phase-invariant
+    // (no shimmer). In-bounds samples only; if a slot reprojects off-screen it is
+    // dropped from the average, and if none is in bounds the current frame is taken.
+    // v1 leaves disocclusion to the in-bounds test plus the global reject below is NOT
+    // applied here -- a new surface behind an old one can still contribute; the
+    // per-slot depth-discontinuity test needs a ring of previous depths (follow-up).
+    if (gCyclic.x > 0.5 && gResolve.w > 0.5)
+    {
+        float4 world0 = mul(gInvViewCur, float4(ReconstructView(uv, depth), 1.0));
+        float3 acc = cur.rgb;
+        float wsum = 1.0;
+        // Frame k-1 (gRing0). Reproject the world point with that frame's VP; skip the slot
+        // if it reprojects off-screen or behind the camera. Unrolled: literal resource
+        // indices only (see the gRing0 declaration above).
+        float4 clip0 = mul(gViewProjM2[0], world0);
+        if (clip0.w > 1e-5)
+        {
+            float2 uv0 = float2(((clip0.x / clip0.w) + 1.0) * 0.5, (1.0 - (clip0.y / clip0.w)) * 0.5);
+            if (all(uv0 >= 0.0) && all(uv0 <= 1.0))
+            {
+                acc += gRing0.Sample(gLinearClamp, uv0).rgb;
+                wsum += 1.0;
+            }
+        }
+        // Frame k-2 (gRing1).
+        float4 clip1 = mul(gViewProjM2[1], world0);
+        if (clip1.w > 1e-5)
+        {
+            float2 uv1 = float2(((clip1.x / clip1.w) + 1.0) * 0.5, (1.0 - (clip1.y / clip1.w)) * 0.5);
+            if (all(uv1 >= 0.0) && all(uv1 <= 1.0))
+            {
+                acc += gRing1.Sample(gLinearClamp, uv1).rgb;
+                wsum += 1.0;
+            }
+        }
+        // Frame k-3 (gRing2).
+        float4 clip2 = mul(gViewProjM2[2], world0);
+        if (clip2.w > 1e-5)
+        {
+            float2 uv2 = float2(((clip2.x / clip2.w) + 1.0) * 0.5, (1.0 - (clip2.y / clip2.w)) * 0.5);
+            if (all(uv2 >= 0.0) && all(uv2 <= 1.0))
+            {
+                acc += gRing2.Sample(gLinearClamp, uv2).rgb;
+                wsum += 1.0;
+            }
+        }
+        return float4(acc / wsum, cur.a);
     }
 
     // --- Reproject current pixel into the previous frame -------------------

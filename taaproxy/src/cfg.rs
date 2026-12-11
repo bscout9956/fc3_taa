@@ -42,6 +42,8 @@ extern "system" {
         dw_off_low: u32,
         dw_bytes: usize,
     ) -> *mut c_void;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn GetProcessId(h_process: *mut c_void) -> u32;
 }
 
 const PAGE_READWRITE: u32 = 0x04;
@@ -90,6 +92,17 @@ const OFF_CBREAD_ARM_GEN: usize = 116;
 const OFF_CBSCAN_GEN: usize = 120;
 const OFF_PRECLEAR_ARM_GEN: usize = 124;
 
+// Peer depth-capture handoff (taa.rs capture_depth publishes, on_present consumes).
+// The d3d11 image's OM hook fires while scene depth is still written; the dxgi
+// image's fires after the engine's second clear, so only the d3d11 image can produce
+// a fresh capture. While a depth-reading marker is up the dxgi image copies from the
+// published pointer instead of binding its own stale slot. Word 144 carries the
+// writer's process id so a pointer left by a previous run is never dereferenced.
+pub const OFF_PEER_CAPTEX: usize = 128; // u64 as two words
+pub const OFF_PEER_CAPW: usize = 136;
+pub const OFF_PEER_CAPH: usize = 140;
+pub const OFF_PEER_PID: usize = 144;
+
 // FLAGS_A bits.
 pub const B_TAA: u32 = 1 << 0;
 pub const B_PASS: u32 = 1 << 1;
@@ -108,6 +121,9 @@ pub const B_DUMP: u32 = 1 << 13;
 pub const B_CBREAD: u32 = 1 << 14;
 pub const B_CBCAN: u32 = 1 << 15;
 pub const B_DUMPGATE: u32 = 1 << 16;
+/// Motion-correct cyclic accumulation (box over the jitter cycle, each ring slot
+/// reprojected). Off by default so the EMA resolve is untouched until verified.
+pub const B_CYCLIC: u32 = 1 << 17;
 
 const RBFRAMES_MAX: usize = 6;
 const RB_FRAMES_DEFAULT: [u32; RBFRAMES_MAX] = [0, 1, 2, 9, 49, 299];
@@ -126,10 +142,13 @@ static LOCAL_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn init_words() -> [u32; SHM_SIZE / 4] {
     let mut w = [0u32; SHM_SIZE / 4];
     let mut flags = 0u32;
-    // Bool semantics preserved exactly from the OnceLock readers they replace:
-    // the resolve-gating ones required =="1", the diagnostic toggles accepted
-    // !="0", DUMPGATE defaulted on.
-    if env_eq1("FC3_TAA") { flags |= B_TAA; }
+    // Bool semantics: the diagnostic toggles accept !="0"; DUMPGATE, TAA, JITTER and
+    // CAM default ON (this is a TAA mod -- a resolve that ships disabled does nothing,
+    // TAA-on/jitter-off is inert because the resolve reprojects through the jitter, and
+    // the camera decode supplies the view-projection the reprojection needs -- no camera,
+    // no VP, the resolve stays mode=off). FC3_TAA=0, FC3_TAA_JITTER=0 or FC3_TAA_CAM=0
+    // disables any. The remaining resolve-gating diagnostics still require =="1".
+    if env_ne0("FC3_TAA", true) { flags |= B_TAA; }
     if env_eq1("FC3_TAA_PASS") { flags |= B_PASS; }
     if env_eq1("FC3_TAA_BLIT") { flags |= B_BLIT; }
     if env_eq1("FC3_TAA_RB") { flags |= B_RB; }
@@ -137,15 +156,16 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_eq1("FC3_TAA_CLEARDEPTH") { flags |= B_CLEARDEPTH; }
     if env_ne0("FC3_TAA_HISTCOPY", false) { flags |= B_HISTCOPY; }
     if env_eq1("FC3_TAA_NOSTATE") { flags |= B_NOSTATE; }
-    if env_ne0("FC3_TAA_CAM", false) { flags |= B_CAM; }
+    if env_ne0("FC3_TAA_CAM", true) { flags |= B_CAM; }
     if env_ne0("FC3_TAA_CAMSEL", false) { flags |= B_CAMSEL; }
-    if env_ne0("FC3_TAA_JITTER", false) { flags |= B_JITTER; }
+    if env_ne0("FC3_TAA_JITTER", true) { flags |= B_JITTER; }
     if env_ne0("FC3_TAA_CAMPROV", false) { flags |= B_CAMPROV; }
     if env_ne0("FC3_TAA_VERBOSE", false) { flags |= B_VERBOSE; }
     if env_ne0("FC3_TAA_DUMP", false) { flags |= B_DUMP; }
     if env_eq1("FC3_TAA_CBREAD") { flags |= B_CBREAD; }
     if env_eq1("FC3_TAA_CBCAN") { flags |= B_CBCAN; }
     if env_ne0("FC3_TAA_DUMPGATE", true) { flags |= B_DUMPGATE; }
+    if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
@@ -380,6 +400,34 @@ fn rd_u64(off: usize) -> u64 {
     lo | (hi << 32)
 }
 
+fn proc_id() -> u32 {
+    static PID: OnceLock<u32> = OnceLock::new();
+    *PID.get_or_init(|| unsafe { GetProcessId(GetCurrentProcess()) })
+}
+
+/// Publish this image's depth-capture texture for the peer image. Written before the
+/// pid word so a reader that accepts the pid can never see an older pointer with a
+/// newer pid.
+pub fn peer_capture_set(tex: *mut c_void, w: u32, h: u32) {
+    set_u64(OFF_PEER_CAPTEX, tex as u64);
+    set_word(OFF_PEER_CAPW, w);
+    set_word(OFF_PEER_CAPH, h);
+    set_word(OFF_PEER_PID, proc_id());
+}
+
+/// The peer image's published capture, when it was written by this process. None
+/// otherwise: no section, no publish yet, or a pointer left by a previous run.
+pub fn peer_capture_get() -> Option<(*mut c_void, u32, u32)> {
+    if word(OFF_PEER_PID) != proc_id() {
+        return None;
+    }
+    let tex = rd_u64(OFF_PEER_CAPTEX);
+    if tex == 0 {
+        return None;
+    }
+    Some((tex as *mut c_void, word(OFF_PEER_CAPW), word(OFF_PEER_CAPH)))
+}
+
 fn set_u64(off: usize, v: u64) {
     set_word(off, v as u32);
     set_word(off + 4, (v >> 32) as u32);
@@ -485,6 +533,8 @@ pub fn diag_readback() -> bool { flag(B_RB) }
 pub fn diag_rawdepth() -> bool { flag(B_RAWDEPTH) }
 pub fn diag_clear() -> bool { flag(B_CLEARDEPTH) }
 pub fn histcopy() -> bool { flag(B_HISTCOPY) }
+/// Motion-correct cyclic accumulation on/off (B_CYCLIC).
+pub fn cyclic() -> bool { flag(B_CYCLIC) }
 pub fn nostate() -> bool { flag(B_NOSTATE) }
 pub fn cam_watch() -> bool { flag(B_CAM) }
 pub fn cam_select() -> bool { flag(B_CAMSEL) }
