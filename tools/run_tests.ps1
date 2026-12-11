@@ -12,11 +12,13 @@
 # type-checks the tools workspace packages (`cargo check -p fc3-tools -p fc3-shaderc`).
 # Artifacts live in the repo-root target/ (workspace root), not taaproxy/target.
 #
-# -Part smoke rebuilds the proxy (i686 release), deploys it under both names the loader
-# resolves (d3d11.dll + dxgi.dll, md5-verified against the build), rebuilds
-# smoketest.exe, and runs it: LoadLibrary -> D3D11CreateDevice -> CreateDXGIFactory1 ->
-# factory slot-10 CreateSwapChain -> Present, checking the proxy log for the hook chain.
-# It needs a GPU and no game; the proxy forwards to native D3D11/DXGI (no DXVK).
+# -Part smoke rebuilds the proxy (i686 release), deploys it as the single d3d11.dll
+# the loader resolves (md5-verified against the build; any stale dxgi.dll in
+# smoketest_bin is removed — the proxy ships as one DLL now), rebuilds
+# smoketest.exe, and runs it: LoadLibrary -> D3D11CreateDevice -> CreateDXGIFactory1
+# (through the real dxgi.dll, whose exports the proxy detours in-process) ->
+# factory slot-10 CreateSwapChain -> Present, checking the proxy log for the hook
+# chain. It needs a GPU and no game; the proxy forwards to native D3D11/DXGI (no DXVK).
 # Run it with no game running — the game's proxy holds logs/proxy.log open.
 #
 # -Part live runs tests/live_depth.py, which launches Far Cry 3 once and pins the depth
@@ -68,10 +70,12 @@ if ($Part -eq "all" -or $Part -eq "rust") {
 
 if ($Part -eq "all" -or $Part -eq "smoke") {
     Run-Part "smoke (proxy load/forward/hook chain)" {
-        # Fresh release build, deployed under both names the loader resolves, and
-        # md5-verified against the build (AGENTS.md: never trust a binary's age;
-        # every loaded copy must be the same build). Artifacts live in the
-        # workspace-root target/ (repo root), not taaproxy/target.
+        # Fresh release build, deployed as the single d3d11.dll the loader
+        # resolves, md5-verified against the build (AGENTS.md: never trust a
+        # binary's age). A stale dxgi.dll beside the smoketest would shadow the
+        # real system DXGI and split the hook chain across two images again, so
+        # it is removed every run. Artifacts live in the workspace-root target/
+        # (repo root), not taaproxy/target.
         Push-Location (Join-Path $root "taaproxy")
         cargo build --release --target i686-pc-windows-msvc
         Pop-Location
@@ -84,12 +88,11 @@ if ($Part -eq "all" -or $Part -eq "smoke") {
         $built = Join-Path $root "target\i686-pc-windows-msvc\release\taaproxy.dll"
         $bin   = Join-Path $root "smoketest_bin"
         Copy-Item $built (Join-Path $bin "d3d11.dll") -Force
-        Copy-Item $built (Join-Path $bin "dxgi.dll") -Force
+        Remove-Item (Join-Path $bin "dxgi.dll") -Force -ErrorAction SilentlyContinue
         $h  = (Get-FileHash $built -Algorithm MD5).Hash
         $h1 = (Get-FileHash (Join-Path $bin "d3d11.dll") -Algorithm MD5).Hash
-        $h2 = (Get-FileHash (Join-Path $bin "dxgi.dll") -Algorithm MD5).Hash
-        if ($h -ne $h1 -or $h -ne $h2) {
-            Write-Host "deploy md5 mismatch: built=$h d3d11=$h1 dxgi=$h2" -ForegroundColor Red
+        if ($h -ne $h1) {
+            Write-Host "deploy md5 mismatch: built=$h d3d11=$h1" -ForegroundColor Red
             $script:fail = $true
             return
         }

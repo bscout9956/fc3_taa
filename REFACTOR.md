@@ -196,8 +196,8 @@ Ordered so that each step is verifiable once the §4 test net exists.
   no GPU needed. Plain `cargo test` on the x64 host fails by design — the const ABI asserts
   pin the 32-bit layout; `rlib` in `Cargo.toml` lets the integration tests link the crate.
 - `tools/run_tests.ps1` is the single entry point: `-Part rust` (above), `-Part smoke`
-  (GPU, no game: rebuilds the proxy i686 release, deploys under both loader names —
-  `d3d11.dll` + `dxgi.dll` — md5-verified, runs `smoketest.exe`: LoadLibrary →
+  (GPU, no game: rebuilds the proxy i686 release, deploys the single `d3d11.dll` —
+  removing any stale `dxgi.dll` — md5-verified, runs `smoketest.exe`: LoadLibrary →
   D3D11CreateDevice → factory slot-10 CreateSwapChain → Present, checking the hook chain in
   the proxy log), `-Part live` (`tests/live_depth.py`; needs Steam + Ubisoft Connect logged
   in and no other game instance), `-Part all` (default). `-Areas` subsets the live areas:

@@ -7,6 +7,29 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-11 update — d3d11 + dxgi merged into a single `d3d11.dll`.** The proxy used to
+> ship as two DLL images (`d3d11.dll` + `dxgi.dll` in the game bin) — a leftover from the
+> abandoned DXVK assumption — and the split caused dual-instance interleaving and
+> stale-binary risk. It is now **one `d3d11.dll`**: the three `CreateDXGIFactory*` exports
+> are gone; instead `taaproxy/src/dxgi_patch.rs` loads the real `C:\WINDOWS\SysWOW64\dxgi.dll`
+> at init and detours its `CreateDXGIFactory`/`1`/`2` entries in-process (5-byte `E9` jmp +
+> verbatim-copy trampoline, idempotent; the system file is genuine Microsoft with safe
+> prologues, md5 `18caabf69bc75602aa17a677d591c216`). The factory hook stayed
+> load-bearing: FC3 calls `D3D11CreateDeviceAndSwapChain` with a **null swapchain
+> out-param** and builds its render swapchain via `factory->CreateSwapChain`, so the slot-10
+> hook (TAA resolve + `gamestate::poll()` + HUD, in `thunk_present`) is reachable only
+> through the factory-creation intercept. `inst_tag` disambiguation is retired — one image,
+> tagless log lines (`[{ms}] {line}`). `tools/run_tests.ps1` deploys only `d3d11.dll` and
+> deletes any stale `dxgi.dll` from the test bin; the game bin holds a single `d3d11.dll`
+> (md5 `b29c2f1043b7070e6d58afe6a2d4ce18`, equal to the clean release build) and no
+> `dxgi.dll` (`bin/proxy_backup/` untouched). **Verified:** smoke suite PASS (the test calls
+> the patched `CreateDXGIFactory1` and checks the factory→CreateSwapChain→Present chain in
+> the log), 58 rust tests pass, and an in-game run shows exactly one `taaproxy loaded` line,
+> 3 `dxgi patch:` lines, `hook CreateSwapChain slot=10` + `hook Present(factory) slot=8`,
+> TAA resolve passes at 1280x720, HUD, gamestate unknown→main-menu→in-game, 0 FATAL.
+> Where older entries below describe the two-image layout or `[d3d11.dll]`/`[dxgi.dll]` log
+> tags, that layout is historical.
+>
 > **2026-12-11 update — SHOWDEPTH stale-depth regression: root cause and fix
 > (peer-capture handoff).** Symptom: the SHOWDEPTH depth view stayed byte-identical
 > across substantial camera movement.

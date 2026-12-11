@@ -1,16 +1,15 @@
-//! Runtime diagnostic settings, shared by both proxy images.
+//! Runtime diagnostic settings, shared process-wide.
 //!
-//! The proxy ships as two files (`d3d11.dll`, `dxgi.dll`) and Windows loads them
-//! as two separate images with private statics. Settings were read once per image
-//! from `FC3_TAA_*` environment variables behind `OnceLock`s, which made every
-//! knob startup-only and made the two images able to disagree about anything the
-//! HUD changed.
+//! The proxy used to ship as two DLL images (`d3d11.dll`, `dxgi.dll`) with private
+//! statics, and settings were read once per image from `FC3_TAA_*` environment
+//! variables behind `OnceLock`s, which made every knob startup-only and let the
+//! images disagree about anything the HUD changed.
 //!
 //! This module replaces those readers with one settings object in a named file
-//! mapping section, created by whichever image touches it first. Both images see
-//! the same bytes: the `d3d11.dll` image reads live settings for its hooks,
-//! camera decoding and jitter; the `dxgi.dll` image owns Present, the resolve and
-//! the HUD, and is where HUD writes happen. Values are initialised from the same
+//! mapping section, created by whichever part of the process touches it first.
+//! The hook paths read live settings for their hooks, camera decoding and jitter;
+//! the Present hook owns the resolve and the HUD, and is where HUD writes happen.
+//! External tools read the same bytes. Values are initialised from the same
 //! environment variables as before, so an unmodified launch behaves identically.
 //!
 //! Layout is 32-bit words at fixed offsets; floats and 64-bit values are stored
@@ -328,8 +327,8 @@ fn shared() -> Option<*mut u8> {
         Some(p) => {
             // Guarantee the section holds this run's environment-derived defaults
             // before ANY reader can see it, whoever touches it first. Magic is
-            // written last; both images derive identical values from the same
-            // environment, so two concurrent initialisers converge.
+            // written last; every initialiser derives identical values from the
+            // same environment, so concurrent ones converge.
             unsafe {
                 if rd(p, OFF_MAGIC) != MAGIC {
                     let w = init_words();
@@ -442,7 +441,7 @@ fn set_flag(bit: u32, on: bool) {
     set_word(OFF_FLAGS_A, if on { cur | bit } else { cur & !bit });
 }
 
-/// Called once per image from lib.rs init(): the section is already initialised
+/// Called once from lib.rs init(): the section is already initialised
 /// (shared() guarantees that on first map); this only logs what the run's
 /// settings are, so a captured log stays reproducible (plan §7).
 pub fn ensure_initialised() {

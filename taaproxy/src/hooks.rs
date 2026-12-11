@@ -1,10 +1,10 @@
 //! Vtable hook installation and the hook-state statics.
 //!
 //! `hook_slot` is the only writer of a vtable slot. Every `ORIG_*` static lives
-//! here and is read by `thunks` to forward to the native function. Installation
-//! is idempotent per image: the guards (`FACTORY_HOOKED`, `CTX_HOOKED`, ...) and
-//! `hook_slot`'s already-hooked check make double-hooking impossible, and a
-//! failed patch never leaves a guard set.
+//! here and is read by `thunks` to forward to the native function. Installation is
+//! idempotent: the guards (`FACTORY_HOOKED`, `CTX_HOOKED`, ...) and `hook_slot`'s
+//! already-hooked check make double-hooking impossible, and a failed patch never
+//! leaves a guard set.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
@@ -155,11 +155,9 @@ static CLEAR_HOOKED: AtomicU32 = AtomicU32::new(0);
 
 /// Install the ClearDepthStencilView hook on `ctx`.
 ///
-/// Both proxy images need this, not only the one that saw D3D11CreateDevice. The
-/// resolve runs in the image that hooked Present, and that is the image whose BACK_W
-/// gets set; a capture taken in the other image has no back-buffer size to validate
-/// against, and its capture texture would be invisible to the resolve regardless.
-/// Hooking the same context twice chains through, so each image captures once.
+/// The resolve runs wherever Present was hooked, and that is where BACK_W gets
+/// set; a capture taken without the back-buffer size cannot be validated against
+/// it, and its capture texture would be invisible to the resolve regardless.
 ///
 /// Kept out of install_context_hooks on purpose: that function is all-or-nothing and
 /// leaves its guard unset when any slot fails, which would make the next device
@@ -183,7 +181,7 @@ pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
 /// ClearDepthStencilView (53). The immediate context returned by
 /// D3D11CreateDevice never sees OMSetRenderTargets in the native run, so every
 /// context the game obtains — from any device, immediate or deferred — gets the
-/// same observation set. Deduped per image; hook_slot's already-hooked guard
+/// same observation set. Deduped per context; hook_slot's already-hooked guard
 /// keeps shared vtables from being patched twice.
 pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     if ctx.is_null() {
@@ -287,16 +285,13 @@ pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
 }
 
 /// Hook ID3D11Device::CreateTexture2D so the game's depth-stencil texture can be
-/// found. Idempotent per image.
+/// found. Idempotent.
 ///
-/// This is called from two places on purpose. FC3 reaches it through
-/// D3D11CreateDeviceAndSwapChain, so one image holds the device, the context and
-/// the swapchain. The smoketest splits them across the two images instead, and
-/// the image that owns the Present hook then has to find the device itself — see
-/// taa::device_and_context. Whichever image ends up driving the resolve needs its
-/// own depth-texture notifications, so each one hooks the device it can reach.
-/// Hooking twice is harmless: the second image captures the first image's thunk
-/// as its "original" and the calls chain through to the native DLL exactly once each.
+/// This is called from two places on purpose: FC3 reaches the device through
+/// D3D11CreateDevice/D3D11CreateDeviceAndSwapChain, and the factory path reaches
+/// it again through CreateSwapChain (see taa::device_and_context). Hooking twice
+/// is harmless: the second caller captures the first caller's thunk as its
+/// "original" and the calls chain through to the native DLL exactly once each.
 pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
     if dev.is_null() || DEV_HOOKED.load(Ordering::Relaxed) != 0 {
         return;

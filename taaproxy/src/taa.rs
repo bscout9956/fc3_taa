@@ -967,7 +967,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     f_copy(ctx, ctex, tex);
     CAPTURE_TEX.store(ctex, Ordering::Relaxed);
     // A-E trace: capture executions while a depth marker is up, so "the marker
-    // refreshes the snapshot" is observable per image rather than inferred.
+    // refreshes the snapshot" is observable rather than inferred.
     if marker_depth_mode() {
         let t = MDCAP_TICK.fetch_add(1, Ordering::Relaxed);
         if t % 120 == 0 {
@@ -1038,9 +1038,9 @@ static DEPTH_PROBE_LOGGED: AtomicU32 = AtomicU32::new(0);
 static DGATE_SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// Cap for the depth-candidate registry drain logs.
 static DEPTH_REG_DRAIN_LOGGED: AtomicU32 = AtomicU32::new(0);
-/// Call counters for the A-E trace cadence. RESOLVES only advances in the image that
-/// presents, so a frame-based rate limit degenerates to "every call" in the d3d11
-/// image; a call counter gives both images the same every-120th-callback cadence.
+/// Call counters for the A-E trace cadence. A call counter keeps the trace at
+/// a stable every-120th-callback cadence regardless of which hook path advances
+/// the resolve counter.
 static MDSNAP_TICK: AtomicU32 = AtomicU32::new(0);
 static MDCAP_TICK: AtomicU32 = AtomicU32::new(0);
 static MDVERDICT_TICK: AtomicU32 = AtomicU32::new(0);
@@ -1332,10 +1332,9 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void) {
 /// the renderer really used, so if it holds scene depth while DEPTH_TEX reads
 /// cleared, the resolve is pointed at the wrong buffer.
 unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
-    // Prefer the DSV published by the rendering image (`[d3d11.dll]`): this readback
-    // runs in the resolve image (`[dxgi.dll]`), whose own LAST_DSV static is never
-    // set because OMSetRenderTargets is hooked only in the other image. Fall back to
-    // the local static so a single-image run still reports something.
+    // Prefer the DSV published via the shared section — the canonical record of
+    // what the renderer bound — and fall back to the local static when the
+    // section is unavailable.
     let mut dsv = crate::camera::read_dsv();
     let mut src = "shared";
     if dsv.is_null() {
@@ -1747,12 +1746,12 @@ fn note_swapchain(swapchain: *mut c_void) {
 }
 
 /// The pause state itself lives in the shared section (camera.rs OFF_TAA_OFF), because
-/// the two DLL images play different roles and must not disagree about it. Kept apart
-/// from ENABLED, whose value is also what the startup log reports, so that line cannot
-/// come to lie about how the run was launched.
+/// the jitter patcher and the resolve sit on different hook paths and must not disagree
+/// about it. Kept apart from ENABLED, whose value is also what the startup log reports,
+/// so that line cannot come to lie about how the run was launched.
 ///
 /// What stays local is the request to clear history on resume: the clear has to happen
-/// on the render thread, and only this image runs the resolve, so a local flag is the
+/// on the render thread, and only the resolve runs there, so a local flag is the
 /// right scope for it.
 static CLEAR_REQUESTED: AtomicU32 = AtomicU32::new(0);
 
@@ -1813,9 +1812,8 @@ pub fn toggle_runtime() -> bool {
         CLEAR_REQUESTED.store(1, Ordering::Relaxed);
     }
     log(format!(
-        "taa: runtime toggle -> TAA {} [{}]",
-        if paused { "OFF (F9)" } else { "ON (F9)" },
-        crate::inst_tag()
+        "taa: runtime toggle -> TAA {}",
+        if paused { "OFF (F9)" } else { "ON (F9)" }
     ));
     paused
 }
@@ -1826,7 +1824,7 @@ pub fn enabled() -> bool {
 
 fn env_enabled() -> bool {
     // The value is live (HUD-settable); the explanatory line is still logged once
-    // per image so the log format tools parse stays stable.
+    // so the log format tools parse stays stable.
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let on = crate::cfg::taa_enabled();
     if !LOGGED.swap(true, Ordering::Relaxed) {
@@ -3561,9 +3559,9 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         return false;
     }
     let mut p = TaaParams::new(w, h);
-    // The buffer patcher lives in the other image and cannot see the swapchain
-    // description, so the render size travels through the section. It is what turns a
-    // pixel offset into the NDC offset the projection matrix works in.
+    // The render size travels through the shared section so every reader sees the
+    // same value. It is what turns a pixel offset into the NDC offset the
+    // projection matrix works in.
     crate::camera::set_size_shared(w, h);
     // A cleared history is black, and the shader blends whatever it samples as soon as
     // reprojection succeeds. Blending that black on the first frame after a clear,
@@ -3691,16 +3689,14 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
 
 /// Resolve the device and immediate context for this call.
 ///
-/// This proxy is deployed as *two* files, d3d11.dll and dxgi.dll, and Windows
-/// loads them as two separate images — so every `static` here is private to one
-/// of them. FC3 builds its swapchain through the D3D11CreateDeviceAndSwapChain
-/// export, which means one image sees both the device and the swapchain. The
-/// smoketest instead builds the device through D3D11CreateDevice and the
-/// swapchain through the factory, which splits them across the two images: the
-/// instance holding the Present hook never saw D3D11CreateDevice and its
-/// DEVICE/CTX statics stay null.
+/// FC3 builds its device through the D3D11CreateDevice exports, but its render
+/// swapchain comes through the DXGI factory (see dxgi_patch), so the code that
+/// already holds a swapchain must not assume the DEVICE/CTX statics were filled
+/// by the same call path — the smoketest builds the device through
+/// D3D11CreateDevice and the swapchain through the factory, which is exactly
+/// that split.
 ///
-/// Rather than share state across images, derive both from the swapchain we are
+/// Rather than rely on the statics, derive both from the swapchain we are
 /// already holding: IDXGISwapChain::GetDevice (slot 7) hands back the
 /// ID3D11Device, and ID3D11Device::GetImmediateContext (slot 40) the context.
 /// Both return AddRef'd pointers, which we keep for the lifetime of the
@@ -4172,7 +4168,7 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
         srvs[2] = depth;
         // A-E trace: which depth resource the diagnostic shader actually binds and
         // where it came from. Every 120 resolved frames so the marker window stays
-        // readable; the two images log independently and the line tag attributes them.
+        // readable.
         if marker_depth_mode() {
             let n = RESOLVES.load(Ordering::Relaxed);
             if n % 120 == 0 {
@@ -4583,7 +4579,7 @@ unsafe fn report_camera(n: u32) {
     match crate::camera::report() {
         Some(r) => log(format!("taa: cam #{} {}{}{}", n + 1, r, frames, patches)),
         // Log the reason too. An absent line is ambiguous; this says whether the
-        // decode ran, whether the two DLL images share a section, and how many
+        // decode ran, whether the shared section is available, and how many
         // buffers were rejected on the way.
         None => log(format!(
             "taa: cam #{} none ({}){}{}",

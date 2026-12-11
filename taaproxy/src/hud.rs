@@ -1,9 +1,8 @@
 //! Dear ImGui diagnostics HUD.
 //!
-//! Renders over the resolved back buffer inside `thunk_present`, in the dxgi.dll
-//! image only. That image owns Present and the TAA resolve, so it is also the only
-//! place the HUD can draw and the only place the F10 hotkey is polled — two images
-//! toggling one flag would cancel out.
+//! Renders over the resolved back buffer inside `thunk_present`. The single proxy
+//! image owns Present and the TAA resolve, so that is the only place the HUD can
+//! draw and the only place the F10 hotkey is polled.
 //!
 //! Threading. Everything Dear ImGui owns lives on the Present thread, in a
 //! `thread_local`. The game's window procedure is *not* known to run there, so the
@@ -338,9 +337,6 @@ pub unsafe fn note_hwnd(p_desc: *const c_void) {
 
 /// Called from thunk_present after the TAA resolve and before the original Present.
 pub unsafe fn render_frame(swapchain: *mut c_void) {
-    if crate::inst_tag() != "dxgi.dll" {
-        return;
-    }
     if !HUD_VISIBLE.load(Ordering::Relaxed) {
         if SUBCLASS_ACTIVE.load(Ordering::Relaxed) {
             teardown();

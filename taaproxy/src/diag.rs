@@ -241,40 +241,28 @@ pub(crate) fn spawn_marker_thread() {
             }
             // F10 opens and closes the diagnostics HUD. The dump gate it used to arm
             // is now a HUD button, and FC3_TAA_DUMPARM_MS remains the unattended
-            // equivalent of pressing that button.
-            //
-            // Only the resolve image polls it. Both DLL images load into this process
-            // and both would see the press; two pollers toggling one flag would
-            // cancel out and the HUD would silently never appear. [dxgi.dll] owns
-            // Present, and therefore the HUD.
-            if crate::inst_tag() == "dxgi.dll" {
-                let pressed = (unsafe { GetAsyncKeyState(HUD_VK) } as u16 & 0x8000) != 0;
-                if pressed && !was_down {
-                    crate::hud::toggle();
-                    // Audible confirmation: the operator cannot read the log, so the
-                    // beep is what tells them the marker thread is alive and the press
-                    // registered. MB_OK = 0.
-                    unsafe { MessageBeep(0) };
-                }
-                was_down = pressed;
+            // equivalent of pressing that button. The single proxy image owns
+            // Present, and therefore the HUD, so one poller is enough.
+            let pressed = (unsafe { GetAsyncKeyState(HUD_VK) } as u16 & 0x8000) != 0;
+            if pressed && !was_down {
+                crate::hud::toggle();
+                // Audible confirmation: the operator cannot read the log, so the
+                // beep is what tells them the marker thread is alive and the press
+                // registered. MB_OK = 0.
+                unsafe { MessageBeep(0) };
             }
+            was_down = pressed;
 
             // F9 toggles the resolve at runtime. Same polling as F10, so an injected
             // keypress will not register here either -- drive it from a real keyboard.
-            //
-            // Only the resolve image polls it. The pause is shared, so a press has to
-            // be counted once: two pollers flipping one flag would cancel out and the
-            // toggle would silently do nothing. [dxgi.dll] is the image that publishes
-            // the camera and runs the resolve; [d3d11.dll] only patches jitter and
-            // reads the shared flag.
-            if crate::inst_tag() == "dxgi.dll" {
-                let tog = (unsafe { GetAsyncKeyState(TOGGLE_VK) } as u16 & 0x8000) != 0;
-                if tog && !was_toggled {
-                    let paused = taa::toggle_runtime();
-                    unsafe { MessageBeep(if paused { 0x1001 } else { 0x1000 }) };
-                }
-                was_toggled = tog;
+            // The pause is shared, so a press has to be counted once; the image that
+            // publishes the camera and runs the resolve is also the one that polls.
+            let tog = (unsafe { GetAsyncKeyState(TOGGLE_VK) } as u16 & 0x8000) != 0;
+            if tog && !was_toggled {
+                let paused = taa::toggle_runtime();
+                unsafe { MessageBeep(if paused { 0x1001 } else { 0x1000 }) };
             }
+            was_toggled = tog;
 
             unsafe { Sleep(20) };
         }
@@ -312,7 +300,7 @@ static PS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
 const CBSLOTS_PATH: &str = "C:/vibedev/fc3_taa/logs/cbslots.bin";
 const CBSLOTS_MAGIC: usize = 0x43425331; // "CBS1"
 /// magic, dev, ctx, then 16 VS pointers and 16 PS pointers.
-// Trailing 4 bytes hold the PID of the image that wrote the table. The file outlives
+// Trailing 4 bytes hold the PID of the process that wrote the table. The file outlives
 // the process, and a reader that trusted it would hand CopyResource and Map pointers
 // belonging to a dead process — which is what ended two CBCAN runs about a second
 // after the dump gate opened. Growing the record also rejects old 140-byte files on
@@ -322,7 +310,7 @@ const CBSLOTS_SIZE: usize = CBSLOTS_PID_OFF + 4;
 
 /// The CB slot table serialises pointers as u32. That is lossless only on the i686
 /// target this crate ships as; a 64-bit build would silently truncate every pointer it
-/// publishes and hand the other image a set of addresses that mean nothing. Fail at
+/// publishes and hand readers a set of addresses that mean nothing. Fail at
 /// compile time rather than debugging it as garbage pointers at runtime.
 const _: () = assert!(std::mem::size_of::<usize>() == 4);
 

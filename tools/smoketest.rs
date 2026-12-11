@@ -1,7 +1,11 @@
-// 32-bit smoke test: load the proxy d3d11.dll/dxgi.dll from the local dir,
-// forward-create a DXGI factory and a D3D11 device through them, then (v3.3)
-// create a swapchain through the FACTORY vtable (slot 10, the FC3 path) and
-// Present it, so the new hook chain is exercised without the game.
+// 32-bit smoke test: load the proxy d3d11.dll from the local dir (the proxy
+// ships as this single DLL), forward-create a DXGI factory and a D3D11 device
+// through them, then (v3.3) create a swapchain through the FACTORY vtable
+// (slot 10, the FC3 path) and Present it, so the new hook chain is exercised
+// without the game.
+// The factory creation goes through the REAL dxgi.dll: the proxy detours its
+// CreateDXGIFactory* exports in-process at init (taaproxy/src/dxgi_patch.rs),
+// so the factory hook installs for this call exactly as it does for the game.
 // NOTE: all names must be NUL-terminated (CString) for the Windows loader.
 use std::ffi::{c_void, CString};
 use std::ptr;
@@ -123,9 +127,13 @@ fn main() {
         if h_proxy_d3d11.is_null() {
             fail("LoadLibrary(d3d11.dll) failed");
         }
-        let h_proxy_dxgi = ll("dxgi.dll");
-        println!("LoadLibrary(dxgi.dll proxy) = {h_proxy_dxgi:?} err={}", GetLastError());
-        if h_proxy_dxgi.is_null() {
+        // The real system dxgi.dll — the proxy no longer ships a dxgi.dll, and
+        // run_tests.ps1 removes any stale copy from this directory, so this
+        // resolves to SysWOW64. The proxy's init (triggered by the first export
+        // call below) detours this module's CreateDXGIFactory* exports.
+        let h_dxgi = ll("dxgi.dll");
+        println!("LoadLibrary(dxgi.dll real) = {h_dxgi:?} err={}", GetLastError());
+        if h_dxgi.is_null() {
             fail("LoadLibrary(dxgi.dll) failed");
         }
 
@@ -150,11 +158,12 @@ fn main() {
             fail(format!("device creation hr={hr:#x}"));
         }
 
-        // --- Factory through the proxy (v3.3 hooks the factory vtable) ---
+        // --- Factory through the patched real dxgi.dll (proxy detours the export,
+        //     so the factory vtable gets hooked exactly as in the game) ---
         type FnCreateDXGIFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
-        let p_factory1_raw = gp(h_proxy_dxgi, "CreateDXGIFactory1");
+        let p_factory1_raw = gp(h_dxgi, "CreateDXGIFactory1");
         if p_factory1_raw.is_null() {
-            fail("no CreateDXGIFactory1 export in proxy dxgi");
+            fail("no CreateDXGIFactory1 export in dxgi.dll");
         }
         let p_factory1: FnCreateDXGIFactory1 = std::mem::transmute_copy(&p_factory1_raw);
         // IID_IDXGIFactory1 {770aae78-f26f-4dba-a829-253c83d1b387}
@@ -343,7 +352,8 @@ fn main() {
         let logp = LOGP;
         if let Ok(txt) = std::fs::read_to_string(logp) {
             let hits: Vec<&str> = txt.lines()
-                .filter(|l| l.contains("hook CreateSwapChain")
+                .filter(|l| l.contains("dxgi patch")
+                    || l.contains("hook CreateSwapChain")
                     || l.contains("hook Present")
                     || l.contains("factory CreateSwapChain")
                     || l.contains("already hooked")
@@ -351,12 +361,13 @@ fn main() {
                 .collect();
             println!("--- proxy.log hits ({} total) ---", hits.len());
             for h in hits.iter().take(20) { println!("{h}"); }
-            let ok = hits.iter().any(|l| l.contains("hook CreateSwapChain"))
+            let ok = hits.iter().any(|l| l.contains("dxgi patch: CreateDXGIFactory1"))
+                && hits.iter().any(|l| l.contains("hook CreateSwapChain"))
                 && hits.iter().any(|l| l.contains("hook Present"))
                 && hits.iter().any(|l| l.contains("present #"));
             if hr1 == 0 && hr2 == 0 && ok {
                 println!("SMOKE TEST PASS: full proxy -> native D3D11 chain works, \
-                    factory->CreateSwapChain->Present hook chain verified");
+                    dxgi export detour + factory->CreateSwapChain->Present hook chain verified");
                 std::process::exit(0);
             } else {
                 fail(format!("hook chain incomplete (hr1={hr1:#x} hr2={hr2:#x} loghits={})", ok));

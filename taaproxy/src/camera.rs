@@ -65,20 +65,18 @@ const PAGE_READWRITE: u32 = 0x04;
 const FILE_MAP_READ: u32 = 0x0004;
 const FILE_MAP_WRITE: u32 = 0x0002;
 
-/// The proxy ships as two files, `d3d11.dll` and `dxgi.dll`, and Windows loads them as
-/// two separate images — so every `static` here is private to one of them. The camera is
-/// decoded in the Map/Unmap hooks, which land in the image that saw D3D11CreateDevice,
-/// while the resolve reads it from the Present hook, which lands in the image that saw
-/// the factory. In Far Cry 3 those are *different* images, so a plain `static` hands the
-/// resolve nothing: the decode ran, and the log showed no camera line at all.
-///
-/// A named section is shared by every image in the process, so both sides reach the same
-/// bytes. The first instance creates it and the second opens the same object; it lives
-/// as long as the process because the handle is never closed.
+/// The camera is decoded in the Map/Unmap hooks and read by the resolve at the
+/// Present hook — different hook paths, and the section between them is also what
+/// external tools (fc3_state.py, tools/live_depth.py) read. The proxy used to
+/// ship as two DLL images (`d3d11.dll`, `dxgi.dll`) with private statics, which
+/// is why a plain `static` hands the resolve nothing: the decode ran, and the
+/// log showed no camera line at all. A named section is shared by every part of
+/// the process; the first toucher creates it and it lives as long as the process
+/// because the handle is never closed.
 pub const SHM_NAME: &str = "Local\\FC3TAA_Cam";
 
 // Offsets into the section. seq is odd while a writer is mid-update, so a reader can
-// tell a torn read from a complete one without locking across two images.
+// tell a torn read from a complete one without locking.
 const OFF_SEQ: usize = 0;
 const OFF_VALID: usize = 4;
 const OFF_CAM: usize = 8; // m00, m11, m22, m23, r[9], pos[3] — 16 floats
@@ -98,31 +96,30 @@ const OFF_NXT: usize = 96;
 const OFF_PUBFRAME: usize = 100;
 /// Render size as two f32, written by whichever side knows the swapchain description.
 const OFF_WH: usize = 104;
-/// Jitter patch outcomes. These have to live in the section rather than in a `static`
-/// because only ONE image hooks Unmap (`[d3d11.dll]`, confirmed from the hook log), while
-/// the `cam #N` line that reports them is emitted by the other one. A local counter would
-/// read zero exactly where it is needed — the same trap as BACK_W.
+/// Jitter patch outcomes. These live in the section rather than in a `static`
+/// because the jitter patcher and the `cam #N` line that reports them sit on
+/// different hook paths, and the section keeps one source of truth that external
+/// readers see too — the same trap as BACK_W.
 const OFF_PATCH_OK: usize = 112;
 const OFF_PATCH_SKIP: usize = 120;
-/// Runtime TAA pause, shared between the two images.
+/// Runtime TAA pause.
 ///
-/// It has to live here for the same reason OFF_PATCH_OK does: the jitter patcher runs
-/// in one image (`[d3d11.dll]`) and the resolve in the other (`[dxgi.dll]`). A
-/// per-image `static` let them disagree, which is the failure mode camera.rs:667 warns
-/// about from the other direction -- jitter left in the image while the resolve is
-/// stopped, or a resolve running against an un-jittered frame.
+/// It lives here so the jitter patcher and the resolve — different hook paths,
+/// historically different DLL images — cannot disagree. A per-path `static` let
+/// them drift, which is the failure mode camera.rs:667 warns about: jitter left
+/// in while the resolve is stopped, or a resolve running against an un-jittered
+/// frame.
 ///
-/// Only ONE image polls the key (lib.rs gates it on `dxgi.dll`), because two pollers
-/// flipping one shared flag would cancel each other out and the toggle would do nothing.
+/// Only one place polls the key (the diag marker thread), because two pollers
+/// flipping one shared flag would cancel each other out and the toggle would do
+/// nothing.
 pub const OFF_TAA_OFF: usize = 128;
-/// The depth-stencil view the rendering image bound last (`ID3D11DepthStencilView*`).
+/// The depth-stencil view the render path bound last (`ID3D11DepthStencilView*`).
 ///
-/// Published by the image that hooks `OMSetRenderTargets` (`[d3d11.dll]`) so the
-/// resolve/readback image (`[dxgi.dll]`) can read back the buffer the renderer
-/// actually used. The DSV is a process-wide COM pointer, so the raw address is
-/// enough; the reader QueryInterfaces it in-process. A per-image `static` let the
-/// reader see NULL forever, because `OMSetRenderTargets` is hooked only in the
-/// other image — the same cross-image trap as `BACK_W` and the jitter counters.
+/// Published by the path that hooks `OMSetRenderTargets` so the resolve/readback
+/// path can read back the buffer the renderer actually used. The DSV is a
+/// process-wide COM pointer, so the raw address is enough; the reader
+/// QueryInterfaces it in-process.
 const OFF_DSV: usize = 200;
 /// [dsv2] Last NON-NULL DSV bound. The plain OFF_DSV word also records null
 /// unbinds, so at readback time it can be 0 even though the scene pass bound a
@@ -160,7 +157,7 @@ pub unsafe fn publish_dsv(dsv: *mut c_void) {
     }
 }
 
-/// The depth-stencil view published by the other image, or null if none has been
+/// The depth-stencil view published via the shared section, or null if none has been
 /// published yet (or the section is unavailable).
 pub unsafe fn read_dsv() -> *mut c_void {
     match shared() {
@@ -179,7 +176,7 @@ pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
     }
 }
 
-/// [dsv2] The last non-null DSV published by the other image, or null.
+/// [dsv2] The last non-null DSV published via the shared section, or null.
 pub unsafe fn read_dsv_nonnull() -> *mut c_void {
     match shared() {
         Some(p) => (read_u32(p, OFF_DSV_NONNULL) as usize) as *mut c_void,
@@ -354,7 +351,7 @@ unsafe fn publish(res: usize, cam: &Camera) {
     write_u64(p, OFF_DECODES, read_u64(p, OFF_DECODES) + 1);
 }
 
-/// Pick up the latest camera decoded by the other image. Returns None when nothing has
+/// Pick up the latest camera published to the shared section. Returns None when nothing has
 /// been published yet, or when every attempt caught a writer mid-update.
 unsafe fn subscribe() -> Option<Camera> {
     let p = shared()?;
@@ -453,9 +450,9 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
         }
     }
 
-    // One-shot, from the image that decodes. Without this a silent no-op is
+    // One-shot, from the path that decodes. Without this a silent no-op is
     // indistinguishable from a working pipeline: the resolve's own log line cannot see
-    // a decode that happened in the other image.
+    // a decode that happened on the other hook path.
     if !WATCH_LOGGED.swap(true, Ordering::Relaxed) {
         log(format!(
             "cam: watch active in this image, section={}, min_len={}, buf_len={}",
@@ -483,8 +480,8 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             let bound = crate::res_bound_at_stage(res);
             // "Ever bound" is true for every camera-shaped buffer after its second upload,
             // so the gate has to ask *when* it was bound. One frame of slack: the bind and
-            // the Unmap both happen inside the frame being rendered, but the two images
-            // advance the shared frame counter on their own sides.
+            // the Unmap both happen inside the frame being rendered, but the binding and
+            // resolve sides advance the shared frame counter on their own sides.
             let bindf = crate::res_bound_frame(res);
             let now = unsafe { frame_index() };
             let bound_now = bindf.map_or(false, |f| now.wrapping_sub(f) <= 1);
@@ -1096,7 +1093,7 @@ pub unsafe fn advance_frame() {
     }
 }
 
-/// Publish the render size for the other image. Named for what crosses the boundary:
+/// Publish the render size via the shared section. Named for what crosses the boundary:
 /// the patcher reads it to convert a pixel offset into NDC.
 pub unsafe fn set_size_shared(w: u32, h: u32) {
     if let Some(p) = shared() {

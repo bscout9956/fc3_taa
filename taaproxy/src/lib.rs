@@ -1,20 +1,24 @@
 //! FC3 TAA proxy: D3D11 + DXGI interception layer.
 //!
-//! The crate ships as two DLL images (`d3d11.dll`, `dxgi.dll`) and splits into
-//! four modules:
+//! The crate ships as a single DLL (`d3d11.dll`) and splits into five
+//! modules:
 //!
-//! - `proxy`  — native DLL resolution and the `#[no_mangle]` exports;
-//! - `hooks`  — vtable hook installation and the `ORIG_*` statics;
-//! - `thunks` — the hooked methods themselves and their per-hook state;
-//! - this file — logging, the shared device/context pointers, and the
-//!   constant-buffer diagnostic state both hook images consult.
+//! - `proxy`      — native DLL resolution and the `#[no_mangle]` exports;
+//! - `dxgi_patch` — in-process detour of the real `dxgi.dll`'s
+//!                  `CreateDXGIFactory*` exports, the single-DLL replacement
+//!                  for the old two-image deployment;
+//! - `hooks`      — vtable hook installation and the `ORIG_*` statics;
+//! - `thunks`     — the hooked methods themselves and their per-hook state;
+//! - this file    — logging, the shared device/context pointers, and the
+//!                  constant-buffer diagnostic state.
 //!
 //! Stage history: pure forwarding first (stage 1), in-place vtable hooks for
 //! discovery logging (stage 2a), and the temporal resolve in `taa` (stage 3b),
-//! gated on FC3_TAA=1 and driven from thunk_present. The swapchain hook has two
-//! paths: FC3 creates its swapchain through D3D11CreateDeviceAndSwapChain, and
-//! the legacy path goes through the factory's CreateSwapChain slot 10. Both
-//! funnel into thunk_present. Slot numbers verified from the local Windows SDK
+//! gated on FC3_TAA=1 and driven from thunk_present. FC3 creates its device
+//! through D3D11CreateDevice/D3D11CreateDeviceAndSwapChain but builds its
+//! render swapchain through the DXGI factory's CreateSwapChain slot 10 —
+//! reached via the `dxgi_patch` detour — and both paths funnel into
+//! thunk_present. Slot numbers verified from the local Windows SDK
 //! 10.0.26100.0 headers with tools/vtslot.py. Note: ID3D11DeviceContext has NO
 //! OMSetDepthStencilView — the DSV arrives via OMSetRenderTargets (slot 33).
 
@@ -39,6 +43,7 @@ pub(crate) mod hud;
 mod gamepatch;
 pub mod gamestate;
 pub(crate) mod proxy;
+pub(crate) mod dxgi_patch;
 pub(crate) mod hooks;
 pub(crate) mod thunks;
 
@@ -120,10 +125,10 @@ fn our_module_dir() -> PathBuf {
 // produced a 45 MB log whose useful tail was past the budget window. Resolve
 // lines always pass so a run can still be counted after the cap is hit.
 // The budget itself lives in the shared cfg (runtime-settable from the HUD);
-// the line count stays per-image because each image writes its own lines.
+// the line count lives here because log() is the only writer.
 static LOG_LINES: AtomicU32 = AtomicU32::new(0);
 static TRUNCATED_LOGGED: AtomicBool = AtomicBool::new(false);
-/// cfg budget generation last seen by this image. A HUD "reset counters" bumps
+/// cfg budget generation last seen by the logger. A HUD "reset counters" bumps
 /// the generation; log() clears the line count and the exhausted flag, and the
 /// dump path re-arms the tier budgets (check_budget_gen).
 static LOG_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -148,38 +153,6 @@ pub(crate) fn dump_trace() -> bool {
     cfg::dump_trace()
 }
 
-
-/// Name of the DLL this instance was loaded as. The same crate ships as both
-/// d3d11.dll and dxgi.dll, so two instances share one log file; without this
-/// tag their output interleaves and cannot be attributed. Deliberately avoids
-/// log() and our_module_dir() — both would re-enter this call.
-static INST_TAG: OnceLock<String> = OnceLock::new();
-
-pub(crate) fn inst_tag() -> &'static str {
-    INST_TAG.get_or_init(|| {
-        let mut handle: *mut c_void = std::ptr::null_mut();
-        let ok = unsafe {
-            GetModuleHandleExA(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                std::ptr::addr_of!(OUR_MARKER).cast(),
-                &mut handle,
-            )
-        };
-        let mut buf = [0u8; 512];
-        if ok != 0 && !handle.is_null() {
-            let len = unsafe { GetModuleFileNameA(handle, buf.as_mut_ptr(), buf.len() as u32) };
-            if len > 0 && (len as usize) < buf.len() {
-                if let Ok(raw) = unsafe { CStr::from_bytes_with_nul(&buf[..len as usize + 1]) } {
-                    let p = PathBuf::from(raw.to_string_lossy().as_ref());
-                    if let Some(name) = p.file_name() {
-                        return name.to_string_lossy().into_owned();
-                    }
-                }
-            }
-        }
-        "?".to_string()
-    })
-}
 
 pub(crate) fn log(line: impl AsRef<str>) {
     let line = line.as_ref();
@@ -223,7 +196,7 @@ pub(crate) fn log(line: impl AsRef<str>) {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let _ = writeln!(f, "[{t}] [{}] {line}", inst_tag());
+        let _ = writeln!(f, "[{t}] {line}");
     }
 }
 
@@ -234,6 +207,10 @@ pub(crate) fn init(first_call: &str) {
             "taaproxy loaded; first export call: {first_call}; module dir: {}",
             dir.display()
         ));
+        // Detour the real dxgi.dll's CreateDXGIFactory* exports before the
+        // first forward to the real d3d11.dll, so the factory hook installs
+        // for every caller in the process (see dxgi_patch).
+        unsafe { dxgi_patch::patch_dxgi_exports() };
         // Settings come from the shared cfg section, which seeds itself from the
         // FC3_TAA_* environment on first touch (same variables, same defaults as
         // before). The budget atomics below are remaining-count counters; they seed
@@ -339,9 +316,9 @@ fn reseed_dump_budgets(why: &str) {
     ));
 }
 
-/// The HUD (dxgi.dll image) can change dump budgets and reset the counters; this
-/// image consumes them from its own atomics. Watch the generation and re-arm on
-/// change. Cheap: one volatile word read per dump decision.
+/// The HUD can change dump budgets and reset the counters; this code consumes
+/// them from its own atomics. Watch the generation and re-arm on change.
+/// Cheap: one volatile word read per dump decision.
 pub(crate) fn check_budget_gen() {
     let g = cfg::budget_gen();
     if g != DUMP_GEN_SEEN.load(Ordering::Relaxed) {

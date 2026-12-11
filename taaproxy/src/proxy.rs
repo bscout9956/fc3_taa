@@ -4,14 +4,19 @@
 //! (a bare name would resolve back to this proxy and recurse), and the
 //! `#[no_mangle]` exports the loader calls. Each export forwards to the native
 //! function and then installs hooks on whatever came back — device, context,
-//! swapchain, factory — via `hooks`.
+//! swapchain — via `hooks`.
+//!
+//! The crate ships as a single `d3d11.dll`. DXGI factory creation is not an
+//! export of this DLL any more; the real `dxgi.dll`'s `CreateDXGIFactory*`
+//! exports are detoured in-process at init (see `dxgi_patch`) so the factory
+//! hook still installs for every caller in the process.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-use crate::hooks::{hook_factory, install_swapchain_hooks, on_device_created, SC_HOOKED, SWAPCHAIN};
+use crate::hooks::{install_swapchain_hooks, on_device_created, SC_HOOKED, SWAPCHAIN};
 use crate::{hud, init, log, Ptr, HRESULT, UINT};
 
 #[link(name = "kernel32")]
@@ -26,7 +31,7 @@ extern "system" {
 /// 32-bit counterparts live in %SystemRoot%\SysWOW64 and on 32-bit Windows in
 /// System32. A bare name would resolve to this proxy in the app directory and
 /// recurse, so the load is always by full path.
-fn system_dll_path(dll: &str) -> PathBuf {
+pub(crate) fn system_dll_path(dll: &str) -> PathBuf {
     let mut root = [0u8; 512];
     let n = unsafe { GetEnvironmentVariableA(b"SystemRoot\0".as_ptr(), root.as_mut_ptr(), 512) };
     let root = if n > 0 && (n as usize) < root.len() {
@@ -170,70 +175,3 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     hr
 }
 
-// Factory creation exports: forward to the native DXGI, then hook the returned
-// factory's CreateSwapChain slot (v3.3). These replace the plain forward_call!
-// wrappers.
-
-// HRESULT CreateDXGIFactory1(REFIID, void**)
-#[no_mangle]
-pub unsafe extern "system" fn CreateDXGIFactory1(
-    riid: *const u8,
-    pp_factory: *mut *mut c_void,
-) -> HRESULT {
-    init("CreateDXGIFactory1");
-    let p = forward("CreateDXGIFactory1", "dxgi.dll");
-    if p.is_null() {
-        return 0x80004005u32 as i32;
-    }
-    type Fn = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> HRESULT;
-    let f: Fn = std::mem::transmute(p);
-    let hr = f(riid, pp_factory);
-    if hr == 0 && !pp_factory.is_null() {
-        hook_factory(*(pp_factory));
-    }
-    log(format!("call CreateDXGIFactory1 -> hr={hr:#x}"));
-    hr
-}
-
-// HRESULT CreateDXGIFactory(REFIID, void**)
-#[no_mangle]
-pub unsafe extern "system" fn CreateDXGIFactory(
-    riid: *const u8,
-    pp_factory: *mut *mut c_void,
-) -> HRESULT {
-    init("CreateDXGIFactory");
-    let p = forward("CreateDXGIFactory", "dxgi.dll");
-    if p.is_null() {
-        return 0x80004005u32 as i32;
-    }
-    type Fn = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> HRESULT;
-    let f: Fn = std::mem::transmute(p);
-    let hr = f(riid, pp_factory);
-    if hr == 0 && !pp_factory.is_null() {
-        hook_factory(*(pp_factory));
-    }
-    log(format!("call CreateDXGIFactory -> hr={hr:#x}"));
-    hr
-}
-
-// HRESULT CreateDXGIFactory2(UINT Flags, REFIID, void**)
-#[no_mangle]
-pub unsafe extern "system" fn CreateDXGIFactory2(
-    flags: u32,
-    riid: *const u8,
-    pp_factory: *mut *mut c_void,
-) -> HRESULT {
-    init("CreateDXGIFactory2");
-    let p = forward("CreateDXGIFactory2", "dxgi.dll");
-    if p.is_null() {
-        return 0x80004005u32 as i32;
-    }
-    type Fn = unsafe extern "system" fn(u32, *const u8, *mut *mut c_void) -> HRESULT;
-    let f: Fn = std::mem::transmute(p);
-    let hr = f(flags, riid, pp_factory);
-    if hr == 0 && !pp_factory.is_null() {
-        hook_factory(*(pp_factory));
-    }
-    log(format!("call CreateDXGIFactory2 -> hr={hr:#x}"));
-    hr
-}

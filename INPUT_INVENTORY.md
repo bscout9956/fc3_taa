@@ -272,9 +272,9 @@ words into the existing shared section `Local\FC3TAA_Cam`:
 existing layout moves. Polled every 30th Present, and logged on change:
 
 ```
-[dxgi.dll] gamestate: state=unknown   mainmenu=0         inprogress=0 ...
-[dxgi.dll] gamestate: state=main-menu mainmenu=68dcc030 ... endofgame=0
-[dxgi.dll] gamestate: state=in-game   mainmenu=68dcc030 ... endofgame=68e54c0c
+[1796978480912] gamestate: state=unknown   mainmenu=0         inprogress=0 ...
+[1796978481234] gamestate: state=main-menu mainmenu=68dcc030 ... endofgame=0
+[1796978485456] gamestate: state=in-game   mainmenu=68dcc030 ... endofgame=68e54c0c
 ```
 
 `fc3_ctl.py status` reads both paths and reports whether they agree; on the run above
