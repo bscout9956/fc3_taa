@@ -1,4 +1,4 @@
-//! Dear `ImGui` diagnostics HUD.
+//! Dear `ImGui` control HUD.
 //!
 //! Renders over the resolved back buffer inside `thunk_present`. The single proxy
 //! image owns Present and the TAA resolve, so that is the only place the HUD can
@@ -12,7 +12,7 @@
 //! of input latency and removes any chance of two threads touching `ImGui` state.
 //!
 //! Lifecycle, all of it on the Present thread:
-//!   * `toggle()` flips `HUD_VISIBLE` from the marker thread. That thread touches no
+//!   * `toggle()` flips `HUD_VISIBLE` from the key thread. That thread touches no
 //!     `ImGui` state, only an atomic.
 //!   * The first visible Present builds the Context, initialises both backends and
 //!     subclasses the game window.
@@ -92,7 +92,7 @@ const _: () = assert!(std::mem::offset_of!(ScDesc, output_window) == 44);
 const SC_GET_DESC: usize = 12;
 
 // ---------------------------------------------------------------------------
-// Shared state. Atomics and one mutex, all cross-thread: the marker thread writes
+// Shared state. Atomics and one mutex, all cross-thread: the key thread writes
 // HUD_VISIBLE, the game thread writes HUD_HWND, the WndProc reads the capture
 // flags. Nothing here owns a COM reference or an ImGui object.
 // ---------------------------------------------------------------------------
@@ -277,7 +277,7 @@ thread_local! {
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// F10 handler, called from the marker thread. Flips the flag and logs; the actual
+/// F10 handler, called from the key thread. Flips the flag and logs; the actual
 /// build and teardown happen on the Present thread, which is the only thread that
 /// may touch `ImGui` or the window procedure.
 /// TEMPORARY verification hook — delete before shipping. F10 needs a real
@@ -1405,38 +1405,17 @@ fn panic_text(e: &Box<dyn std::any::Any + Send>) -> String {
 // ---------------------------------------------------------------------------
 // The UI.
 //
-// A tabbed layout: one tab per area — TAA behaviour, isolation and output, logging and
-// readbacks, constant-buffer capture, and the startup-only configuration. The shared
-// readouts (resolve count, depth mode, back size, camera/patch status, mouse position)
-// live in a header strip above the tab bar, so switching tabs never hides them.
-// Every control writes through `cfg`, which logs the change, so a captured log
+// A tabbed layout: TAA behaviour, output (cursor and the depth-debug views),
+// logging, and the startup-only configuration. The shared readouts (resolve
+// count, depth mode, back size, camera/patch status, mouse position) live in a
+// header strip above the tab bar, so switching tabs never hides them. Every
+// control writes through `cfg`, which logs the change, so a captured log
 // reconstructs the run.
 //
-// Two rules the expensive paths force, and both come from the plan:
-//
-//   * A capture is an *action*, not a state. A checkbox enables a mode; a button starts
-//     one bounded burst, writes a marker line, and stops. Nothing may run forever just
-//     because a box was ticked, because every readback is a forced GPU sync.
-//   * Anything that forces a GPU sync says so in its own label. That is the part of a
-//     diagnostic that changes what the operator is actually measuring.
-//
-// Editable numeric fields keep their in-progress text in `UiState`, a thread_local, not
-// in the `Hud`: `draw_panel` is called while `hud.ctx` is mutably borrowed by the frame,
-// so it cannot also take `&mut Hud`.
+// Editable numeric fields keep their in-progress text in `UiState`, a thread_local,
+// not in the `Hud`: `draw_panel` is called while `hud.ctx` is mutably borrowed by
+// the frame, so it cannot also take `&mut Hud`.
 // ---------------------------------------------------------------------------
-
-/// Resolve-mode selector entries. Index order is the UI order; the mapping to cfg lives
-/// in `apply_resolve_mode`. "pass" and "pass-through" are genuinely different things —
-/// one forces the history weight to zero in the resolve, the other is a shader diagnostic
-/// branch — which is why the plan lists them separately.
-const RESOLVE_MODES: [&str; 6] = [
-    "normal",
-    "blit (copy-only)",
-    "pass (history weight 0)",
-    "constant colour",
-    "pass-through (shader)",
-    "vertex-buffer diagnostic",
-];
 
 /// SHOWDEPTH entries. The meanings are the shader's, in `taa.rs`: the value goes into
 /// the reserved `gResolve.z` slot and the branches in `taa_resolve.hlsl` are selected
@@ -1450,28 +1429,11 @@ const SHOWDEPTH_MODES: [&str; 6] = [
     "rejection reason map",
 ];
 
-/// Tier budgets, in the order shown. Each maps to one cfg word.
-const TIERS: [(&str, u32); 5] = [
-    ("CB", 0),
-    ("candidate", 1),
-    ("early", 2),
-    ("hot", 3),
-    ("UpdateSubresource", 4),
-];
-
-const RB_SLOTS: usize = 6;
-
 #[derive(Default)]
 struct UiState {
     loaded: bool,
-    resolve_mode: usize,
     showdepth: usize,
-    budgets: [i32; TIERS.len()],
-    rb_frames: [i32; RB_SLOTS],
     log_budget: i32,
-    cbread_max: i32,
-    cbcan_binds: i32,
-    cbcan_ms: i32,
     posw: f32,
     cursor_scale: f32,
 }
@@ -1483,14 +1445,8 @@ thread_local! {
     static UI_STATE: RefCell<UiState> = const {
         RefCell::new(UiState {
             loaded: false,
-            resolve_mode: 0,
             showdepth: 0,
-            budgets: [0; TIERS.len()],
-            rb_frames: [0; RB_SLOTS],
             log_budget: 0,
-            cbread_max: 0,
-            cbcan_binds: 0,
-            cbcan_ms: 0,
             posw: 0.0,
             cursor_scale: 1.0,
         })
@@ -1500,25 +1456,14 @@ thread_local! {
 /// Run `f` against the UI's editable state, seeding it from cfg the first time.
 #[allow(clippy::cast_sign_loss)]  // showdepth is a small non-negative config float, bounded by clamp(0, 5)
 #[allow(clippy::cast_possible_wrap)]  // bounded config values fit comfortably in i32
-#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
+#[allow(clippy::cast_possible_truncation)]  // showdepth is an integral mode stored as f32
 fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
     UI_STATE.with(|s| {
         let mut s = s.borrow_mut();
         if !s.loaded {
             s.loaded = true;
-            s.resolve_mode = resolve_mode_index();
             s.showdepth = (cfg::showdepth() as i32).clamp(0, 5) as usize;
-            for (i, (_, _)) in TIERS.iter().enumerate() {
-                s.budgets[i] = tier_value(i) as i32;
-            }
-            let frames = cfg::rb_frames();
-            for i in 0..RB_SLOTS {
-                s.rb_frames[i] = frames.get(i).copied().unwrap_or(0) as i32;
-            }
             s.log_budget = cfg::log_budget() as i32;
-            s.cbread_max = cfg::cbread_max() as i32;
-            s.cbcan_binds = 0;
-            s.cbcan_ms = cfg::cbcan_ms() as i32;
             s.posw = cfg::pos_w_tol();
         }
         f(&mut s)
@@ -1526,10 +1471,10 @@ fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
 }
 
 fn draw_panel(ui: &Ui) {
-    ui.window("FC3 TAA diagnostics")
-        .size([470.0, 640.0], Condition::FirstUseEver)
+    ui.window("FC3 TAA")
+        .size([470.0, 560.0], Condition::FirstUseEver)
         .build(|| {
-            ui.text_colored([1.0, 0.85, 0.35, 1.0], "FC3 TAA proxy — diagnostics");
+            ui.text_colored([1.0, 0.85, 0.35, 1.0], "FC3 TAA proxy");
             status_strip(ui);
             ui.separator();
             // The tab tokens are RAII: Drop calls igEndTabItem / igEndTabBar, so each
@@ -1538,14 +1483,11 @@ fn draw_panel(ui: &Ui) {
                 if let Some(_tab) = ui.tab_item("TAA") {
                     taa_section(ui);
                 }
-                if let Some(_tab) = ui.tab_item("Isolation and output") {
-                    isolation_section(ui);
+                if let Some(_tab) = ui.tab_item("Output") {
+                    output_section(ui);
                 }
-                if let Some(_tab) = ui.tab_item("Logging and readbacks") {
+                if let Some(_tab) = ui.tab_item("Logging") {
                     logging_section(ui);
-                }
-                if let Some(_tab) = ui.tab_item("Constant-buffer capture") {
-                    cb_section(ui);
                 }
                 if let Some(_tab) = ui.tab_item("Startup-only") {
                     startup_section(ui);
@@ -1604,9 +1546,9 @@ fn taa_section(ui: &Ui) {
         cfg::set_jitter(jitter);
     }
 
-    let mut histcopy = cfg::histcopy();
-    if ui.checkbox("History-copy experiment", &mut histcopy) {
-        cfg::set_histcopy(histcopy);
+    let mut cyclic = cfg::cyclic();
+    if ui.checkbox("Cyclic raw-frame ring", &mut cyclic) {
+        cfg::set_cyclic(cyclic);
     }
 
     ui.separator();
@@ -1615,26 +1557,12 @@ fn taa_section(ui: &Ui) {
     if ui.checkbox("Decode camera uploads", &mut cam) {
         cfg::set_cam_watch(cam);
     }
-    let mut camsel = cfg::cam_select();
-    if ui.checkbox("Bound-camera selection", &mut camsel) {
-        cfg::set_cam_select(camsel);
-    }
 
     let mut posw = with_ui(|s| s.posw);
     if ui.input_float("Position-W tolerance", &mut posw) {
         cfg::set_pos_w_tol(posw);
     }
     with_ui(|s| s.posw = posw);
-
-    // Two radio buttons rather than one checkbox: the value is a sign, and a checkbox
-    // labelled "M11 sign" reads as though it were a boolean.
-    let sign = cfg::m11_sign();
-    if ui.radio_button("M11 sign +1", sign > 0.0) && sign <= 0.0 {
-        cfg::set_m11_sign(1.0);
-    }
-    if ui.radio_button("M11 sign -1", sign < 0.0) && sign >= 0.0 {
-        cfg::set_m11_sign(-1.0);
-    }
 }
 
 fn status_lines(ui: &Ui) {
@@ -1662,58 +1590,11 @@ fn status_lines(ui: &Ui) {
 }
 
 // ---------------------------------------------------------------------------
-// Isolation and output
+// Output: cursor and the depth-debug views
 // ---------------------------------------------------------------------------
 
-/// The registry mapping, pure: combo index -> the cfg effect it applies
-/// (`diag_blit`, `diag_pass`, diag mode code). Index order is the `RESOLVE_MODES`
-/// combo order. Mutually exclusive by construction: blit and pass are never
-/// both set (normal mode clears both), and the mode code is zero unless the
-/// mode is a diagnostic code itself. Out-of-range indices fall to the plain
-/// resolve (all off).
-fn resolve_mode_effect(idx: usize) -> (bool, bool, u32) {
-    match idx {
-        1 => (true, false, 0),
-        2 => (false, true, 0),
-        3 => (false, false, 1),
-        4 => (false, false, 2),
-        5 => (false, false, 3),
-        _ => (false, false, 0),
-    }
-}
-
-/// The inverse, pure: cfg flags -> combo index. Precedence is blit over pass
-/// over code, mirroring the exclusive branches of `apply_resolve_mode`.
-fn resolve_index_from_flags(blit: bool, pass: bool, code: u32) -> usize {
-    if blit {
-        1
-    } else if pass {
-        2
-    } else {
-        match code {
-            1 => 3,
-            2 => 4,
-            3 => 5,
-            _ => 0,
-        }
-    }
-}
-
-fn resolve_mode_index() -> usize {
-    resolve_index_from_flags(cfg::diag_blit(), cfg::diag_pass(), cfg::diag_mode_code())
-}
-
-fn apply_resolve_mode(idx: usize) {
-    let (blit, pass, code) = resolve_mode_effect(idx);
-    cfg::set_diag_blit(blit);
-    cfg::set_diag_pass(pass);
-    cfg::set_diag_mode(code);
-}
-
 #[allow(clippy::cast_precision_loss)]  // showdepth is a small bounded config float
-fn isolation_section(ui: &Ui) {
-    // Sits here because it is about what reaches the screen, like the SHOWDEPTH
-    // selector below — not because it has anything to do with TAA isolation.
+fn output_section(ui: &Ui) {
     let mut soft = SOFT_CURSOR.load(Ordering::Relaxed);
     if ui.checkbox("Software cursor", &mut soft) {
         SOFT_CURSOR.store(soft, Ordering::Relaxed);
@@ -1732,19 +1613,14 @@ fn isolation_section(ui: &Ui) {
         with_ui(|s| s.cursor_scale = scale);
     }
 
-    let mut idx = with_ui(|s| s.resolve_mode);
-    if ui.combo_simple_string("Resolve mode", &mut idx, &RESOLVE_MODES) {
-        apply_resolve_mode(idx);
-    }
-    with_ui(|s| s.resolve_mode = idx);
-
+    ui.separator();
     let mut sd = with_ui(|s| s.showdepth);
     if ui.combo_simple_string("SHOWDEPTH", &mut sd, &SHOWDEPTH_MODES) {
         cfg::set_showdepth(sd as f32);
     }
     with_ui(|s| s.showdepth = sd);
-    // Mode 3 replaces the reprojection and history path entirely (§12 of
-    // CURRENT-ISSUES.md), so a run with it set says nothing about TAA working.
+    // Mode 3 replaces the reprojection and history path entirely, so a run with it
+    // set says nothing about TAA working.
     if sd == 3 {
         ui.text_colored(
             [1.0, 0.5, 0.3, 1.0],
@@ -1755,87 +1631,18 @@ fn isolation_section(ui: &Ui) {
             "Jitter and blending observed in this mode are not the real path."
         );
     }
-
-    ui.separator();
-    let mut rb = cfg::diag_readback();
-    if ui.checkbox("Render-resource readback (GPU sync)", &mut rb) {
-        cfg::set_diag_readback(rb);
-    }
-    let mut rawdepth = cfg::diag_rawdepth();
-    if ui.checkbox("Raw-depth bytes (GPU sync)", &mut rawdepth) {
-        cfg::set_diag_rawdepth(rawdepth);
-    }
-    let mut clear = cfg::diag_clear();
-    if ui.checkbox("Pre-clear depth capture", &mut clear) {
-        cfg::set_diag_clear(clear);
-    }
-
-    let mut nostate = cfg::nostate();
-    if ui.checkbox("Bypass game state save/restore", &mut nostate) {
-        cfg::set_nostate(nostate);
-    }
-    if nostate {
-        ui.text_colored(
-            [1.0, 0.35, 0.35, 1.0],
-            "WARNING: NOSTATE deliberately skips the game's render-state"
-        );
-        ui.text_colored(
-            [1.0, 0.35, 0.35, 1.0],
-            "restore. Expect corruption until it is turned off again."
-        );
-    }
-
-    ui.separator();
-    ui.text("Readback frames");
-    for i in 0..RB_SLOTS {
-        let mut v = with_ui(|s| s.rb_frames[i]);
-        let edited = ui.input_int(format!("frame {i}###rbf{i}"), &mut v);
-        with_ui(|s| s.rb_frames[i] = v);
-        if edited {
-            commit_rb_frames();
-        }
-    }
-}
-
-#[allow(clippy::cast_sign_loss)]  // rb_frames guarded by > 0 before the cast; non-negative frame counts
-fn commit_rb_frames() {
-    let frames = with_ui(|s| {
-        let mut v = Vec::with_capacity(RB_SLOTS);
-        for i in 0..RB_SLOTS {
-            if s.rb_frames[i] > 0 {
-                v.push(s.rb_frames[i] as u32);
-            }
-        }
-        v
-    });
-    if frames.is_empty() {
-        return;
-    }
-    cfg::set_rb_frames(&frames);
 }
 
 // ---------------------------------------------------------------------------
-// Logging and readbacks
+// Logging
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded budget value
 fn logging_section(ui: &Ui) {
-    let mut verbose = cfg::verbose();
-    if ui.checkbox("Verbose hook logging", &mut verbose) {
-        cfg::set_verbose(verbose);
-    }
-    let mut dump = cfg::dump_trace();
-    if ui.checkbox("Map/Unmap byte dumps", &mut dump) {
-        cfg::set_dump_trace(dump);
-    }
-    let mut camprov = cfg::camprov();
-    if ui.checkbox("Camera-provenance verification", &mut camprov) {
-        cfg::set_camprov(camprov);
-    }
-
-    ui.separator();
     let mut lb = with_ui(|s| s.log_budget);
     if ui.input_int("Log line budget", &mut lb) {
+        // The setter re-opens the line counter itself (it bumps the counter
+        // generation), so a fresh ceiling is also a fresh capture.
         cfg::set_log_budget(lb.max(0) as u32);
     }
     with_ui(|s| s.log_budget = lb);
@@ -1850,126 +1657,6 @@ fn logging_section(ui: &Ui) {
             "BUDGET EXHAUSTED — the log is now silent by design."
         );
     }
-    // The plan's second option for an exhausted budget: reset the counters rather than
-    // only changing the ceiling, so a fresh capture is actually fresh.
-    if ui.button("Reset log counters and start fresh") {
-        cfg::bump_budget_gen();
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Constant-buffer capture
-// ---------------------------------------------------------------------------
-
-fn tier_value(i: usize) -> u32 {
-    match i {
-        0 => cfg::cb_budget(),
-        1 => cfg::cand_budget(),
-        2 => cfg::early_budget(),
-        3 => cfg::hot_budget(),
-        _ => cfg::usr_budget(),
-    }
-}
-
-fn set_tier(i: usize, v: u32, reset: bool) {
-    match i {
-        0 => cfg::set_cb_budget(v, reset),
-        1 => cfg::set_cand_budget(v, reset),
-        2 => cfg::set_early_budget(v, reset),
-        3 => cfg::set_hot_budget(v, reset),
-        _ => cfg::set_usr_budget(v, reset),
-    }
-}
-
-#[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded config values
-fn cb_section(ui: &Ui) {
-    let mut cbread = cfg::cbread();
-    if ui.checkbox("CB readback (GPU sync)", &mut cbread) {
-        cfg::set_cbread(cbread);
-    }
-    let mut cbcan = cfg::cbcan();
-    if ui.checkbox("Dense CB scan (GPU sync)", &mut cbcan) {
-        cfg::set_cbcan(cbcan);
-    }
-    let mut gate = cfg::dump_gate();
-    if ui.checkbox("Dump gate open", &mut gate) {
-        cfg::set_dump_gate(gate);
-    }
-
-    ui.separator();
-    let mut cbmax = with_ui(|s| s.cbread_max);
-    if ui.input_int("CB-readback maximum", &mut cbmax) {
-        cfg::set_cbread_max(cbmax.max(0) as u32);
-    }
-    with_ui(|s| s.cbread_max = cbmax);
-
-    let mut binds = with_ui(|s| s.cbcan_binds);
-    if ui.input_int("Dense-scan bind ceiling", &mut binds) {
-        cfg::set_cbcan_binds(binds.max(0) as u32);
-    }
-    with_ui(|s| s.cbcan_binds = binds);
-
-    let mut ms = with_ui(|s| s.cbcan_ms);
-    if ui.input_int("Dense-scan time limit (ms)", &mut ms) {
-        cfg::set_cbcan_ms(ms.max(0) as u64);
-    }
-    with_ui(|s| s.cbcan_ms = ms);
-
-    ui.separator();
-    ui.text("Per-tier dump budgets");
-    for (i, tier) in TIERS.iter().enumerate() {
-        // Fixed width so the field, the two buttons and the label stay on one row
-        // regardless of the value being typed.
-        let _width = ui.push_item_width(90.0);
-        let mut v = with_ui(|s| s.budgets[i]);
-        let edited = ui.input_int(format!("{}###tier{}", tier.0, i), &mut v);
-        with_ui(|s| s.budgets[i] = v);
-        let val = v.max(0) as u32;
-        // Both options the plan asks for, side by side: a raised ceiling that only
-        // applies from here on, and one that also resets the consumer counters so the
-        // next capture actually samples again.
-        ui.same_line();
-        if ui.button(format!("apply###a{i}")) && edited {
-            set_tier(i, val, false);
-        }
-        ui.same_line();
-        if ui.button(format!("reset+fresh###r{i}")) {
-            set_tier(i, val, true);
-        }
-    }
-
-    ui.separator();
-    ui.text("Bounded actions");
-    ui.text("Each writes one marker line, runs once, and stops.");
-    ui.text("Nothing here runs until it is asked for.");
-    if ui.button("Arm marker / dump gate###arm") {
-        cfg::request_arm();
-    }
-    if ui.button("Arm CB readback burst###cbr") {
-        cfg::request_cbread_arm();
-    }
-    if ui.button("Arm pre-clear depth burst###pre") {
-        cfg::request_preclear_arm();
-    }
-    if ui.button("Start dense CB scan###scan") {
-        cfg::request_cbcan_scan();
-    }
-
-    ui.separator();
-    let (closed, reads, binds_seen, deadline) = crate::diag::cbcan_status();
-    ui.text(format!(
-        "dense scan: {}  reads={}  bind calls={}",
-        if closed { "closed" } else { "armed/open" },
-        reads,
-        binds_seen
-    ));
-    if !closed && deadline > 0 {
-        let left = deadline.saturating_sub(crate::now_ms());
-        ui.text(format!("deadline in {left} ms"));
-    }
-    if closed {
-        ui.text("Previous scan closed — 'Start dense CB scan' resets it.");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1983,76 +1670,88 @@ fn startup_section(ui: &Ui) {
     );
     ui.text(format!(
         "FC3_TAA_NOHOOKS = {} (no hooks installed at all)",
-        crate::cfg::nohooks()
+        cfg::nohooks()
     ));
-    let skip = crate::cfg::skip_hooks_list();
+    let skip = cfg::skip_hooks_list();
     ui.text(format!(
         "FC3_TAA_SKIP_HOOKS = {}",
         if skip.is_empty() { "(none)" } else { &skip }
     ));
-    ui.text("Change either by relaunching with the environment set.");
+    ui.text(format!(
+        "FC3_TAA_HUDTEST = {} (HUD force-opens at load)",
+        cfg::hudtest()
+    ));
+    ui.text(format!(
+        "FC3_TAA_RESHADE_DEPTH = {} (ReShade-style depth tracker)",
+        cfg::reshade_depth()
+    ));
+    ui.text("Change any of these by relaunching with the environment set.");
 }
 
 // ---------------------------------------------------------------------------
-// Unit tests: the resolve-mode registry mapping and the knob lists. Pure —
-// no cfg section access, no ImGui.
+// The key-poll thread: F10 toggles the HUD, F9 pauses the resolve. Both are
+// edge-triggered off `GetAsyncKeyState`, so an injected keypress registers here
+// only through the same raw-input path the game uses.
+// ---------------------------------------------------------------------------
+
+const HUD_VK: i32 = 0x79; // VK_F10 — the HUD toggle, and nothing else
+const TOGGLE_VK: i32 = 0x78; // VK_F9
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn Sleep(dw_ms: u32);
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetAsyncKeyState(vk: i32) -> i16;
+    fn MessageBeep(u_type: u32);
+}
+
+#[allow(clippy::cast_sign_loss)]  // i16->u16 is a deliberate bit reinterpretation of the Win32 pressed bit (0x8000)
+pub fn spawn_key_thread() {
+    std::thread::spawn(|| {
+        // FC3_TAA_HUDTEST: force the HUD open at load, for unattended captures.
+        test_force_open();
+
+        let mut was_down = false;
+        let mut was_toggled = false;
+        loop {
+            // F10 opens and closes the HUD. The single proxy image owns Present,
+            // and therefore the HUD, so one poller is enough.
+            let pressed = (unsafe { GetAsyncKeyState(HUD_VK) } as u16 & 0x8000) != 0;
+            if pressed && !was_down {
+                toggle();
+                // Audible confirmation: the operator cannot read the log, so the
+                // beep is what tells them the poll thread is alive and the press
+                // registered. MB_OK = 0.
+                unsafe { MessageBeep(0) };
+            }
+            was_down = pressed;
+
+            // F9 toggles the resolve at runtime. Same polling as F10. The pause is
+            // shared, so a press has to be counted once.
+            let tog = (unsafe { GetAsyncKeyState(TOGGLE_VK) } as u16 & 0x8000) != 0;
+            if tog && !was_toggled {
+                let paused = taa::toggle_runtime();
+                unsafe { MessageBeep(if paused { 0x1001 } else { 0x1000 }) };
+            }
+            was_toggled = tog;
+
+            unsafe { Sleep(20) };
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests: pure — no cfg section access, no ImGui.
 // ---------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn resolve_mode_effects_are_exclusive_and_in_range() {
-        // Index order is the RESOLVE_MODES combo order.
-        assert_eq!(resolve_mode_effect(0), (false, false, 0)); // normal
-        assert_eq!(resolve_mode_effect(1), (true, false, 0)); // blit
-        assert_eq!(resolve_mode_effect(2), (false, true, 0)); // pass
-        assert_eq!(resolve_mode_effect(3), (false, false, 1)); // const
-        assert_eq!(resolve_mode_effect(4), (false, false, 2)); // pass-through
-        assert_eq!(resolve_mode_effect(5), (false, false, 3)); // vb
-        // Out-of-range never enables anything.
-        assert_eq!(resolve_mode_effect(6), (false, false, 0));
-        assert_eq!(resolve_mode_effect(usize::MAX), (false, false, 0));
-        for idx in 0..=5 {
-            let (blit, pass, code) = resolve_mode_effect(idx);
-            // Never both set (idx 0 clears both), and the mode code is zero
-            // unless the mode is a diagnostic code itself (indices 3..5).
-            assert!(!(blit && pass), "idx {idx}: blit/pass not exclusive");
-            if idx < 3 {
-                assert_eq!(code, 0, "idx {idx}: unexpected diag code");
-            }
-        }
-    }
-
-    #[test]
-    fn resolve_index_recovers_cfg_flags_with_blit_over_pass_precedence() {
-        assert_eq!(resolve_index_from_flags(true, true, 3), 1); // blit wins
-        assert_eq!(resolve_index_from_flags(true, false, 0), 1);
-        assert_eq!(resolve_index_from_flags(false, true, 3), 2); // pass beats code
-        assert_eq!(resolve_index_from_flags(false, false, 1), 3);
-        assert_eq!(resolve_index_from_flags(false, false, 2), 4);
-        assert_eq!(resolve_index_from_flags(false, false, 3), 5);
-        assert_eq!(resolve_index_from_flags(false, false, 0), 0);
-        assert_eq!(resolve_index_from_flags(false, false, 99), 0);
-    }
-
-    #[test]
-    fn registry_round_trip_index_to_flags_and_back() {
-        for idx in 0..=5 {
-            let (blit, pass, code) = resolve_mode_effect(idx);
-            assert_eq!(resolve_index_from_flags(blit, pass, code), idx);
-        }
-    }
-
-    #[test]
     fn knob_lists_have_the_pinned_lengths() {
-        assert_eq!(RESOLVE_MODES.len(), 6);
         assert_eq!(SHOWDEPTH_MODES.len(), 6);
-        assert_eq!(TIERS.len(), 5);
-        assert_eq!(RB_SLOTS, 6);
-        // Tier order is the HUD display order and the cfg wrapper order
-        // (cb, cand, early, hot, usr).
-        let names: Vec<&str> = TIERS.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, vec!["CB", "candidate", "early", "hot", "UpdateSubresource"]);
     }
 }

@@ -44,7 +44,7 @@ static TX: OnceLock<Sender<Entry>> = OnceLock::new();
 static TX_CRASH: OnceLock<Sender<Entry>> = OnceLock::new();
 static LINES: AtomicU32 = AtomicU32::new(0);
 static TRUNCATED_LOGGED: AtomicBool = AtomicBool::new(false);
-/// cfg budget generation last seen by the logger; a HUD "reset counters" bumps
+/// cfg budget generation last seen by the logger; setting a new log budget bumps
 /// it, and `log()` clears the line count and the exhausted flag with it.
 static LOG_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -93,9 +93,9 @@ impl log::Log for ProxyLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
-        // A HUD budget reset re-opens the line counter: "reset diagnostic counters
-        // and start a fresh capture" applies to the log as well.
-        let gen = crate::cfg::budget_gen();
+        // A HUD budget change re-opens the line counter: "start a fresh
+        // capture" applies to the log as well.
+        let gen = crate::cfg::counter_gen();
         if gen != LOG_GEN_SEEN.load(Ordering::Relaxed) {
             LOG_GEN_SEEN.store(gen, Ordering::Relaxed);
             LINES.store(0, Ordering::Relaxed);

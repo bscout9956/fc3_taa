@@ -113,7 +113,7 @@ unsafe fn patch_export(prefix: &str, name: &str, export: *mut c_void, thunk: *mu
 }
 
 /// Load a system DLL by full path (a bare name would resolve back to this
-/// proxy in the game directory). Shared with `d3d11_patch`.
+/// proxy in the game directory).
 pub(crate) unsafe fn load_system_dll(path: &std::path::Path) -> Option<*mut c_void> {
     let Ok(cname) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) else {
         return None;

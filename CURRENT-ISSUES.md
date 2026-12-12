@@ -7,6 +7,48 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-12 update (later) — CRASH DUMP SET RE-VERIFIED; per-dump diagnoses written.**
+>
+> All three Dec-12 WER dumps were re-analyzed with cdb (x86) and each now has a written
+> diagnosis in `logs/dump_analysis/d<pid>_diagnosis.md`:
+>
+> - **8456** (02:57, `c0000409` subcode 7 fast-fail): **confirmed** — Rust OOM abort in the
+>   proxy's depth-probe path under 32-bit address-space pressure. Faulting module verified
+>   as the deployed bin `d3d11.dll` (timestamp 02:55:28, GUID `AD2C514E-...`); entered from
+>   the same engine call site (`FC3_d3d11!RunGame+0xe6c61`) as 17792. Fixed in `e6423b5`
+>   (`PROBE_HIST_CAP`, guards, probe spacing).
+> - **17792** (03:07, `c0000005`): **confirmed** — AV scanning an uncommitted staging region
+>   (`movzx ecx,[ebx]`, `ebx=0x44fd0000` page-aligned) in the proxy readback path. Faulting
+>   module verified as bin `d3d11.dll` (timestamp 03:02:15, GUID `933E1750-...`); system
+>   d3d11 (6fd20000) not involved. Fixed in `e6423b5` (note: the fixes below that were
+>   described as "uncommitted in working tree" are now committed — `e6423b5`).
+> - **10380** (04:51, `c0000005`): **excluded — device-removed crash mode.** Stack is
+>   entirely inside `FC3_d3d11.dll` (null COM deref, `ebx=0`), downstream of
+>   `DXGI_ERROR_DEVICE_REMOVED` per the run-2 record. Root cause of the device removal
+>   itself remains open (see Next steps below).
+>
+> Blockers recorded in the diagnosis files: PDBs for the 02:55:28 and 03:02:15 builds are
+> gone (target overwritten by later rebuilds; no on-disk PDB matches either GUID), and the
+> 04:45–04:51 traces are lost — `crash.log` hit its 4M-line cap at 04:47:18 and the
+> device-removed HRESULT lines in `proxy.log` have rotated away. Function-level naming for
+> the two proxy crashes therefore rests on the original PDB-backed analysis; the
+> re-verification confirms module identity, exception types, faulting instructions, and
+> call chains.
+
+> **2026-12-12 update (post-refactor) — CAMERA DECODE REGRESSION: ROOT-CAUSED AND FIXED. The refactor commit is NOT the culprit; the `region_readable` guard added in `04d20c0`/`e6423b5` is.**
+>
+> **Symptom:** every run after the crash-fix commits shows `taa: cam #N none (watch=true section=ok valid=0 decodes=0 rejects=0)` for the entire run, while `ml: totals` proves 896-byte (camera-sized) buffers map and unmap continuously, and `probe: unmap ... 896 bytes not readable (stale width?), bad #467000+` fires thousands of times. The Unmap→`camera::note()` path never receives a buffer, so no decode and no reject ever happens.
+>
+> **Root cause (verified against um/winnt.h:14870):** the Rust `MEMORY_BASIC_INFORMATION` in `lib.rs` declared `partition_id: u16` unconditionally, but winnt.h has it **only under `#if defined(_WIN64)`** — the real i686 struct is 28 bytes with RegionSize@12, State@16, Protect@20, Type@24. The extra field shifted every later field +4 bytes on i686, so `region_readable`/`describe_unreadable` read: real State (MEM_COMMIT=0x1000) into `region_size`, real Protect into `state`, real Type (MEM_PRIVATE=0x20000) into `protect`. The `state != MEM_COMMIT` test (0x4 ≠ 0x1000) therefore rejected **every** mapped region — 100% guard-fire rate, exactly the unexplained 97.8–99.9% and the `protect=0x20000`/`region_size=0x1000` VAD readings the 2026-12-12 crash investigation could not explain. The guard also gated the camera Unmap decode path, so the guard's addition (not the instrumentation refactor `f25145c`) killed camera decode.
+>
+> **Secondary defect fixed in the same change:** `PAGE_READABLE_MASK` was commented "R, WC, X, XR, XRW" but contained 0x04 (READWRITE) and was **missing 0x08 (PAGE_WRITECOPY)** — the copy-on-write protection D3D11 `Map` hands out for writable mappings. Mask is now `0x02|0x04|0x08|0x10|0x20|0x40`.
+>
+> **Fix (`taaproxy/src/lib.rs`):** struct now gates `partition_id` behind `#[cfg(target_pointer_width = "64")]` (correct on both widths); a `const _` assertion block pins the i686 layout (size 28, offsets 12/16/20/24) and the Win64 layout, matching the repo's existing D3D11-desc assert idiom.
+>
+> **Verified (run s82, build md5 `9E259014D0E40253A6C5654AEEB712DC`, deployed as the single `d3d11.dll`, no stale `dxgi.dll`):** rust tier PASS; game reached in-game with `fc3_ctl.py status` `(agree)`; `taa: cam` lines show the published scene camera `res=0x244eda24 len=896 bound=1 m00=0.804380 m11=1.430009` (the documented scene-camera signature, §4) with `decodes` 10,333→136,695→241,664 across the run and `pubframe` tracking `nxt` (32/33 → 332/333); `cam: decode #` heartbeats continuous; yaw/pitch respond; `patch=ok:917` (jitter patching); **zero** "not readable" guard fires (was ~467k+ before). Log: `logs/proxy.log`; previous run rotated to `logs/proxy_s82_prev.log`.
+>
+> **Consequence for the 2026-12-12 crash investigation above:** the guard's 100%-fire behaviour was a struct-layout bug, not an unexplained VAD property or firehose confound — with the fixed layout the guard now tests what it was designed to test (stale widths / uncommitted regions) and the `protect=0x20000` mystery is closed. The device-removed crash mode (dump 10380) is a separate, still-open issue.
+
 > **2026-12-12 update — runtime crash investigation: root cause partially fixed, new crash mode appeared.**
 >
 > **Symptom:** FC3 crashes ~3–7 minutes into gameplay with the mod proxy. Two original dumps

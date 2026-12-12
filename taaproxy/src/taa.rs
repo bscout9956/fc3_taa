@@ -43,7 +43,6 @@ pub(crate) const DEV_CREATE_TEXTURE2D: usize = 5;
 pub(crate) const DEV_CREATE_SRV: usize = 7;
 pub(crate) const DEV_CREATE_RTV: usize = 9;
 
-const DEV_CREATE_INPUT_LAYOUT: usize = 11;
 const DEV_CREATE_VS: usize = 12;
 const DEV_CREATE_PS: usize = 15;
 const DEV_CREATE_RS: usize = 22;
@@ -70,7 +69,6 @@ const CTX_RS_STATE: usize = 43;
 const CTX_RS_VIEWPORTS: usize = 44;
 const CTX_RS_SCISSORS: usize = 45;
 pub(crate) const CTX_COPY_RESOURCE: usize = 47;
-const CTX_CLEAR_RT: usize = 50;
 const CTX_VS_GET_CB: usize = 72;
 const CTX_PS_GET_SRV: usize = 73;
 const CTX_PS_GET_SHADER: usize = 74;
@@ -142,7 +140,6 @@ pub(crate) const OBJ_RELEASE: usize = 2;
 // ---------------------------------------------------------------------------
 
 const FMT_UNKNOWN: u32 = 0;
-const FMT_R8G8B8A8_UNORM: u32 = 28;
 const FMT_D32_FLOAT: u32 = 40;
 const FMT_R32_FLOAT: u32 = 41;
 const FMT_R32_UINT: u32 = 42;
@@ -154,14 +151,12 @@ const FMT_R24_UNORM_X8_TYPELESS: u32 = 46;
 /// The typeless shape the game's depth-stencil textures are actually created in.
 const FMT_R24G8_TYPELESS: u32 = 44;
 // shared/dxgiformat.h:29 — 16, not 10 (10 is R16G16B16A16_FLOAT).
-const FMT_R32G32_FLOAT: u32 = 16;
 
 // um/d3d11.h:1226 enum D3D11_BIND_FLAG
 const BIND_SHADER_RESOURCE: u32 = 0x8;
 pub(crate) const BIND_RENDER_TARGET: u32 = 0x20;
 pub(crate) const BIND_DEPTH_STENCIL: u32 = 0x40;
 const BIND_CONSTANT_BUFFER: u32 = 0x4;
-const BIND_VERTEX_BUFFER: u32 = 0x1;
 
 // um/d3d11.h:1217 enum D3D11_USAGE
 const USAGE_DEFAULT: u32 = 0;
@@ -260,19 +255,6 @@ static VS_DEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_v
 static PS_DEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_ps_depth.cso"));
 static VS_NODEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_vs_nodepth.cso"));
 static PS_NODEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_ps_nodepth.cso"));
-
-// Diagnostic shaders for the black-frame isolation tests. They ignore the
-// DEPTH_REJECTION permutation, so only the nodepth blobs are embedded; both
-// variants are byte-identical for these sources.
-static DIAG_CONST_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagconst_vs_nodepth.cso"));
-static DIAG_CONST_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagconst_ps_nodepth.cso"));
-static DIAG_PASS_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagpass_vs_nodepth.cso"));
-static DIAG_PASS_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagpass_ps_nodepth.cso"));
-// Same fullscreen triangle as diagconst, but the corners come from a POS vertex
-// attribute instead of SV_VertexID, so the vertex fetch is exercised through a
-// real vertex buffer and a matching input layout.
-static DIAG_VB_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagvb_vs_nodepth.cso"));
-static DIAG_VB_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/diagvb_ps_nodepth.cso"));
 
 // ---------------------------------------------------------------------------
 // POD structs. Layouts were checked against the SDK headers; every one is
@@ -414,20 +396,6 @@ struct ScissorRect {
     bottom: i32,
 }
 
-/// um/d3d11.h struct `D3D11_INPUT_ELEMENT_DESC`. `SemanticName` is an LPCSTR, i.e.
-/// a pointer to a NUL-terminated string that D3D11 reads at `CreateInputLayout`
-/// time, so the statics it points at must outlive the call — they do, being
-/// `&'static [u8]`.
-#[repr(C)]
-struct InputElementDesc {
-    semantic_name: *const i8,
-    semantic_index: u32,
-    format: u32,
-    input_slot: u32,
-    aligned_byte_offset: u32,
-    input_slot_class: u32,
-    instance_data_step_rate: u32,
-}
 
 /// Matches the `TaaParams` cbuffer in `taa_resolve.hlsl`, 192 bytes.
 #[repr(C)]
@@ -552,11 +520,6 @@ type MapFn = unsafe extern "system" fn(
 ) -> HRESULT;
 type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 type TopologyFn = unsafe extern "system" fn(*mut c_void, u32);
-// ID3D11Device::CreateInputLayout(This, pInputElementDescs, NumElements,
-// pShaderBytecodeWithInputSignature, BytecodeLength, ppInputLayout)
-type CreateIlFn = unsafe extern "system" fn(
-    *mut c_void, *const InputElementDesc, u32, *const u8, usize, *mut *mut c_void,
-) -> HRESULT;
 // IASetInputLayout(This, pInputLayout)
 type SetIlFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
 // IAGetInputLayout(This, ppInputLayout) — two parameters, no third. Declaring a
@@ -588,9 +551,8 @@ type ViewportsFn = unsafe extern "system" fn(*mut c_void, u32, *const Viewport);
 //
 // Not every context method here is void — Map returns HRESULT and Unmap does not — so check the
 // header per method rather than generalising. d3d11.h: CopyResource 6398 (void),
-// ClearRenderTargetView 6415 (void), Map 6236 (HRESULT), Unmap 6243 (void).
+// Map 6236 (HRESULT), Unmap 6243 (void).
 pub(crate) type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
-type ClearRtvFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32);
 // VSGetShader / PSGetShader take (This, ppShader, ppClassInstances,
 // pNumClassInstances) — four, not three.
 type GetShaderFn = unsafe extern "system" fn(
@@ -618,17 +580,6 @@ static VS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static VS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-// Diagnostic shaders: a solid-color draw and a pure texture passthrough.
-static DIAG_CONST_VS_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static DIAG_CONST_PS_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static DIAG_PASS_VS_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static DIAG_PASS_PS_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static DIAG_VB_VS_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static DIAG_VB_PS_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-// Vertex buffer + input layout for the DIAG=vb isolation mode. Created once,
-// alongside the diagnostic shaders.
-static DIAG_VB_BUF: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static DIAG_VB_IL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 /// Linear, for history only. The jitter pattern is a 2x2 grid at +-0.25 px, so
 /// consecutive samples sit half a pixel apart; point-sampling history at those offsets
@@ -668,28 +619,6 @@ static HIST_CLEAR_PENDING: AtomicBool = AtomicBool::new(false);
 static CAM_STALE: AtomicBool = AtomicBool::new(false);
 /// One-shot guard for the [ident] resource-identity line in the resolve.
 static IDENT_LOGGED: AtomicBool = AtomicBool::new(false);
-
-
-// --- History role separation (FC3_TAA_HISTCOPY) -----------------------------
-// The ping-pong textures are each bound as a render target on one frame and read back
-// as an SRV on the next. Every other link in the chain is verified working and the
-// history sample still returns the current frame, so that RT-write -> SRV-read handoff
-// across frames is the mechanism left standing. This gate gives the two roles to
-// different objects instead: the resolve keeps drawing into HIST_TEX (never sampled),
-// and a dedicated SRV-only texture carries history, bridged by an explicit
-// CopyResource after the draw. Nothing is ever written and sampled as two views.
-// Default off: unset leaves the previous behaviour as the reference.
-static HIST_COPY_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static HIST_COPY_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static HIST_COPY_W: AtomicU32 = AtomicU32::new(0);
-static HIST_COPY_H: AtomicU32 = AtomicU32::new(0);
-static HIST_COPY_FMT: AtomicU32 = AtomicU32::new(0);
-/// One-shot guard for the history-copy creation line.
-static HIST_COPY_LOGGED: AtomicBool = AtomicBool::new(false);
-
-fn histcopy_enabled() -> bool {
-    crate::cfg::histcopy()
-}
 
 // Source cache: a texture WE own that mirrors the swapchain's current back
 // buffer, plus the SRV we made of it. The back buffer cannot be sampled
@@ -778,64 +707,6 @@ type DepthCand = (usize, SyncPtr, u32, u32, u32);
 static DEPTH_ALL: OnceLock<Mutex<Vec<DepthCand>>> = OnceLock::new();
 const DEPTH_ALL_CAP: usize = 32;
 
-/// Every texture the device creates, whatever its bind flags: (pointer, owned ref,
-/// width, height, format, sample count, bind flags). The depth-stencil filter is a
-/// guess about where the scene depth lives, and every buffer it caught turned out
-/// constant; a sweep of everything the device handed us asks the question without
-/// the guess. Owned references are the price of reading them safely much later —
-/// the engine may release a texture between creation and the sweep.
-type AnyTex = (usize, SyncPtr, u32, u32, u32, u32, u32);
-static ALL_TEX: OnceLock<Mutex<Vec<AnyTex>>> = OnceLock::new();
-const ALL_TEX_CAP: usize = 96;
-static ALL_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
-
-/// Called from the `ID3D11Device::CreateTexture2D` thunk for every texture, not only
-/// the depth-stencil ones.
-///
-/// # Safety
-/// `tex` must be a valid, live `ID3D11Texture2D`: the function queries it for
-/// `ID3D11Resource` and holds that reference until the entry is evicted.
-/// `desc` must describe `tex`. A null `tex` returns early.
-///
-/// # Panics
-/// if the `ALL_TEX` mutex is poisoned (a thread panicked while holding it).
-pub(crate) unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
-    if tex.is_null() {
-        return;
-    }
-    let key = tex as usize;
-    let mut all = ALL_TEX.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
-    if all.iter().any(|c| c.0 == key) {
-        return;
-    }
-    if all.len() >= ALL_TEX_CAP {
-        for c in all.drain(..) {
-            release(c.1.0);
-        }
-    }
-    let held = SyncPtr(qi(tex, &IID_ID3D11_RESOURCE));
-    all.push((
-        key, held, desc.width, desc.height, desc.format, desc.sample_count, desc.bind_flags,
-    ));
-    drop(all);
-    let k = ALL_TEX_LOGGED.fetch_add(1, Ordering::Relaxed);
-    if k < 400 {
-        log::info!(
-            "taa: [alltex] #{} {:p} {}x{} fmt={} samples={} bind={:#x}",
-            k, tex, desc.width, desc.height, desc.format, desc.sample_count, desc.bind_flags
-        );
-    }
-}
-
-///
-/// # Panics
-/// if the `ALL_TEX` mutex is poisoned (a thread panicked while holding it).
-pub(crate) fn all_textures() -> Vec<AnyTex> {
-    match ALL_TEX.get() {
-        Some(m) => m.lock().unwrap().clone(),
-        None => Vec::new(),
-    }
-}
 static DEPTH_PROBE_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 static DEPTH_REFUSE_LOGGED: AtomicU32 = AtomicU32::new(0);
 
@@ -845,13 +716,8 @@ static DEV_CTX_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 const DEPTH_PROBE_BUDGET: u32 = 30;
 
-// Before-clear capture. Distinct clear targets are logged once each, so the full
-// inventory of what gets cleared is visible without flooding the log every frame.
-static CLEAR_SEEN: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
-const CLEAR_SEEN_CAP: usize = 64;
 static CLEAR_NO_RES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CLEAR_NOT_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
-static CLEAR_EVENTS: AtomicU32 = AtomicU32::new(0);
 
 // The persistent depth capture the resolve actually reads.
 //
@@ -1004,48 +870,6 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     // Crashlog: the capture's source attachment and destination slot.
     cl!("capture src={:p} dst={:p} {}x{} ctx={:p}", tex, slot_tex, w, h, ctx);
     f_copy(ctx, slot_tex, tex);
-    // Ground-truth dumps while the s58cap diagnostic is up: the source attachment
-    // and the slot it was copied into, every 120th capture, so the bytes can be
-    // inspected offline instead of inferred from statistics.
-    if crate::cfg::s58cap() && DUMP_TICK.fetch_add(1, Ordering::Relaxed).is_multiple_of(120) {
-        let mut sd = Tex2DDesc::default();
-        let fd: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
-        fd(tex, &raw mut sd);
-        let mut dd = Tex2DDesc::default();
-        let fd2: TexGetDescFn = std::mem::transmute(*vt(slot_tex).add(TEX_GET_DESC));
-        fd2(slot_tex, &raw mut dd);
-        log::info!(
-            "taa: [dump] src fmt={} slot fmt={} src={:p} slot={:p}",
-            sd.format, dd.format, tex, slot_tex
-        );
-        dump_tex_bin(dev, ctx, tex, w, h, sd.format, &format!("src_{w}x{h}"));
-        dump_tex_bin(dev, ctx, slot_tex, w, h, dd.format, &format!("slot_{w}x{h}"));
-    }
-    // Per-event checkpoint: queue a small copy of the slot right behind the main
-    // copy so its GPU queue position equals the copy's, and log the event order.
-    // Mapped at the next Present (checkpoint C) once every copy has executed.
-    if crate::cfg::s58cap() {
-        let seq = CAP_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
-        let idx = (SMALL_RING_TICK.fetch_add(1, Ordering::Relaxed) as usize) % SMALL_RING;
-        let st = small_stage(dev, idx);
-        if !st.is_null() {
-            let f_sc: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-            f_sc(ctx, st, slot_tex);
-        }
-        if seq < 4000 {
-            log::info!(
-                "taa: [capseq] seq={} frame={} src={:p} {}x{} dst={:p} cand={} ck={}",
-                seq,
-                RESOLVES.load(Ordering::Relaxed),
-                tex,
-                w,
-                h,
-                slot_tex,
-                is_depth_candidate(tex),
-                idx
-            );
-        }
-    }
     CAPTURE_TEX.store(slot_tex, Ordering::Relaxed);
     // A-E trace: capture executions while a depth marker is up, so "the marker
     // refreshes the snapshot" is observable rather than inferred.
@@ -1071,25 +895,9 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     }
     CAPTURE_SRC.store(tex as usize as u64, Ordering::Relaxed);
     CAPTURED.store(1, Ordering::Relaxed);
-    // Publish the freshest capture while a depth-reading marker is up, so the
-    // marker-bind path (on_present) copies this capture instead of binding a stale
-    // slot. In the merged build the publisher and the consumer are the same image;
-    // the capture moment is the chained inner observer ([omic], omic_probe), which
-    // runs at the GPU-timeline phase the two-image build's capture image had.
-    if marker_depth_mode() {
-        crate::cfg::peer_capture_set(slot_tex, w, h);
-    }
 }
 
 static SNAP_LOGGED: AtomicU32 = AtomicU32::new(0);
-
-/// Per-source cap for the unbind-moment content report, so a texture that leaves the
-/// OM stage thousands of times does not turn one diagnostic into thousands of stalls.
-static SNAP_STATS: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> =
-    OnceLock::new();
-
-/// Cap for the Present-time readback of the proxy's own capture texture.
-static CAP_READ_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 // --- content-gated depth capture -------------------------------------------------
 //
@@ -1163,16 +971,6 @@ const OMIC_FRAME_SPACING: u32 = 2;
 /// texture -> frame of its last fresh [omic] probe.
 static OMIC_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 
-/// Sizes of the per-resource TAA maps, for the verbose map-size heartbeat.
-pub(crate) fn taa_map_sizes() -> String {
-    format!(
-        "taa: snap={} verdict={} mdprobe={} omic={}",
-        SNAP_STATS.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
-        DEPTH_VERDICT.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
-        MDPROBE_LAST.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
-        OMIC_LAST.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
-    )
-}
 /// Per-size frame stamp of the last *written* capture, used by the marker bind
 /// to prefer a fresh full-res depth view over a stale one.
 static CAP_WRITTEN_FRAME: OnceLock<Mutex<std::collections::HashMap<(u32, u32), u32>>> =
@@ -1180,8 +978,6 @@ static CAP_WRITTEN_FRAME: OnceLock<Mutex<std::collections::HashMap<(u32, u32), u
 /// A back-buffer-sized capture counts as fresh for the marker bind this many
 /// resolved frames after its last written capture.
 const CAP_FRESH_FRAMES: u32 = 240;
-/// Cap for the source-vs-capture cross-check readbacks.
-static CAP_CMP_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 /// Budget for the Present-time content probe ([mdpres]) of the engine's
 /// back-buffer-sized depth attachments. Each probe is a readback stall, so the
@@ -1562,9 +1358,6 @@ fn is_depth_candidate(tex: *mut c_void) -> bool {
     }
 }
 
-static S58CAP_LOGGED: AtomicU32 = AtomicU32::new(0);
-static S58CAP_SRC: AtomicU64 = AtomicU64::new(0);
-
 #[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     if tex.is_null() || ctx.is_null() {
@@ -1576,12 +1369,12 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     if d.width == 0 || d.height == 0 {
         return;
     }
-    // Marker-mode full-res capture (integrated from the s58cap PoC, run s73): copy
+    // Marker-mode full-res capture (integrated from the earlier capture-PoC run s73): copy
     // the back-buffer-sized depth candidate at EVERY unbind, persistent, with no
     // content verdict and no sync on this path. The s73 run proved the unbind
     // moment is the phase that lands inside the engine's written window — the
     // async CopyResource queued here reads fresh scene depth continuously in-world
-    // (distinct ~77k, s58 range), while the synchronous probes read cleared. The
+    // (distinct ~77k, full-scene range), while the synchronous probes read cleared. The
     // stamp marks the capture fresh for the marker bind, which then prefers the
     // full-res slot ("capture_full") over the half-res fallback. Returns early, so
     // the verdict/mdprobe path below is bypassed for the back-buffer-sized slot;
@@ -1600,16 +1393,6 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
                 m.insert((d.width, d.height), now);
             }
             drop(m);
-            S58CAP_SRC.store(tex as usize as u64, Ordering::Relaxed);
-            if crate::cfg::s58cap() {
-                let k = S58CAP_LOGGED.fetch_add(1, Ordering::Relaxed);
-                if k < 400 {
-                    log::info!(
-                        "taa: [s58cap] capture #{} frame={} src={:p} tex={:p} {}x{}",
-                        k, now, ctx, tex, d.width, d.height
-                    );
-                }
-            }
             return;
         }
     }
@@ -1733,21 +1516,14 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
         if t.is_multiple_of(600) {
             let om = crate::thunks::om_per_ctx();
             let (seen, with_dsv, ctxs) = crate::thunks::draw_stats();
-            let (w_di, w_dii, w_omrt, w_ecl, w_cdc, w_gic) = crate::thunks::wrap_stats();
             log::info!(
-                "taa: [mdctx] frame={} om_per_ctx={:?} draws seen={} with_dsv={} ecl={} draw_ctxs={:?} wrap di={} dii={} omrt={} ecl={} cdc={} gic={}",
+                "taa: [mdctx] frame={} om_per_ctx={:?} draws seen={} with_dsv={} ecl={} draw_ctxs={:?}",
                 RESOLVES.load(Ordering::Relaxed),
                 om,
                 seen,
                 with_dsv,
                 crate::thunks::ecl_count(),
-                ctxs,
-                w_di,
-                w_dii,
-                w_omrt,
-                w_ecl,
-                w_cdc,
-                w_gic
+                ctxs
             );
         }
     }
@@ -1777,45 +1553,6 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
             m.insert((d.width, d.height), RESOLVES.load(Ordering::Relaxed));
         }
     }
-    // Cross-check: read the source and the capture back-to-back and compare their
-    // shape statistics. This is the evidence that what the resolve samples is what
-    // the attachment held — the capture is a bare CopyResource, so if the copy were
-    // landing in the wrong slot or failing silently the two would diverge.
-    //
-    // It lives here rather than in the resolve because the resolve's diagnostic block
-    // sits behind early returns that the dxgi image does take, and because readbacks
-    // from this image are the ones proven not to destabilise the driver.
-    if crate::cfg::diag_rawdepth() && !crate::cfg::diag_readback() {
-        let cap = CAPTURES
-            .get()
-            .and_then(|m| m.lock().unwrap().get(&(d.width, d.height)).map(|s| s.tex.0));
-        if let Some(cap) = cap {
-            let dev = crate::DEVICE.load(Ordering::Relaxed);
-            if !dev.is_null() {
-                let k = CAP_CMP_LOGGED.fetch_add(1, Ordering::Relaxed);
-                if k < 8 {
-                    let src = readback_stats(
-                        dev, ctx, tex, d.width, d.height, d.format,
-                        &format!("xchk_src{k}"), RESOLVES.load(Ordering::Relaxed),
-                    );
-                    let cp = readback_stats(
-                        dev, ctx, cap, d.width, d.height, FMT_R24G8_TYPELESS,
-                        &format!("xchk_cap{k}"), RESOLVES.load(Ordering::Relaxed),
-                    );
-                    match (src, cp) {
-                        (Some(a), Some(b)) => log::info!(
-                            "taa: [xchk] {} src={:x} cap={:p} distinct {} vs {} dominant {}/{} vs {}/{} -> {}",
-                            format_args!("{}x{}", d.width, d.height),
-                            tex as usize, cap, a.distinct, b.distinct,
-                            a.dominant, a.sampled, b.dominant, b.sampled,
-                            if a.writes_depth() == b.writes_depth() { "AGREE" } else { "DIVERGE" },
-                        ),
-                        _ => log::info!("taa: [xchk] readback unavailable"),
-                    }
-                }
-            }
-        }
-    }
     let k = SNAP_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 2000 {
         log::info!(
@@ -1823,112 +1560,13 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
             k, tex, d.width, d.height, d.format, d.sample_count
         );
     }
-    // ReShade's generic depth addon resets its bookkeeping at three kinds of event,
-    // not one: ClearDepthStencilView, a fullscreen draw, and unbinding the DSV. FC3
-    // never calls ClearDepthStencilView per frame, so the unbind is the only reset we
-    // can observe without draw hooks — and until now it only recorded *which* texture
-    // left the OM stage, never what it held. Reporting the contents here separates
-    // "the engine never wrote scene depth" from "it wrote depth and something wiped
-    // it before the end-of-frame read", which are different bugs with different fixes.
-    // capture_depth above bails when either handle is null, and so must this: in the
-    // resolve image DEVICE can be unset, and readback_stats dereferences it through
-    // ensure_staging without a guard. Passing null here is an access violation inside
-    // OMSetRenderTargets, which is what took the previous run down.
-    let dev = crate::DEVICE.load(Ordering::Relaxed);
-    if crate::cfg::diag_rawdepth() && !dev.is_null() && !ctx.is_null() {
-        let seen = SNAP_STATS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-        let count = {
-            let mut guard = seen.lock().unwrap();
-            crate::cap_clear(&mut guard);
-            let slot = guard.entry(tex as usize).or_insert(0);
-            *slot += 1;
-            *slot
-        };
-        if count <= 3 {
-            let label = format!("snap{}_{:x}", k, tex as usize);
-            readback_stats(
-                dev,
-                ctx,
-                tex,
-                d.width,
-                d.height,
-                d.format,
-                &label,
-                RESOLVES.load(Ordering::Relaxed),
-            );
-        }
-    }
-}
-
-/// Diagnostic: read back the depth-stencil the game actually bound this frame
-/// (`LAST_DSV`, tracked by the `OMSetRenderTargets` hook) and report its contents.
-/// The held `DEPTH_TEX` is a guess ("newest back-buffer-sized"); `LAST_DSV` is what
-/// the renderer really used, so if it holds scene depth while `DEPTH_TEX` reads
-/// cleared, the resolve is pointed at the wrong buffer.
-unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
-    // Prefer the DSV published via the shared section — the canonical record of
-    // what the renderer bound — and fall back to the local static when the
-    // section is unavailable.
-    let mut dsv = crate::camera::read_dsv();
-    let mut src = "shared";
-    if dsv.is_null() {
-        // OFF_DSV also records null unbinds; the scene pass may have bound a real
-        // DSV moments before an unbind, so fall back to the last non-null word.
-        dsv = crate::camera::read_dsv_nonnull();
-        src = "shared-nonnull";
-    }
-    if dsv.is_null() {
-        dsv = crate::LAST_DSV.load(Ordering::Relaxed);
-        src = "local";
-    }
-    if dsv.is_null() {
-        log::info!(
-            "taa: [dsv] frame={frame} LAST_DSV is null (no DSV bound yet)"
-        );
-        return;
-    }
-    let mut res: *mut c_void = std::ptr::null_mut();
-    let f_res: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
-        std::mem::transmute(*vt(dsv).add(DSV_GET_RESOURCE));
-    f_res(dsv, &raw mut res);
-    if res.is_null() {
-        log::info!("taa: [dsv] frame={frame} GetResource null");
-        return;
-    }
-    let _res = OwnedRef(res);
-    let tex = qi(res, &IID_ID3D11_TEXTURE2D);
-    if tex.is_null() {
-        log::info!("taa: [dsv] frame={frame} resource is not ID3D11Texture2D");
-        return;
-    }
-    let _tex = OwnedRef(tex);
-    let mut desc = Tex2DDesc::default();
-    let f_desc: unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc) =
-        std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
-    f_desc(tex, &raw mut desc);
-    let held = DEPTH_TEX.load(Ordering::Relaxed);
-    log::info!(
-        "taa: [dsv] frame={} tex={:p} fmt={} {}x{} samples={} held={:?} same={} src={}",
-        frame, tex, desc.format, desc.width, desc.height, desc.sample_count,
-        held, tex == held, src
-    );
-    readback_stats(dev, ctx, tex, desc.width, desc.height, desc.format, "dsv", frame);
 }
 
 ///
 /// # Safety
 /// `ctx` must be a valid, live context and `dsv` a valid, live depth-stencil
 /// view; a null `dsv` returns early. The function dereferences `dsv`'s vtable.
-///
-/// # Panics
-/// if the `CLEAR_SEEN` mutex is poisoned (a thread panicked while holding it).
-pub unsafe fn note_clear_dsv(
-    ctx: *mut c_void,
-    dsv: *mut c_void,
-    flags: u32,
-    depth: f32,
-    stencil: u32,
-) {
+pub unsafe fn note_clear_dsv(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() {
         return;
     }
@@ -1978,56 +1616,6 @@ pub unsafe fn note_clear_dsv(
     {
         capture_depth(ctx, tex, desc.width, desc.height);
     }
-
-    if !diag_clear() {
-        return;
-    }
-
-    let key = tex as usize;
-    let mut seen = CLEAR_SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
-    let fresh = !seen.contains(&key);
-    if fresh {
-        if seen.len() >= CLEAR_SEEN_CAP {
-            seen.clear();
-        }
-        seen.push(key);
-    }
-    drop(seen);
-
-    // RESOLVES is stored as n+1 when present #n completes, so during frame n+1 it
-    // already reads n+1. It needs no adjustment.
-    let frame = RESOLVES.load(Ordering::Relaxed);
-
-    if fresh {
-        // Logging the context alongside CTX answers whether this is the immediate
-        // context: a deferred context would record for later execution and its
-        // staging readback would need different handling.
-        log::info!(
-            "taa: [clear] target tex={:p} fmt={} {}x{} samples={} bind={:#x} ctx={:p} immediate={:?}",
-            tex, desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags,
-            ctx, crate::CTX.load(Ordering::Relaxed)
-        );
-    }
-
-    if CLEAR_BURST.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-    CLEAR_BURST.fetch_sub(1, Ordering::Relaxed);
-    let ev = CLEAR_EVENTS.fetch_add(1, Ordering::Relaxed);
-    let label = format!(
-        "clear{}_ev{} {}x{} tex={:p} flags={:#x} d={} s={}",
-        frame, ev, desc.width, desc.height, tex, flags, depth, stencil
-    );
-    readback_stats(
-        crate::DEVICE.load(Ordering::Relaxed),
-        ctx,
-        tex,
-        desc.width,
-        desc.height,
-        desc.format,
-        &label,
-        frame,
-    );
 }
 
 ///
@@ -2156,86 +1744,6 @@ pub(crate) unsafe fn publish_depth_source(tex: *mut c_void, srv: *mut c_void, w:
     DEPTH_PROBE_ATTEMPTS.store(0, Ordering::Relaxed);
 }
 
-/// Diagnostic split for the black-frame bug. With the resolve enabled the frame
-/// comes out black, and the halves that could cause it are the copy path, the
-/// state save/restore and the shader's temporal math. Env vars, all read once:
-///
-///   `FC3_TAA_PASS=1`  run the full resolve draw but force history weight 0, so
-///                   the shader reduces to `lerp(cur, hist, 0) == cur`. Still
-///                   exercises copy-in, every state change and the copy-back.
-///   `FC3_TAA_BLIT=1`  copy the back buffer into the mirror and straight back
-///                   again, touching no pipeline state and drawing nothing.
-///   `FC3_TAA_RB=1`    log the mean of every byte lane of three resources on a few
-///                   sampled frames: the mirror after copy-in, the render target
-///                   after the draw, and the back buffer after copy-back.
-///
-/// PASS black => the copy or the state save/restore is at fault.
-/// BLIT black => `CopyResource` against the swapchain back buffer is at fault.
-/// Both clean => the temporal math (history, clamp, blend) is at fault.
-///
-/// The readback is the decisive one: a screenshot cannot tell "the copy never
-/// landed" from "the shader produced black", but the mean of the mirror's bytes
-/// can. All-zero mirror mean with a visible game frame means `CopyResource` is not
-/// bringing the back buffer's pixels into our texture at all.
-fn diag_pass() -> bool {
-    crate::cfg::diag_pass()
-}
-
-fn diag_blit() -> bool {
-    crate::cfg::diag_blit()
-}
-
-/// Structural bisection for the present-path fault. When `FC3_TAA_NOSTATE=1`,
-/// `save_state` is not called at all and both `restore_state` calls are skipped, so
-/// nothing between those two points runs. A crash that disappears here lives in
-/// that pair; one that survives is somewhere earlier in `on_present`.
-/// Known cost: the game's pipeline state is left as our resolve left it, which is
-/// fine for answering "does it still crash" and wrong for judging rendering.
-fn nostate() -> bool {
-    crate::cfg::nostate()
-}
-
-fn diag_readback() -> bool {
-    crate::cfg::diag_readback()
-}
-
-/// Dump the depth resource's raw bytes instead of reading it through the SRV.
-///
-/// The grayscale diagnostic showed the SRV reads 1.0 across the whole in-world frame,
-/// which has two causes that call for opposite fixes: the resource genuinely holds the
-/// cleared value and is never written, or it is written and the typeless view does not
-/// expose the depth bits. `CopyResource` into a staging texture of the same format and
-/// reading the bytes bypasses the SRV, the sampler and the shader, so it separates them.
-fn diag_rawdepth() -> bool {
-    crate::cfg::diag_rawdepth()
-}
-
-/// Snapshot depth immediately before the game clears it.
-///
-/// Every present-time probe found the depth resources uniform. That says the depth
-/// is gone by the time Present runs; it does not say it was never alive. This is the
-/// interception point that separates the two.
-#[must_use]
-pub fn diag_clear() -> bool {
-    crate::cfg::diag_clear()
-}
-
-/// Pre-clear snapshots are armed by F10 rather than by frame number. The operator
-/// cannot reliably time a press to a frame, and the frame arithmetic needed to align
-/// a clear with a present is easy to get off by one. Arming a countdown instead means
-/// "capture the next N clears", which is what the question actually needs.
-pub(crate) static CLEAR_BURST: AtomicU32 = AtomicU32::new(0);
-const CLEAR_BURST_LEN: u32 = 40;
-
-/// Called from the F10 marker thread. Each press re-arms, so several bursts can be
-/// taken across a session.
-pub fn arm_clear_burst() {
-    CLEAR_BURST.store(CLEAR_BURST_LEN, Ordering::Relaxed);
-    log::info!(
-        "### CLEAR BURST ARMED — next {CLEAR_BURST_LEN} depth clears snapshotted"
-    );
-}
-
 /// Depth-rejection threshold, `gResolve.y`. The shader rejects history whose depth
 /// differs by more than this fraction of the current depth. A large value disables
 /// rejection, which matters for one test: with rejection on, a *wrong* reprojection
@@ -2245,56 +1753,11 @@ fn depth_threshold() -> f32 {
     crate::cfg::depth_threshold()
 }
 
-/// History blend weight. Shipping default is 0.0: without a verified reprojection
-/// any accumulation smears. `FC3_TAA_HW=<float>` raises it for a test run, which is
-/// the only way to exercise the temporal path — the shader gates the reprojection
-/// on `gResolve.w` and blends by `gResolve.x`, and neither was ever non-zero.
+/// History blend weight. Shipping default is 0.5: measured softening grows with
+/// history weight over jittered FXAA'd frames (`TAA_AUDIT.md` §3); the shader gates
+/// the reprojection on `gResolve.w` and blends by `gResolve.x`.
 fn history_weight() -> f32 {
     crate::cfg::history_weight()
-}
-
-/// Which isolation shader to draw, if any. `FC3_TAA_DIAG=const` paints the back
-/// buffer solid magenta (does a draw write anything at all?); `=pass` blits the
-/// mirror through Texture2D.Load with no sampler/CB/history (does the copy chain
-/// and RT binding work?). Unset or any other value means the real TAA resolve.
-fn diag_mode() -> &'static str {
-    crate::cfg::diag_mode()
-}
-
-
-
-/// The frames to read back, from the shared cfg (seeded from `FC3_TAA_RBFRAMES`,
-/// comma-separated, or the default spread; the HUD can edit the list at runtime).
-///
-/// The default list only reaches frame 299, which in-game is a couple of seconds in —
-/// the splash screen, not the world. A diagnostic that asks about in-world state needs
-/// frames thousands of presents out, and guessing one exact frame number is fragile
-/// because boot length varies. A spread covers splash and world in a single run.
-///
-/// Readback stalls the pipeline, so it is bounded and spread out: the first few
-/// resolves show whether anything ever lands, later ones show whether it survives
-/// accumulation. Callers gate on `diag_readback()` first, so the small per-call
-/// allocation only happens when readback is on.
-/// Frame at which a HUD-triggered readback window opens, and the value readback
-/// had when it was last checked. The compiled default list only reaches the splash
-/// screen, so ticking "Render-resource readback" in the world has to produce data
-/// without frame numbers being typed into six HUD fields.
-static RB_ARM_AT: AtomicU32 = AtomicU32::new(0);
-static RB_ARM_WAS: AtomicU32 = AtomicU32::new(0);
-
-fn rb_wanted(n: u32) -> bool {
-    if crate::cfg::rb_frames().contains(&n) {
-        return true;
-    }
-    let at = RB_ARM_AT.load(Ordering::Relaxed);
-    if at == 0 {
-        return false;
-    }
-    // Three short windows after arming, not a continuous run: readback stalls the
-    // pipeline, and three moments answer "is it alive, is it stable, does it
-    // survive accumulation" without stalling every frame for two hundred of them.
-    let d = n.wrapping_sub(at);
-    d <= 2 || (120..=122).contains(&d) || (240..=242).contains(&d)
 }
 
 /// Log every distinct swapchain pointer that reaches us. If the game creates more
@@ -2396,19 +1859,10 @@ fn env_enabled() -> bool {
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let on = crate::cfg::taa_enabled();
     if !LOGGED.swap(true, Ordering::Relaxed) {
-        let mode = if diag_blit() {
-            "BLIT (copy-only)"
-        } else if diag_pass() {
-            "PASS (history weight forced to 0)"
-        } else {
-            "FULL"
-        };
         log::info!(
-            "taa: FC3_TAA={} -> resolve pass {} [mode={}] readback={}",
+            "taa: FC3_TAA={} -> resolve pass {} [mode=FULL]",
             if on { "1" } else { "0" },
-            if on { "ENABLED" } else { "disabled (default)" },
-            mode,
-            diag_readback()
+            if on { "ENABLED" } else { "disabled (default)" }
         );
     }
     on
@@ -2539,167 +1993,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
     }
     PS_NODEPTH_OBJ.store(ps, Ordering::Relaxed);
 
-    create_diag_shaders(dev);
     true
-}
-
-/// Diagnostic shaders are optional: if one fails to create, the real resolve is
-/// still usable and the diag mode simply falls back to it. So this never makes
-/// `create_shaders` fail.
-unsafe fn create_diag_shaders(dev: *mut c_void) {
-    let fvs: CreateShaderFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_VS));
-    let fps: CreateShaderFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_PS));
-    let nulls: [*mut c_void; 1] = [std::ptr::null_mut()];
-
-    for (name, blob_vs, blob_ps, slot_vs, slot_ps) in [
-        ("diagconst", DIAG_CONST_VS, DIAG_CONST_PS, &DIAG_CONST_VS_OBJ, &DIAG_CONST_PS_OBJ),
-        ("diagpass", DIAG_PASS_VS, DIAG_PASS_PS, &DIAG_PASS_VS_OBJ, &DIAG_PASS_PS_OBJ),
-        ("diagvb", DIAG_VB_VS, DIAG_VB_PS, &DIAG_VB_VS_OBJ, &DIAG_VB_PS_OBJ),
-    ] {
-        let mut vs = std::ptr::null_mut();
-        let hr = fvs(dev, blob_vs.as_ptr(), blob_vs.len(), nulls.as_ptr(), &raw mut vs);
-        if hr != 0 || vs.is_null() {
-            log::info!("taa: {} VS hr={} null={}", name, hr_name(hr), vs.is_null());
-        } else {
-            slot_vs.store(vs, Ordering::Relaxed);
-        }
-
-        let mut ps = std::ptr::null_mut();
-        let hr = fps(dev, blob_ps.as_ptr(), blob_ps.len(), nulls.as_ptr(), &raw mut ps);
-        if hr != 0 || ps.is_null() {
-            log::info!("taa: {} PS hr={} null={}", name, hr_name(hr), ps.is_null());
-        } else {
-            slot_ps.store(ps, Ordering::Relaxed);
-        }
-    }
-    log::info!(
-        "taa: diag shaders vs=({},{},{}) ps=({},{})",
-        !DIAG_CONST_VS_OBJ.load(Ordering::Relaxed).is_null(),
-        !DIAG_PASS_VS_OBJ.load(Ordering::Relaxed).is_null(),
-        !DIAG_VB_VS_OBJ.load(Ordering::Relaxed).is_null(),
-        !DIAG_CONST_PS_OBJ.load(Ordering::Relaxed).is_null(),
-        !DIAG_PASS_PS_OBJ.load(Ordering::Relaxed).is_null()
-    );
-
-    create_diag_vb(dev);
-}
-
-/// Vertex buffer + input layout for the DIAG=vb isolation mode: the same
-/// fullscreen triangle as diagconst, but with the corners fetched as a POS
-/// attribute instead of generated from `SV_VertexID`.
-///
-/// The input signature is taken from the diagvb VS bytecode itself. An earlier
-/// attempt built a layout from a 64-byte all-zero dummy blob, which produced a
-/// zero-element signature and crashed the driver on the following draw; using
-/// the real bytecode is what the API asks for and cannot mismatch.
-#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
-unsafe fn create_diag_vb(dev: *mut c_void) {
-    // (-1,-1) (3,-1) (-1,3) as R32G32_FLOAT — the oversized triangle that covers
-    // all of [-1,1]^2, identical to the SV_VertexID version's output.
-    const CORNERS: [f32; 6] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
-    const STRIDE: u32 = 8;
-    static POS_NAME: &[u8] = b"POS\0";
-
-    let fbuf: CreateBufferFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_BUFFER));
-    let bdesc = BufferDesc {
-        byte_width: std::mem::size_of_val(&CORNERS) as u32,
-        usage: USAGE_DYNAMIC,
-        bind_flags: BIND_VERTEX_BUFFER,
-        cpu_access_flags: CPU_ACCESS_WRITE,
-        misc_flags: 0,
-        structure_byte_stride: 0,
-    };
-    let mut vb = std::ptr::null_mut();
-    // pInitialData stays null: an earlier driver build crashed inside CreateBuffer
-    // when a 24-byte initial-data blob was passed. The vertices go up through Map
-    // instead, which is the path the constant buffer already proves works.
-    let hr = fbuf(dev, &raw const bdesc, std::ptr::null(), &raw mut vb);
-    log::info!(
-        "taa: CreateBuffer(diagvb {} bytes vertex, dynamic) hr={} obj={:p}",
-        bdesc.byte_width,
-        hr_name(hr),
-        vb
-    );
-    if hr != 0 || vb.is_null() {
-        return;
-    }
-
-    let mut ctx = std::ptr::null_mut();
-    let f_get_ctx: GetImmediateContextFn =
-        std::mem::transmute(*vt(dev).add(DEV_GET_IMMEDIATE_CONTEXT));
-    f_get_ctx(dev, &raw mut ctx);
-    // Map writes a full D3D11_MAPPED_SUBRESOURCE (12 bytes on i686) into its
-    // last argument; handing it a pointer to a bare 4-byte local overflows
-    // into the neighbouring stack slots (this is what corrupted `ctx` and
-    // crashed the diagnostic build). Pass the struct itself.
-    let mut msr = MappedSubresource {
-        data: std::ptr::null_mut(),
-        row_pitch: 0,
-        depth_pitch: 0,
-    };
-    if ctx.is_null() {
-        log::info!("taa: diagvb: no immediate context, vertices left uninitialised");
-        return;
-    }
-    let f_map: MapFn = std::mem::transmute(*vt(ctx).add(CTX_MAP));
-    let f_unmap: UnmapFn = std::mem::transmute(*vt(ctx).add(CTX_UNMAP));
-    let hr = f_map(
-        ctx,
-        vb,
-        0,
-        MAP_WRITE_DISCARD,
-        0,
-        std::ptr::addr_of_mut!(msr).cast::<c_void>(),
-    );
-    if hr == 0 && !msr.data.is_null() {
-        std::ptr::copy_nonoverlapping(
-            CORNERS.as_ptr(),
-            msr.data.cast::<f32>(),
-            std::mem::size_of_val(&CORNERS),
-        );
-        f_unmap(ctx, vb, 0);
-        log::info!(
-            "taa: diagvb vertices uploaded hr=0x0 data={:p}",
-            msr.data
-        );
-    } else {
-        log::info!(
-            "taa: diagvb Map(hr={}) data={:p} — vertices left uninitialised",
-            hr_name(hr),
-            msr.data
-        );
-        return;
-    }
-    DIAG_VB_BUF.store(vb, Ordering::Relaxed);
-
-    let element = InputElementDesc {
-        semantic_name: POS_NAME.as_ptr().cast::<i8>(),
-        semantic_index: 0,
-        format: FMT_R32G32_FLOAT,
-        input_slot: 0,
-        aligned_byte_offset: 0,
-        input_slot_class: 0, // D3D11_INPUT_PER_VERTEX_DATA
-        instance_data_step_rate: 0,
-    };
-    let fil: CreateIlFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_INPUT_LAYOUT));
-    let mut il = std::ptr::null_mut();
-    let hr = fil(
-        dev,
-        &raw const element,
-        1,
-        DIAG_VB_VS.as_ptr(),
-        DIAG_VB_VS.len(),
-        &raw mut il,
-    );
-    log::info!(
-        "taa: CreateInputLayout(POS/R32G32_FLOAT stride {}) hr={} obj={:p}",
-        STRIDE,
-        hr_name(hr),
-        il
-    );
-    if hr == 0 && !il.is_null() {
-        DIAG_VB_IL.store(il, Ordering::Relaxed);
-    }
 }
 
 #[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
@@ -2914,9 +2208,6 @@ unsafe fn ensure_init(dev: *mut c_void) -> bool {
         log::info!("taa: state object creation failed; resolve disabled");
         return false;
     }
-    if diag_readback() {
-        map_selftest(dev);
-    }
     READY.store(1, Ordering::Relaxed);
     log::info!("taa: resolve pass initialised");
     true
@@ -3047,30 +2338,10 @@ unsafe fn clear_history() {
     }
     let null_rt: [*mut c_void; 1] = [std::ptr::null_mut()];
     fset_rt(ctx, 1, null_rt.as_ptr(), std::ptr::null_mut());
-    // HIST_COPY_TEX is SRV-only, so it cannot be cleared through a render target. Propagate
-    // the clear into it by copying from the slot just cleared above, or a pause/reset would
-    // leave the history the shader samples holding the pre-pause frame.
-    seed_hist_copy(ctx);
     // The buffers now hold cleared black, which is not history. `upload_params` holds the
     // next frame at weight 0 rather than blending it in.
     HIST_VALID.store(false, Ordering::Relaxed);
     log::info!("taa: history buffers cleared");
-}
-
-/// Copy the freshly-cleared ping-pong slot 0 into the SRV-only history texture. Render thread
-/// only. No-op when either texture is absent, which is the case before the gate's texture
-/// exists and after a release.
-unsafe fn seed_hist_copy(ctx: *mut c_void) {
-    if ctx.is_null() {
-        return;
-    }
-    let dst = HIST_COPY_TEX.load(Ordering::Relaxed);
-    let src = HIST_TEX[0].load(Ordering::Relaxed);
-    if dst.is_null() || src.is_null() {
-        return;
-    }
-    let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-    f_copy(ctx, dst, src);
 }
 
 /// Make sure we have an SRV-able mirror of the swapchain's back buffer and
@@ -3213,292 +2484,6 @@ fn push_vp_hist(vp_prev: &[[f32; 4]; 4]) {
 
 fn cyclic_enabled() -> bool {
     crate::cfg::cyclic()
-}
-
-/// The SRV-only texture that carries history when `FC3_TAA_HISTCOPY` is on. Created
-/// with `BIND_SHADER_RESOURCE` alone, so it can never be bound as a render target and the
-/// driver never has to reconcile a write with a read of the same resource.
-unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
-    let tex = HIST_COPY_TEX.load(Ordering::Relaxed);
-    if !tex.is_null()
-        && HIST_COPY_W.load(Ordering::Relaxed) == w
-        && HIST_COPY_H.load(Ordering::Relaxed) == h
-        && HIST_COPY_FMT.load(Ordering::Relaxed) == fmt
-        && !HIST_COPY_SRV.load(Ordering::Relaxed).is_null()
-    {
-        return true;
-    }
-
-    release(HIST_COPY_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
-    release(HIST_COPY_TEX.swap(std::ptr::null_mut(), Ordering::Relaxed));
-
-    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
-    let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
-
-    let desc = Tex2DDesc {
-        width: w,
-        height: h,
-        mip_levels: 1,
-        array_size: 1,
-        format: fmt,
-        sample_count: 1,
-        sample_quality: 0,
-        usage: USAGE_DEFAULT,
-        bind_flags: BIND_SHADER_RESOURCE,
-        cpu_access_flags: 0,
-        misc_flags: 0,
-    };
-    let mut new_tex = std::ptr::null_mut();
-    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
-    if hr != 0 || new_tex.is_null() {
-        log::info!("taa: CreateTexture2D(histcopy) hr={}", hr_name(hr));
-        return false;
-    }
-    HIST_COPY_TEX.store(new_tex, Ordering::Relaxed);
-
-    let sdesc = SrvDesc {
-        format: FMT_UNKNOWN,
-        view_dimension: SRV_DIM_TEXTURE2D,
-        most_detailed_mip: 0,
-        mip_levels: u32::MAX,
-        ..Default::default()
-    };
-    let mut srv = std::ptr::null_mut();
-    let hr = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
-    if hr != 0 || srv.is_null() {
-        log::info!("taa: CreateSRV(histcopy) hr={}", hr_name(hr));
-        return false;
-    }
-    HIST_COPY_SRV.store(srv, Ordering::Relaxed);
-    // Defined contents before the first resolve samples it. The ping-pong pair was
-    // cleared by ensure_history earlier in this same resolve, so this seeds zeros
-    // rather than whatever VRAM the allocation happened to reuse.
-    seed_hist_copy(crate::CTX.load(Ordering::Relaxed));
-
-    HIST_COPY_W.store(w, Ordering::Relaxed);
-    HIST_COPY_H.store(h, Ordering::Relaxed);
-    HIST_COPY_FMT.store(fmt, Ordering::Relaxed);
-    if !HIST_COPY_LOGGED.swap(true, Ordering::Relaxed) {
-        log::info!(
-            "taa: histcopy SRV-only history {w}x{h} fmt={fmt} tex={new_tex:p} srv={srv:p}"
-        );
-    }
-    true
-}
-
-/// Map a tiny texture two different ways and report both HRESULTs.
-///
-/// Readback on the real staging texture answers `E_INVALIDARG` for both
-/// `D3D11_MAP_READ` and `D3D11_MAP_READ_WRITE` even though `GetDesc` confirms a valid
-/// `USAGE_STAGING` descriptor, and Map's vtable slot and signature are both
-/// verified against d3d11.h. So the question is no longer "is my call right" but
-/// "which kind of texture can this device map at all". A 4x4 `USAGE_STAGING`
-/// texture and a 4x4 `USAGE_DEFAULT` texture with `CPU_ACCESS_READ` separate those
-/// two answers without touching the game.
-unsafe fn map_selftest(dev: *mut c_void) {
-    let mut ctx = std::ptr::null_mut();
-    let f_get_ctx: GetImmediateContextFn =
-        std::mem::transmute(*vt(dev).add(DEV_GET_IMMEDIATE_CONTEXT));
-    f_get_ctx(dev, &raw mut ctx);
-    if ctx.is_null() {
-        log::info!("taa: [maptest] no immediate context");
-        return;
-    }
-
-    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
-    let v = vt(ctx);
-    let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
-    let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
-
-    for (name, usage, cpu) in [
-        ("staging", USAGE_STAGING, 0u32),
-        ("default+cpu_read", USAGE_DEFAULT, CPU_ACCESS_READ),
-        ("default+no_cpu", USAGE_DEFAULT, 0),
-    ] {
-        let desc = Tex2DDesc {
-            width: 4,
-            height: 4,
-            mip_levels: 1,
-            array_size: 1,
-            format: FMT_R8G8B8A8_UNORM,
-            sample_count: 1,
-            sample_quality: 0,
-            usage,
-            bind_flags: 0,
-            cpu_access_flags: cpu,
-            misc_flags: 0,
-        };
-        let mut tex = std::ptr::null_mut();
-        let chr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut tex);
-        if chr != 0 || tex.is_null() {
-            log::info!(
-                "taa: [maptest] {name} CreateTexture2D hr={}",
-                hr_name(chr)
-            );
-            continue;
-        }
-        let mut msr = MappedSubresource {
-            data: std::ptr::null_mut(),
-            row_pitch: 0,
-            depth_pitch: 0,
-        };
-        let mhr = f_map(
-            ctx,
-            tex,
-            0,
-            MAP_READ,
-            0,
-            (&raw mut msr).cast::<c_void>(),
-        );
-        log::info!(
-            "taa: [maptest] {name} create=0x0 Map(READ) hr={} data={} pitch={}",
-            hr_name(mhr),
-            if msr.data.is_null() {
-                "null".to_string()
-            } else {
-                format!("{:?}", msr.data)
-            },
-            msr.row_pitch
-        );
-        if mhr == 0 && !msr.data.is_null() {
-            f_unmap(ctx, tex, 0);
-        }
-        release(tex);
-    }
-}
-
-/// Ground-truth CPU dump (diagnostics only, `FC3_TAA_S58CAP)`: copy `tex` through
-/// a staging texture in its own format and write the raw bytes to a .bin next
-/// to the format meta, for offline inspection. The distinct/dominant statistics
-/// proved not trustworthy enough to judge capture content by themselves, so the
-/// bytes go to disk and get looked at.
-unsafe fn dump_tex_bin(
-    dev: *mut c_void,
-    ctx: *mut c_void,
-    tex: *mut c_void,
-    w: u32,
-    h: u32,
-    fmt: u32,
-    name: &str,
-) {
-    let dir = std::env::var("FC3_TAA_DUMPDIR")
-        .unwrap_or_else(|_| "C:\\vibedev\\fc3_taa\\evidence\\s76_dump".to_string());
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    if !ensure_staging(dev, w, h, fmt) {
-        log::info!("taa: [dump] {name} staging unavailable");
-        return;
-    }
-    let staging = STAGING_TEX.load(Ordering::Relaxed);
-    let v = vt(ctx);
-    let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
-    f_copy(ctx, staging, tex);
-    let mut msr = MappedSubresource {
-        data: std::ptr::null_mut(),
-        row_pitch: 0,
-        depth_pitch: 0,
-    };
-    let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
-    let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
-    let hr = f_map(
-        ctx,
-        staging,
-        0,
-        MAP_READ,
-        0,
-        (&raw mut msr).cast::<c_void>(),
-    );
-    if hr != 0 || msr.data.is_null() {
-        log::info!("taa: [dump] {name} map hr={}", hr_name(hr));
-        return;
-    }
-    let pitch = msr.row_pitch as usize;
-    let len = pitch * h as usize;
-    // Page-check before reading, same class as the probe guard in readback_stats.
-    if !crate::region_readable(msr.data as usize, len) {
-        log::info!(
-            "taa: [dump] {name} mapped region not readable (data={:p} len={len})",
-            msr.data
-        );
-        f_unmap(ctx, staging, 0);
-        return;
-    }
-    let bytes = std::slice::from_raw_parts(msr.data as *const u8, len);
-    let path = format!("{dir}\\{name}.bin");
-    match std::fs::write(&path, bytes) {
-        Ok(()) => log::info!(
-            "taa: [dump] {name} {w}x{h} fmt={fmt} pitch={pitch} -> {path}"
-        ),
-        Err(e) => log::info!("taa: [dump] {name} write failed: {e}"),
-    }
-    // The read must finish before the mapping goes away: Unmap first leaves
-    // `bytes` pointing at decommitted memory (use-after-unmap on i686).
-    f_unmap(ctx, staging, 0);
-}
-
-static DUMP_TICK: AtomicU32 = AtomicU32::new(0);
-
-// --- capture-overwrite attribution (diagnostics only, FC3_TAA_S58CAP) -----------
-//
-// The CPU dump proved the copy lands but not what the resolve later samples.
-// These statics attribute a slot-content change to a specific copy event: every
-// copy into the slot queues a small async checkpoint copy right behind it (same
-// queue position), and the checkpoints are mapped once at the next Present,
-// after all of the frame's copies have executed. No stall lands on the capture
-// path itself.
-static CAP_EVENT_SEQ: AtomicU32 = AtomicU32::new(0);
-static SMALL_RING_TICK: AtomicU32 = AtomicU32::new(0);
-/// Number of checkpoint slots in the ring; more copies per frame than this would
-/// alias, so the ring depth is logged alongside.
-const SMALL_RING: usize = 8;
-static SMALL_TEX: OnceLock<Vec<AtomicPtr<c_void>>> = OnceLock::new();
-
-/// One small staging texture for checkpoint `idx`, created on first use.
-unsafe fn small_stage(dev: *mut c_void, idx: usize) -> *mut c_void {
-    let ring = SMALL_TEX.get_or_init(|| {
-        (0..SMALL_RING)
-            .map(|_| AtomicPtr::new(std::ptr::null_mut()))
-            .collect()
-    });
-    let t = ring[idx].load(Ordering::Relaxed);
-    if !t.is_null() {
-        return t;
-    }
-    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
-    let desc = Tex2DDesc {
-        width: 64,
-        height: 36,
-        mip_levels: 1,
-        array_size: 1,
-        format: FMT_R24G8_TYPELESS,
-        sample_count: 1,
-        sample_quality: 0,
-        usage: USAGE_STAGING,
-        bind_flags: 0,
-        cpu_access_flags: CPU_ACCESS_READ,
-        misc_flags: 0,
-    };
-    let mut new_tex = std::ptr::null_mut();
-    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
-    if hr != 0 || new_tex.is_null() {
-        log::info!("taa: [capseq] small stage {idx} create hr={}", hr_name(hr));
-        return std::ptr::null_mut();
-    }
-    ring[idx].store(new_tex, Ordering::Relaxed);
-    new_tex
-}
-
-/// Distinct 24-bit depth values over a mapped small checkpoint, for the
-/// per-event content report.
-fn small_distinct(bytes: &[u8], pitch: usize, w: usize, h: usize) -> usize {
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    for row in bytes.chunks(pitch).take(h) {
-        for px in row[..w * 4].chunks_exact(4) {
-            seen.insert((u32::from(px[0])) | ((u32::from(px[1])) << 8) | ((u32::from(px[2])) << 16));
-        }
-    }
-    seen.len()
 }
 
 /// A `USAGE_STAGING` texture matching `fmt` at `w`x`h`, for readback only.
@@ -4395,8 +3380,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     // decode the fields stay identity, and `resolve[3]` stays 0, so the shader takes
     // the jitter-only branch and nothing reads them — inert rather than wrong.
     let prov = crate::camera::take_for_present();
-    // Borrowed, not moved: the provenance block below reads `prov` after this one, and
-    // PresentMatrices is not Copy.
+    // Borrowed, not moved: `PresentMatrices` is not Copy.
     if let Some(ref m) = prov {
         p.inv_view_cur = transpose_for_hlsl(m.inv_view_cur);
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
@@ -4440,46 +3424,6 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     }
     // One element: copy_nonoverlapping's count is in elements of T, not bytes.
     std::ptr::copy_nonoverlapping(&raw const p, data.cast::<TaaParams>(), 1);
-
-    // --- Camera provenance (FC3_TAA_CAMPROV) ---------------------------------
-    // The last link before the shader. Comparing the struct against itself proves nothing,
-    // so this reads the bytes back out of the mapped buffer and checks those: it is what
-    // establishes that what the GPU will read is what the decoder produced, including the
-    // transpose. Everything here is deliberately a *cross* check rather than a restatement.
-    if let Some(m) = prov.as_ref() {
-        static PROV_N: AtomicU32 = AtomicU32::new(0);
-        let n = PROV_N.fetch_add(1, Ordering::Relaxed);
-        if crate::camera::camprov_enabled() && n.is_multiple_of(300) {
-            // SAFETY: `data` was just mapped for size_of::<TaaParams> and fully written.
-            let back = unsafe { &*data.cast::<TaaParams>() };
-            let mut maxdiff = 0.0f32;
-            for i in 0..4 {
-                for j in 0..4 {
-                    maxdiff = maxdiff
-                        .max((back.inv_view_cur[i][j] - p.inv_view_cur[i][j]).abs())
-                        .max((back.view_proj_prev[i][j] - p.view_proj_prev[i][j]).abs());
-                }
-            }
-            for k in 0..4 {
-                maxdiff = maxdiff.max((back.proj_cur[k] - p.proj_cur[k]).abs());
-            }
-            log::info!(
-                "taa: prov #{n} res={:#x} camframe={}/{} \
-                 m=({:.6},{:.6},{:.6},{:.6}) pos=({:.1},{:.1},{:.1}) \
-                 cb_vs_struct_maxdiff={:.3e} invVxV_minus_I={:.3e} \
-                 VP_at_pos=({:.2e},{:.2e},{:.6},{:.2e}) finite={} temporal={}",
-                // `{n}` above is an implicit named capture, so it consumes no positional
-                // argument — passing `n` here would be an extra one.
-                m.cam_res, m.cam_frame, m.prev_frame,
-                m.cam_m[0], m.cam_m[1], m.cam_m[2], m.cam_m[3],
-                m.cam_pos[0], m.cam_pos[1], m.cam_pos[2],
-                maxdiff, m.inv_residual,
-                m.vp_at_pos[0], m.vp_at_pos[1], m.vp_at_pos[2], m.vp_at_pos[3],
-                m.finite,
-                if p.resolve[3] > 0.5 { "on" } else { "off" },
-            );
-        }
-    }
 
     f_unmap(ctx, cb, 0);
     true
@@ -4563,40 +3507,21 @@ struct ResolveRes {
     cur_srv: *mut c_void,
 }
 
-/// Pick the resolve shader pair for the active mode. Isolation modes swap the
-/// resolve shader for a trivial one and drop everything the trivial one does not
-/// need: `const` binds no SRV, no sampler and no constant buffer; `pass` binds
-/// only the mirror at t0. The RT, blend, depth, rasteriser, viewport and scissor
-/// setup in the caller is identical in every mode, so a failure there narrows the
-/// cause to the copy chain or the state path rather than the temporal math.
-/// Returns (vs, ps, `n_srvs`, mode, diag).
-unsafe fn pick_resolve_shaders(use_depth: bool) -> (*mut c_void, *mut c_void, usize, &'static str, bool) {
-    let mode = diag_mode();
-    let diag = mode != "off";
-    let (vs, ps, n_srvs) = if mode == "const" {
+/// Pick the resolve shader pair for the active mode. Returns (vs, ps, `n_srvs`).
+unsafe fn pick_resolve_shaders(use_depth: bool) -> (*mut c_void, *mut c_void, usize) {
+    if use_depth {
         (
-            DIAG_CONST_VS_OBJ.load(Ordering::Relaxed),
-            DIAG_CONST_PS_OBJ.load(Ordering::Relaxed),
-            0usize,
+            VS_DEPTH_OBJ.load(Ordering::Relaxed),
+            PS_DEPTH_OBJ.load(Ordering::Relaxed),
+            3usize,
         )
-    } else if mode == "pass" {
-        (
-            DIAG_PASS_VS_OBJ.load(Ordering::Relaxed),
-            DIAG_PASS_PS_OBJ.load(Ordering::Relaxed),
-            1usize,
-        )
-    } else if mode == "vb" {
-        (
-            DIAG_VB_VS_OBJ.load(Ordering::Relaxed),
-            DIAG_VB_PS_OBJ.load(Ordering::Relaxed),
-            0usize,
-        )
-    } else if use_depth {
-        (VS_DEPTH_OBJ.load(Ordering::Relaxed), PS_DEPTH_OBJ.load(Ordering::Relaxed), 3usize)
     } else {
-        (VS_NODEPTH_OBJ.load(Ordering::Relaxed), PS_NODEPTH_OBJ.load(Ordering::Relaxed), 2usize)
-    };
-    (vs, ps, n_srvs, mode, diag)
+        (
+            VS_NODEPTH_OBJ.load(Ordering::Relaxed),
+            PS_NODEPTH_OBJ.load(Ordering::Relaxed),
+            2usize,
+        )
+    }
 }
 
 /// Gather the history/source resources for this frame's ping-pong slot. None if
@@ -4606,13 +3531,7 @@ unsafe fn gather_resolve_resources() -> Option<ResolveRes> {
     let other = 1 - idx;
     let render_tex = HIST_TEX[idx].load(Ordering::Relaxed);
     let render_rtv = HIST_RTV[idx].load(Ordering::Relaxed);
-    // With the gate on, history comes from the SRV-only texture and the ping-pong
-    // pair is never sampled — `other` then only selects which texture to draw into.
-    let history_srv = if histcopy_enabled() {
-        HIST_COPY_SRV.load(Ordering::Relaxed)
-    } else {
-        HIST_SRV[other].load(Ordering::Relaxed)
-    };
+    let history_srv = HIST_SRV[other].load(Ordering::Relaxed);
     let src_tex = SRC_TEX.load(Ordering::Relaxed);
     let cur_srv = SRC_SRV.load(Ordering::Relaxed);
     if render_tex.is_null()
@@ -4632,23 +3551,6 @@ unsafe fn gather_resolve_resources() -> Option<ResolveRes> {
         src_tex,
         cur_srv,
     })
-}
-
-/// Opening the readback diagnostic in the HUD arms a window a few frames ahead,
-/// so an in-world click yields data on its own. The transition is what matters,
-/// not the level: a checkbox left on for the whole session arms once.
-unsafe fn arm_readback_window(n: u32) {
-    let rb_on = diag_readback();
-    if rb_on != (RB_ARM_WAS.load(Ordering::Relaxed) != 0) {
-        RB_ARM_WAS.store(u32::from(rb_on), Ordering::Relaxed);
-        if rb_on {
-            RB_ARM_AT.store(n.wrapping_add(1), Ordering::Relaxed);
-            log::info!(
-                "taa: [rb] readback armed at frame {} (windows {}+, {}+, {}+)",
-                n + 1, n + 1, n + 120, n + 240
-            );
-        }
-    }
 }
 
 /// Identity of the resources the temporal path depends on, logged once. The
@@ -4673,93 +3575,12 @@ unsafe fn log_resource_identity(r: &ResolveRes) {
     }
 }
 
-/// Opening the vtdump window: dump the raw context slots around the getter block
-/// (caller gates on n < 3). `VSGetConstantBuffers` (72) is the one call in `save_state`
-/// that dies on return, while its immediate neighbours 73..77 all return fine, so
-/// either the slot holds something that is not that function or the callee pops a
-/// different amount than we pushed. Pointers settle which: a data/zero slot vs a
-/// code slot next to the ones that work.
-unsafe fn vtdump_trace(ctx: *mut c_void) {
-    log::debug!("taa: [trace] params uploaded, saving state");
-    eprintln!("[trace] params uploaded, vtdump-begin");
-    log::debug!("taa: [trace] vtdump-begin");
-    // Dump the raw slots around the getter block. VSGetConstantBuffers (72)
-    // is the one call in save_state that dies on return, while its immediate
-    // neighbours 73..77 all return fine, so either the slot holds something
-    // that is not that function or the callee pops a different amount than we
-    // pushed. Pointers settle which: a data/zero slot vs a code slot next to
-    // the ones that work.
-    let dv = vt(ctx);
-    let mut d = format!(
-        "taa: [vtdump] vt={:p} ref_psssetshader={:p}",
-        dv,
-        *dv.add(CTX_PS_SHADER)
-    );
-    for i in 64..100 {
-        let _ = write!(d, " {}={:p}", i, *dv.add(i));
-    }
-    eprintln!("[trace] vtdump-built len={}", d.len());
-    log::debug!("taa: [trace] vtdump-built");
-    match std::fs::write("C:/vibedev/fc3_taa/vtdump.log", format!("{d}\n")) {
-        Ok(()) => log::info!("taa: [vtdump] direct write ok"),
-        Err(e) => log::info!("taa: [vtdump] direct write failed: {e}"),
-    }
-    eprintln!("[trace] vtdump-file-written");
-    log::debug!("{d}");
-    eprintln!("[trace] vtdump-logged");
-    log::debug!("taa: [trace] vtdump-logged");
-}
-
-/// Discriminator for the black-frame question (caller gates on n < 3). The
-/// readback after the setters reports zero viewports; reading them *before* we
-/// touch anything separates two very different stories:
-///   `vp_before` non-zero, `vp_after` zero -> our `RSSetViewports` is actively
-///                                        clearing the state, so stop fighting.
-///   `vp_before` also zero               -> the game reaches Present with no
-///                                        viewport at all; setting one is
-///                                        correct and the fault is elsewhere.
-unsafe fn trace_vp_before(ctx: *mut c_void) {
-    let v = vt(ctx);
-    // Capacity must be 2, not 0: RSGetViewports/RSGetScissorRects take an
-    // in/out count that is clamped to the array capacity, so passing 0 returns
-    // 0 no matter what is actually bound and says nothing. save_state uses 2
-    // and demonstrably gets real data back from the same state.
-    let f_get_vp0: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
-    let mut vp0_n = 2u32;
-    let mut vp0 = [Viewport::default(), Viewport::default()];
-    f_get_vp0(ctx, &raw mut vp0_n, vp0.as_mut_ptr());
-    let cnt = (vp0_n as usize).min(2);
-    let mut s = String::from("taa: [trace] vp_before n=");
-    s.push_str(&vp0_n.to_string());
-    for (i, vp) in vp0.iter().enumerate().take(cnt) {
-        let _ = write!(
-            s,
-            " [{}]=({},{}) {}x{} d{}..{}",
-            i,
-            vp.x,
-            vp.y,
-            vp.width,
-            vp.height,
-            vp.min_depth,
-            vp.max_depth
-        );
-    }
-    log::debug!("{s}");
-}
-
-/// OM state for the resolve: bind the render target, the isolation clear for
-/// `const`/`vb` modes, blend off, depth test off.
+/// OM state for the resolve: bind the render target, blend off, depth test off.
 ///
-/// Isolation: in `const` mode clear the render target to green *before* the
-/// magenta triangle draws over it, so the two colours separate the causes:
-///   all green            -> RT bind, clear and copy-back all work; the draw does not.
-///   all magenta          -> both work; the earlier all-black was the bad triangle.
-///   green + magenta wedge-> both work, but the geometry still misses part.
-///   black                -> the RT binding or the copy-back is broken, and the
-///                           draw is irrelevant.
-/// `ClearRenderTargetView` is immune to culling, topology, vertex shaders and
-/// input layout, so a green screen cannot be explained by any of those.
-unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void, mode: &str) {
+/// # Safety
+/// `ctx` must be a valid, live context and `render_rtv` a live RTV for the
+/// history slot the resolve draws into.
+unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void) {
     // Suppress the capture observer for this OM-state change only: binding the proxy
     // render target with a NULL depth-stencil unbinds the game's (post-clear) depth
     // DSV, which would otherwise re-capture cleared depth over the valid slot.
@@ -4768,12 +3589,6 @@ unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void, mode: 
     let f_set_rt: OmRtFn = std::mem::transmute(*v.add(CTX_OM_RT));
     let one_rt: [*mut c_void; 1] = [render_rtv];
     f_set_rt(ctx, 1, one_rt.as_ptr(), std::ptr::null_mut());
-
-    if mode == "const" || mode == "vb" {
-        let f_clear: ClearRtvFn = std::mem::transmute(*v.add(CTX_CLEAR_RT));
-        let green = [0.0f32, 1.0f32, 0.0f32, 1.0f32];
-        f_clear(ctx, render_rtv, green.as_ptr());
-    }
 
     // Blend off: the resolve writes whole pixels, it does not composite.
     let f_blend: OmBlendFn = std::mem::transmute(*v.add(CTX_OM_BLEND));
@@ -4784,123 +3599,6 @@ unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void, mode: 
     // Depth test off: we are writing colour into our own texture.
     let f_ds: OmDsFn = std::mem::transmute(*v.add(CTX_OM_DS));
     f_ds(ctx, std::ptr::null_mut(), 0);
-}
-
-/// Raw depth diagnostics, placed after the OM state is set because the
-/// depth-stencil is unbound at this point, so the copy is not reading a resource
-/// that is simultaneously bound for writing.
-///
-/// The lane means are not per-channel colour: `R24G8_TYPELESS` has an
-/// implementation-defined byte layout, so read them as "is any of this 0xFF" rather
-/// than as R/G/B. A cleared D24S8 gives 0xFF in every depth byte; a buffer the game
-/// actually wrote has structure and lower means.
-unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
-    // Does the copy the resolve actually reads hold depth? The capture is proxy-owned and
-    // is never bound as a DSV, so reading it here is the safe half of the readback — the
-    // unsafe half was copying DSV-bound attachments from inside OMSetRenderTargets, which
-    // took a driver down. Gated off diag_readback so it runs without the wide sweep.
-    if diag_rawdepth() && !diag_readback() {
-        let cap = CAPTURE_TEX.load(Ordering::Relaxed);
-        if !cap.is_null() && CAPTURED.load(Ordering::Relaxed) != 0 {
-            let k = CAP_READ_LOGGED.fetch_add(1, Ordering::Relaxed);
-            if k < 6 {
-                readback_stats(
-                    crate::DEVICE.load(Ordering::Relaxed),
-                    ctx,
-                    cap,
-                    CAPTURE_W.load(Ordering::Relaxed),
-                    CAPTURE_H.load(Ordering::Relaxed),
-                    FMT_R24G8_TYPELESS,
-                    &format!("capread{k}"),
-                    n,
-                );
-            }
-        }
-    }
-    if diag_rawdepth() && diag_readback() && rb_wanted(n) {
-        // Every candidate, not just the held one. The held candidate is what the resolve
-        // actually reads, but "newest wins" is a guess; the rest answer the question that
-        // guess cannot: is there *any* buffer here the game writes scene depth into?
-        //
-        // Only back-buffer-sized ones are reported. A depth buffer of another size cannot
-        // reproject onto the frame, so its contents are interesting but not actionable.
-        let bw = BACK_W.load(Ordering::Relaxed);
-        let bh = BACK_H.load(Ordering::Relaxed);
-        let cands: Vec<DepthCand> = DEPTH_ALL
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .clone();
-        let matching: Vec<&DepthCand> =
-            cands.iter().filter(|c| !c.1.0.is_null() && c.3 == bw && c.4 == bh).collect();
-        log::info!(
-            "taa: [rawdepth] frame={n} held={:?} fmt={} candidates={} matching {}x{} = {}",
-            DEPTH_TEX.load(Ordering::Relaxed),
-            DEPTH_FMT.load(Ordering::Relaxed),
-            cands.len(),
-            bw,
-            bh,
-            matching.len()
-        );
-        // Every candidate, any size — the scene depth may not be back-buffer-sized,
-        // and a cleared/wrong-size buffer is exactly what we are trying to rule out.
-        for (i, c) in cands.iter().enumerate() {
-            if c.1.0.is_null() {
-                continue;
-            }
-            let label = format!("depthall{i}_{:p}_{}x{}", c.1.0, c.3, c.4);
-            readback_stats(dev, ctx, c.1.0, c.3, c.4, c.2, &label, n);
-        }
-        // Wide sweep: every texture the device created, any bind flags, any size.
-        // The depth-stencil filter caught twenty buffers and every one read constant
-        // at every frame, so the question is no longer "which depth buffer" but "is
-        // there any buffer here the game writes scene depth into at all".
-        let all = all_textures();
-        log::info!(
-            "taa: [allsweep] frame={n} tracked={} cap={}",
-            all.len(),
-            ALL_TEX_CAP
-        );
-        let mut swept = 0;
-        for (i, c) in all.iter().enumerate() {
-            if c.2 == 0 || c.3 == 0 || c.2 > 1920 || c.3 > 1080 || swept >= 48 {
-                continue;
-            }
-            swept += 1;
-            let label = format!("all{i}_{:x}_{}x{}", c.0, c.2, c.3);
-            readback_stats(dev, ctx, c.0 as *mut c_void, c.2, c.3, c.4, &label, n);
-        }
-        readback_last_dsv(dev, ctx, n);
-        // Which DSV actually received geometry this frame, grouped by workload.
-        // Binding is not proof of writes: the attachment that gets the scene may
-        // not be the one bound at Present, and a bound DSV with depth writes off
-        // never receives any.
-        let work = crate::thunks::dsv_work_snapshot();
-        log::info!("taa: [dsvwork] frame={n} entries={}", work.len());
-        for &(dsv, draws, verts) in work.iter().take(16) {
-            log::info!("taa: [dsvwork] dsv={dsv:#x} draws={draws} verts={verts}");
-        }
-        crate::thunks::dsv_work_reset();
-        let (ds, dw, ctxs) = crate::thunks::draw_stats();
-        log::info!(
-            "taa: [drawstats] frame={n} seen={ds} with_dsv={dw} ctxs={ctxs:?}"
-        );
-        for &(c, d, t) in crate::thunks::draw_per_ctx().iter().take(12) {
-            log::info!("taa: [drawctx] ctx={c:#x} with_dsv={d} draws={t}");
-        }
-        // The rebind snapshot: what the outgoing attachment held at the moment it
-        // was replaced. If this reads real depth while the Present-time reads read
-        // cleared, the wipe happens between the scene and Present.
-        let cap = CAPTURE_TEX.load(Ordering::Relaxed);
-        if !cap.is_null() {
-            readback_stats(
-                dev, ctx, cap,
-                CAPTURE_W.load(Ordering::Relaxed),
-                CAPTURE_H.load(Ordering::Relaxed),
-                FMT_R24G8_TYPELESS, "capture", n,
-            );
-        }
-    }
 }
 
 /// Bind the RS state and the VS/PS pair; unbind tessellation/geometry stages the
@@ -4924,36 +3622,33 @@ unsafe fn bind_resolve_shaders(ctx: *mut c_void, vs: *mut c_void, ps: *mut c_voi
     f_set_vs(ctx, vs, nulls.as_ptr(), 0);
     f_set_ps(ctx, ps, nulls.as_ptr(), 0);
 
-    if !nostate() {
-        let null_shader: *mut c_void = std::ptr::null_mut();
-        if !saved.gs.is_null() {
-            let f_set_gs: SetShaderFn = std::mem::transmute(*v.add(CTX_GS_SHADER));
-            f_set_gs(ctx, null_shader, nulls.as_ptr(), 0);
-        }
-        if !saved.hs.is_null() {
-            let f_set_hs: SetShaderFn = std::mem::transmute(*v.add(CTX_HS_SHADER));
-            f_set_hs(ctx, null_shader, nulls.as_ptr(), 0);
-        }
-        if !saved.ds_shader.is_null() {
-            let f_set_dsh: SetShaderFn = std::mem::transmute(*v.add(CTX_DS_SHADER));
-            f_set_dsh(ctx, null_shader, nulls.as_ptr(), 0);
-        }
+    let null_shader: *mut c_void = std::ptr::null_mut();
+    if !saved.gs.is_null() {
+        let f_set_gs: SetShaderFn = std::mem::transmute(*v.add(CTX_GS_SHADER));
+        f_set_gs(ctx, null_shader, nulls.as_ptr(), 0);
+    }
+    if !saved.hs.is_null() {
+        let f_set_hs: SetShaderFn = std::mem::transmute(*v.add(CTX_HS_SHADER));
+        f_set_hs(ctx, null_shader, nulls.as_ptr(), 0);
+    }
+    if !saved.ds_shader.is_null() {
+        let f_set_dsh: SetShaderFn = std::mem::transmute(*v.add(CTX_DS_SHADER));
+        f_set_dsh(ctx, null_shader, nulls.as_ptr(), 0);
     }
 }
 
-/// t0 = current frame, t1 = history, t2 = depth (depth variant only). The
-/// diag `pass` shader wants t0 alone; `const` wants no textures at all.
+/// t0 = current frame, t1 = history, t2 = depth (depth variant only).
 #[allow(clippy::cast_possible_truncation)]  // bounded SRV counts; ring-index wrap arithmetic is by design
-unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, diag: bool, n_srvs: usize) {
+unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, n_srvs: usize) {
     let v = vt(ctx);
     // t0=current, t1=history, t2=depth; the cyclic ring adds t3..t5 (raw frames k-1..k-3,
     // bound newest-first). Only when the cyclic branch will actually run.
-    let cyclic = cyclic_enabled() && use_depth && !diag;
+    let cyclic = cyclic_enabled() && use_depth;
     let mut srvs: [*mut c_void; 6] = [
         r.cur_srv, r.history_srv, std::ptr::null_mut(),
         std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
     ];
-    if use_depth && !diag {
+    if use_depth {
         // Marker modes present a live depth view. DEPTH_SRV is a one-time probe and can
         // hold a stale attachment (the probe ran before any capture existed); the
         // per-frame capture - refreshed by the marker-mode capture gate - is the fresh
@@ -5043,9 +3738,7 @@ unsafe fn trace_srv_bind(
     ctx: *mut c_void,
     r: &ResolveRes,
     use_depth: bool,
-    diag: bool,
     n_srvs: usize,
-    mode: &str,
 ) {
     let v = vt(ctx);
     let f_get_srv: PsSrvFn = std::mem::transmute(*v.add(CTX_PS_GET_SRV));
@@ -5063,22 +3756,18 @@ unsafe fn trace_srv_bind(
         flags.push(if b.is_null() { '0' } else { '1' });
     }
     log::debug!(
-        "taa: [trace] PS slots after bind: mode={mode} n_srvs={n_srvs} wanted=({:p},{:p},{}) bound=({flags})",
+        "taa: [trace] PS slots after bind: n_srvs={n_srvs} wanted=({:p},{:p},{}) bound=({flags})",
         r.cur_srv,
         r.history_srv,
-        if use_depth && !diag { "depth" } else { "unused" },
+        if use_depth { "depth" } else { "unused" },
     );
     for b in &bound {
         release(*b);
     }
 }
 
-/// Bind the linear samplers and the pixel constant buffer. Diag shaders declare
-/// neither a sampler nor a constant buffer, so this is skipped for them.
-unsafe fn bind_resolve_samplers_cb(ctx: *mut c_void, diag: bool) {
-    if diag {
-        return;
-    }
+/// Bind the linear samplers and the pixel constant buffer.
+unsafe fn bind_resolve_samplers_cb(ctx: *mut c_void) {
     let v = vt(ctx);
     let f_set_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_SAMPLERS));
     let samp = SAMPLER.load(Ordering::Relaxed);
@@ -5090,30 +3779,6 @@ unsafe fn bind_resolve_samplers_cb(ctx: *mut c_void, diag: bool) {
     let cb = CB.load(Ordering::Relaxed);
     let cbs: [*mut c_void; 1] = [cb];
     f_set_pscb(ctx, 0, 1, cbs.as_ptr());
-}
-
-/// `vb` mode replaces the whole vertex stage: our own vertex buffer and our own
-/// input layout, so the game's stale IL/VB bindings cannot influence the fetch.
-/// This is the one stage no getter readback has covered yet — every other stage
-/// (RT, blend, depth, RS, viewport, scissor, topology, both shaders) has been
-/// read back correct while the draw still painted nothing.
-/// False when the vertex buffer or input layout is missing; the caller then
-/// restores and bails.
-unsafe fn bind_vb_il(ctx: *mut c_void, vb: *mut c_void, il: *mut c_void) -> bool {
-    if vb.is_null() || il.is_null() {
-        log::info!("taa: DIAG=vb requested but the vertex buffer or input layout is missing — resolve skipped");
-        return false;
-    }
-    let v = vt(ctx);
-    let f_set_vb: SetVbFn = std::mem::transmute(*v.add(CTX_IA_SET_VB));
-    let vbs: [*mut c_void; 1] = [vb];
-    let stride: [u32; 1] = [8];
-    let offset: [u32; 1] = [0];
-    f_set_vb(ctx, 0, 1, vbs.as_ptr(), stride.as_ptr(), offset.as_ptr());
-
-    let f_set_il: SetIlFn = std::mem::transmute(*v.add(CTX_IA_SET_IL));
-    f_set_il(ctx, il);
-    true
 }
 
 /// Viewport and scissor are asserted *last*, immediately before the draw, so no
@@ -5156,9 +3821,6 @@ unsafe fn trace_state_readback(
     r: &ResolveRes,
     vs: *mut c_void,
     ps: *mut c_void,
-    il: *mut c_void,
-    vb: *mut c_void,
-    mode: &str,
     w: u32,
     h: u32,
 ) {
@@ -5241,40 +3903,6 @@ unsafe fn trace_state_readback(
         },
         if ps.is_null() { "null" } else { "set" },
     );
-    // The vertex fetch is the one stage no getter used to cover. Prove the VB
-    // and IL actually stuck on the context, not merely that we asked for them.
-    let f_get_il: GetIlFn = std::mem::transmute(*v.add(CTX_IA_GET_IL));
-    let mut il_back: *mut c_void = std::ptr::null_mut();
-    f_get_il(ctx, &raw mut il_back);
-
-    let f_get_vb: GetVbFn = std::mem::transmute(*v.add(CTX_IA_GET_VB));
-    let mut vb_back: *mut c_void = std::ptr::null_mut();
-    let mut vb_stride = 0u32;
-    let mut vb_off = 0u32;
-    f_get_vb(ctx, 0, 1, &raw mut vb_back, &raw mut vb_stride, &raw mut vb_off);
-
-    log::debug!(
-        "taa: [trace] ia mode={} il=({} want {}) vb=({} stride={} off={} want {})",
-        mode,
-        if il_back.is_null() {
-            "null"
-        } else if il_back == il {
-            "matches"
-        } else {
-            "MISMATCH"
-        },
-        if il.is_null() { "null" } else { "set" },
-        if vb_back.is_null() {
-            "null"
-        } else if vb_back == vb {
-            "matches"
-        } else {
-            "MISMATCH"
-        },
-        vb_stride,
-        vb_off,
-        if vb.is_null() { "null" } else { "set" },
-    );
 
     // A stale sub-rectangle scissor would also clip the triangle away.
     let f_get_sc: GetScissorsFn = std::mem::transmute(*v.add(CTX_RS_GET_SCISSORS));
@@ -5335,61 +3963,14 @@ unsafe fn draw_resolve(ctx: *mut c_void, trace: bool) {
     }
 }
 
-/// With the gate on, hand this frame's result to the SRV-only history texture now,
-/// before anything samples it. This is the whole of the fix: the resolve keeps
-/// drawing into `HIST_TEX`, which is never sampled, and the next frame reads a texture
-/// that was only ever written by `CopyResource` and only ever sampled as an SRV.
-/// Then copy the resolved texture into the back buffer so the game's frame is
-/// what actually gets presented.
+/// Copy this frame's resolved texture into the back buffer so the game's frame
+/// is what actually gets presented.
 unsafe fn copy_resolve_out(ctx: *mut c_void, surface: *mut c_void, render_tex: *mut c_void, trace: bool) {
     let v = vt(ctx);
     let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
-    if histcopy_enabled() {
-        let hist_tex = HIST_COPY_TEX.load(Ordering::Relaxed);
-        if hist_tex.is_null() {
-            log::info!("taa: histcopy enabled but the history texture is missing — resolve skipped");
-        } else {
-            f_copy(ctx, hist_tex, render_tex);
-        }
-    }
     f_copy(ctx, surface, render_tex);
     if trace {
         log::debug!("taa: [trace] copied back");
-    }
-}
-
-/// Post-restore readbacks (caller gates on rb). The copy-back only reads the
-/// render target, so its bytes are still the post-draw contents; reading now
-/// means our RT binding is already gone.
-///
-/// In mode 5 the render target *is* the reason map, so its byte-lane means say
-/// nothing the histogram cannot say exactly. One readback, one stall.
-unsafe fn post_resolve_readbacks(
-    dev: *mut c_void,
-    ctx: *mut c_void,
-    r: &ResolveRes,
-    w: u32,
-    h: u32,
-    fmt: u32,
-    n: u32,
-) {
-    if show_reason_map() {
-        readback_reason_hist(dev, ctx, r.render_tex, w, h, fmt, n);
-    } else {
-        readback_stats(dev, ctx, r.render_tex, w, h, fmt, "resolved", n);
-        // The texture the shader actually sampled for history. Comparing this line
-        // against "in" and "resolved" separates the three stories the pulse test
-        // cannot: history holding the current frame (aliasing), holding nothing
-        // (never written), or holding a genuine previous resolve (feeding).
-        // Read back the texture the shader actually sampled. With the gate on that is
-        // the SRV-only copy, not the ping-pong slot, or this line reports a resource
-        // nothing ever looked at.
-        let hist_rb = if histcopy_enabled() {
-            HIST_COPY_TEX.load(Ordering::Relaxed)
-        } else {
-            HIST_TEX[r.other].load(Ordering::Relaxed)
-        };
-        readback_stats(dev, ctx, hist_rb, w, h, fmt, "hist", n);
     }
 }
 
@@ -5512,32 +4093,6 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // against the [mdsnap]/[dgate] source stats this separates "source already
     // cleared", "capture lost it" and "binding picks the wrong resource".
     if marker_depth_mode() {
-        // Peer handoff: copy the depth the peer image captured while scene depth was
-        // still written. This image's own OM hook fires after the engine's second
-        // clear, so it can never refresh its slot from the live attachment; the peer
-        // (d3d11 image) sees the written moment and publishes its capture pointer.
-        // Marker-only: normal resolves never take this path.
-        if let Some((peer, pw, ph)) = crate::cfg::peer_capture_get() {
-            if pw == desc.width && ph == desc.height {
-                let own = CAPTURE_TEX.load(Ordering::Relaxed);
-                if !own.is_null()
-                    && peer != own
-                    && CAPTURE_W.load(Ordering::Relaxed) == pw
-                    && CAPTURE_H.load(Ordering::Relaxed) == ph
-                {
-                    let f_copy_peer: CopyResourceFn =
-                        std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-                    f_copy_peer(ctx, own, peer);
-                    CAPTURE_SRC.store(peer as usize as u64, Ordering::Relaxed);
-                    let n = RESOLVES.load(Ordering::Relaxed);
-                    if n.is_multiple_of(120) {
-                        log::info!(
-                            "taa: [peerdepth] frame={n} peer={peer:p} -> own={own:p} {pw}x{ph}"
-                        );
-                    }
-                }
-            }
-        }
         let n = RESOLVES.load(Ordering::Relaxed);
         if n.is_multiple_of(120) {
             let cap = CAPTURE_TEX.load(Ordering::Relaxed);
@@ -5574,102 +4129,6 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         }
     }
 
-    // s58cap PoC: read back what the back-buffer-sized capture slot contains at
-    // Present time, so the [s58cap] capture events can be judged for content
-    // (fresh scene depth vs cleared). This runs after the frame's queued copies
-    // have executed, so it cannot shift the unbind-moment timing under test, and
-    // it adds no readback to the capture path itself.
-    if crate::cfg::s58cap() {
-        let bw = BACK_W.load(Ordering::Relaxed);
-        let bh = BACK_H.load(Ordering::Relaxed);
-        let n = RESOLVES.load(Ordering::Relaxed);
-        if bw != 0 && n.is_multiple_of(60) {
-            let slot = {
-                let slots =
-                    CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-                slots.lock().unwrap().get(&(bw, bh)).map(|s| s.tex.0)
-            };
-            if let Some(slot) = slot {
-                if let Some(s) = readback_stats(
-                    dev,
-                    ctx,
-                    slot,
-                    bw,
-                    bh,
-                    FMT_R24G8_TYPELESS,
-                    &format!("s58cap{n}"),
-                    n,
-                ) {
-                    log::info!(
-                        "taa: [s58cap] present frame={} cap={:p} {}x{} distinct={} dominant={}/{} src={:p}",
-                        n,
-                        slot,
-                        bw,
-                        bh,
-                        s.distinct,
-                        s.dominant,
-                        s.sampled,
-                        S58CAP_SRC.load(Ordering::Relaxed) as *mut c_void
-                    );
-                }
-            }
-            // Checkpoint C: the resource identity the resolve binds, plus the
-            // per-event checkpoint contents — each checkpoint's queue position
-            // equals its copy's, so a changed checkpoint pinpoints the copy that
-            // replaced the slot content.
-            let csrv = CAPTURE_SRV.load(Ordering::Relaxed);
-            let stex = if csrv.is_null() {
-                std::ptr::null_mut()
-            } else {
-                crate::thunks::srv_texture(csrv)
-            };
-            if let Some(ring) = SMALL_TEX.get() {
-                let mut parts = String::new();
-                for (i, cell) in ring.iter().enumerate() {
-                    let t = cell.load(Ordering::Relaxed);
-                    if t.is_null() {
-                        continue;
-                    }
-                    let v = vt(ctx);
-                    let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
-                    let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
-                    let mut msr = MappedSubresource {
-                        data: std::ptr::null_mut(),
-                        row_pitch: 0,
-                        depth_pitch: 0,
-                    };
-                    let hr = f_map(
-                        ctx,
-                        t,
-                        0,
-                        MAP_READ,
-                        0,
-                        (&raw mut msr).cast::<c_void>(),
-                    );
-                    if hr != 0 || msr.data.is_null() {
-                        let _ = write!(parts, " {}=map{}", i, hr_name(hr));
-                        continue;
-                    }
-                    let len = msr.row_pitch as usize * 36;
-                    if !crate::region_readable(msr.data as usize, len) {
-                        let _ = write!(parts, " {}=unrd", i);
-                        f_unmap(ctx, t, 0);
-                        continue;
-                    }
-                    let bytes = std::slice::from_raw_parts(msr.data as *const u8, len);
-                    let d = small_distinct(bytes, msr.row_pitch as usize, 64, 36);
-                    f_unmap(ctx, t, 0);
-                    let _ = write!(parts, " {i}={d}");
-                }
-                let slot_tex = slot.unwrap_or(std::ptr::null_mut());
-                log::info!(
-                    "taa: [capseq] checkpointC frame={} bound_srv={:p} bound_tex={:p} slot_tex={:p} match={} ck{}",
-                    n, csrv, stex, slot_tex, stex == slot_tex, parts
-                );
-            }
-        }
-    }
-
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;
     }
@@ -5682,20 +4141,14 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if !ensure_source(dev, desc.width, desc.height, desc.format) {
         return;
     }
-    if histcopy_enabled() && !ensure_hist_copy(dev, desc.width, desc.height, desc.format) {
-        return;
-    }
     if cyclic_enabled() && !ensure_ring(dev, desc.width, desc.height, desc.format) {
         return;
     }
 
     let use_depth = DEPTH_MODE.load(Ordering::Relaxed) == 2;
 
-    let (vs, ps, n_srvs, mode, diag) = pick_resolve_shaders(use_depth);
+    let (vs, ps, n_srvs) = pick_resolve_shaders(use_depth);
     if vs.is_null() || ps.is_null() {
-        if diag {
-            log::info!("taa: diag mode {mode} requested but its shaders are missing — resolve skipped");
-        }
         return;
     }
 
@@ -5710,40 +4163,14 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     f_copy_in(ctx, r.src_tex, surface);
     let n = RESOLVES.load(Ordering::Relaxed);
 
-    arm_readback_window(n);
-
     log_resource_identity(&r);
 
-    if diag_readback() && rb_wanted(n) {
-        readback_stats(dev, ctx, r.src_tex, desc.width, desc.height, desc.format, "in", n);
-    }
-
-    // Test 1: copy the back buffer into the mirror and straight back out again,
-    // touching no pipeline state and drawing nothing. If the frame is black here
-    // the copies themselves are, and nothing downstream can be the cause.
-    if diag_blit() {
-        f_copy_in(ctx, surface, r.src_tex);
-        RESOLVES.store(n + 1, Ordering::Relaxed);
-        return;
-    }
-
-    // Diagnostic modes read no constant buffer at all, so nothing is uploaded.
     let history_weight = history_weight();
-    if !diag && !upload_params(ctx, desc.width, desc.height, history_weight) {
+    if !upload_params(ctx, desc.width, desc.height, history_weight) {
         return;
     }
 
-    if n < 3 {
-        vtdump_trace(ctx);
-    }
-    eprintln!("[trace] entering save_state");
-    let saved = if nostate() {
-        eprintln!("[trace] NOSTATE: save_state skipped");
-        SavedState::default()
-    } else {
-        save_state(ctx, n < 3)
-    };
-    eprintln!("[trace] save_state returned");
+    let saved = save_state(ctx, n < 3);
     if n < 3 {
         log::debug!("taa: [trace] state saved");
     }
@@ -5755,43 +4182,26 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
     let v = vt(ctx);
 
-    if n < 3 {
-        trace_vp_before(ctx);
-    }
-
-    set_resolve_om_state(ctx, r.render_rtv, mode);
-
-    diag_rawdepth_pass(dev, ctx, n);
+    set_resolve_om_state(ctx, r.render_rtv);
 
     bind_resolve_shaders(ctx, vs, ps, &saved);
 
-    bind_resolve_srvs(ctx, &r, use_depth, diag, n_srvs);
+    bind_resolve_srvs(ctx, &r, use_depth, n_srvs);
 
     if n < 3 {
-        trace_srv_bind(ctx, &r, use_depth, diag, n_srvs, mode);
+        trace_srv_bind(ctx, &r, use_depth, n_srvs);
     }
 
-    bind_resolve_samplers_cb(ctx, diag);
+    bind_resolve_samplers_cb(ctx);
 
     let f_topo: TopologyFn = std::mem::transmute(*v.add(CTX_TOPOLOGY));
     f_topo(ctx, TOPOLOGY_TRIANGLELIST);
-
-    let vb = DIAG_VB_BUF.load(Ordering::Relaxed);
-    let il = DIAG_VB_IL.load(Ordering::Relaxed);
-    if mode == "vb" && !bind_vb_il(ctx, vb, il) {
-        if !nostate() {
-            restore_state(ctx, &saved);
-        }
-        return;
-    }
 
     set_viewport_scissor(ctx, desc.width, desc.height);
 
     let trace = n < 3;
     if trace {
-        trace_state_readback(ctx, &r, vs, ps, il, vb, mode, desc.width, desc.height);
-    }
-    if trace {
+        trace_state_readback(ctx, &r, vs, ps, desc.width, desc.height);
         log::debug!("taa: [trace] state set, drawing");
     }
     draw_resolve(ctx, trace);
@@ -5801,26 +4211,21 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // copy_resolve_out just wrote over `surface`) for the next three resolves, then advance
     // the frame counter. Done after the draw so the ring still held k-1..k-3 while this
     // frame's resolve read it.
-    if cyclic_enabled() && !diag {
+    if cyclic_enabled() {
         let slot = FRAME_N.load(Ordering::Relaxed) as usize % 3;
         let f_copy_ring: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
         f_copy_ring(ctx, RING_TEX[slot].load(Ordering::Relaxed), r.src_tex);
         FRAME_N.store(FRAME_N.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
     }
-    let rb = diag_readback() && rb_wanted(n);
-    if rb {
-        // This is what actually gets presented.
-        readback_stats(dev, ctx, surface, desc.width, desc.height, desc.format, "back", n);
-    }
 
-    if !nostate() {
-        restore_state(ctx, &saved);
-    }
+    restore_state(ctx, &saved);
     if trace {
         log::debug!("taa: [trace] state restored");
     }
-    if rb {
-        post_resolve_readbacks(dev, ctx, &r, desc.width, desc.height, desc.format, n);
+    // Mode 5 (reason map): the render target *is* the reason map, so report its
+    // byte-lane histogram. One readback, one stall, opt-in with the marker view.
+    if show_reason_map() {
+        readback_reason_hist(dev, ctx, r.render_tex, desc.width, desc.height, desc.format, n);
     }
 
     // Marker-only depth modes (SHOWDEPTH 1/2/4/5) present a diagnostic marker but
@@ -5832,9 +4237,26 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         HIST_INDEX.store(r.idx as u32 + 1, Ordering::Relaxed);
     }
     RESOLVES.store(n + 1, Ordering::Relaxed);
+    // One-shot startup summary: a captured log always says what the run actually
+    // is — depth source, whether depth is usable, resolve mode, and the settings
+    // that matter, printed at the first successful resolve. n == 0 happens once
+    // per process, so no extra latch is needed.
+    if n == 0 {
+        log::info!(
+            "taa: [summary] depth_src={} depth_mode={} resolve=FULL jitter={} cyclic={} hw={} dt={} posw={} showdepth={}",
+            if crate::cfg::reshade_depth() { "reshade" } else { "probe" },
+            DEPTH_MODE.load(Ordering::Relaxed),
+            crate::cfg::jitter(),
+            crate::cfg::cyclic(),
+            crate::cfg::history_weight(),
+            crate::cfg::depth_threshold(),
+            crate::cfg::pos_w_tol(),
+            crate::cfg::showdepth()
+        );
+    }
     if n < 5 || (n + 1).is_multiple_of(300) {
         log::info!(
-            "taa: resolve #{} {}x{} fmt={} mode={mode} depth={} history_w={history_weight} (hr deferred)",
+            "taa: resolve #{} {}x{} fmt={} depth={} history_w={history_weight} (hr deferred)",
             n + 1, desc.width, desc.height, desc.format, use_depth
         );
     }
@@ -5991,24 +4413,20 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn taa_wrappers_forward_to_the_shared_cfg() {
-        // The resolve reads these three through taa.rs's private wrappers; pin
+        // The resolve reads these through taa.rs's private wrappers; pin
         // that they forward to the shared section instead of re-deriving
         // defaults locally. Values are restored: the section is process-wide.
         let dt0 = crate::cfg::depth_threshold();
         let hw0 = crate::cfg::history_weight();
-        let dm0 = crate::cfg::diag_mode_code();
 
         crate::cfg::set_depth_threshold(0.75);
         crate::cfg::set_history_weight(0.25);
-        crate::cfg::set_diag_mode(2);
 
         assert_eq!(depth_threshold(), 0.75);
         assert_eq!(history_weight(), 0.25);
-        assert_eq!(diag_mode(), "pass");
 
         crate::cfg::set_depth_threshold(dt0);
         crate::cfg::set_history_weight(hw0);
-        crate::cfg::set_diag_mode(dm0);
     }
 }
 

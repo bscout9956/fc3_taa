@@ -110,9 +110,6 @@ extern "system" fn wnd_proc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: 
 
 #[allow(clippy::too_many_lines)]  // smoketest main runs the whole scenario sequence; splitting would be a restructure
 fn main() {
-    // The proxy logs "present #N" only under FC3_TAA_VERBOSE; the PASS check
-    // below needs that line, so turn it on before any proxy export is called.
-    std::env::set_var("FC3_TAA_VERBOSE", "1");
     // Rotate the shared proxy log before the proxy loads: the hook-chain check
     // at the end must only see hits from this run, not from a previous game or
     // smoke run. The proxy opens the log lazily (first export call), so rotating

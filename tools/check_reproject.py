@@ -17,9 +17,9 @@ It is a **mathematical unit test**, not a verification of the game's camera. Thr
    the same decoded assumptions, so a convention error present in both can cancel. The
    `VP == P @ V` check helps, but it validates internal consistency rather than
    correspondence with the renderer. A PASS here does not establish that these matrices
-   are the ones the engine rendered with — that needs the provenance diagnostic
-   (FC3_TAA_CAMPROV), which compares the decoded camera against the constant buffer the
-   production shader actually reads.
+   are the ones the engine rendered with — that needs the in-game camera provenance lines
+   (the `cb_note_bind` / `res_bound_*` log lines), which compare the decoded camera against
+   the constant buffer the production shader actually reads.
 
 2. **The sky rotation test proves sensitivity, not correctness.** It rotates a synthetic
    matrix and checks the screen position moves. It does not establish that the direction

@@ -4,7 +4,7 @@ The launcher clears FC3_TAA_* and moves every diagnostic into the shared section
 (Local\FC3TAA_Cfg), which both proxy images read every frame. This writes those
 words from outside the process so a clean run can be instrumented mid-flight.
 
-Usage: cfg_knobs.py [--flags N] [--showdepth F] [--frames a,b,c]
+Usage: cfg_knobs.py [--flags N] [--showdepth F] [--hw F]
 Prints each word before and after. --flags ORs into the existing flag word.
 """
 import ctypes
@@ -18,8 +18,6 @@ OFF_MAGIC = 0
 OFF_FLAGS_A = 4
 OFF_SHOWDEPTH = 12
 OFF_HW = 20
-OFF_RBFRAMES_N = 84
-OFF_RBFRAMES = 88
 SIZE = 1024
 FILE_MAP_READ = 0x4
 FILE_MAP_WRITE = 0x2
@@ -56,7 +54,6 @@ def open_section():
 def main() -> int:
     flags_or = None
     showdepth = None
-    frames = None
     hw = None
     show = False
     i = 0
@@ -69,8 +66,6 @@ def main() -> int:
             hw = float(sys.argv[i + 1]); i += 2
         elif sys.argv[i] == "--show":
             show = True; i += 1
-        elif sys.argv[i] == "--frames":
-            frames = [int(x) for x in sys.argv[i + 1].split(",")]; i += 2
         else:
             i += 1
 
@@ -97,12 +92,6 @@ def main() -> int:
         sd = struct.unpack_from("<f", buf, OFF_SHOWDEPTH)[0]
         h = struct.unpack_from("<f", buf, OFF_HW)[0]
         print(f"FLAGS_A={flags:#06x} SHOWDEPTH={sd} HW={h}")
-    if frames:
-        n = len(frames)
-        struct.pack_into("<I", buf, OFF_RBFRAMES_N, n)
-        for k, f in enumerate(frames[:6]):
-            struct.pack_into("<I", buf, OFF_RBFRAMES + k * 4, f)
-        print(f"rbframes -> {frames}")
     print(f"section={how} magic={magic:#x}")
     kernel32.UnmapViewOfFile(ctypes.cast(ctypes.addressof(buf), ctypes.c_void_p))
     return 0

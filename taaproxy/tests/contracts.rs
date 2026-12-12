@@ -48,33 +48,16 @@ fn camera_and_state_section_abi() {
 
 #[test]
 fn flags_a_bits_match_the_python_tool() {
-    // tools/cfg_set.py header: B_TAA=1, B_PASS=2, B_BLIT=4, B_RB=8, B_RAWDEPTH=16,
-    // B_CLEARDEPTH=32, B_HISTCOPY=64, B_NOSTATE=128, B_CAM=256, B_CAMSEL=512,
-    // B_JITTER=1024, B_CAMPROV=2048, B_VERBOSE=4096, B_DUMP=8192, B_CBREAD=16384,
-    // B_CBCAN=32768, B_DUMPGATE=65536.
+    // tools/cfg_set.py header: B_TAA=1, B_CAM=256, B_JITTER=1024, B_CYCLIC=131072,
+    // B_CRASHLOG=1048576.
     assert_eq!(cfg::B_TAA, 1);
-    assert_eq!(cfg::B_PASS, 2);
-    assert_eq!(cfg::B_BLIT, 4);
-    assert_eq!(cfg::B_RB, 8);
-    assert_eq!(cfg::B_RAWDEPTH, 16);
-    assert_eq!(cfg::B_CLEARDEPTH, 32);
-    assert_eq!(cfg::B_HISTCOPY, 64);
-    assert_eq!(cfg::B_NOSTATE, 128);
     assert_eq!(cfg::B_CAM, 256);
-    assert_eq!(cfg::B_CAMSEL, 512);
     assert_eq!(cfg::B_JITTER, 1024);
-    assert_eq!(cfg::B_CAMPROV, 2048);
-    assert_eq!(cfg::B_VERBOSE, 4096);
-    assert_eq!(cfg::B_DUMP, 8192);
-    assert_eq!(cfg::B_CBREAD, 16384);
-    assert_eq!(cfg::B_CBCAN, 32768);
-    assert_eq!(cfg::B_DUMPGATE, 65536);
+    assert_eq!(cfg::B_CYCLIC, 131_072);
+    assert_eq!(cfg::B_CRASHLOG, 1_048_576);
     // Every flag is a distinct single bit.
     let bits = [
-        cfg::B_TAA, cfg::B_PASS, cfg::B_BLIT, cfg::B_RB, cfg::B_RAWDEPTH, cfg::B_CLEARDEPTH,
-        cfg::B_HISTCOPY, cfg::B_NOSTATE, cfg::B_CAM, cfg::B_CAMSEL, cfg::B_JITTER,
-        cfg::B_CAMPROV, cfg::B_VERBOSE, cfg::B_DUMP, cfg::B_CBREAD, cfg::B_CBCAN,
-        cfg::B_DUMPGATE,
+        cfg::B_TAA, cfg::B_CAM, cfg::B_JITTER, cfg::B_CYCLIC, cfg::B_CRASHLOG,
     ];
     let mut seen = std::collections::HashSet::new();
     for b in bits {
@@ -118,22 +101,4 @@ fn showdepth_modes_match_between_hud_and_shader() {
         hlsl.contains("gResolve.z"),
         "shader must read gResolve.z as the SHOWDEPTH selector"
     );
-}
-
-#[test]
-fn resolve_mode_labels_are_present() {
-    // The six resolve modes are a separate mutually-exclusive list from SHOWDEPTH;
-    // pin their presence so a panel refactor cannot drop one.
-    let hud = fs::read_to_string(manifest("src/hud.rs")).expect("read src/hud.rs");
-    assert!(hud.contains("const RESOLVE_MODES: [&str; 6]"));
-    for m in [
-        "normal",
-        "blit (copy-only)",
-        "pass (history weight 0)",
-        "constant colour",
-        "pass-through (shader)",
-        "vertex-buffer diagnostic",
-    ] {
-        assert!(hud.contains(m), "hud.rs missing resolve-mode label: {m}");
-    }
 }

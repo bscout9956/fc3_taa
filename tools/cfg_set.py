@@ -9,11 +9,10 @@ return NULL with no useful error, which is what made external writes look
 impossible earlier.
 
 Layout (taaproxy/src/cfg.rs): MAGIC=0, FLAGS_A=4 (u32 bitfield),
-SHOWDEPTH=12 (f32 bits), DIAG=16, HW=20, DT=24, POSW=28, M11SIGN=32.
-FLAGS_A bits: B_TAA=1, B_PASS=2, B_BLIT=4, B_RB=8, B_RAWDEPTH=16,
-B_CLEARDEPTH=32, B_HISTCOPY=64, B_NOSTATE=128, B_CAM=256, B_CAMSEL=512,
-B_JITTER=1024, B_CAMPROV=2048, B_VERBOSE=4096, B_DUMP=8192, B_CBREAD=16384,
-B_CBCAN=32768, B_DUMPGATE=65536.
+SHOWDEPTH=12 (f32 bits), HW=20, DT=24, POSW=28 (f32 bits), LOGBUDGET=56,
+COUNTER_GEN=80.
+FLAGS_A bits: B_TAA=1, B_CAM=256, B_JITTER=1024, B_CYCLIC=131072,
+B_CRASHLOG=1048576.
 
 Usage:
   cfg_set.py show
@@ -58,11 +57,12 @@ def main() -> int:
     if cmd == "show":
         flags = words[OFF_FLAGS_A // 4]
         showdepth = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + OFF_SHOWDEPTH))[0]
-        print(f"FLAGS_A={flags:#06x} SHOWDEPTH={showdepth}")
-        names = {1: "TAA", 2: "PASS", 4: "BLIT", 8: "RB", 16: "RAWDEPTH", 32: "CLEARDEPTH",
-                 64: "HISTCOPY", 128: "NOSTATE", 256: "CAM", 512: "CAMSEL", 1024: "JITTER",
-                 2048: "CAMPROV", 4096: "VERBOSE", 8192: "DUMP", 16384: "CBREAD",
-                 32768: "CBCAN", 65536: "DUMPGATE"}
+        hw = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + 20))[0]
+        dt = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + 24))[0]
+        posw = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + 28))[0]
+        print(f"FLAGS_A={flags:#06x} SHOWDEPTH={showdepth} HW={hw} DT={dt} POSW={posw} "
+              f"LOGBUDGET={words[56 // 4]}")
+        names = {1: "TAA", 256: "CAM", 1024: "JITTER", 131072: "CYCLIC", 1048576: "CRASHLOG"}
         on = [n for b, n in names.items() if flags & b]
         print("set:", ", ".join(on) if on else "(none)")
         return 0

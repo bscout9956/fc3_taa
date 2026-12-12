@@ -7,13 +7,10 @@
 //! - `dxgi_patch` — in-process detour of the real `dxgi.dll`'s
 //!   `CreateDXGIFactory*` exports, the single-DLL replacement
 //!   for the old two-image deployment;
-//! - `d3d11_patch` — in-process detour of the real `d3d11.dll`'s
-//!   `D3D11CreateDevice*` exports (QIPROBE-gated diagnostic):
-//!   catches devices created bypassing the proxy's exports;
 //! - `hooks`      — vtable hook installation and the `ORIG_*` statics;
 //! - `thunks`     — the hooked methods themselves and their per-hook state;
-//! - this file    — the shared device/context pointers, and the
-//!   constant-buffer diagnostic state; `logger` carries the
+//! - this file    — the shared device/context pointers and the constant-buffer
+//!   bind tracking the camera decode reads; `logger` carries the
 //!   leveled log facade and its async file backend;
 //!
 //! Stage history: pure forwarding first (stage 1), in-place vtable hooks for
@@ -28,26 +25,23 @@
 
 use std::ffi::{c_void, CStr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
-use std::collections::HashSet;
+use std::sync::atomic::AtomicPtr;
 use std::sync::{Mutex, Once, OnceLock};
 
 // taa/camera/cfg/gamestate are pub so the integration tests under tests/ can reach
 // their pure logic (state classification, depth-gate verdict, jitter pattern, shared
 // section ABI). gamepatch stays private; nothing outside the crate drives it. hud is
-// pub(crate) because the diag marker thread drives it (F10 toggle, test hook).
+// pub(crate) because the key-poll thread drives it (F10 toggle, test hook).
 pub mod taa;
 pub mod camera;
 pub mod cfg;
 pub(crate) mod crashlog;
-pub(crate) mod diag;
 pub(crate) mod hud;
 mod gamepatch;
 pub mod gamestate;
 pub(crate) mod logger;
 pub(crate) mod proxy;
 pub(crate) mod dxgi_patch;
-pub(crate) mod d3d11_patch;
 pub(crate) mod hooks;
 pub(crate) mod reshade_depth;
 pub(crate) mod thunks;
@@ -73,21 +67,49 @@ extern "system" {
     ) -> usize;
 }
 
+// winnt.h: PartitionId exists only on _WIN64; on 32-bit Windows the struct is
+// 28 bytes with RegionSize@12, State@16, Protect@20, Type@24. Declaring the
+// field unconditionally shifted every later field by 4 bytes on i686, so
+// `state` read Protect and `protect` read Type — the guard rejected every
+// mapped region (state=0x4, protect=0x20000 in the run-2 VAD lines are the
+// real PAGE_READWRITE and MEM_PRIVATE read through the shifted layout).
 #[repr(C)]
 struct MEMORY_BASIC_INFORMATION {
     base_address: usize,
     allocation_base: usize,
     allocation_protect: u32,
+    #[cfg(target_pointer_width = "64")]
     partition_id: u16,
     region_size: usize,
     state: u32,
     protect: u32,
     #[allow(dead_code)]
-    _type: u32,
+    type_: u32,
 }
 
+// Offsets counted from winnt.h (MEMORY_BASIC_INFORMATION, um/winnt.h:14870):
+// PartitionId is _WIN64-only, so the shipping i686 layout is 28 bytes with
+// RegionSize@12, State@16, Protect@20, Type@24.
+const _: () = {
+    if cfg!(target_pointer_width = "32") {
+        assert!(std::mem::size_of::<MEMORY_BASIC_INFORMATION>() == 28);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, region_size) == 12);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, state) == 16);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, protect) == 20);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, type_) == 24);
+    } else {
+        let p = std::mem::size_of::<*mut c_void>();
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, region_size) == 2 * p);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, state) == 2 * p + 8);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, protect) == 2 * p + 12);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, type_) == 2 * p + 16);
+    }
+};
+
 const MEM_COMMIT: u32 = 0x1000;
-const PAGE_READABLE_MASK: u32 = 0x02 | 0x04 | 0x10 | 0x20 | 0x40; // R, WC, X, XR, XRW
+// R, RW, WC, X, XR, XRW. WRITECOPY (0x08) is a copy-on-write mapping and is
+// readable; D3D11 Map hands it out for writable mappings, so it must be here.
+const PAGE_READABLE_MASK: u32 = 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_GUARD: u32 = 0x100;
 
@@ -226,29 +248,6 @@ fn our_module_dir() -> PathBuf {
 // lines always pass so a run can still be counted after the cap is hit.
 // The budget itself lives in the shared cfg (runtime-settable from the HUD);
 // the line count lives in logger.rs because the logger is the only writer.
-// Dump budgets keep their own generation watch here; the log budget's
-// generation watch lives in logger.rs.
-static DUMP_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
-
-/// Call tracing (map / `omset_rt` / vscbs / pscbs / present). Off by default: in a
-/// 60 s run these outnumbered the constant-buffer dumps about 9:1 and spent the
-/// whole line budget in the menu, leaving the in-game window empty. Set
-/// `FC3_TAA_VERBOSE=1` to trace them; the hex dumps are unaffected.
-pub(crate) fn verbose() -> bool {
-    cfg::verbose()
-}
-
-/// Whether Map/Unmap byte tracing is on. Off by default: Far Cry 3 Unmaps
-/// textures constantly while streaming, and each such Unmap used to cost a
-/// mutex pair plus a COM `QueryInterface` that always failed (a texture is not an
-/// `ID3D11Buffer`), and the failure was never cached. Measured on the native
-/// chain: hooks on = 7.7 FPS mean, Map/Unmap skipped = 127.1, no-proxy
-/// baseline = 126.3. Set `FC3_TAA_DUMP=1` to restore the dumps used to hunt
-/// camera matrices.
-pub(crate) fn dump_trace() -> bool {
-    cfg::dump_trace()
-}
-
 
 pub(crate) fn init(first_call: &str) {
     INIT.call_once(|| {
@@ -290,12 +289,9 @@ pub(crate) fn init(first_call: &str) {
         // before). The budget atomics below are remaining-count counters; they seed
         // from the cfg values and re-arm when the HUD bumps the budget generation.
         cfg::ensure_initialised();
-        // Diagnostic detour on the real d3d11.dll's creation exports (gated on
-        // QIPROBE): catches devices built through the real module, bypassing
-        // the proxy's own exports. Needs cfg, so it runs after ensure_initialised.
-        unsafe { d3d11_patch::patch_d3d11_exports() };
-        reseed_dump_budgets("startup");
-        diag::spawn_marker_thread();
+        // F10 (HUD) and F9 (resolve pause) key polling, and the HUDTEST open-at-load
+        // hook, live in hud.rs.
+        hud::spawn_key_thread();
     });
 }
 
@@ -335,20 +331,6 @@ pub(crate) fn cap_clear_set(g: &mut std::collections::HashSet<usize>) {
     }
 }
 
-/// Sizes of the per-resource diagnostic maps, for the verbose map-size heartbeat.
-pub(crate) fn res_map_sizes() -> String {
-    format!(
-        "cb_seen={} cb_bind={} static_run={} supp_logged={} cb_dump={} usr={} matrix={}",
-        cb_seen().lock().map_or(0, |g| g.len()),
-        cb_bind_frame().lock().map_or(0, |g| g.len()),
-        cb_static_run().lock().map_or(0, |g| g.len()),
-        CB_SUPPRESSED_LOGGED.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
-        cb_dump_count().lock().map_or(0, |g| g.len()),
-        USR_BUDGET.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
-        matrix_res().lock().map_or(0, |g| g.len()),
-    )
-}
-
 // Constant-buffer resources observed in PSSetConstantBuffers or
 // VSSetConstantBuffers. Verified via join_pscb_unmap.py: every pscb cb pointer
 // intersects a type=4 (WRITE_DISCARD) Map/Unmap res — these buffers are the
@@ -374,8 +356,9 @@ pub fn res_bound_at_stage(res: usize) -> bool {
 // Frame each resource was last bound at a hooked shader stage. `CB_SEEN` answers "ever
 // bound", which every camera-shaped buffer stops answering no after its second upload —
 // useless for telling apart the cameras that are bound *this* frame from ones that were
-// bound once during scene init. Same reason `CB_SEEN` stays a set: six other call sites
-// gate dump budgets on it and mean the lifetime question.
+// bound once during scene init. Same reason `CB_SEEN` stays a set: it answers the
+// lifetime question ("was this buffer ever bound to a hooked stage at all"), which
+// the camera decode's provenance logging reports.
 static CB_BIND_FRAME: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 fn cb_bind_frame() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
     CB_BIND_FRAME.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
@@ -393,203 +376,9 @@ pub(crate) fn cb_note_bind(res: usize) {
 pub fn res_bound_frame(res: usize) -> Option<u32> {
     cb_bind_frame().lock().map_or(None, |g| g.get(&res).copied())
 }
-// Per-res hex-dump budget for CB uploads (content changes every frame; caps log size).
-static CB_DUMP_COUNT: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
-pub(crate) fn cb_dump_count() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
-    CB_DUMP_COUNT.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-// Each dump is a 1 KB hex string, so this dominates log volume on its own.
-// Raised from 400: types 2/4/5 are all dumped now, and 400 dumps ran out before
-// a gameplay frame's geometry passes were covered.
-pub(crate) static CB_DUMP_TOTAL: AtomicU32 = AtomicU32::new(8000);
-/// Separate reserve for the widened set — buffers CB-sized but never seen bound at a
-/// hooked stage. Kept apart from `CB_DUMP_TOTAL` so the known CBs cannot starve it.
-pub(crate) static CAND_DUMP_TOTAL: AtomicU32 = AtomicU32::new(6000);
-/// Dumps permitted before the operator presses F10, so startup and resize constant
-/// buffers — where the projection matrix is written — are not skipped by the gate.
-pub(crate) static EARLY_DUMP_TOTAL: AtomicU32 = AtomicU32::new(4000);
-/// Bitmask of map types observed reaching a CB-shaped buffer, logged once per type so a
-/// run reveals the real distribution instead of leaving it to assumption.
-pub(crate) static MAP_TYPE_SEEN: AtomicU32 = AtomicU32::new(0);
-/// Reserve for promoted ("hot") buffers — those already seen carrying matrix structure.
-pub(crate) static HOT_DUMP_TOTAL: AtomicU32 = AtomicU32::new(20000);
-/// `UpdateSubresource` dumps per destination resource. At 8 the per-frame camera
-/// update of a long-lived CB is visible only for its first eight uploads, which all
-/// land during load; a gameplay capture then sees no CB uploads whatsoever.
-pub(crate) static USR_DUMP_PER_RES: AtomicU32 = AtomicU32::new(8);
-/// Seed (or re-seed) the remaining-count dump budgets from the shared cfg.
-/// Called at startup and whenever the HUD bumps the budget generation — the
-/// "reset diagnostic counters and start a fresh capture" half of a budget change.
-fn reseed_dump_budgets(why: &str) {
-    CB_DUMP_TOTAL.store(cfg::cb_budget(), Ordering::Relaxed);
-    CAND_DUMP_TOTAL.store(cfg::cand_budget(), Ordering::Relaxed);
-    EARLY_DUMP_TOTAL.store(cfg::early_budget(), Ordering::Relaxed);
-    HOT_DUMP_TOTAL.store(cfg::hot_budget(), Ordering::Relaxed);
-    USR_DUMP_PER_RES.store(cfg::usr_budget(), Ordering::Relaxed);
-    log::info!(
-        "diag: dump budgets ({why}) cb={} cand={} early={} hot={} usr={}",
-        cfg::cb_budget(),
-        cfg::cand_budget(),
-        cfg::early_budget(),
-        cfg::hot_budget(),
-        cfg::usr_budget()
-    );
-}
-
-/// The HUD can change dump budgets and reset the counters; this code consumes
-/// them from its own atomics. Watch the generation and re-arm on change.
-/// Cheap: one volatile word read per dump decision.
-pub(crate) fn check_budget_gen() {
-    let g = cfg::budget_gen();
-    if g != DUMP_GEN_SEEN.load(Ordering::Relaxed) {
-        DUMP_GEN_SEEN.store(g, Ordering::Relaxed);
-        reseed_dump_budgets("hud reset");
-    }
-}
-
-/// Resources promoted to hot. Promotion is what redirects the dump budget away from
-/// one-shot buffers toward the few that can actually hold a camera matrix.
-static MATRIX_RES: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
-
-pub(crate) fn matrix_res() -> &'static Mutex<HashSet<usize>> {
-    MATRIX_RES.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-/// Stop dumping a resource after this many consecutive byte-identical payloads.
-static STATIC_REPEAT_LIMIT: u32 = 24;
-/// Per-resource (last payload signature, consecutive-identical run length).
-static CB_STATIC_RUN: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u32)>>> = OnceLock::new();
-/// Resources already reported as suppressed, so the notice appears once each.
-static CB_SUPPRESSED_LOGGED: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
-
-fn cb_static_run() -> &'static Mutex<std::collections::HashMap<usize, (u64, u32)>> {
-    CB_STATIC_RUN.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-pub(crate) unsafe fn fnv1a(ptr: *const u8, n: usize) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut i = 0;
-    while i < n {
-        h ^= u64::from(*ptr.add(i));
-        h = h.wrapping_mul(0x0100_0000_01b3);
-        i += 1;
-    }
-    h
-}
-
-/// True when this resource has now repeated the same bytes `STATIC_REPEAT_LIMIT` times
-/// in a row. Any change resets the run, so a buffer that alternates keeps dumping.
-pub(crate) fn repeat_static(res: usize, sig: u64) -> bool {
-    let mut run = cb_static_run().lock().unwrap();
-    cap_clear(&mut run);
-    let entry = run.entry(res).or_insert((sig, 0));
-    if entry.0 == sig {
-        entry.1 += 1;
-    } else {
-        entry.0 = sig;
-        entry.1 = 0;
-    }
-    entry.1 >= STATIC_REPEAT_LIMIT
-}
-
-pub(crate) fn log_once_static_suppressed(res: usize) {
-    let mut seen = CB_SUPPRESSED_LOGGED.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap();
-    cap_clear_set(&mut seen);
-    if seen.insert(res) {
-        log::info!(
-            "diag: res=0x{res:x} suppressed after {STATIC_REPEAT_LIMIT} identical payloads"
-        );
-    }
-}
-
-/// True when any 4x4 window in the buffer carries view or projection structure.
-/// Deliberately permissive: this decides only whether to keep *sampling* a buffer, not
-/// whether a candidate is genuine, so a false positive costs budget instead of hiding
-/// a matrix — the failure mode that made earlier runs unreadable.
-#[allow(clippy::float_cmp)]  // exact zero/one translation-row check is part of the classifier heuristic
-#[allow(clippy::cast_ptr_alignment)]  // diagnostic scanner over arbitrary memory; x86 tolerates unaligned f32 reads
-pub(crate) unsafe fn looks_like_matrix(ptr: *const u8, n: usize) -> bool {
-    let mut f = [0f32; 16];
-    let mut off = 0usize;
-    while off + 64 <= n {
-        for (i, slot) in f.iter_mut().enumerate() {
-            *slot = *ptr.add(off + i * 4).cast::<f32>();
-        }
-        if f.iter().all(|v| v.is_finite() && v.abs() <= 1e6) {
-            let rows = [[f[0], f[1], f[2]], [f[4], f[5], f[6]], [f[8], f[9], f[10]]];
-            let mut ortho = true;
-            for row in &rows {
-                let s = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
-                if (s - 1.0).abs() > 0.02 {
-                    ortho = false;
-                    break;
-                }
-            }
-            'pairs: for i in 0..3 {
-                for j in (i + 1)..3 {
-                    let d = rows[i][0] * rows[j][0] + rows[i][1] * rows[j][1] + rows[i][2] * rows[j][2];
-                    if d.abs() > 0.02 {
-                        ortho = false;
-                        break 'pairs;
-                    }
-                }
-            }
-            if ortho && f[12] == 0.0 && f[13] == 0.0 && f[14] == 0.0 && f[15] == 1.0
-                && (0..12).any(|k| f[k].abs() > 1e-3)
-            {
-                return true;
-            }
-            // projection: the w-producing vector is [0,0,±1,0] in the last row or last
-            // column, with plausible x/y scales and a non-degenerate depth row.
-            for wv in [[f[12], f[13], f[14], f[15]], [f[3], f[7], f[11], f[15]]] {
-                if (wv[2].abs() - 1.0).abs() > 1e-3 {
-                    continue;
-                }
-                if wv[0].abs() > 1e-3 || wv[1].abs() > 1e-3 || wv[3].abs() > 1e-3 {
-                    continue;
-                }
-                if !(f[0].abs() >= 0.2 && f[0].abs() <= 6.0 && f[5].abs() >= 0.2 && f[5].abs() <= 6.0) {
-                    continue;
-                }
-                if f[0].abs() < 1.05 && f[5].abs() < 1.05 {
-                    continue;
-                }
-                if f[10].abs() <= 1e-4 && f[14].abs() <= 1e-4 {
-                    continue;
-                }
-                return true;
-            }
-        }
-        off += 4;
-    }
-    false
-}
-// Per-dst-resource UpdateSubresource dump budget.
-pub(crate) static USR_BUDGET: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
-pub(crate) fn usr_budget() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
-    USR_BUDGET.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-pub(crate) fn hexn(p: *const u8, n: usize) -> String {
-    use std::fmt::Write;
-    if p.is_null() {
-        return "<null>".to_string();
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(p, n) };
-    let mut s = String::with_capacity(n * 2);
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
 
 // ---------------------------------------------------------------------------
-// Bounding the diagnostic hex dumps
-//
-// The CB and UpdateSubresource dumps used to read a fixed 1024 / 256 bytes with
-// no relation to the resource's real size, so dumping a small constant buffer
-// read past its allocation. Both dumps now read only a provably in-bounds
-// prefix, and are skipped outright when no bound can be established.
+// Bounded buffer reads
 // ---------------------------------------------------------------------------
 
 // um/d3d11.h:15169 DEFINE_GUID(IID_ID3D11Buffer, ...)

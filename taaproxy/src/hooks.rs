@@ -16,7 +16,7 @@ use crate::thunks::{
     thunk_draw_ii_ind, thunk_draw_indexed, thunk_draw_indexed_instanced, thunk_draw_instanced,
     thunk_execute_command_list, thunk_get_imm_ctx, thunk_map, thunk_om_set_dss, thunk_omset_rt,
     thunk_omset_rt_cap, thunk_omset_rt_uav, thunk_present, thunk_pscb, thunk_psr,
-    thunk_qi_probe_ctx, thunk_qi_probe_dev, thunk_release_dsv, thunk_release_tex,
+    thunk_release_dsv, thunk_release_tex,
     thunk_set_viewports, thunk_unmap, thunk_update_subresource, thunk_vscb,
 };
 use crate::{cfg, taa, CTX, DEVICE};
@@ -227,10 +227,6 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     hook_slot("obs DrawIndexedInstancedIndirect", ctx, 39, thunk_draw_ii_ind as *mut c_void, &ORIG_DRAW_II_IND);
     hook_slot("obs DrawInstancedIndirect", ctx, 40, thunk_draw_i_ind as *mut c_void, &ORIG_DRAW_I_IND);
     hook_slot("obs ExecuteCommandList", ctx, 58, thunk_execute_command_list as *mut c_void, &ORIG_EXECUTE_COMMAND_LIST);
-    // QI probe: catch extended-interface wrappers the engine may draw through.
-    if cfg::qiprobe() {
-        hook_slot("obs QI", ctx, 0, thunk_qi_probe_ctx as *mut c_void, &ORIG_QI_CTX);
-    }
 }
 
 /// Chain the capture-observer thunk onto `OMSetRenderTargets` (slot 33) of `ctx`'s
@@ -306,54 +302,7 @@ pub(crate) static ORIG_OM_SET_DSS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::
 pub(crate) static ORIG_CREATE_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_PSR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_EXECUTE_COMMAND_LIST: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-pub(crate) static ORIG_QI_CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-pub(crate) static ORIG_QI_DEV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-/// QI-probe variant of `hook_slot` for extended-interface wrappers: the native
-/// pointer can differ per wrapper object, so the original is stored in a
-/// (object, slot) map instead of a global static. Same write/verify/protect
-/// discipline as `hook_slot`.
-pub(crate) unsafe fn hook_wrap_slot(
-    name: &str,
-    obj: *mut c_void,
-    slot: usize,
-    new_fn: *mut c_void,
-    orig: &std::sync::Mutex<std::collections::HashMap<(usize, usize), usize>>,
-) -> bool {
-    if cfg::nohooks() || obj.is_null() {
-        return false;
-    }
-    let vtable = *obj.cast::<*mut c_void>();
-    if vtable.is_null() {
-        return false;
-    }
-    let slot_addr = vtable.cast::<*mut c_void>().add(slot);
-    let mut old_prot: u32 = 0;
-    if VirtualProtect(slot_addr.cast::<c_void>(), 4, PAGE_EXECUTE_READWRITE, &raw mut old_prot) == 0 {
-        return false;
-    }
-    let old = *slot_addr;
-    if old == new_fn {
-        let mut p2: u32 = 0;
-        VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
-        return true;
-    }
-    *slot_addr = new_fn;
-    if *slot_addr != new_fn {
-        *slot_addr = old;
-        let mut p2: u32 = 0;
-        VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
-        log::info!("hook {name} slot={slot}: write did not stick, rolled back");
-        return false;
-    }
-    let mut p2: u32 = 0;
-    VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
-    orig.lock().unwrap().insert((obj as usize, slot), old as usize);
-    log::info!(
-        "hook {name} slot={slot} obj={obj:p} vtable={vtable:p} old={old:p}"
-    );
-    true
-}
 pub(crate) static ORIG_DRAW_AUTO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_DRAW_II_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_DRAW_I_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -450,11 +399,6 @@ pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
     }
     if !hook_slot("CreateShaderResourceView", dev, 7, thunk_create_srv as *mut c_void, &ORIG_CREATE_SRV) {
         ok = false;
-    }
-    // QI probe: catch extended-interface wrappers (ID3D11Device1..4) the engine
-    // may use to create deferred contexts or fetch contexts past the base hooks.
-    if cfg::qiprobe() {
-        hook_slot("dev QI", dev, 0, thunk_qi_probe_dev as *mut c_void, &ORIG_QI_DEV);
     }
     if ok {
         DEV_HOOKED.store(1, Ordering::Relaxed);
