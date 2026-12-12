@@ -150,6 +150,10 @@ pub fn toggle_taa_paused() -> bool {
 /// written as a pointer-sized word; the resolve image `QueryInterfaces` it in-process.
 /// Called from the `OMSetRenderTargets` / `OMSetRenderTargetsAndUnorderedAccessViews`
 /// thunks in the image that hooks the context (`[d3d11.dll]`).
+///
+/// # Safety
+/// `dsv` must point to a live ID3D11DepthStencilView: the pointer-sized word
+/// is later dereferenced in-process by the resolve image. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn publish_dsv(dsv: *mut c_void) {
     if let Some(p) = shared() {
         write_u32(p, OFF_DSV, dsv as usize as u32);
@@ -159,6 +163,10 @@ pub unsafe fn publish_dsv(dsv: *mut c_void) {
 /// The depth-stencil view published via the shared section, or null if none has been
 /// published yet (or the section is unavailable).
 #[must_use]
+///
+/// # Safety
+/// a non-null result was published by the hooked image; the caller must ensure
+/// the object is still alive before dereferencing it. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn read_dsv() -> *mut c_void {
     match shared() {
         Some(p) => (read_u32(p, OFF_DSV) as usize) as *mut c_void,
@@ -167,6 +175,10 @@ pub unsafe fn read_dsv() -> *mut c_void {
 }
 
 /// [dsv2] Record the last non-null DSV bind (nulls are ignored, unlike `OFF_DSV`).
+///
+/// # Safety
+/// `dsv` must point to a live ID3D11DepthStencilView: the pointer-sized word
+/// is later dereferenced in-process by the resolve image. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
     if dsv.is_null() {
         return;
@@ -178,6 +190,10 @@ pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
 
 /// [dsv2] The last non-null DSV published via the shared section, or null.
 #[must_use]
+///
+/// # Safety
+/// a non-null result was published by the hooked image; the caller must ensure
+/// the object is still alive before dereferencing it. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn read_dsv_nonnull() -> *mut c_void {
     match shared() {
         Some(p) => (read_u32(p, OFF_DSV_NONNULL) as usize) as *mut c_void,
@@ -316,6 +332,9 @@ static LAST_PUB_STAMP: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Monotonic count of camera publications. `publish()` increments it, so two consecutive
 /// Presents reading the same value had no new camera upload between them.
 #[must_use]
+///
+/// # Safety
+/// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn cam_pub_stamp() -> u64 {
     match shared() {
         Some(p) => read_u64(p, OFF_DECODES),
@@ -402,6 +421,11 @@ unsafe fn subscribe() -> Option<Camera> {
 /// reject on file reports nothing on later attempts — which is exactly the case the
 /// persistent-mapping probe runs into.
 #[must_use]
+///
+/// # Safety
+/// `data` is reinterpreted as 32-bit floats, so it must be 4-byte aligned;
+/// callers pass slices of page-aligned mapped buffers. The slice must be
+/// valid for its whole length.
 pub unsafe fn explain(data: &[u8]) -> String {
     let nf = data.len() / 4;
     let f = std::slice::from_raw_parts(data.as_ptr().cast::<f32>(), nf);
@@ -1111,6 +1135,9 @@ pub fn camprov_enabled() -> bool {
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while
 /// patching, the resolve before advancing, so they agree on which frame is which.
 #[must_use]
+///
+/// # Safety
+/// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn frame_index() -> u32 {
     match shared() {
         Some(p) => read_u32(p, OFF_NXT),
@@ -1118,6 +1145,11 @@ pub unsafe fn frame_index() -> u32 {
     }
 }
 
+/// Advance the shared frame counter by one.
+///
+/// # Safety
+/// read-modify-write of one word in the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it. Both images advance the same counter; the wrapping arithmetic
+/// tolerates interleaving.
 pub unsafe fn advance_frame() {
     if let Some(p) = shared() {
         let i = read_u32(p, OFF_NXT);
@@ -1127,6 +1159,9 @@ pub unsafe fn advance_frame() {
 
 /// Publish the render size via the shared section. Named for what crosses the boundary:
 /// the patcher reads it to convert a pixel offset into NDC.
+///
+/// # Safety
+/// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn set_size_shared(w: u32, h: u32) {
     if let Some(p) = shared() {
         write_f32(p, OFF_WH, w as f32);
@@ -1138,6 +1173,9 @@ pub unsafe fn set_size_shared(w: u32, h: u32) {
 /// The resolve needs pixels for the shader's own bookkeeping; the buffer patch
 /// needs NDC, because that is the unit the projection matrix works in.
 #[must_use]
+///
+/// # Safety
+/// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn jitter_ndc(k: u32) -> Option<(f32, f32)> {
     let w = if let Some(p) = shared() { read_f32(p, OFF_WH) } else { 0.0 };
     let h = if let Some(p) = shared() { read_f32(p, OFF_WH + 4) } else { 0.0 };
@@ -1260,6 +1298,11 @@ unsafe fn camera_shape_hint(p: *mut u8) -> bool {
 /// `decode()`'s own guards are what exclude those: an empty w column, m23 within a
 /// projection's range, a non-origin position, and orthonormal rows. Arbitrary buffers
 /// fail them.
+///
+/// # Safety
+/// `ptr` must point to a live, mapped, writable buffer region of at least
+/// `len` bytes, and `len` must be the mapping's real size: the function
+/// reads POS_IDX+4 floats and writes the first 8 back in place.
 pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     if !jitter_enabled() || len < MIN_LEN {
         return false;

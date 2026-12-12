@@ -104,6 +104,17 @@ pub struct Compiler {
 
 impl Compiler {
     /// Must be called inside an `unsafe` block (loads a DLL by path).
+    ///
+    /// # Safety
+    /// Loads `d3dcompiler_47.dll` by absolute path and transmutes its exports
+    /// into function pointers: the DLL must be present and expose
+    /// `D3DCompile` and `D3DWriteBlobToFile` with the signatures declared here.
+    ///
+    /// # Panics
+    /// Panics if the DLL path literal contained a NUL byte (it does not).
+    ///
+    /// # Errors
+    /// Returns `Err` if the DLL or either export cannot be resolved.
     pub unsafe fn load() -> Result<Compiler, String> {
         let dll = r"C:\Windows\System32\d3dcompiler_47.dll";
         let dll_c = CString::new(dll).unwrap();
@@ -131,6 +142,15 @@ impl Compiler {
     /// (created if missing). Every written blob is re-read and magic-checked.
     /// Returns the 4 blobs, or Err with the compiler's message (an
     /// `_errmsg.txt` is dropped next to the outputs on a compile failure).
+    ///
+    /// # Panics
+    /// Panics if `src_path` has no file name, or if any fixed C-string literal
+    /// contained a NUL byte (none do).
+    ///
+    /// # Errors
+    /// Returns `Err` if the source cannot be read, the output directory cannot
+    /// be created, compilation fails, or a written blob fails its re-read
+    /// magic check.
     pub fn compile_source(
         &self,
         src_path: &Path,

@@ -791,6 +791,14 @@ static ALL_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 /// Called from the `ID3D11Device::CreateTexture2D` thunk for every texture, not only
 /// the depth-stencil ones.
+///
+/// # Safety
+/// `tex` must be a valid, live `ID3D11Texture2D`: the function queries it for
+/// `ID3D11Resource` and holds that reference until the entry is evicted.
+/// `desc` must describe `tex`. A null `tex` returns early.
+///
+/// # Panics
+/// if the ALL_TEX mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     if tex.is_null() {
         return;
@@ -819,6 +827,9 @@ pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     }
 }
 
+///
+/// # Panics
+/// if the ALL_TEX mutex is poisoned (a thread panicked while holding it).
 pub fn all_textures() -> Vec<AnyTex> {
     match ALL_TEX.get() {
         Some(m) => m.lock().unwrap().clone(),
@@ -1379,6 +1390,10 @@ impl Drop for ResolveOmGuard {
 /// capture before the renderer replaces it. Draw-call instrumentation proved the
 /// geometry never traverses a hooked context, so workload-based selection is not
 /// available; this captures by the only event that is observable, the bind change.
+///
+/// # Safety
+/// `ctx` must be a valid, live device context and `dsv` a valid, live
+/// depth-stencil view. Null arguments are checked and return early.
 pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() {
         return;
@@ -1398,6 +1413,10 @@ pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
 /// single-image build; the bind moment lands at a different point of the GPU
 /// timeline and is the phase that can hold written depth. Marker-gated and
 /// verdict-gated inside `snapshot_tex`, so normal resolves pay nothing.
+///
+/// # Safety
+/// `ctx` must be a valid, live device context and `dsv` a valid, live
+/// depth-stencil view. Null arguments are checked and return early.
 pub unsafe fn bind_snapshot(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() || !marker_depth_mode() {
         return;
@@ -1415,6 +1434,13 @@ pub unsafe fn bind_snapshot(ctx: *mut c_void, dsv: *mut c_void) {
 /// marker bind prefer the full-res capture. Independent budget/spacing state;
 /// serialised against [mdprobe] via `MDPROBE_BUSY` (shared staging texture).
 /// Marker-gated, so normal resolves pay nothing.
+///
+/// # Safety
+/// `ctx` must be a valid, live device context and `dsv` a valid, live
+/// depth-stencil view. Null arguments are checked and return early.
+///
+/// # Panics
+/// if the OMIC_LAST mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() || !marker_depth_mode() {
         return;
@@ -1492,6 +1518,10 @@ pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
 /// Snapshot a depth candidate texture by content moment rather than by bind: the
 /// engine sampling its own depth is the one point in the frame where the scene
 /// depth is provably present, and it is observable without draw-call hooks.
+///
+/// # Safety
+/// `ctx` must be a valid, live device context and `srv` a valid, live shader
+/// resource view. Null arguments are checked and return early.
 pub unsafe fn psr_snapshot(ctx: *mut c_void, srv: *mut c_void) {
     if srv.is_null() {
         return;
@@ -1862,6 +1892,13 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
     readback_stats(dev, ctx, tex, desc.width, desc.height, desc.format, "dsv", frame);
 }
 
+///
+/// # Safety
+/// `ctx` must be a valid, live context and `dsv` a valid, live depth-stencil
+/// view; a null `dsv` returns early. The function dereferences `dsv`'s vtable.
+///
+/// # Panics
+/// if the CLEAR_SEEN mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn note_clear_dsv(
     ctx: *mut c_void,
     dsv: *mut c_void,
@@ -1970,6 +2007,13 @@ pub unsafe fn note_clear_dsv(
     );
 }
 
+///
+/// # Safety
+/// `tex` must be a valid, live `ID3D11Texture2D` and `desc` must describe it;
+/// a null `tex` returns early.
+///
+/// # Panics
+/// if the DEPTH_ALL mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     // Depth *availability* is not the same question as depth *resource validity*.
     // Returning early once DEPTH_MODE is decided used to mean three separate
@@ -5264,6 +5308,12 @@ unsafe fn report_camera(n: u32) {
 }
 
 /// Called from `thunk_present`, before the frame is handed to DXGI.
+///
+/// # Safety
+/// `swapchain` must be a valid, live `IDXGISwapChain`.
+///
+/// # Panics
+/// if the CAPTURES mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn on_present(swapchain: *mut c_void) {
     if !enabled() {
         return;
