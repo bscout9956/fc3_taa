@@ -26,6 +26,7 @@ extern "system" {
 #[repr(C)]
 // Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
 #[allow(clippy::upper_case_acronyms)]
+#[allow(non_snake_case)]  // fields mirror the Win32 SDK WNDCLASSA header names
 struct WNDCLASSA {
     style: u32, lpfnWndProc: usize, cbClsExtra: i32, cbWndExtra: i32,
     hInstance: *mut c_void, hIcon: *mut c_void, hCursor: *mut c_void, hbrBackground: *mut c_void,

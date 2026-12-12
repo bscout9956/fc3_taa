@@ -4,7 +4,6 @@ use std::ffi::c_void;
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryA(name: *const u8) -> *mut c_void;
-    fn LoadLibraryExA(name: *const u8, hfile: *mut c_void, flags: u32) -> *mut c_void;
     fn GetLastError() -> u32;
     fn GetProcAddress(h: *mut c_void, name: *const u8) -> *mut c_void;
     fn GetModuleHandleA(name: *const u8) -> *mut c_void;

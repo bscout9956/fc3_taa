@@ -71,7 +71,6 @@ const CTX_RS_VIEWPORTS: usize = 44;
 const CTX_RS_SCISSORS: usize = 45;
 pub(crate) const CTX_COPY_RESOURCE: usize = 47;
 const CTX_CLEAR_RT: usize = 50;
-const CTX_CLEAR_DSV: usize = 53;
 const CTX_VS_GET_CB: usize = 72;
 const CTX_PS_GET_SRV: usize = 73;
 const CTX_PS_GET_SHADER: usize = 74;
@@ -800,7 +799,7 @@ static ALL_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 ///
 /// # Panics
 /// if the `ALL_TEX` mutex is poisoned (a thread panicked while holding it).
-pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
+pub(crate) unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     if tex.is_null() {
         return;
     }
@@ -831,7 +830,7 @@ pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
 ///
 /// # Panics
 /// if the `ALL_TEX` mutex is poisoned (a thread panicked while holding it).
-pub fn all_textures() -> Vec<AnyTex> {
+pub(crate) fn all_textures() -> Vec<AnyTex> {
     match ALL_TEX.get() {
         Some(m) => m.lock().unwrap().clone(),
         None => Vec::new(),
@@ -2016,7 +2015,7 @@ pub unsafe fn note_clear_dsv(
 ///
 /// # Panics
 /// if the `DEPTH_ALL` mutex is poisoned (a thread panicked while holding it).
-pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
+pub(crate) unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     // Depth *availability* is not the same question as depth *resource validity*.
     // Returning early once DEPTH_MODE is decided used to mean three separate
     // failures: a resolution change kept the old depth SRV, a recreated depth buffer
