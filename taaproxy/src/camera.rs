@@ -158,6 +158,7 @@ pub unsafe fn publish_dsv(dsv: *mut c_void) {
 
 /// The depth-stencil view published via the shared section, or null if none has been
 /// published yet (or the section is unavailable).
+#[must_use]
 pub unsafe fn read_dsv() -> *mut c_void {
     match shared() {
         Some(p) => (read_u32(p, OFF_DSV) as usize) as *mut c_void,
@@ -176,6 +177,7 @@ pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
 }
 
 /// [dsv2] The last non-null DSV published via the shared section, or null.
+#[must_use]
 pub unsafe fn read_dsv_nonnull() -> *mut c_void {
     match shared() {
         Some(p) => (read_u32(p, OFF_DSV_NONNULL) as usize) as *mut c_void,
@@ -266,6 +268,7 @@ pub struct Camera {
 
 type M4 = [[f32; 4]; 4];
 
+#[must_use]
 pub fn watch_enabled() -> bool {
     crate::cfg::cam_watch()
 }
@@ -274,6 +277,7 @@ pub fn watch_enabled() -> bool {
 /// shader stage, instead of letting the last Unmap of the frame win. Off by default:
 /// nothing yet proves the scene camera is among the bound candidates, so the bound
 /// filter is an experiment rather than a fix.
+#[must_use]
 pub fn cam_select_enabled() -> bool {
     crate::cfg::cam_select()
 }
@@ -314,6 +318,7 @@ static LAST_PUB_STAMP: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Monotonic count of camera publications. `publish()` increments it, so two consecutive
 /// Presents reading the same value had no new camera upload between them.
+#[must_use]
 pub unsafe fn cam_pub_stamp() -> u64 {
     match shared() {
         Some(p) => read_u64(p, OFF_DECODES),
@@ -399,6 +404,7 @@ unsafe fn subscribe() -> Option<Camera> {
 /// `note()` only logs a rejection once per resource, so a resource that already has a
 /// reject on file reports nothing on later attempts — which is exactly the case the
 /// persistent-mapping probe runs into.
+#[must_use]
 pub unsafe fn explain(data: &[u8]) -> String {
     let nf = data.len() / 4;
     let f = std::slice::from_raw_parts(data.as_ptr().cast::<f32>(), nf);
@@ -708,6 +714,7 @@ static WATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Why the resolve sees no camera. Reported by the reading image, which otherwise has
 /// no way to tell "nothing decoded" from "the section is not shared" from "the watch
 /// never turned on in this process".
+#[must_use]
 pub fn diagnose() -> String {
     let p = shared();
     let (valid, d, r) = match p {
@@ -1034,6 +1041,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     })
 }
 
+#[must_use]
 pub fn stats() -> (u64, u64) {
     match shared() {
         Some(p) => unsafe { (read_u64(p, OFF_DECODES), read_u64(p, OFF_REJECTS)) },
@@ -1065,6 +1073,7 @@ pub fn stats() -> (u64, u64) {
 
 /// A 2x2 grid at +-0.25 px. Four distinct sub-pixel positions, so four frames
 /// together sample the area of one pixel rather than stacking on one point.
+#[must_use]
 pub fn jitter_px(k: u32) -> (f32, f32) {
     match k % 4 {
         0 => (-0.25, -0.25),
@@ -1074,6 +1083,7 @@ pub fn jitter_px(k: u32) -> (f32, f32) {
     }
 }
 
+#[must_use]
 pub fn jitter_enabled() -> bool {
     // Jitter follows the TAA pause. An "off" segment has to be the plain game image:
     // leave the offset in and the raw frames stay sub-pixel shifted with nothing to
@@ -1093,12 +1103,14 @@ pub fn jitter_enabled() -> bool {
 ///
 /// Rate-limited to the `taa: cam` cadence: at 120 FPS a per-frame line would bury the run
 /// in log and trip the line budget before it said anything useful.
+#[must_use]
 pub fn camprov_enabled() -> bool {
     crate::cfg::camprov()
 }
 
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while
 /// patching, the resolve before advancing, so they agree on which frame is which.
+#[must_use]
 pub unsafe fn frame_index() -> u32 {
     match shared() {
         Some(p) => read_u32(p, OFF_NXT),
@@ -1125,6 +1137,7 @@ pub unsafe fn set_size_shared(w: u32, h: u32) {
 /// Frame `k`'s jitter in NDC units, or None until the render size is known.
 /// The resolve needs pixels for the shader's own bookkeeping; the buffer patch
 /// needs NDC, because that is the unit the projection matrix works in.
+#[must_use]
 pub unsafe fn jitter_ndc(k: u32) -> Option<(f32, f32)> {
     let w = if let Some(p) = shared() { read_f32(p, OFF_WH) } else { 0.0 };
     let h = if let Some(p) = shared() { read_f32(p, OFF_WH + 4) } else { 0.0 };
@@ -1161,6 +1174,7 @@ unsafe fn bump_patch(skip: bool) {
 
 /// (patched, skipped) so far. Read by the resolve image, which cannot see the local
 /// state of the image that hooks Unmap.
+#[must_use]
 pub fn patch_stats() -> (u64, u64) {
     match shared() {
         Some(p) => unsafe { (read_u64(p, OFF_PATCH_OK), read_u64(p, OFF_PATCH_SKIP)) },
@@ -1323,6 +1337,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
 /// principal point, one near-plane unit down the axis, so `w = -z_view = 0` and
 /// `z = m22*0 + m23`. If the live decode disagrees with the offline one in
 /// tools/check_vp.py, the plumbing — not the math — is what broke.
+#[must_use]
 pub fn report() -> Option<String> {
     let cam = unsafe { subscribe() }?;
     let vp = build_vp(&cam, None);

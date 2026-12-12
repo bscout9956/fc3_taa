@@ -2128,6 +2128,7 @@ fn diag_rawdepth() -> bool {
 /// Every present-time probe found the depth resources uniform. That says the depth
 /// is gone by the time Present runs; it does not say it was never alive. This is the
 /// interception point that separates the two.
+#[must_use]
 pub fn diag_clear() -> bool {
     crate::cfg::diag_clear()
 }
@@ -2232,6 +2233,7 @@ fn note_swapchain(swapchain: *mut c_void) {
 /// right scope for it.
 static CLEAR_REQUESTED: AtomicU32 = AtomicU32::new(0);
 
+#[must_use]
 pub fn runtime_paused() -> bool {
     crate::camera::taa_paused()
 }
@@ -2261,6 +2263,7 @@ pub fn depth_mode() -> u32 {
     DEPTH_MODE.load(Ordering::Relaxed)
 }
 
+#[must_use]
 pub fn depth_mode_name() -> &'static str {
     match depth_mode() {
         2 => "usable",
@@ -2295,6 +2298,7 @@ pub fn toggle_runtime() -> bool {
     paused
 }
 
+#[must_use]
 pub fn enabled() -> bool {
     env_enabled() && !runtime_paused()
 }
@@ -3475,6 +3479,7 @@ impl ProbeVerdict {
     /// that differ from the mode has to clear a floor too. Measured in-world, a
     /// real 1280x720 scene depth read 70648 distinct values with 46% off-mode,
     /// while cleared attachments read 1 or 2 distinct values.
+    #[must_use]
     pub fn writes_depth(&self) -> bool {
         if self.sampled == 0 || self.distinct < DEPTH_MIN_DISTINCT {
             return false;

@@ -124,10 +124,12 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     true
 }
 
+#[must_use]
 pub fn log_lines() -> u32 {
     logger::log_lines()
 }
 
+#[must_use]
 pub fn log_exhausted() -> bool {
     logger::log_exhausted()
 }
@@ -308,6 +310,7 @@ pub(crate) fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
 /// camera's own position. A resource that was bound at VSSetConstantBuffers or
 /// PSSetConstantBuffers is one the driver actually consumed for a draw, which separates
 /// the camera the game rendered with from ones it merely uploaded.
+#[must_use]
 pub fn res_bound_at_stage(res: usize) -> bool {
     cb_seen().lock().map_or(false, |g| g.contains(&res))
 }
@@ -330,6 +333,7 @@ pub(crate) fn cb_note_bind(res: usize) {
 }
 
 /// The frame this resource was last bound at a hooked stage, if ever.
+#[must_use]
 pub fn res_bound_frame(res: usize) -> Option<u32> {
     cb_bind_frame().lock().map_or(None, |g| g.get(&res).copied())
 }

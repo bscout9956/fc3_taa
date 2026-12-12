@@ -67,6 +67,7 @@ fn read_word(base: usize, ghidra: usize) -> u32 {
 }
 
 /// Classify from the five name objects. Mirrors tools/fc3_state.py::classify.
+#[must_use]
 pub fn classify(names: [u32; 5]) -> u32 {
     // names order: mainmenu, inprogress, gameload, pause, endofgame
     if names[4] != 0 {
@@ -110,6 +111,7 @@ pub fn poll() -> Option<u32> {
     Some(st)
 }
 
+#[must_use]
 pub fn state_name(st: u32) -> &'static str {
     match st {
         STATE_UNKNOWN => "unknown",

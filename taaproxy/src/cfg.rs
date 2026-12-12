@@ -317,6 +317,7 @@ fn diag_code(s: Option<&str>) -> u32 {
     }
 }
 
+#[must_use]
 pub fn diag_name(code: u32) -> &'static str {
     match code {
         1 => "const",
@@ -435,6 +436,7 @@ pub fn peer_capture_set(tex: *mut c_void, w: u32, h: u32) {
 
 /// The peer image's published capture, when it was written by this process. None
 /// otherwise: no section, no publish yet, or a pointer left by a previous run.
+#[must_use]
 pub fn peer_capture_get() -> Option<(*mut c_void, u32, u32)> {
     if word(OFF_PEER_PID) != proc_id() {
         return None;
@@ -546,50 +548,89 @@ fn log_defaults_line() {
 // Getters (same names as the OnceLock readers they replace)
 // ---------------------------------------------------------------------------
 
+#[must_use]
 pub fn taa_enabled() -> bool { flag(B_TAA) }
+#[must_use]
 pub fn diag_pass() -> bool { flag(B_PASS) }
+#[must_use]
 pub fn diag_blit() -> bool { flag(B_BLIT) }
+#[must_use]
 pub fn diag_readback() -> bool { flag(B_RB) }
+#[must_use]
 pub fn diag_rawdepth() -> bool { flag(B_RAWDEPTH) }
+#[must_use]
 pub fn diag_clear() -> bool { flag(B_CLEARDEPTH) }
+#[must_use]
 pub fn histcopy() -> bool { flag(B_HISTCOPY) }
 /// Motion-correct cyclic accumulation on/off (B_CYCLIC).
+#[must_use]
 pub fn cyclic() -> bool { flag(B_CYCLIC) }
 /// QueryInterface probe on/off (B_QIPROBE, diagnostic).
+#[must_use]
 pub fn qiprobe() -> bool { flag(B_QIPROBE) }
 /// s58-capture reproduction PoC on/off (B_S58CAP, diagnostic).
+#[must_use]
 pub fn s58cap() -> bool { flag(B_S58CAP) }
 /// Crash-investigation trace on/off (B_CRASHLOG, diagnostic).
+#[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
+#[must_use]
 pub fn nostate() -> bool { flag(B_NOSTATE) }
+#[must_use]
 pub fn cam_watch() -> bool { flag(B_CAM) }
+#[must_use]
 pub fn cam_select() -> bool { flag(B_CAMSEL) }
+#[must_use]
 pub fn jitter() -> bool { flag(B_JITTER) }
+#[must_use]
 pub fn camprov() -> bool { flag(B_CAMPROV) }
+#[must_use]
 pub fn verbose() -> bool { flag(B_VERBOSE) }
+#[must_use]
 pub fn dump_trace() -> bool { flag(B_DUMP) }
+#[must_use]
 pub fn cbread() -> bool { flag(B_CBREAD) }
+#[must_use]
 pub fn cbcan() -> bool { flag(B_CBCAN) }
+#[must_use]
 pub fn dump_gate() -> bool { flag(B_DUMPGATE) }
 
+#[must_use]
 pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
+#[must_use]
 pub fn diag_mode_code() -> u32 { word(OFF_DIAG) }
+#[must_use]
 pub fn diag_mode() -> &'static str { diag_name(word(OFF_DIAG)) }
+#[must_use]
 pub fn history_weight() -> f32 { rd_f32(OFF_HW) }
+#[must_use]
 pub fn depth_threshold() -> f32 { rd_f32(OFF_DT) }
+#[must_use]
 pub fn pos_w_tol() -> f32 { rd_f32(OFF_POSW) }
+#[must_use]
 pub fn m11_sign() -> f32 { rd_f32(OFF_M11SIGN) }
+#[must_use]
 pub fn cbread_max() -> u32 { word(OFF_CBREAD_MAX) }
+#[must_use]
 pub fn cbcan_binds() -> u32 { word(OFF_CBCAN_BINDS) }
+#[must_use]
 pub fn cbcan_ms() -> u64 { rd_u64(OFF_CBCAN_MS) }
+#[must_use]
 pub fn log_budget() -> u32 { word(OFF_LOGBUDGET) }
+#[must_use]
 pub fn cb_budget() -> u32 { word(OFF_CB_BUDGET) }
+#[must_use]
 pub fn cand_budget() -> u32 { word(OFF_CAND_BUDGET) }
+#[must_use]
 pub fn early_budget() -> u32 { word(OFF_EARLY_BUDGET) }
+#[must_use]
 pub fn hot_budget() -> u32 { word(OFF_HOT_BUDGET) }
+#[must_use]
 pub fn usr_budget() -> u32 { word(OFF_USR_BUDGET) }
+#[must_use]
 pub fn budget_gen() -> u32 { word(OFF_BUDGET_GEN) }
 
+#[must_use]
 pub fn rb_frames() -> Vec<u32> {
     let n = (word(OFF_RBFRAMES_N) as usize).min(RBFRAMES_MAX);
     if n == 0 {
@@ -699,9 +740,13 @@ pub fn set_usr_budget(v: u32, reset: bool) { set_tier_budget("usr_budget", OFF_U
 // Action requests. See the offset comments above for why these are generations.
 // ---------------------------------------------------------------------------
 
+#[must_use]
 pub fn arm_gen() -> u32 { word(OFF_ARM_GEN) }
+#[must_use]
 pub fn cbread_arm_gen() -> u32 { word(OFF_CBREAD_ARM_GEN) }
+#[must_use]
 pub fn cbcan_gen() -> u32 { word(OFF_CBSCAN_GEN) }
+#[must_use]
 pub fn preclear_arm_gen() -> u32 { word(OFF_PRECLEAR_ARM_GEN) }
 
 /// Request the marker line and the dump gate — nothing else. The HUD keeps the three
@@ -806,17 +851,20 @@ fn startup() -> &'static Startup {
 /// Bisect switch for the framerate regression: separates "a hooked call is
 /// expensive" from "the proxy's mere presence is expensive", which reading the
 /// code could not.
+#[must_use]
 pub fn nohooks() -> bool {
     startup().nohooks
 }
 
 /// Exact match against the parsed skip list, not substring: `Map` must not
 /// also skip `Unmap`, or a bisect that names one silently drops both.
+#[must_use]
 pub fn hook_skipped(name: &str) -> bool {
     startup().skip_hooks.iter().any(|n| n == name.trim())
 }
 
 /// The skip list as a comma-separated string, for the read-only HUD section.
+#[must_use]
 pub fn skip_hooks_list() -> String {
     startup().skip_hooks.join(",")
 }
@@ -825,6 +873,7 @@ pub fn skip_hooks_list() -> String {
 /// Injected keypresses do not register with the F10 poll (verified: an injected
 /// 0x79 produced no MARKER line), so a run driven without a person at the
 /// keyboard would otherwise be impossible to instrument at all.
+#[must_use]
 pub fn dump_arm_ms() -> Option<u64> {
     startup().dump_arm_ms
 }
@@ -832,6 +881,7 @@ pub fn dump_arm_ms() -> Option<u64> {
 /// FC3_TAA_HUDTEST: open the HUD at load. Temporary verification hook — the
 /// render path cannot be exercised from a script because F10 needs a real
 /// keypress (GetAsyncKeyState ignores injected keys).
+#[must_use]
 pub fn hudtest() -> bool {
     startup().hudtest
 }
