@@ -10,19 +10,20 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::hooks::{
-    ensure_device_hooks, ensure_obs_hooks, hook_slot, ORIG_CLEAR_DSV, ORIG_CREATE_DEFERRED,
+    ensure_device_hooks, ensure_obs_hooks, ensure_release_hook_dsv, ensure_release_hook_tex,
+    hook_slot, ORIG_CLEAR_DSV, ORIG_CREATE_DEFERRED,
     ORIG_CREATE_DSV, ORIG_CREATE_SC, ORIG_CREATE_SRV, ORIG_CREATE_TEX2D, ORIG_DRAW, ORIG_DRAW_AUTO,
     ORIG_DRAW_I_IND, ORIG_DRAW_II_IND, ORIG_DRAW_INDEXED, ORIG_DRAW_INDEXED_INSTANCED,
     ORIG_DRAW_INSTANCED, ORIG_EXECUTE_COMMAND_LIST, ORIG_GET_IMM_CTX, ORIG_MAP, ORIG_OMSET_RT,
     ORIG_OMSET_RT_CAP,
     ORIG_OMSET_RTUAV,
-    ORIG_OM_SET_DSS, ORIG_PRESENT, ORIG_PSCB, ORIG_PSR, ORIG_SET_VIEWPORTS, ORIG_UNMAP,
-    ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
+    ORIG_OM_SET_DSS, ORIG_PRESENT, ORIG_PSCB, ORIG_PSR, ORIG_RELEASE_DSV, ORIG_RELEASE_TEX,
+    ORIG_SET_VIEWPORTS, ORIG_UNMAP, ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
 };
 use crate::{
-    camera, cb_dump_count, cb_note_bind, cb_seen, check_budget_gen, diag, dump_trace, fnv1a,
-    gamestate, hexn, hud, log, log_once_static_suppressed, looks_like_matrix, matrix_res, Ptr,
-    repeat_static, res_byte_width, taa, usr_budget, verbose, CB_DUMP_TOTAL, CAND_DUMP_TOTAL,
+    camera, cb_dump_count, cb_note_bind, cb_seen, check_budget_gen, cl, crashlog, diag, dump_trace,
+    fnv1a, gamestate, hexn, hud, log, log_once_static_suppressed, looks_like_matrix, matrix_res,
+    Ptr, repeat_static, res_byte_width, taa, usr_budget, verbose, CB_DUMP_TOTAL, CAND_DUMP_TOTAL,
     EARLY_DUMP_TOTAL, HOT_DUMP_TOTAL, LAST_DSV, MAP_TYPE_SEEN, USR_DUMP_PER_RES, HRESULT,
 };
 
@@ -175,8 +176,11 @@ pub(crate) unsafe extern "system" fn thunk_map(
     map_flags: u32,
     pp_data: *mut *mut c_void,
 ) -> HRESULT {
+    cl!("enter Map this={:p} res={:p} sub={sub_resource} type={map_type} flags={map_flags}",
+        this, p_resource);
     let f: MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
     let hr = f(this, p_resource, sub_resource, map_type, map_flags, pp_data);
+    cl!("exit Map hr={hr:#x}");
     // Unmap needs this record to attribute a dump, so with tracing off there is
     // nothing to record and no lock is taken at all — unless the camera watch is on,
     // which needs the mapped pointer too and must work in the shipping configuration.
@@ -411,6 +415,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
     p_resource: *mut c_void,
     sub_resource: u32,
 ) {
+    cl!("enter Unmap this={:p} res={:p} sub={sub_resource}", this, p_resource);
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
     if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed) % 20000 == 0 {
         unsafe { probe_persistent() };
@@ -623,7 +628,8 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
             }
         }
     }
-    f(this, p_resource, sub_resource)
+    f(this, p_resource, sub_resource);
+    cl!("exit Unmap");
 }
 
 pub(crate) unsafe extern "system" fn thunk_omset_rt(
@@ -636,6 +642,9 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     note_om_event(this);
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
+    // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
+    cl!("enter OMSetRenderTargets this={:p} num={} rtvs={:p} dsv_in={:p} dsv_out={:p}",
+        this, num_views, pp_rtvs, p_dsv, last);
     // ReShade's unbind trigger: whatever the outgoing attachment held is gone the
     // moment the renderer moves on, so copy it out while it is still readable.
     if last != p_dsv {
@@ -673,7 +682,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
             p_dsv, last
         ));
     }
-    f(this, num_views, pp_rtvs, p_dsv)
+    f(this, num_views, pp_rtvs, p_dsv);
+    cl!("exit OMSetRenderTargets");
 }
 
 /// Inner capture-observer callback of the chained OMSetRenderTargets pair
@@ -695,9 +705,11 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
         log("omset_rt_cap: chain orig null, dropping call");
         return;
     }
+    cl!("enter OMSetRenderTargets(cap) this={:p} num={} dsv_in={:p}", this, num_views, p_dsv);
     crate::taa::omic_probe(this, p_dsv);
     let f: OmSetRtFn = std::mem::transmute(orig);
-    f(this, num_views, pp_rtvs, p_dsv)
+    f(this, num_views, pp_rtvs, p_dsv);
+    cl!("exit OMSetRenderTargets(cap)");
 }
 
 pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
@@ -712,6 +724,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
 ) {
     let f: OmSetRtUavFn = std::mem::transmute(ORIG_OMSET_RTUAV.load(Ordering::Relaxed));
     let last = LAST_DSV.load(Ordering::Relaxed);
+    // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
+    cl!("enter OMSetRTUAV this={:p} numRTV={} dsv_in={:p} dsv_out={:p}", this, num_rtvs, p_dsv, last);
     // Unconditional, matching thunk_omset_rt: a null DSV must clear the tracked
     // pointer, otherwise depth tracking keeps reporting a view that is no longer
     // bound and the TAA resolve reprojects against a dead depth buffer.
@@ -726,7 +740,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
             p_dsv, last
         ));
     }
-    f(this, num_rtvs, pp_rtvs, p_dsv, uav_start, num_uavs, pp_uavs, p_uav_initial_counts)
+    f(this, num_rtvs, pp_rtvs, p_dsv, uav_start, num_uavs, pp_uavs, p_uav_initial_counts);
+    cl!("exit OMSetRTUAV");
 }
 
 pub(crate) unsafe extern "system" fn thunk_set_viewports(
@@ -735,6 +750,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
     p_viewports: *const f32,
 ) {
     let f: SetViewportsFn = std::mem::transmute(ORIG_SET_VIEWPORTS.load(Ordering::Relaxed));
+    cl!("enter RSSetViewports this={:p} n={num_viewports}", this);
     if !p_viewports.is_null() && num_viewports >= 1 {
         let n = (num_viewports.min(4)) as usize;
         let mut arr = [0u32; 24];
@@ -753,7 +769,8 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
             log(s);
         }
     }
-    f(this, num_viewports, p_viewports)
+    f(this, num_viewports, p_viewports);
+    cl!("exit RSSetViewports");
 }
 
 pub(crate) unsafe extern "system" fn thunk_update_subresource(
@@ -766,6 +783,8 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
     src_depth_pitch: u32,
 ) {
     let f: UpdateSubresFn = std::mem::transmute(ORIG_UPDATE_SUBRES.load(Ordering::Relaxed));
+    cl!("enter UpdateSubresource this={:p} dst={:p} sub={dst_sub_resource} row={src_row_pitch}",
+        this, p_dst_resource);
     if !p_src_data.is_null() {
         // Per-dst-resource budget (~8 dumps each) so one busy resource can't
         // exhaust a global budget before CB-sized (sub=0) updates are seen.
@@ -860,7 +879,8 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             }
         }
     }
-    f(this, p_dst_resource, dst_sub_resource, p_dst_box, p_src_data, src_row_pitch, src_depth_pitch)
+    f(this, p_dst_resource, dst_sub_resource, p_dst_box, p_src_data, src_row_pitch, src_depth_pitch);
+    cl!("exit UpdateSubresource");
 }
 
 pub(crate) unsafe extern "system" fn thunk_pscb(
@@ -870,6 +890,9 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
     pp_cbs: *const *mut c_void,
 ) {
     let f: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
+    cl!("enter PSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
+        this,
+        if pp_cbs.is_null() { std::ptr::null_mut() } else { unsafe { *pp_cbs } });
     if !pp_cbs.is_null() {
         // Track every CB bound to a PS slot, regardless of log budget: these
         // are the resources whose type=4 uploads we want to dump.
@@ -901,7 +924,8 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
             ));
         }
     }
-    f(this, start_slot, num_buffers, pp_cbs)
+    f(this, start_slot, num_buffers, pp_cbs);
+    cl!("exit PSSetConstantBuffers");
 }
 
 // VSSetConstantBuffers (slot 7, verified from d3d11.h ID3D11DeviceContextVtbl).
@@ -914,6 +938,9 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
     pp_cbs: *const *mut c_void,
 ) {
     let f: PscbFn = std::mem::transmute(ORIG_VSCB.load(Ordering::Relaxed));
+    cl!("enter VSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
+        this,
+        if pp_cbs.is_null() { std::ptr::null_mut() } else { unsafe { *pp_cbs } });
     if !pp_cbs.is_null() {
         // Track every CB bound to a VS slot, regardless of log budget: these
         // are the resources whose type=4 uploads we want to dump.
@@ -945,7 +972,8 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
             ));
         }
     }
-    f(this, start_slot, num_buffers, pp_cbs)
+    f(this, start_slot, num_buffers, pp_cbs);
+    cl!("exit VSSetConstantBuffers");
 }
 
 pub(crate) unsafe extern "system" fn thunk_present(
@@ -955,6 +983,7 @@ pub(crate) unsafe extern "system" fn thunk_present(
 ) -> HRESULT {
     let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    cl!("enter Present sc={:p} n={n} sync={sync_interval} flags={flags}", this);
     if verbose() && (n <= 10 || n % 120 == 0) {
         log(format!("present #{n} sync={sync_interval} flags={flags}"));
     }
@@ -972,7 +1001,9 @@ pub(crate) unsafe extern "system" fn thunk_present(
     // The HUD goes after the resolve and before the original Present, so it lands
     // on top of the resolved output rather than under it.
     unsafe { hud::render_frame(this) };
-    f(this, sync_interval, flags)
+    let hr = f(this, sync_interval, flags);
+    cl!("exit Present hr={hr:#x}");
+    hr
 }
 
 // HRESULT ID3D11Device::CreateTexture2D(This, const D3D11_TEXTURE2D_DESC*,
@@ -985,6 +1016,7 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
     p_initial_data: *const c_void,
     pp_texture: *mut *mut c_void,
 ) -> HRESULT {
+    cl!("enter CreateTexture2D this={:p}", this);
     let f: unsafe extern "system" fn(
         *mut c_void, *const taa::Tex2DDesc, *const c_void, *mut *mut c_void,
     ) -> HRESULT = std::mem::transmute(ORIG_CREATE_TEX2D.load(Ordering::Relaxed));
@@ -998,7 +1030,16 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
         if desc.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
             taa::note_depth_texture(tex, &desc);
         }
+        // Crashlog: identity at creation pairs with the Release hook below to give
+        // each texture a full create -> destroy lifetime in the trace.
+        cl!("create tex={:p} {}x{} fmt={} usage={:#x} bind={:#x}",
+            tex, desc.width, desc.height, desc.format, desc.usage, desc.bind_flags);
+        // Crashlog: observe this class's destruction (see thunk_release_tex).
+        if crashlog::enabled() {
+            unsafe { ensure_release_hook_tex(tex) };
+        }
     }
+    cl!("exit CreateTexture2D hr={hr:#x}");
     hr
 }
 
@@ -1097,7 +1138,9 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     p_desc: *const c_void,
     pp_swap_chain: *mut *mut c_void,
 ) -> HRESULT {
+    cl!("enter CreateSwapChain this={:p} dev={:p}", this, p_device);
     if p_desc.is_null() || pp_swap_chain.is_null() {
+        cl!("exit CreateSwapChain hr=E_INVALIDARG");
         return 0x80070057u32 as i32; // E_INVALIDARG
     }
     // The creation description is the only place the game window is guaranteed to
@@ -1140,6 +1183,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
             log(format!("thunk CreateSwapChain legacy-orig hr=0x0"));
             *(pp_swap_chain) = sc;
             unsafe { adopt_swapchain(sc) };
+            cl!("exit CreateSwapChain hr={hr:#x} sc={:p}", sc);
             return hr;
         }
         log(format!(
@@ -1177,12 +1221,14 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     let fac2 = taa::qi(this, &IID_IDXGIFACTORY2);
     if fac2.is_null() {
         log("thunk CreateSwapChain: factory does not QI to IDXGIFactory2; cannot convert");
+        cl!("exit CreateSwapChain hr=E_NOINTERFACE");
         return 0x80004002u32 as i32; // E_NOINTERFACE
     }
     let orig15 = *taa::vt(fac2).add(FAC_CREATE_SWAP_CHAIN_FOR_HWND);
     if orig15.is_null() {
         log("thunk CreateSwapChain: IDXGIFactory2 slot15 null; cannot convert");
         taa::release(fac2);
+        cl!("exit CreateSwapChain hr=E_INVALIDARG");
         return 0x80070057u32 as i32; // E_INVALIDARG
     }
     let f15: CreateScHwndFn = std::mem::transmute(orig15);
@@ -1197,6 +1243,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         unsafe { adopt_swapchain(sc1) };
     }
     taa::release(fac2);
+    cl!("exit CreateSwapChain hr={hr:#x} sc={:p}", sc1);
     hr
 }
 
@@ -1216,9 +1263,12 @@ pub(crate) unsafe extern "system" fn thunk_clear_dsv(
     stencil: u32,
 ) {
     taa::note_clear_dsv(this, dsv, clear_flags, depth, stencil);
+    cl!("enter ClearDepthStencilView this={:p} dsv={:p} flags={clear_flags} depth={depth} stencil={stencil}",
+        this, dsv);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
         std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
     f(this, dsv, clear_flags, depth, stencil);
+    cl!("exit ClearDepthStencilView");
 }
 
 /// [dsv2] Log every DSV the device creates with its source resource pointer, so
@@ -1229,18 +1279,62 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     p_desc: *const c_void,
     pp_dsv: *mut *mut c_void,
 ) -> HRESULT {
+    cl!("enter CreateDepthStencilView this={:p} res={:p}", this, p_resource);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_DSV.load(Ordering::Relaxed));
     let hr = f(this, p_resource, p_desc, pp_dsv);
     if hr == 0 && !pp_dsv.is_null() {
         note_dsv_tex(*pp_dsv, p_resource);
+        // Crashlog: observe this class's destruction (see thunk_release_dsv).
+        if crashlog::enabled() {
+            unsafe { ensure_release_hook_dsv(*pp_dsv) };
+        }
     }
+    cl!("exit CreateDepthStencilView hr={:#x} dsv={:p}", hr,
+        if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv });
     let k = DSVCREATE_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 24 {
         let dsv = if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv };
         log(format!("dsvcreate#{k} res={:p} hr={hr:#x} dsv={:p}", p_resource, dsv));
     }
     hr
+}
+
+type ReleaseFn = unsafe extern "system" fn(*mut c_void);
+
+/// Crashlog identity for a texture being released. GetDesc is read-only and safe
+/// while the object is still alive inside its own Release call; a null vtable —
+/// the freed-object shape this trace hunts for — degrades to the pointer instead
+/// of faulting here.
+unsafe fn tex_identity(p: *mut c_void) -> String {
+    let vt = *(p as *mut *mut *mut c_void);
+    if vt.is_null() {
+        return "desc=<null vtable>".to_string();
+    }
+    let mut d = taa::Tex2DDesc::default();
+    let f: unsafe extern "system" fn(*mut c_void, *mut taa::Tex2DDesc) =
+        std::mem::transmute(*vt.add(taa::TEX_GET_DESC));
+    f(p, &mut d);
+    format!(
+        "{}x{} fmt={} usage={:#x} bind={:#x}",
+        d.width, d.height, d.format, d.usage, d.bind_flags
+    )
+}
+
+/// Crashlog only (installed from thunk_create_texture2d while the trace is on):
+/// logs every ID3D11Texture2D destruction with its identity and thread, then
+/// forwards to the native Release.
+pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) {
+    crashlog::line(format!("release tex={:p} {}", this, tex_identity(this)));
+    let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_TEX.load(Ordering::Relaxed));
+    f(this)
+}
+
+/// Crashlog only (installed from thunk_create_dsv while the trace is on).
+pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) {
+    crashlog::line(format!("release dsv={:p}", this));
+    let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_DSV.load(Ordering::Relaxed));
+    f(this)
 }
 
 /// [dsv2] Log every context the device hands out via GetImmediateContext and
@@ -1254,12 +1348,14 @@ pub(crate) unsafe extern "system" fn thunk_create_srv(
     p_desc: *const c_void,
     pp_srv: *mut *mut c_void,
 ) -> HRESULT {
+    cl!("enter CreateShaderResourceView this={:p} res={:p}", this, p_resource);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_SRV.load(Ordering::Relaxed));
     let hr = f(this, p_resource, p_desc, pp_srv);
     if hr == 0 && !pp_srv.is_null() {
         note_srv_tex(*pp_srv, p_resource);
     }
+    cl!("exit CreateShaderResourceView hr={hr:#x}");
     hr
 }
 
@@ -1271,18 +1367,23 @@ pub(crate) unsafe extern "system" fn thunk_psr(
 ) {
     let f: unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void) =
         std::mem::transmute(ORIG_PSR.load(Ordering::Relaxed));
+    cl!("enter PSSetShaderResources this={:p} slot={start_slot} n={num_views}", this);
     if !pp_views.is_null() {
         for i in 0..num_views.min(32) {
             crate::taa::psr_snapshot(this, *pp_views.add(i as usize));
         }
     }
-    f(this, start_slot, num_views, pp_views)
+    f(this, start_slot, num_views, pp_views);
+    cl!("exit PSSetShaderResources");
 }
 
 pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx: *mut *mut c_void) {
+    cl!("enter GetImmediateContext this={:p}", this);
     let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
         std::mem::transmute(ORIG_GET_IMM_CTX.load(Ordering::Relaxed));
     f(this, pp_ctx);
+    cl!("exit GetImmediateContext ctx={:p}",
+        if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx });
     if !pp_ctx.is_null() {
         let ctx = *pp_ctx;
         let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
@@ -1301,9 +1402,11 @@ pub(crate) unsafe extern "system" fn thunk_create_deferred(
     flags: u32,
     pp_ctx: *mut *mut c_void,
 ) -> HRESULT {
+    cl!("enter CreateDeferredContext this={:p} flags={flags}", this);
     let f: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_DEFERRED.load(Ordering::Relaxed));
     let hr = f(this, flags, pp_ctx);
+    cl!("exit CreateDeferredContext hr={hr:#x}");
     let k = DEFERRED_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 20 {
         let ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
@@ -1466,14 +1569,18 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed(
     base: i32,
 ) {
     let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
+    cl!("enter DrawIndexed this={:p} index_count={index_count} start={start} base={base}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), index_count as u64);
-    f(this, index_count, start, base)
+    f(this, index_count, start, base);
+    cl!("exit DrawIndexed");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, start: u32) {
     let f: DrawFn = std::mem::transmute(ORIG_DRAW.load(Ordering::Relaxed));
+    cl!("enter Draw this={:p} count={count} start={start}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
-    f(this, count, start)
+    f(this, count, start);
+    cl!("exit Draw");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
@@ -1486,8 +1593,10 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
 ) {
     let f: DrawIndexedInstancedFn =
         std::mem::transmute(ORIG_DRAW_INDEXED_INSTANCED.load(Ordering::Relaxed));
+    cl!("enter DrawIndexedInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
-    f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance)
+    f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance);
+    cl!("exit DrawIndexedInstanced");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_instanced(
@@ -1498,8 +1607,10 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
     start_instance: u32,
 ) {
     let f: DrawInstancedFn = std::mem::transmute(ORIG_DRAW_INSTANCED.load(Ordering::Relaxed));
+    cl!("enter DrawInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
-    f(this, count_per_instance, instance_count, start_vertex, start_instance)
+    f(this, count_per_instance, instance_count, start_vertex, start_instance);
+    cl!("exit DrawInstanced");
 }
 
 // Indirect draws: the CPU never sees a vertex count, so they are counted as one
@@ -1508,8 +1619,10 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
 pub(crate) unsafe extern "system" fn thunk_draw_auto(this: *mut c_void) {
     let f: unsafe extern "system" fn(*mut c_void) =
         std::mem::transmute(ORIG_DRAW_AUTO.load(Ordering::Relaxed));
+    cl!("enter DrawAuto this={:p}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
-    f(this)
+    f(this);
+    cl!("exit DrawAuto");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_ii_ind(
@@ -1519,15 +1632,19 @@ pub(crate) unsafe extern "system" fn thunk_draw_ii_ind(
 ) {
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) =
         std::mem::transmute(ORIG_DRAW_II_IND.load(Ordering::Relaxed));
+    cl!("enter DrawIndexedInstancedIndirect this={:p} ib={:p} args={:p}", this, p_index_buffer, p_args);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
-    f(this, p_index_buffer, p_args)
+    f(this, p_index_buffer, p_args);
+    cl!("exit DrawIndexedInstancedIndirect");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_i_ind(this: *mut c_void, p_args: *mut c_void, offset: u32) {
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) =
         std::mem::transmute(ORIG_DRAW_I_IND.load(Ordering::Relaxed));
+    cl!("enter DrawInstancedIndirect this={:p} args={:p} offset={offset}", this, p_args);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
-    f(this, p_args, offset)
+    f(this, p_args, offset);
+    cl!("exit DrawInstancedIndirect");
 }
 
 // ExecuteCommandList census: the draw hooks see ~zero geometry on every hooked
@@ -1549,7 +1666,9 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
     }
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
         std::mem::transmute(ORIG_EXECUTE_COMMAND_LIST.load(Ordering::Relaxed));
-    f(this, p_command_list)
+    cl!("enter ExecuteCommandList this={:p} list={:p}", this, p_command_list);
+    f(this, p_command_list);
+    cl!("exit ExecuteCommandList");
 }
 
 pub(crate) fn ecl_count() -> u64 {
@@ -1560,13 +1679,16 @@ pub(crate) unsafe extern "system" fn thunk_om_set_dss(this: *mut c_void, dss: *m
     let f: OmSetDssFn = std::mem::transmute(ORIG_OM_SET_DSS.load(Ordering::Relaxed));
     let prev = LAST_DSS.load(Ordering::Relaxed);
     LAST_DSS.store(dss, Ordering::Relaxed);
+    cl!("enter OMSetDepthStencilState this={:p} dss={:p} dss_out={:p} stencil_ref={stencil_ref}",
+        this, dss, prev);
     if dss != prev {
         let k = DSS_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 40 {
             log(format!("omset_dss#{k} dss={:p} prev={:p} stencil_ref={}", dss, prev, stencil_ref));
         }
     }
-    f(this, dss, stencil_ref)
+    f(this, dss, stencil_ref);
+    cl!("exit OMSetDepthStencilState");
 }
 
 /// Per-DSV draw workload snapshot, for the resolve image's Present hook.

@@ -41,6 +41,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub mod taa;
 pub mod camera;
 pub mod cfg;
+pub(crate) mod crashlog;
 pub(crate) mod diag;
 pub(crate) mod hud;
 mod gamepatch;

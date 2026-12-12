@@ -7,6 +7,68 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-11 update — crash-investigation tooling added: `diagnostic` cargo
+> profile + `FC3_TAA_CRASHLOG=1` trace.**
+>
+> - `Cargo.toml` gains `[profile.diagnostic]` (inherits release, `debug = true`,
+>   `strip = "none"`, `lto = false`, `codegen-units = 16`). `tools/build.ps1
+>   -Diagnostic` builds it and deploys `d3d11.pdb` beside every `d3d11.dll`
+>   copy (smoketest_bin and, with `-DeployGame`, the game bin) for
+>   symbolization; the release path removes a stale `d3d11.pdb`. Raw cargo:
+>   `cargo build --profile diagnostic --target i686-pc-windows-msvc` →
+>   `target/i686-pc-windows-msvc/diagnostic/taaproxy.dll` + `.pdb`.
+> - New module `taaproxy/src/crashlog.rs` (gated on `FC3_TAA_CRASHLOG=1`, cfg
+>   bit `B_CRASHLOG`) writes every line to `logs/crash.log` — its own file,
+>   outside the proxy.log budget — stamped `[ts_ms] tid=<thread id>`. Capped at
+>   4M lines. Disabled cost is one `enabled()` check per call site (`cl!` macro
+>   skips the `format!` entirely).
+> - Instrumented areas: entry/exit + thread id on every hooked D3D11 method
+>   (Map/Unmap, OMSetRT/RTUAV/cap, viewports, UpdateSubresource, PS/VS CB binds,
+>   Present, all create* and draw hooks, ExecuteCommandList, OMSetDSS,
+>   ClearDepthStencilView); OMSetRenderTargets incoming/outgoing DSV pointers
+>   (`dsv_in`/`dsv_out`); capture source/destination pointers and capture
+>   CreateTexture2D/CreateSRV HRESULTs (`taa.rs`); GPU readback HRESULT + dims
+>   (`readback_stats` begin/map lines, `diag.rs` cbread CopyResource/Map lines);
+>   resolve begin/end bracket every `on_present` pass via an RAII
+>   `ResolveSpan`; resource destruction via Release-slot (vtable 2) hooks on
+>   the texture and DSV classes — `create tex=...` / `release tex=...` pairs
+>   give each texture a full lifetime in the trace. Not instrumented: buffer
+>   Release (CreateBuffer is not hooked), QI-probe and wrapper thunks (already
+>   logged internally, QIPROBE-gated).
+
+> **2026-12-11 update (part 8) — the immediate crash is ROOT-CAUSED and FIXED: `create_diag_vb`
+> passed 4-byte storage to Map, which writes a full 12-byte `D3D11_MAPPED_SUBRESOURCE`.**
+>
+> - **Symptom:** diagnostic builds died within seconds. Bracket lines (added, then removed
+>   after the cause was found) proved the clobber happens across the `f_map` call:
+>   `pre-map ctx=0x7c91a68` → `exit Map hr=0x0` → `pre-unmap ctx=0x80` → native Unmap AVs on
+>   `this=0x80` (WER dump `18012`: `CResource::Unmap+0xf0`, read at `0x304`). Logs:
+>   `logs/crash_diagrun.log`, `logs/crash_diagrun2.log`, `logs/crash_diagrun3.log`.
+> - **Root cause:** the real `ID3D11DeviceContext::Map` writes all of
+>   `D3D11_MAPPED_SUBRESOURCE` (12 bytes on i686: pData + RowPitch + DepthPitch) into its
+>   last argument unconditionally. `create_diag_vb` passed `addr_of_mut!(data)` — a pointer
+>   to a bare 4-byte local — so the write overflowed 8 bytes into the neighbouring stack
+>   slots, which in the debug-info frame layout included `ctx`. Latent UB: the earlier
+>   release-era dump `16996` shows the same signature, so release was never immune — the
+>   frame layout just made it usually benign.
+> - **Bisect result:** `codegen-units = 1` did NOT change the outcome (same crash) — the
+>   profile knobs only shift the frame layout; reverted to 16.
+> - **Fix (taa.rs):** `create_diag_vb` now passes a real `MappedSubresource` struct (the
+>   type every other Map call site already used). Compile-time guards added next to the
+>   struct: `size_of == 12`, `align_of == 4`, offsets 0/4/8 (i686 branch; a pointer-width
+>   branch covers 64-bit hosts so `cargo check` without `--target` still works — note the
+>   pre-existing host-check failures in `diag.rs:315`/`hud.rs` are unrelated 32-bit asserts).
+>   `diag.rs:521` (`&mut mb.data`) audited: `MappedBuf` is `#[repr(C)]` with `data` first,
+>   so that address is the struct start — the write lands inside `mb`; not a bug.
+> - **Verified 2026-12-11:** diagnostic build md5 `A9739460D7003FB4B0EE93B44C651508`,
+>   deployed; `logs/crash_diagrun5_fixed.log` shows `diagvb vertices uploaded hr=0x0`
+>   (proxy.log:7719) and 155k Unmap calls all with valid `this`. The game ran **in-game**
+>   (camera decode active, both state routes agree, pid 17416), ~1 min stable, then closed.
+> - **Separate confirmed bug (not the AV), FIXED:** `CORNERS.len()` (6 elements) passed as
+>   the byte count to `copy_nonoverlapping` — only 6 of 24 corner bytes uploaded in
+>   DIAG=vb mode. Now `size_of_val(&CORNERS)`; exercised by the run above (diagvb path
+>   completed and the game played on).
+
 > **2026-12-11 update (part 7) — RESOLVED at 2560x1440: the resolve-OM re-capture was
 > the overwrite, and the RAII guard fixed it. SHOWDEPTH now shows real scene depth.**
 >

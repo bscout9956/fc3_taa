@@ -24,7 +24,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use crate::log;
+use crate::{cl, log};
 
 type HRESULT = i32;
 
@@ -194,16 +194,36 @@ const MAP_READ_WRITE: u32 = 3;
 const MAP_WRITE_DISCARD: u32 = 4;
 
 /// um/d3d11.h:2228 struct D3D11_MAPPED_SUBRESOURCE. This is what Map's last
-/// parameter actually points at; passing a bare `void**` works for writes (it
-/// aliases pData) but throws RowPitch away, and a texture's row pitch is
-/// implementation-defined, so a readback that assumes pitch == width * bpp is
-/// reading the wrong rows.
+/// parameter actually points at, and Map writes all of it unconditionally —
+/// passing a bare `void**` to a 4-byte local overflows the struct into the
+/// neighbouring stack slots, and it also throws RowPitch away, which a texture
+/// readback needs because pitch is implementation-defined.
 #[repr(C)]
 struct MappedSubresource {
     data: *mut c_void,
     row_pitch: u32,
     depth_pitch: u32,
 }
+
+// The callee (real d3d11 Map) writes the whole struct unconditionally, so the
+// layout must match um/d3d11.h exactly or every call site over- or
+// under-writes its argument. The literal asserts pin the 32-bit layout (the
+// only one the proxy ships); other pointer widths keep the same field order
+// with a pointer-sized pData.
+const _: () = {
+    if cfg!(target_pointer_width = "32") {
+        assert!(std::mem::size_of::<MappedSubresource>() == 12);
+        assert!(std::mem::align_of::<MappedSubresource>() == 4);
+        assert!(std::mem::offset_of!(MappedSubresource, data) == 0);
+        assert!(std::mem::offset_of!(MappedSubresource, row_pitch) == 4);
+        assert!(std::mem::offset_of!(MappedSubresource, depth_pitch) == 8);
+    } else {
+        let p = std::mem::size_of::<*mut c_void>();
+        assert!(std::mem::size_of::<MappedSubresource>() == p + 8);
+        assert!(std::mem::offset_of!(MappedSubresource, row_pitch) == p);
+        assert!(std::mem::offset_of!(MappedSubresource, depth_pitch) == p + 4);
+    }
+};
 
 const IID_ID3D11_RESOURCE: Guid = Guid {
     data1: 0xdc8e63f3,
@@ -900,6 +920,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     };
     let mut new_tex = std::ptr::null_mut();
     let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    cl!("capture CreateTexture2D hr={:#x} tex={:p} {}x{} fmt={}", hr, new_tex, w, h, desc.format);
     if hr != 0 || new_tex.is_null() {
         log(format!("taa: [capture] CreateTexture2D hr={}", hr_name(hr)));
         return false;
@@ -913,6 +934,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     sdesc.mip_levels = u32::MAX;
     let mut srv = std::ptr::null_mut();
     let hr2 = fsrv(dev, new_tex, &sdesc, &mut srv);
+    cl!("capture CreateSRV hr={:#x} srv={:p} tex={:p}", hr2, srv, new_tex);
     if hr2 != 0 || srv.is_null() {
         log(format!("taa: [capture] CreateSRV hr={}", hr_name(hr2)));
         release(new_tex);
@@ -964,6 +986,8 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
         }
     };
     let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+    // Crashlog: the capture's source attachment and destination slot.
+    cl!("capture src={:p} dst={:p} {}x{} ctx={:p}", tex, ctex, w, h, ctx);
     f_copy(ctx, ctex, tex);
     // Ground-truth dumps while the s58cap diagnostic is up: the source attachment
     // and the slot it was copied into, every 120th capture, so the bytes can be
@@ -2295,6 +2319,31 @@ pub(crate) unsafe fn vt(obj: *mut c_void) -> *mut *mut c_void {
     *(obj as *mut *mut *mut c_void)
 }
 
+/// Crashlog resolve-span marker: logs "resolve begin" on construction and
+/// "resolve end" on drop, so every early return in on_present still closes the
+/// span and the trace shows how far each frame's resolve got. Returns None when
+/// the trace is off, so a disabled build pays nothing beyond the check.
+struct ResolveSpan;
+
+impl ResolveSpan {
+    fn new() -> Option<ResolveSpan> {
+        if !crate::crashlog::enabled() {
+            return None;
+        }
+        crate::crashlog::line(format!(
+            "resolve begin sc_resolves={}",
+            RESOLVES.load(Ordering::Relaxed)
+        ));
+        Some(ResolveSpan)
+    }
+}
+
+impl Drop for ResolveSpan {
+    fn drop(&mut self) {
+        crate::crashlog::line("resolve end");
+    }
+}
+
 pub(crate) unsafe fn release(p: *mut c_void) {
     if p.is_null() {
         return;
@@ -2475,7 +2524,15 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
     let f_get_ctx: GetImmediateContextFn =
         std::mem::transmute(*vt(dev).add(DEV_GET_IMMEDIATE_CONTEXT));
     f_get_ctx(dev, &mut ctx);
-    let mut data: *mut c_void = std::ptr::null_mut();
+    // Map writes a full D3D11_MAPPED_SUBRESOURCE (12 bytes on i686) into its
+    // last argument; handing it a pointer to a bare 4-byte local overflows
+    // into the neighbouring stack slots (this is what corrupted `ctx` and
+    // crashed the diagnostic build). Pass the struct itself.
+    let mut msr = MappedSubresource {
+        data: std::ptr::null_mut(),
+        row_pitch: 0,
+        depth_pitch: 0,
+    };
     if ctx.is_null() {
         log("taa: diagvb: no immediate context, vertices left uninitialised".to_string());
         return;
@@ -2488,24 +2545,24 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
         0,
         MAP_WRITE_DISCARD,
         0,
-        std::ptr::addr_of_mut!(data).cast::<c_void>(),
+        std::ptr::addr_of_mut!(msr).cast::<c_void>(),
     );
-    if hr == 0 && !data.is_null() {
+    if hr == 0 && !msr.data.is_null() {
         std::ptr::copy_nonoverlapping(
             CORNERS.as_ptr(),
-            data.cast::<f32>(),
-            CORNERS.len(),
+            msr.data.cast::<f32>(),
+            std::mem::size_of_val(&CORNERS),
         );
         f_unmap(ctx, vb, 0);
         log(format!(
             "taa: diagvb vertices uploaded hr=0x0 data={:p}",
-            data
+            msr.data
         ));
     } else {
         log(format!(
             "taa: diagvb Map(hr={}) data={:p} — vertices left uninitialised",
             hr_name(hr),
-            data
+            msr.data
         ));
         return;
     }
@@ -3434,7 +3491,9 @@ unsafe fn readback_stats(
     label: &str,
     frame: u32,
 ) -> Option<ProbeVerdict> {
+    cl!("readback begin label={label} tex={:p} {}x{} fmt={fmt} frame={frame}", tex, w, h);
     if !ensure_staging(dev, w, h, fmt) {
+        cl!("readback staging-failed label={label} {}x{} fmt={}", w, h, fmt);
         return None;
     }
     let staging = STAGING_TEX.load(Ordering::Relaxed);
@@ -3497,6 +3556,10 @@ unsafe fn readback_stats(
             hr_name(hr)
         ));
     }
+    // Crashlog: the readback's outcome — HRESULT and mapped geometry — on every
+    // attempt, success or failure, so a failed probe is attributable.
+    cl!("readback map label={label} hr={hr:#x} row_pitch={} staging={}x{} frame={frame}",
+        msr.row_pitch, sdesc.width, sdesc.height);
     if hr != 0 || msr.data.is_null() {
         log(format!(
             "taa: [rb] {label} unmappable frame={frame}",
@@ -5191,6 +5254,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         return;
     }
     note_swapchain(swapchain);
+    // Crashlog: begin/end bracket for this frame's resolve pass (see ResolveSpan).
+    let _span = ResolveSpan::new();
 
     let (dev, ctx) = device_and_context(swapchain);
     if dev.is_null() || ctx.is_null() {

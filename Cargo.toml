@@ -10,6 +10,16 @@ members = ["taaproxy", "tools", "tools/shaderc"]
 [profile.release]
 opt-level = 2
 
+# Crash investigation profile: release with full debug info retained.
+# Build with `cargo build --profile diagnostic` (or --target-dir to keep
+# release artifacts untouched).
+[profile.diagnostic]
+inherits = "release"
+debug = true
+strip = "none"
+lto = false
+codegen-units = 16
+
 # Dear ImGui 1.92 (docking branch) via dear-imgui-rs 0.23.0, vendored under
 # taaproxy/vendor/ because upstream dear-imgui-sys has no pregenerated
 # bindings for i686-pc-windows-msvc. The vendored

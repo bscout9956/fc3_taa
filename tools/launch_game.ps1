@@ -48,7 +48,12 @@ param(
     [string]$Showdepth = '0',
     # Force the diagnostics HUD open at load (FC3_TAA_HUDTEST). The F10 poll needs a
     # real keypress, so an unattended HUD verification run has to open it via env.
-    [string]$Hudtest = '0'
+    [string]$Hudtest = '0',
+    # Crash-investigation trace (diagnostic): FC3_TAA_CRASHLOG=1 writes hooked-method
+    # entry/exit, DSV in/out transitions, capture src/dst pointers, readback HRESULTs,
+    # resolve begin/end and resource destruction — each stamped with the thread id —
+    # to logs/crash.log. Off by default; pair with a build.ps1 -Diagnostic deploy.
+    [string]$Crashlog = '0'
 )
 
 # Start from a clean slate. A shell that ran an older version of this script, or an
@@ -64,6 +69,7 @@ if ($DumpArmMs -ne '0') { $env:FC3_TAA_DUMPARM_MS = $DumpArmMs }
 if ($Qiprobe -ne '0') { $env:FC3_TAA_QIPROBE = $Qiprobe }
 if ($S58cap -ne '0') { $env:FC3_TAA_S58CAP = $S58cap }
 if ($Hudtest -ne '0') { $env:FC3_TAA_HUDTEST = $Hudtest }
+if ($Crashlog -ne '0') { $env:FC3_TAA_CRASHLOG = $Crashlog }
 if ($Showdepth -ne '0') {
     $env:FC3_TAA_SHOWDEPTH = $Showdepth
     # The Present-side readback of the PoC lives inside on_present, which returns
@@ -83,6 +89,7 @@ Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks' DUMPARM_MS=$DumpArmMs"
 if ($Qiprobe -ne '0') { Write-Host "launch: QIPROBE=$Qiprobe" }
 if ($S58cap -ne '0') { Write-Host "launch: S58CAP=$S58cap" }
 if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve enabled via env" }
+if ($Crashlog -ne '0') { Write-Host "launch: CRASHLOG=$Crashlog -> crash trace armed (logs/crash.log)" }
 if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter+verbose armed via env" }
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 # FC3_TAA is no longer set here, so the resolve starts at its shipping default: off.

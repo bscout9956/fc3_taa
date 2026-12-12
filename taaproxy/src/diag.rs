@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{DEVICE, CTX, camera, cfg, log, taa};
+use crate::{DEVICE, CTX, camera, cfg, cl, log, taa};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -507,6 +507,8 @@ unsafe fn readback_cb(
     // cost measurement and this is where that number comes from.
     let t0 = crate::now_ms();
     let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
+    // Crashlog: the readback's copy source and destination, and its payload size.
+    cl!("cbread {label} CopyResource cb={:p} -> staging={:p} width={}", cb, staging, width);
     f_copy(ctx, staging, cb);
 
     let mut mb = MappedBuf {
@@ -517,6 +519,8 @@ unsafe fn readback_cb(
     let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
     let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
     let hr = f_map(ctx, staging, 0, MAP_READ, 0, &mut mb.data as *mut *mut c_void);
+    // Crashlog: the readback's HRESULT on every attempt, success or failure.
+    cl!("cbread {label} Map hr={hr:#x} width={width}");
     if hr != 0 || mb.data.is_null() {
         log(format!("taa: [cbread] {label} Map(READ) failed hr={hr} — CopyResource into a CPU-readable buffer may be rejected"));
         return false;

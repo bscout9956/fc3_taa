@@ -3,6 +3,12 @@
 #   pwsh -NoProfile -File tools/build.ps1               # clean build + deploy to smoketest_bin
 #   pwsh -NoProfile -File tools/build.ps1 -DeployGame   # also deploy into the Far Cry 3 bin
 #   pwsh -NoProfile -File tools/build.ps1 -NoClean      # incremental build (skips cargo clean)
+#   pwsh -NoProfile -File tools/build.ps1 -Diagnostic   # crash-investigation build (see below)
+#
+# -Diagnostic builds the `diagnostic` cargo profile (release + debug info,
+# strip=none, lto=off) instead of release, and deploys the .pdb next to every
+# d3d11.dll copy (as d3d11.pdb) so crash addresses can be symbolized. The
+# trace itself is runtime-gated: the run needs FC3_TAA_CRASHLOG=1.
 #
 # Enforces the AGENTS.md / CURRENT-ISSUES.md build rules:
 #   - cargo clean by default: tools/shaders/*.cso are include_bytes!'d and are
@@ -26,6 +32,7 @@
 param(
     [switch]$NoClean,
     [switch]$DeployGame,
+    [switch]$Diagnostic,
     [string]$GameDir = 'Y:\SteamLibrary\steamapps\common\Far Cry 3\bin'
 )
 
@@ -48,15 +55,28 @@ if (-not $NoClean) {
 } else {
     Write-Host "=== cargo build (incremental, -NoClean) ===" -ForegroundColor Cyan
 }
-Write-Host "=== cargo build --release --target i686-pc-windows-msvc ===" -ForegroundColor Cyan
-cargo build --release --target i686-pc-windows-msvc
+if ($Diagnostic) {
+    Write-Host "=== cargo build --profile diagnostic --target i686-pc-windows-msvc ===" -ForegroundColor Cyan
+    cargo build --profile diagnostic --target i686-pc-windows-msvc
+} else {
+    Write-Host "=== cargo build --release --target i686-pc-windows-msvc ===" -ForegroundColor Cyan
+    cargo build --release --target i686-pc-windows-msvc
+}
 if ($LASTEXITCODE -ne 0) { Fail "cargo build failed (exit $LASTEXITCODE)" }
 Pop-Location
 
-$built = Join-Path $root "target\i686-pc-windows-msvc\release\taaproxy.dll"
+$profileDir = if ($Diagnostic) { "diagnostic" } else { "release" }
+$built = Join-Path $root "target\i686-pc-windows-msvc\$profileDir\taaproxy.dll"
 if (-not (Test-Path $built)) { Fail "build artifact not found: $built" }
 $builtMd5 = (Get-FileHash $built -Algorithm MD5).Hash
 Write-Host "built: $built  md5=$builtMd5"
+
+$builtPdb = $null
+if ($Diagnostic) {
+    $pdbSrc = Join-Path $root "target\i686-pc-windows-msvc\diagnostic\taaproxy.pdb"
+    if (Test-Path $pdbSrc) { $builtPdb = $pdbSrc }
+    else { Write-Host "WARNING: diagnostic .pdb not found at $pdbSrc; crash addresses will not symbolize" -ForegroundColor Yellow }
+}
 
 # --- 2. Deploy to smoketest_bin (always) ------------------------------------
 $bin = Join-Path $root "smoketest_bin"
@@ -67,6 +87,12 @@ if (Test-Path $smokeDll) { $prevMd5 = (Get-FileHash $smokeDll -Algorithm MD5).Ha
 
 Copy-Item $built $smokeDll -Force
 Remove-Item (Join-Path $bin "dxgi.dll") -Force -ErrorAction SilentlyContinue
+if ($builtPdb) { Copy-Item $builtPdb (Join-Path $bin "d3d11.pdb") -Force }
+elseif (Test-Path (Join-Path $bin "d3d11.pdb")) {
+    # A diagnostic .pdb left beside a release d3d11.dll would symbolize against
+    # the wrong binary; drop it.
+    Remove-Item (Join-Path $bin "d3d11.pdb") -Force
+}
 
 $deployedMd5 = (Get-FileHash $smokeDll -Algorithm MD5).Hash
 if ($deployedMd5 -ne $builtMd5) { Fail "deploy md5 mismatch: built=$builtMd5 d3d11=$deployedMd5" }
@@ -89,6 +115,10 @@ if ($DeployGame) {
 
     Copy-Item $built $gameDll -Force
     Remove-Item (Join-Path $GameDir "dxgi.dll") -Force -ErrorAction SilentlyContinue
+    if ($builtPdb) { Copy-Item $builtPdb (Join-Path $GameDir "d3d11.pdb") -Force }
+    elseif (Test-Path (Join-Path $GameDir "d3d11.pdb")) {
+        Remove-Item (Join-Path $GameDir "d3d11.pdb") -Force
+    }
 
     $gameMd5 = (Get-FileHash $gameDll -Algorithm MD5).Hash
     if ($gameMd5 -ne $builtMd5) { Fail "game deploy md5 mismatch: built=$builtMd5 game=$gameMd5" }
@@ -96,5 +126,9 @@ if ($DeployGame) {
 }
 
 Write-Host ""
+if ($Diagnostic) {
+    Write-Host "NOTE: diagnostic build deployed — set FC3_TAA_CRASHLOG=1 for the run;" -ForegroundColor Yellow
+    Write-Host "      d3d11.pdb was deployed beside each DLL for symbolization." -ForegroundColor Yellow
+}
 Write-Host "BUILD OK" -ForegroundColor Green
 exit 0

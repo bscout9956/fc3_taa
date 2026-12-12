@@ -133,6 +133,13 @@ pub const B_QIPROBE: u32 = 1 << 18;
 /// readback sync, reproducing the two-DLL build's inside-the-window capture. Off by
 /// default; FC3_TAA_S58CAP=1 enables it.
 pub const B_S58CAP: u32 = 1 << 19;
+/// Crash-investigation trace (diagnostic): entry/exit of every hooked D3D11
+/// method, DSV in/out transitions, capture src/dst pointers, readback HRESULTs,
+/// resolve begin/end and resource-destruction events, each stamped with the
+/// calling thread id, written to logs/crash.log outside the proxy.log budget.
+/// Off by default; FC3_TAA_CRASHLOG=1 enables it. Intended for the
+/// `diagnostic` cargo profile (release + debug info), see Cargo.toml.
+pub const B_CRASHLOG: u32 = 1 << 20;
 
 const RBFRAMES_MAX: usize = 6;
 const RB_FRAMES_DEFAULT: [u32; RBFRAMES_MAX] = [0, 1, 2, 9, 49, 299];
@@ -177,6 +184,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
     if env_ne0("FC3_TAA_QIPROBE", false) { flags |= B_QIPROBE; }
     if env_eq1("FC3_TAA_S58CAP") { flags |= B_S58CAP; }
+    if env_eq1("FC3_TAA_CRASHLOG") { flags |= B_CRASHLOG; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
@@ -493,6 +501,7 @@ fn log_defaults_line() {
     if flag(B_CBREAD) { parts.push("cbread=1".into()); }
     if flag(B_CBCAN) { parts.push("cbcan=1".into()); }
     if flag(B_QIPROBE) { parts.push("qiprobe=1".into()); }
+    if flag(B_CRASHLOG) { parts.push("crashlog=1".into()); }
     if !flag(B_DUMPGATE) { parts.push("dumpgate=0".into()); }
     let sd = rd_f32(OFF_SHOWDEPTH);
     if sd != 0.0 { parts.push(format!("showdepth={}", sd)); }
@@ -551,6 +560,8 @@ pub fn cyclic() -> bool { flag(B_CYCLIC) }
 pub fn qiprobe() -> bool { flag(B_QIPROBE) }
 /// s58-capture reproduction PoC on/off (B_S58CAP, diagnostic).
 pub fn s58cap() -> bool { flag(B_S58CAP) }
+/// Crash-investigation trace on/off (B_CRASHLOG, diagnostic).
+pub fn crashlog() -> bool { flag(B_CRASHLOG) }
 pub fn nostate() -> bool { flag(B_NOSTATE) }
 pub fn cam_watch() -> bool { flag(B_CAM) }
 pub fn cam_select() -> bool { flag(B_CAMSEL) }

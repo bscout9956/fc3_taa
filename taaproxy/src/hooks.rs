@@ -16,10 +16,10 @@ use crate::thunks::{
     thunk_draw_ii_ind, thunk_draw_indexed, thunk_draw_indexed_instanced, thunk_draw_instanced,
     thunk_execute_command_list, thunk_get_imm_ctx, thunk_map, thunk_om_set_dss, thunk_omset_rt,
     thunk_omset_rt_cap, thunk_omset_rt_uav, thunk_present, thunk_pscb, thunk_psr,
-    thunk_qi_probe_ctx, thunk_qi_probe_dev, thunk_set_viewports, thunk_unmap,
-    thunk_update_subresource, thunk_vscb,
+    thunk_qi_probe_ctx, thunk_qi_probe_dev, thunk_release_dsv, thunk_release_tex,
+    thunk_set_viewports, thunk_unmap, thunk_update_subresource, thunk_vscb,
 };
-use crate::{cfg, log, CTX, DEVICE};
+use crate::{cfg, log, taa, CTX, DEVICE};
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
@@ -462,5 +462,54 @@ pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
     }
     if ok {
         DEV_HOOKED.store(1, Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Crashlog resource-destruction trace.
+// ---------------------------------------------------------------------------
+//
+// Release (ID3D11Resource vtable slot 2) is hooked per resource class, not per
+// object: the vtable is shared by every instance of a class, so hooking the
+// first object the game creates covers all later ones, exactly like the
+// swapchain/OM hooks above. The two classes need separate orig statics and
+// thunks because their vtables hold different native Release implementations.
+// Installed only while the crashlog trace is enabled (callers gate on
+// cfg::crashlog()); hook_slot's already-hooked guard makes repeat calls cheap.
+
+pub(crate) static ORIG_RELEASE_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static ORIG_RELEASE_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static RELEASE_TEX_HOOKED: AtomicU32 = AtomicU32::new(0);
+static RELEASE_DSV_HOOKED: AtomicU32 = AtomicU32::new(0);
+
+/// Observe destruction of every ID3D11Texture2D instance (crashlog only).
+pub(crate) unsafe fn ensure_release_hook_tex(obj: *mut c_void) {
+    if obj.is_null() || RELEASE_TEX_HOOKED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if hook_slot(
+        "release tex",
+        obj,
+        taa::OBJ_RELEASE,
+        thunk_release_tex as *mut c_void,
+        &ORIG_RELEASE_TEX,
+    ) {
+        RELEASE_TEX_HOOKED.store(1, Ordering::Relaxed);
+    }
+}
+
+/// Observe destruction of every ID3D11DepthStencilView instance (crashlog only).
+pub(crate) unsafe fn ensure_release_hook_dsv(obj: *mut c_void) {
+    if obj.is_null() || RELEASE_DSV_HOOKED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if hook_slot(
+        "release dsv",
+        obj,
+        taa::OBJ_RELEASE,
+        thunk_release_dsv as *mut c_void,
+        &ORIG_RELEASE_DSV,
+    ) {
+        RELEASE_DSV_HOOKED.store(1, Ordering::Relaxed);
     }
 }
