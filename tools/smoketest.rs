@@ -122,6 +122,38 @@ fn main() {
         let _ = std::fs::rename(logpath, &prev);
     }
     unsafe {
+        type FnCreateDevice = unsafe extern "system" fn(
+            *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,
+            *mut *mut c_void, *mut u32, *mut *mut c_void) -> i32;
+        type FnCreateDXGIFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
+        type CreateScV = unsafe extern "system" fn(*mut c_void, *mut c_void, *const SwapChainDesc, *mut *mut c_void) -> i32;
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Desc1 {
+            width: u32, height: u32, format: i32, stereo: i32,
+            sample_count: u32, sample_quality: u32,
+            buffer_usage: u32, buffer_count: u32,
+            scaling: i32, swap_effect: i32, alpha_mode: i32, flags: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct DescFs {
+            refresh_num: u32, refresh_den: u32,
+            scanline: i32, scaling: i32, windowed: i32,
+        }
+        type CreateScHwndV = unsafe extern "system" fn(
+            *mut c_void, *mut c_void, *mut c_void, *const Desc1, *const DescFs,
+            *mut c_void, *mut *mut c_void) -> i32;
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Tex2DDesc {
+            width: u32, height: u32, mip_levels: u32, array_size: u32,
+            format: u32, sample_count: u32, sample_quality: u32,
+            usage: u32, bind_flags: u32, cpu_access_flags: u32, misc_flags: u32,
+        }
+        type CreateTex2DV = unsafe extern "system" fn(
+            *mut c_void, *const Tex2DDesc, *const c_void, *mut *mut c_void) -> i32;
+        type PresentV = unsafe extern "system" fn(*mut c_void, u32, u32) -> i32;
         let h_proxy_d3d11 = ll("d3d11.dll");
         println!("LoadLibrary(d3d11.dll proxy) = {h_proxy_d3d11:?} err={}", GetLastError());
         if h_proxy_d3d11.is_null() {
@@ -138,9 +170,6 @@ fn main() {
         }
 
         // --- D3D11 device through the proxy (context hooks) ---
-        type FnCreateDevice = unsafe extern "system" fn(
-            *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,
-            *mut *mut c_void, *mut u32, *mut *mut c_void) -> i32;
         let p_create_raw = gp(h_proxy_d3d11, "D3D11CreateDevice");
         if p_create_raw.is_null() {
             fail("no D3D11CreateDevice export in proxy");
@@ -160,7 +189,6 @@ fn main() {
 
         // --- Factory through the patched real dxgi.dll (proxy detours the export,
         //     so the factory vtable gets hooked exactly as in the game) ---
-        type FnCreateDXGIFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
         let p_factory1_raw = gp(h_dxgi, "CreateDXGIFactory1");
         if p_factory1_raw.is_null() {
             fail("no CreateDXGIFactory1 export in dxgi.dll");
@@ -204,7 +232,6 @@ fn main() {
 
         // --- Swapchain via factory vtable slot 10 (the FC3 path) ---
         // IDXGIFactory::CreateSwapChain is 4-arg: (this, pDevice, pDesc, ppSwapChain).
-        type CreateScV = unsafe extern "system" fn(*mut c_void, *mut c_void, *const SwapChainDesc, *mut *mut c_void) -> i32;
         let fvt: *mut *mut c_void = *factory.cast::<*mut *mut c_void>();
         let slot_cs: *mut c_void = *(fvt.add(10));
         println!("factory vtable={fvt:?} slot10(CreateSwapChain)={slot_cs:?}");
@@ -227,23 +254,6 @@ fn main() {
         // --- Isolation probe: slot 15 (CreateSwapChainForHwnd) with DESC1 ---
         // Bypasses the proxy's legacy->DESC1 conversion. If this succeeds while
         // slot 10 fails with Format:0, the bug is in the legacy path.
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct Desc1 {
-            width: u32, height: u32, format: i32, stereo: i32,
-            sample_count: u32, sample_quality: u32,
-            buffer_usage: u32, buffer_count: u32,
-            scaling: i32, swap_effect: i32, alpha_mode: i32, flags: u32,
-        }
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct DescFs {
-            refresh_num: u32, refresh_den: u32,
-            scanline: i32, scaling: i32, windowed: i32,
-        }
-        type CreateScHwndV = unsafe extern "system" fn(
-            *mut c_void, *mut c_void, *mut c_void, *const Desc1, *const DescFs,
-            *mut c_void, *mut *mut c_void) -> i32;
         let slot15: *mut c_void = *(fvt.add(15));
         println!("slot15(CreateSwapChainForHwnd)={slot15:?}");
         let p_create_hwnd: CreateScHwndV = std::mem::transmute_copy(&slot15);
@@ -286,15 +296,6 @@ fn main() {
         // Present, probe_depth tries to make an SRV of it. DXGI_FORMAT 45 is the
         // typed D24_UNORM_S8_UINT, whose compatible *view* format is
         // R24_UNORM_X8_TYPELESS (46) — the format that was missing until Priority 3.
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct Tex2DDesc {
-            width: u32, height: u32, mip_levels: u32, array_size: u32,
-            format: u32, sample_count: u32, sample_quality: u32,
-            usage: u32, bind_flags: u32, cpu_access_flags: u32, misc_flags: u32,
-        }
-        type CreateTex2DV = unsafe extern "system" fn(
-            *mut c_void, *const Tex2DDesc, *const c_void, *mut *mut c_void) -> i32;
         let dvt: *mut *mut c_void = *device.cast::<*mut *mut c_void>();
         let p_create_tex: CreateTex2DV = std::mem::transmute_copy(&(*dvt.add(5)));
         let make_depth = |w: u32, h: u32| -> (*mut c_void, i32) {
@@ -314,7 +315,6 @@ fn main() {
         println!("CreateTexture2D(D24S8 640x480) hr={hr_depth:#x} tex={depth_ok:?}");
 
         // --- Present twice through slot 8 (hook must log both frames) ---
-        type PresentV = unsafe extern "system" fn(*mut c_void, u32, u32) -> i32;
         let svt: *mut *mut c_void = *sc1.cast::<*mut *mut c_void>();
         let slot_pr: *mut c_void = *(svt.add(8));
         let p_present: PresentV = std::mem::transmute_copy(&slot_pr);

@@ -456,15 +456,15 @@ unsafe fn readback_cb(
     label: &str,
     dedup_key: Option<usize>,
 ) -> bool {
-    let Some(width) = crate::res_byte_width(cb) else {
-        log::info!("taa: [cbread] {label} res_byte_width unknown — skipped");
-        return false;
-    };
     // CopyResource copies the resource's whole ByteWidth, so the staging buffer
     // must be at least that large. Clamping the width without clamping the copy
     // would write past the end of an undersized buffer, so anything bigger than
     // the readback cap is refused instead.
     const CBREAD_MAX_BYTES: u32 = 4096;
+    let Some(width) = crate::res_byte_width(cb) else {
+        log::info!("taa: [cbread] {label} res_byte_width unknown — skipped");
+        return false;
+    };
     if width > CBREAD_MAX_BYTES {
         log::info!(
             "taa: [cbread] {label} res_byte_width={width} exceeds {CBREAD_MAX_BYTES} — skipped"
@@ -531,9 +531,8 @@ unsafe fn readback_cb(
     let h = unsafe { crate::fnv1a(mb.data as *const u8, n) };
     let changed = match dedup_key {
         Some(k) => {
-            let mut m = match cbread_last().lock() {
-                Ok(g) => g,
-                Err(_) => return true,
+            let Ok(mut m) = cbread_last().lock() else {
+                return true;
             };
             let e = m.entry(k).or_insert(0);
             let old = *e;

@@ -3777,6 +3777,21 @@ unsafe fn readback_reason_hist(
     fmt: u32,
     frame: u32,
 ) {
+    // Reason colours, from ReasonColor in taa_resolve.hlsl, as (r, g, b).
+    const NAMES: [&str; 9] = [
+        "accept", "sky", "recon", "prevw", "oob", "prevsky", "depth", "skydir", "skyhit",
+    ];
+    const COLORS: [(u8, u8, u8); 9] = [
+        (0, 255, 0),     // accept  green
+        (0, 0, 0),       // sky     black
+        (255, 0, 255),   // recon   magenta
+        (255, 0, 0),     // prevw   red
+        (0, 0, 255),     // oob     blue
+        (0, 255, 255),   // prevsky cyan
+        (255, 255, 0),   // depth   yellow
+        (255, 255, 255), // skydir  white   -- sky accumulated, not rejected
+        (255, 102, 0),   // skyhit  orange  -- sky direction landed on geometry
+    ];
     if !ensure_staging(dev, w, h, fmt) {
         return;
     }
@@ -3825,21 +3840,6 @@ unsafe fn readback_reason_hist(
         _ => (2usize, 0usize),
     };
 
-    // Reason colours, from ReasonColor in taa_resolve.hlsl, as (r, g, b).
-    const NAMES: [&str; 9] = [
-        "accept", "sky", "recon", "prevw", "oob", "prevsky", "depth", "skydir", "skyhit",
-    ];
-    const COLORS: [(u8, u8, u8); 9] = [
-        (0, 255, 0),     // accept  green
-        (0, 0, 0),       // sky     black
-        (255, 0, 255),   // recon   magenta
-        (255, 0, 0),     // prevw   red
-        (0, 0, 255),     // oob     blue
-        (0, 255, 255),   // prevsky cyan
-        (255, 255, 0),   // depth   yellow
-        (255, 255, 255), // skydir  white   -- sky accumulated, not rejected
-        (255, 102, 0),   // skyhit  orange  -- sky direction landed on geometry
-    ];
     let mut counts = [0u64; 9];
     let mut unmatched = 0u64;
     let mut first_other = [0u8; 3];
@@ -4164,6 +4164,15 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
 // ---------------------------------------------------------------------------
 
 unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -> bool {
+    // History feedback pulse (mode 3). The flag rides in jitter_cur.z, which the shader
+    // never reads — only .xy reach the jitter maths.
+    //
+    // It repeats rather than firing once. At 120 FPS a single pulse decays over roughly
+    // 17 frames, about 0.14 s: shorter than a screenshot round trip, so a one-shot marker
+    // would be missed and "no marker seen" would prove nothing. Every 45 frames (~0.37 s)
+    // gives a fresh pulse often enough to catch the fade across a burst of captures.
+    static PULSE_N: AtomicU32 = AtomicU32::new(0);
+    const PULSE_PERIOD: u32 = 45;
     let cb = CB.load(Ordering::Relaxed);
     if cb.is_null() {
         return false;
@@ -4249,15 +4258,6 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
             HIST_VALID.store(false, Ordering::Relaxed);
         }
     }
-    // History feedback pulse (mode 3). The flag rides in jitter_cur.z, which the shader
-    // never reads — only .xy reach the jitter maths.
-    //
-    // It repeats rather than firing once. At 120 FPS a single pulse decays over roughly
-    // 17 frames, about 0.14 s: shorter than a screenshot round trip, so a one-shot marker
-    // would be missed and "no marker seen" would prove nothing. Every 45 frames (~0.37 s)
-    // gives a fresh pulse often enough to catch the fade across a burst of captures.
-    static PULSE_N: AtomicU32 = AtomicU32::new(0);
-    const PULSE_PERIOD: u32 = 45;
     if p.resolve[2] > 2.5 {
         let n = PULSE_N.fetch_add(1, Ordering::Relaxed);
         p.jitter_cur[2] = if n.is_multiple_of(PULSE_PERIOD) { 1.0 } else { 0.0 };
@@ -5494,9 +5494,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         return;
     }
 
-    let r = match gather_resolve_resources() {
-        Some(r) => r,
-        None => return,
+    let Some(r) = gather_resolve_resources() else {
+        return;
     };
 
     // Pull this frame's pixels into our own mirror before touching the pipeline:

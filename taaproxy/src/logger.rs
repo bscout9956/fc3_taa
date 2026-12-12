@@ -149,6 +149,11 @@ impl log::Log for ProxyLogger {
 pub fn init() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // The static max level mirrors the env filter so the log macros
+        // pre-filter at the call site — a filtered-out line never pays for
+        // format!. The backend check in ProxyLogger::enabled() stays as a
+        // second gate (same value, so it only ever agrees).
+        static LOGGER: ProxyLogger = ProxyLogger;
         let (tx, rx) = mpsc::channel();
         let _ = TX.set(tx);
         std::thread::Builder::new()
@@ -165,11 +170,6 @@ pub fn init() {
             .stack_size(64 * 1024)
             .spawn(move || writer_loop(crx, crate::crashlog::CRASHLOG_PATH, 0))
             .ok();
-        // The static max level mirrors the env filter so the log macros
-        // pre-filter at the call site — a filtered-out line never pays for
-        // format!. The backend check in ProxyLogger::enabled() stays as a
-        // second gate (same value, so it only ever agrees).
-        static LOGGER: ProxyLogger = ProxyLogger;
         let filter = level_filter();
         let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(filter));
     });

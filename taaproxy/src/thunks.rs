@@ -274,9 +274,8 @@ unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
     if !cb_seen().lock().is_ok_and(|s| s.contains(&res)) {
         return;
     }
-    let mut g = match maplife().lock() {
-        Ok(g) => g,
-        Err(_) => return,
+    let Ok(mut g) = maplife().lock() else {
+        return;
     };
     let e = g.entry(res).or_insert_with(MapLife::default);
     e.maps += 1;
@@ -305,9 +304,8 @@ unsafe fn ml_unmap(res: usize) {
     if !cb_seen().lock().is_ok_and(|s| s.contains(&res)) {
         return;
     }
-    let mut g = match maplife().lock() {
-        Ok(g) => g,
-        Err(_) => return,
+    let Ok(mut g) = maplife().lock() else {
+        return;
     };
     if let Some(e) = g.get_mut(&res) {
         e.unmaps += 1;
@@ -330,9 +328,8 @@ unsafe fn ml_unmap(res: usize) {
 
 /// Record a shader-stage binding. Separate from the mapping lifecycle on purpose.
 unsafe fn ml_bind(res: usize, stage: u32, slot: u32) {
-    let mut g = match maplife().lock() {
-        Ok(g) => g,
-        Err(_) => return,
+    let Ok(mut g) = maplife().lock() else {
+        return;
     };
     if let Some(e) = g.get_mut(&res) {
         if e.stage == 0 {

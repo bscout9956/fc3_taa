@@ -113,9 +113,8 @@ pub(crate) unsafe fn patch_d3d11_exports() {
         return;
     }
     let path = system_dll_path("d3d11.dll");
-    let h = match load_system_dll(&path) {
-        Some(h) => h,
-        None => return,
+    let Some(h) = load_system_dll(&path) else {
+        return;
     };
     log::info!("d3d11 patch: real d3d11.dll module={h:p}");
     patch_one(

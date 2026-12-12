@@ -403,7 +403,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     // The back buffer texture is kept alive across the copy below, so this returns
     // the texture rather than just its shape. GetBuffer hands back a reference the
     // caller owns; it is released on every path out of this function.
-    let (back, bw, bh, bfmt) = if let Some(b) = back_buffer(swapchain) { b } else {
+    let Some((back, bw, bh, bfmt)) = back_buffer(swapchain) else {
         if !BACKBUF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!("taa: [hud] back buffer unavailable; HUD idle");
         }
@@ -628,9 +628,8 @@ unsafe fn answer_texture(
             row_pitch,
             pixels,
         } => {
-            let upload = match request.upload_identity() {
-                Some(u) => u,
-                None => return request.retry(),
+            let Some(upload) = request.upload_identity() else {
+                return request.retry();
             };
             // Identical content asked for again: keep the object already on the GPU.
             if let Some(t) = textures.get(&id) {
@@ -640,7 +639,7 @@ unsafe fn answer_texture(
             }
             let bpp = get_format_bytes_per_pixel(*format) as usize;
             let fmt = dxgi_format(*format);
-            let pixels = if let Some(p) = tight_pixels(*width, *height, *row_pitch, pixels, bpp) { p } else {
+            let Some(pixels) = tight_pixels(*width, *height, *row_pitch, pixels, bpp) else {
                 note_tex_fail(
                     "texture row pitch",
                     "smaller than one tightly packed row",
@@ -670,9 +669,8 @@ unsafe fn answer_texture(
             height,
             rects,
         } => {
-            let upload = match request.upload_identity() {
-                Some(u) => u,
-                None => return request.retry(),
+            let Some(upload) = request.upload_identity() else {
+                return request.retry();
             };
             let bpp = get_format_bytes_per_pixel(*format) as usize;
             // Nothing to update. Leave the request pending; ImGui re-issues the create.
@@ -891,7 +889,7 @@ fn apply_rect(t: &mut HudTexture, r: &TextureUploadRect) {
 /// the caller can disable the HUD instead of drawing into a half-built one.
 unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     let dev = swapchain_device(swapchain)?;
-    let dctx = if let Some(c) = dev_immediate_context(dev) { c } else {
+    let Some(dctx) = dev_immediate_context(dev) else {
         taa::release(dev);
         return None;
     };

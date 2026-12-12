@@ -99,15 +99,15 @@ pub unsafe extern "system" fn D3D11CreateDevice(
     p_feature_level: *mut u32,
     pp_immediate_context: *mut *mut c_void,
 ) -> HRESULT {
+    type CreateFn = unsafe extern "system" fn(
+        *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT,
+        *mut *mut c_void, *mut u32, *mut *mut c_void,
+    ) -> HRESULT;
     init("D3D11CreateDevice");
     let p = forward("D3D11CreateDevice", "d3d11.dll");
     if p.is_null() {
         return 0x8000_4005_u32 as i32;
     }
-    type CreateFn = unsafe extern "system" fn(
-        *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT,
-        *mut *mut c_void, *mut u32, *mut *mut c_void,
-    ) -> HRESULT;
     let f: CreateFn = std::mem::transmute(p);
     let hr = f(
         p_adapter, driver_type, software, flags, feature_levels,
@@ -139,6 +139,10 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     p_feature_level: *mut u32,
     pp_immediate_context: *mut *mut c_void,
 ) -> HRESULT {
+    type CreateScFn = unsafe extern "system" fn(
+        *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT, *const c_void,
+        *mut *mut c_void, *mut *mut c_void, *mut u32, *mut *mut c_void,
+    ) -> HRESULT;
     init("D3D11CreateDeviceAndSwapChain");
     // Same reason as thunk_create_swapchain: this is the other path the game can
     // take to build its swapchain, and it carries the window handle too.
@@ -147,10 +151,6 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     if p.is_null() {
         return 0x8000_4005_u32 as i32;
     }
-    type CreateScFn = unsafe extern "system" fn(
-        *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT, *const c_void,
-        *mut *mut c_void, *mut *mut c_void, *mut u32, *mut *mut c_void,
-    ) -> HRESULT;
     let f: CreateScFn = std::mem::transmute(p);
     let hr = f(
         p_adapter, driver_type, software, flags, feature_levels, feature_levels_count,

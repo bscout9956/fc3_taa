@@ -72,9 +72,8 @@ fn main() {
 fn stale(out_dir: &Path) -> bool {
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools");
     for (src, stem) in SOURCES {
-        let src_mtime = match fs::metadata(tools.join(src)).and_then(|m| m.modified()) {
-            Ok(t) => t,
-            Err(_) => return true,
+        let Ok(src_mtime) = fs::metadata(tools.join(src)).and_then(|m| m.modified()) else {
+            return true;
         };
         for name in outputs_for(stem) {
             match fs::metadata(out_dir.join(&name)).and_then(|m| m.modified()) {

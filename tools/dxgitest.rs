@@ -16,13 +16,13 @@ fn gp(h: *mut c_void, name: &str) -> *mut c_void {
 }
 fn main() {
     unsafe {
+        type F = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
         let h = ll("dxgi.dll");
         println!("proxy dxgi = {h:?} err={}", GetLastError());
         if h.is_null() { return; }
         let p = gp(h, "CreateDXGIFactory1");
         println!("CreateDXGIFactory1 export = {p:?}");
         if p.is_null() { return; }
-        type F = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
         let f: F = std::mem::transmute_copy(&p);
         // IID_IDXGIFactory  {7b7166ec-21c7-44ae-b21a-c9ae321ae369}
         let iid_factory: [u8; 16] = [0xec, 0x66, 0x71, 0x7b, 0xc7, 0x21, 0xae, 0x44,

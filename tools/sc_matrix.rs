@@ -61,13 +61,17 @@ extern "system" fn wnd_proc(_h: *mut c_void, _m: u32, _w: usize, _l: isize) -> i
 
 fn main() {
     unsafe {
+        type FnFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
+        type FnCreateDevice = unsafe extern "system" fn(
+            *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,
+            *mut *mut c_void, *mut u32, *mut *mut c_void) -> i32;
+        type CreateScV = unsafe extern "system" fn(*mut c_void, *mut c_void, *const SwapChainDesc, *mut *mut c_void) -> i32;
         // Native dxgi.dll by full path — not the proxy.
         let path = CString::new("C:\\WINDOWS\\SysWOW64\\dxgi.dll").unwrap();
         let h_dxgi = LoadLibraryA(path.as_bytes().as_ptr());
         if h_dxgi.is_null() { println!("cannot load native dxgi"); return; }
         let p_factory1_raw = GetProcAddress(h_dxgi, c"CreateDXGIFactory1".as_ptr().cast::<u8>());
         if p_factory1_raw.is_null() { println!("no CreateDXGIFactory1"); return; }
-        type FnFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
         let p_factory1: FnFactory1 = std::mem::transmute_copy(&p_factory1_raw);
         // NOTE: IID_IDXGIFactory1 = {770aae78-f26f-4dba-a829-253c83d1b387}
         let iid: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d,
@@ -95,9 +99,6 @@ fn main() {
         let h_d3d = LoadLibraryA(path_d3d.as_bytes().as_ptr());
         if h_d3d.is_null() { println!("cannot load native d3d11"); return; }
         let p_create_raw = GetProcAddress(h_d3d, c"D3D11CreateDevice".as_ptr().cast::<u8>());
-        type FnCreateDevice = unsafe extern "system" fn(
-            *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,
-            *mut *mut c_void, *mut u32, *mut *mut c_void) -> i32;
         let p_create: FnCreateDevice = std::mem::transmute_copy(&p_create_raw);
         let levels: [u32; 1] = [0xb000];
         let mut device: *mut c_void = ptr::null_mut();
@@ -107,7 +108,6 @@ fn main() {
         println!("D3D11CreateDevice hr={hr:#x} fl={fl:#x}");
         if hr != 0 { return; }
 
-        type CreateScV = unsafe extern "system" fn(*mut c_void, *mut c_void, *const SwapChainDesc, *mut *mut c_void) -> i32;
         let fvt: *mut *mut c_void = *factory.cast::<*mut *mut c_void>();
         let p_create_sc: CreateScV = std::mem::transmute_copy(&(*fvt.add(10)));
 
