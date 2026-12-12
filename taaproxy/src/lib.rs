@@ -67,21 +67,49 @@ extern "system" {
     ) -> usize;
 }
 
+// winnt.h: PartitionId exists only on _WIN64; on 32-bit Windows the struct is
+// 28 bytes with RegionSize@12, State@16, Protect@20, Type@24. Declaring the
+// field unconditionally shifted every later field by 4 bytes on i686, so
+// `state` read Protect and `protect` read Type — the guard rejected every
+// mapped region (state=0x4, protect=0x20000 in the run-2 VAD lines are the
+// real PAGE_READWRITE and MEM_PRIVATE read through the shifted layout).
 #[repr(C)]
 struct MEMORY_BASIC_INFORMATION {
     base_address: usize,
     allocation_base: usize,
     allocation_protect: u32,
+    #[cfg(target_pointer_width = "64")]
     partition_id: u16,
     region_size: usize,
     state: u32,
     protect: u32,
     #[allow(dead_code)]
-    _type: u32,
+    type_: u32,
 }
 
+// Offsets counted from winnt.h (MEMORY_BASIC_INFORMATION, um/winnt.h:14870):
+// PartitionId is _WIN64-only, so the shipping i686 layout is 28 bytes with
+// RegionSize@12, State@16, Protect@20, Type@24.
+const _: () = {
+    if cfg!(target_pointer_width = "32") {
+        assert!(std::mem::size_of::<MEMORY_BASIC_INFORMATION>() == 28);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, region_size) == 12);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, state) == 16);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, protect) == 20);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, type_) == 24);
+    } else {
+        let p = std::mem::size_of::<*mut c_void>();
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, region_size) == 2 * p);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, state) == 2 * p + 8);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, protect) == 2 * p + 12);
+        assert!(std::mem::offset_of!(MEMORY_BASIC_INFORMATION, type_) == 2 * p + 16);
+    }
+};
+
 const MEM_COMMIT: u32 = 0x1000;
-const PAGE_READABLE_MASK: u32 = 0x02 | 0x04 | 0x10 | 0x20 | 0x40; // R, WC, X, XR, XRW
+// R, RW, WC, X, XR, XRW. WRITECOPY (0x08) is a copy-on-write mapping and is
+// readable; D3D11 Map hands it out for writable mappings, so it must be here.
+const PAGE_READABLE_MASK: u32 = 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_GUARD: u32 = 0x100;
 
