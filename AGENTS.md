@@ -14,6 +14,10 @@
 - **Avoid subagents.** We don't have enough hardware resources to run two instances in parallel in llama.cpp, so what happens is the main agent and the subagent compete for the KV cache. They take turns and one invalidates the other, requiring multiple rounds of length prompt processing from scratch.
 - **Close the game when not actively testing it.** Far Cry 3 and the Strata model that runs this agent share the same GPU; a running game competes for GPU resources and slows the agent down. Close the game after a measurement run (`taskkill /IM farcry3_d3d11.exe /F`) and relaunch only for the next test, not before.
 
+## FC3 Validation Rules:
+
+- **Issues that are visual require visual validation.** Any issue that is visual requires visual validation. (e.g: A depth buffer debug does not show up and you just implemented a fix. Validation must go beyond just logs, it must also include visual proof. A screenshot. That evidence must be saved on the evidence directory and presented to the user.
+
 ## Driving FC3: the automation harness
 
 `tools/fc3_ctl.py` is the one entry point for launching, inspecting and navigating the
