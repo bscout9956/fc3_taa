@@ -1275,10 +1275,7 @@ unsafe fn depth_verdict(
         return None;
     }
     let label = format!("dgate_{key:x}");
-    let stats = match readback_stats(dev, ctx, tex, w, h, fmt, &label, now) {
-        None => return None,
-        Some(v) => v,
-    };
+    let stats = readback_stats(dev, ctx, tex, w, h, fmt, &label, now)?;
     let good = stats.writes_depth();
     // A-E trace on the publishing side: the source's stats at probe time, gated on
     // the marker and rate-limited by call count. Compared against [capstats] (the

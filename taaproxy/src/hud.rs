@@ -890,10 +890,7 @@ fn apply_rect(t: &mut HudTexture, r: &TextureUploadRect) {
 /// everything it took — if the device, the context or either backend refuses, so
 /// the caller can disable the HUD instead of drawing into a half-built one.
 unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
-    let dev = match swapchain_device(swapchain) {
-        Some(d) => d,
-        None => return None,
-    };
+    let dev = swapchain_device(swapchain)?;
     let dctx = if let Some(c) = dev_immediate_context(dev) { c } else {
         taa::release(dev);
         return None;
