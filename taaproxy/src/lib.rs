@@ -62,6 +62,66 @@ extern "system" {
         phModule: *mut *mut c_void,
     ) -> i32;
     fn GetModuleFileNameA(h: *mut c_void, buf: *mut u8, size: u32) -> u32;
+    fn VirtualQuery(
+        lpAddress: *const c_void,
+        lpBuffer: *mut MEMORY_BASIC_INFORMATION,
+        dwLength: u32,
+    ) -> usize;
+}
+
+#[repr(C)]
+struct MEMORY_BASIC_INFORMATION {
+    base_address: usize,
+    allocation_base: usize,
+    allocation_protect: u32,
+    partition_id: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    #[allow(dead_code)]
+    _type: u32,
+}
+
+const MEM_COMMIT: u32 = 0x1000;
+const PAGE_READABLE_MASK: u32 = 0x02 | 0x04 | 0x10 | 0x20 | 0x40; // R, WC, X, XR, XRW
+const PAGE_NOACCESS: u32 = 0x01;
+const PAGE_GUARD: u32 = 0x100;
+
+/// True when every page of [ptr, ptr+len) is committed and readable.
+///
+/// A mapped pointer can outlive its backing: `res_byte_width` caches ByteWidth per
+/// resource address and the cache is never invalidated, so when the streaming system
+/// frees a buffer and a new resource lands on the same address, the cached width can
+/// exceed the real mapping. The `len >= MIN_LEN` guard then passes on the stale width
+/// and the 156-float camera read walks off the end — `0xc0000005` at ptr+0x200, first
+/// 512 bytes committed (dump farcry3_d3d11.exe.13164.dmp, cached width 6276). The
+/// check is page-granular, which is exactly the granularity faults happen at, and it
+/// costs one VirtualQuery per region before any read touches it.
+pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
+    if ptr == 0 || len == 0 {
+        return false;
+    }
+    let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
+    let end = ptr.wrapping_add(len);
+    let mut p = ptr;
+    while p < end {
+        let got = VirtualQuery(
+            p as *const c_void,
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>() as u32,
+        );
+        if got == 0 || mbi.state != MEM_COMMIT || mbi.region_size == 0 {
+            return false;
+        }
+        if mbi.protect & PAGE_NOACCESS != 0 || mbi.protect & PAGE_GUARD != 0 {
+            return false;
+        }
+        if mbi.protect & PAGE_READABLE_MASK == 0 {
+            return false;
+        }
+        p = p.wrapping_add(mbi.region_size);
+    }
+    true
 }
 
 pub fn log_lines() -> u32 {
@@ -191,6 +251,46 @@ pub(crate) static CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 pub(crate) static LAST_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
+/// Cap for every diagnostic map keyed by resource pointer. FC3 streams thousands
+/// of distinct resource pointers per minute (streaming churn), and pointer-keyed
+/// maps grow without bound; on 32-bit the growth hits the address-space ceiling
+/// and the failed allocation aborts the process: `0xc0000409` /
+/// `FAST_FAIL_FATAL_APP_EXIT`, WER bucket
+/// `FAIL_FAST_FATAL_APP_EXIT_c0000409_d3d11.dll!std::alloc::rust_oom`, stack
+/// through `hashbrown::RawTable::reserve_rehash` from the Unmap thunk path —
+/// ~3.5 min into a world session. Every pointer-keyed map is cap-and-cleared at
+/// this size (worst case ~12 maps × ~300 KB ≈ 3–4 MB). Dropping old entries only
+/// costs a repeated "first time" log line or a re-counted budget, never
+/// correctness.
+pub(crate) const RES_MAP_CAP: usize = 8192;
+
+/// Cap-and-clear a pointer-keyed map before mutating (see RES_MAP_CAP).
+pub(crate) fn cap_clear<V>(g: &mut std::collections::HashMap<usize, V>) {
+    if g.len() >= RES_MAP_CAP {
+        g.clear();
+    }
+}
+
+pub(crate) fn cap_clear_set(g: &mut std::collections::HashSet<usize>) {
+    if g.len() >= RES_MAP_CAP {
+        g.clear();
+    }
+}
+
+/// Sizes of the per-resource diagnostic maps, for the verbose map-size heartbeat.
+pub(crate) fn res_map_sizes() -> String {
+    format!(
+        "cb_seen={} cb_bind={} static_run={} supp_logged={} cb_dump={} usr={} matrix={}",
+        cb_seen().lock().map_or(0, |g| g.len()),
+        cb_bind_frame().lock().map_or(0, |g| g.len()),
+        cb_static_run().lock().map_or(0, |g| g.len()),
+        CB_SUPPRESSED_LOGGED.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        cb_dump_count().lock().map_or(0, |g| g.len()),
+        USR_BUDGET.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        matrix_res().lock().map_or(0, |g| g.len()),
+    )
+}
+
 // Constant-buffer resources observed in PSSetConstantBuffers or
 // VSSetConstantBuffers. Verified via join_pscb_unmap.py: every pscb cb pointer
 // intersects a type=4 (WRITE_DISCARD) Map/Unmap res — these buffers are the
@@ -224,6 +324,7 @@ fn cb_bind_frame() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
 
 pub(crate) fn cb_note_bind(res: usize) {
     if let Ok(mut g) = cb_bind_frame().lock() {
+        cap_clear(&mut g);
         g.insert(res, unsafe { crate::camera::frame_index() });
     }
 }
@@ -320,6 +421,7 @@ pub(crate) unsafe fn fnv1a(ptr: *const u8, n: usize) -> u64 {
 /// in a row. Any change resets the run, so a buffer that alternates keeps dumping.
 pub(crate) fn repeat_static(res: usize, sig: u64) -> bool {
     let mut run = cb_static_run().lock().unwrap();
+    cap_clear(&mut run);
     let entry = run.entry(res).or_insert((sig, 0));
     if entry.0 == sig {
         entry.1 += 1;
@@ -332,6 +434,7 @@ pub(crate) fn repeat_static(res: usize, sig: u64) -> bool {
 
 pub(crate) fn log_once_static_suppressed(res: usize) {
     let mut seen = CB_SUPPRESSED_LOGGED.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap();
+    cap_clear_set(&mut seen);
     if seen.insert(res) {
         log::info!(
             "diag: res=0x{:x} suppressed after {} identical payloads",
@@ -487,8 +590,11 @@ pub(crate) unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
     RES_SIZE
         .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
         .lock()
-        .ok()?
-        .insert(key, width);
+        .ok()
+        .map(|mut m| {
+            cap_clear(&mut m);
+            m.insert(key, width);
+        })?;
     if width == 0 {
         None
     } else {

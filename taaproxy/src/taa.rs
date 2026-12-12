@@ -1142,6 +1142,17 @@ static OMIC_USED: AtomicU32 = AtomicU32::new(0);
 const OMIC_FRAME_SPACING: u32 = 2;
 /// texture -> frame of its last fresh [omic] probe.
 static OMIC_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+
+/// Sizes of the per-resource TAA maps, for the verbose map-size heartbeat.
+pub(crate) fn taa_map_sizes() -> String {
+    format!(
+        "taa: snap={} verdict={} mdprobe={} omic={}",
+        SNAP_STATS.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        DEPTH_VERDICT.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        MDPROBE_LAST.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        OMIC_LAST.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+    )
+}
 /// Per-size frame stamp of the last *written* capture, used by the marker bind
 /// to prefer a fresh full-res depth view over a stale one.
 static CAP_WRITTEN_FRAME: OnceLock<Mutex<std::collections::HashMap<(u32, u32), u32>>> =
@@ -1290,11 +1301,14 @@ unsafe fn depth_verdict(
             );
         }
     }
-    DEPTH_VERDICT
-        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-        .lock()
-        .unwrap()
-        .insert(key, (good, now));
+    {
+        let mut g = DEPTH_VERDICT
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap();
+        crate::cap_clear(&mut g);
+        g.insert(key, (good, now));
+    }
     let k = DEPTH_PROBE_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 64 {
         log::info!(
@@ -1428,6 +1442,7 @@ pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
     {
         let mut last =
             OMIC_LAST.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+        crate::cap_clear(&mut last);
         let due = last
             .get(&(tex as usize))
             .map_or(true, |&l| now.wrapping_sub(l) >= OMIC_FRAME_SPACING);
@@ -1579,6 +1594,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
             .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
             .lock()
             .unwrap();
+        crate::cap_clear(&mut last);
         let due = last
             .get(&(tex as usize))
             .map_or(true, |&l| now.wrapping_sub(l) >= MDPROBE_FRAME_SPACING);
@@ -1771,6 +1787,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
         let seen = SNAP_STATS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
         let count = {
             let mut guard = seen.lock().unwrap();
+            crate::cap_clear(&mut guard);
             let slot = guard.entry(tex as usize).or_insert(0);
             *slot += 1;
             *slot

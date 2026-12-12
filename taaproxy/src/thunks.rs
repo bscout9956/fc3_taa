@@ -21,13 +21,17 @@ use crate::hooks::{
     ORIG_SET_VIEWPORTS, ORIG_UNMAP, ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
 };
 use crate::{
-    camera, cb_dump_count, cb_note_bind, cb_seen, check_budget_gen, cl, clt, crashlog, diag, dump_trace,
-    fnv1a, gamestate, hexn, hud, log_once_static_suppressed, looks_like_matrix, matrix_res,
-    Ptr, repeat_static, res_byte_width, taa, usr_budget, verbose, CB_DUMP_TOTAL, CAND_DUMP_TOTAL,
-    EARLY_DUMP_TOTAL, HOT_DUMP_TOTAL, LAST_DSV, MAP_TYPE_SEEN, USR_DUMP_PER_RES, HRESULT,
+    camera, cap_clear, cap_clear_set, cb_dump_count, cb_note_bind, cb_seen, check_budget_gen, cl,
+    clt, crashlog, diag, dump_trace, fnv1a, gamestate, hexn, hud, log_once_static_suppressed,
+    looks_like_matrix, matrix_res, Ptr, region_readable, repeat_static, res_byte_width, taa,
+    usr_budget, verbose, CB_DUMP_TOTAL, CAND_DUMP_TOTAL, EARLY_DUMP_TOTAL, HOT_DUMP_TOTAL,
+    LAST_DSV, MAP_TYPE_SEEN, USR_DUMP_PER_RES, HRESULT,
 };
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
+/// Unmaps skipped because the recorded width exceeds the readable mapping (stale
+/// res_byte_width cache after resource-address reuse).
+static BADMAP_N: AtomicU32 = AtomicU32::new(0);
 
 static DSVCREATE_LOGGED: AtomicU32 = AtomicU32::new(0);
 static GETIMM_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -398,6 +402,12 @@ unsafe fn probe_persistent() {
         if w < camera::MIN_LEN || w > 4096 {
             continue;
         }
+        // Same stale-width hazard as thunk_unmap: the record can outlive the
+        // mapping (resource destroyed without Unmap, address reused), so check
+        // the pages before reading.
+        if !region_readable(r.data.0 as usize, w) {
+            continue;
+        }
         shown += 1;
         let slice: &[u8] = unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
         log::info!(
@@ -458,6 +468,21 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
             }
             if !r.data.0.is_null() {
                 if w >= camera::MIN_LEN {
+                    // The width can be stale: res_byte_width caches per resource
+                    // address and the streaming system reuses addresses, so the
+                    // real mapping can be smaller than w. Reading off its end is
+                    // a 0xc0000005, so check the pages before any read touches
+                    // them (see region_readable).
+                    if !region_readable(r.data.0 as usize, w) {
+                        let n = BADMAP_N.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n <= 12 || n % 500 == 0 {
+                            log::debug!(
+                                "probe: unmap res={:p} type={} skipped, {} bytes not readable \
+                                 (stale width?), bad #{}",
+                                p_resource, r.map_type, w, n
+                            );
+                        }
+                    } else {
                     // The width histogram shows 896-byte shader-bound buffers mapped and
                     // unmapped in-world — the camera's own size — while the decode counter
                     // stays frozen. So they arrive and are rejected. `note()` logs a
@@ -499,6 +524,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                              mapping (first of many)",
                             p_resource, r.map_type
                         );
+                    }
                     }
                 }
             }
@@ -585,7 +611,11 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
         let gate_open = diag::dump_gate_open();
         let early_left = EARLY_DUMP_TOTAL.load(Ordering::Relaxed);
         let allowed = gate_open || early_left > 0;
-        if cb_upload && !r.data.0.is_null() && (in_cb || cb_sized) && w > 0 {
+        // region_readable guards the dump reads the same way as the camera watch
+        // path: a stale cached width makes fnv1a/hexn walk off the real mapping.
+        if cb_upload && !r.data.0.is_null() && (in_cb || cb_sized) && w > 0
+            && region_readable(r.data.0 as usize, w as usize)
+        {
             let n = (1024usize).min(w as usize);
             // A buffer that keeps handing back identical bytes cannot carry a per-frame
             // camera matrix, and one constant buffer burned 1000 dumps of the cb budget
@@ -594,6 +624,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                 log_once_static_suppressed(p_resource as usize);
             } else if total > 0 && allowed {
                 let mut counts = cb_dump_count().lock().unwrap();
+                cap_clear(&mut counts);
                 // Known CBs keep the full budget; the widened set gets a small
                 // per-resource allowance so the dumps spread across many resources
                 // instead of exhausting on the first few.
@@ -617,7 +648,9 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     }
                     let hex = hexn(r.data.0 as *const u8, n);
                     if !hot && looks_like_matrix(r.data.0 as *const u8, n) {
-                        matrix_res().lock().unwrap().insert(p_resource as usize);
+                        let mut promoted = matrix_res().lock().unwrap();
+                        cap_clear_set(&mut promoted);
+                        promoted.insert(p_resource as usize);
                         log::info!("diag: res={:p} promoted to hot (matrix structure seen)", p_resource);
                     }
                     log::info!(
@@ -808,6 +841,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             }
         };
         let mut budgets = usr_budget().lock().unwrap();
+        cap_clear(&mut budgets);
         let entry = budgets
             .entry(p_dst_resource as usize)
             .or_insert_with(|| USR_DUMP_PER_RES.load(Ordering::Relaxed));
@@ -900,7 +934,11 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
         for i in 0..n {
             let cb = unsafe { *pp_cbs.add(i as usize) };
             if !cb.is_null() {
-                cb_seen().lock().unwrap().insert(cb as usize);
+                {
+                    let mut s = cb_seen().lock().unwrap();
+                    cap_clear_set(&mut s);
+                    s.insert(cb as usize);
+                }
                 cb_note_bind(cb as usize);
                 let slot = (start_slot + i) as usize;
                 unsafe { ml_bind(cb as usize, 2, slot as u32) };
@@ -948,7 +986,11 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
         for i in 0..n {
             let cb = unsafe { *pp_cbs.add(i as usize) };
             if !cb.is_null() {
-                cb_seen().lock().unwrap().insert(cb as usize);
+                {
+                    let mut s = cb_seen().lock().unwrap();
+                    cap_clear_set(&mut s);
+                    s.insert(cb as usize);
+                }
                 cb_note_bind(cb as usize);
                 let slot = (start_slot + i) as usize;
                 unsafe { ml_bind(cb as usize, 1, slot as u32) };
@@ -985,7 +1027,12 @@ pub(crate) unsafe extern "system" fn thunk_present(
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     clt!("enter Present sc={:p} n={n} sync={sync_interval} flags={flags}", this);
     if verbose() && (n <= 10 || n % 120 == 0) {
-        log::debug!("present #{n} sync={sync_interval} flags={flags}");
+        log::debug!(
+            "present #{n} sync={sync_interval} flags={flags} | {} | {} | {}",
+            crate::res_map_sizes(),
+            camera::cam_map_sizes(),
+            taa::taa_map_sizes()
+        );
     }
     diag::present_crosscheck(n);
     // Stage 3b: the frame is fully drawn at this point, so the resolve pass can

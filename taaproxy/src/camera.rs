@@ -431,6 +431,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     // Observing the first three per resource distinguishes those.
     if data.len() >= MIN_LEN && data.len() <= 4096 {
         let n = observe_count().lock().map_or(0, |mut g| {
+            crate::cap_clear(&mut g);
             *g.entry(res).or_insert(0u32) += 1;
             g[&res]
         });
@@ -485,13 +486,17 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             let now = unsafe { frame_index() };
             let bound_now = bindf.map_or(false, |f| now.wrapping_sub(f) <= 1);
             let n = decode_counts().lock().map_or(0, |mut g| {
+                crate::cap_clear(&mut g);
                 *g.entry(res).or_insert(0u64) += 1;
                 g[&res]
             });
             if cam_select_enabled() {
                 if bound_now {
                     unsafe { publish(res, &cam) };
-                } else if camsel_skip_logged().lock().map_or(false, |mut g| g.insert(res)) {
+                } else if camsel_skip_logged().lock().map_or(false, |mut g| {
+                    crate::cap_clear_set(&mut g);
+                    g.insert(res)
+                }) {
                     // One line per distinct buffer the filter throws away, so the run says
                     // which candidates were rejected and why.
                     log::info!(
@@ -534,10 +539,14 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // gameplay is exactly the case a first-only log hides, because the resource was
             // already in the set.
             let rn = reject_counts().lock().map_or(0, |mut g| {
+                crate::cap_clear(&mut g);
                 *g.entry(res).or_insert(0u64) += 1;
                 g[&res]
             });
-            if reject_logged().lock().map_or(false, |mut g| g.insert(res)) || rn % REJECT_LOG_EVERY == 0
+            if reject_logged().lock().map_or(false, |mut g| {
+                crate::cap_clear_set(&mut g);
+                g.insert(res)
+            }) || rn % REJECT_LOG_EVERY == 0
             {
                 let nf = data.len() / 4;
                 let g = |i: usize| if i < nf { f[i] } else { 0.0 };
@@ -680,6 +689,18 @@ fn reject_counts() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
 fn reject_logged() -> &'static Mutex<std::collections::HashSet<usize>> {
     static R: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
     R.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Sizes of the per-resource camera maps, for the verbose map-size heartbeat.
+pub(crate) fn cam_map_sizes() -> String {
+    format!(
+        "cam: obs={} decode={} camsel_skip={} reject={} rej_logged={}",
+        observe_count().lock().map_or(0, |g| g.len()),
+        decode_counts().lock().map_or(0, |g| g.len()),
+        camsel_skip_logged().lock().map_or(0, |g| g.len()),
+        reject_counts().lock().map_or(0, |g| g.len()),
+        reject_logged().lock().map_or(0, |g| g.len()),
+    )
 }
 
 static WATCH_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -1171,8 +1192,12 @@ fn log_patch_signature(cam: &Camera, res: usize) {
         .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
         .lock()
         .map_or((0, 0), |mut g| {
+            if g.len() >= crate::RES_MAP_CAP {
+                g.clear();
+            }
             let e = g.entry(key).or_insert((0, std::collections::HashSet::new()));
             e.0 += 1;
+            crate::cap_clear_set(&mut e.1);
             e.1.insert(res);
             (e.0, e.1.len())
         });
@@ -1232,6 +1257,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     if patched_frames()
         .lock()
         .map_or(false, |mut g| {
+            crate::cap_clear(&mut g);
             if g.get(&res) == Some(&k) {
                 true // already examined this frame
             } else {
