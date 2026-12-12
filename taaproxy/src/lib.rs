@@ -128,6 +128,37 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     true
 }
 
+/// Diagnostic companion to `region_readable`: describe the first region in
+/// [ptr, ptr+len) that fails the check (VAD state/protect/size *at the failure
+/// moment*, not after the fact). Callers rate-limit it — it allocates.
+pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
+    let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
+    let end = ptr.wrapping_add(len);
+    let mut p = ptr;
+    while p < end {
+        let got = VirtualQuery(
+            p as *const c_void,
+            &raw mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>() as u32,
+        );
+        if got == 0 {
+            return format!("VQ-failed at {:x}", p);
+        }
+        if mbi.state != MEM_COMMIT
+            || mbi.region_size == 0
+            || mbi.protect & (PAGE_NOACCESS | PAGE_GUARD) != 0
+            || mbi.protect & PAGE_READABLE_MASK == 0
+        {
+            return format!(
+                "base={:x} region_size={:#x} state={:#x} protect={:#x} len={:#x}",
+                mbi.base_address as usize, mbi.region_size, mbi.state, mbi.protect, len
+            );
+        }
+        p = p.wrapping_add(mbi.region_size);
+    }
+    format!("all-readable len={:#x}", len)
+}
+
 #[must_use]
 pub fn log_lines() -> u32 {
     logger::log_lines()
@@ -223,6 +254,27 @@ pub(crate) fn init(first_call: &str) {
         // The logger must be registered before anything can log: from here on
         // every module uses the log crate's macros (see logger.rs).
         logger::init();
+        // Panic evidence: the abort class documented at RES_MAP_CAP (rust_oom /
+        // int 29h, ~3.5 min into a session) dies with its message on stderr,
+        // which a GUI process does not have. Route panics through the logger so
+        // a future abort is attributable to file:line in proxy.log, and through
+        // the crash trace when FC3_TAA_CRASHLOG is armed.
+        std::panic::set_hook(Box::new(|info| {
+            let payload = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "<non-string panic payload>".to_string());
+            let at = info.location().map_or_else(
+                || "?".to_string(),
+                |l| format!("{}:{}", l.file(), l.line()),
+            );
+            log::error!("panic: {payload} at {at}");
+            if crate::crashlog::enabled() && crate::logger::level_enabled(log::Level::Info) {
+                crate::crashlog::line(format!("panic: {payload} at {at}"));
+            }
+        }));
         let dir = our_module_dir();
         log::info!(
             "taaproxy loaded; first export call: {first_call}; module dir: {}",

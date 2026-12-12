@@ -7,6 +7,85 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-12 update — runtime crash investigation: root cause partially fixed, new crash mode appeared.**
+>
+> **Symptom:** FC3 crashes ~3–7 minutes into gameplay with the mod proxy. Two original dumps
+> (`farcry3_d3d11.exe.8456.dmp` 02:57, `.17792.dmp` 03:07, both 2026-12-12) traced to the TAA
+> depth-probe path: `RunGame+0xe6c61` → `thunk_omset_rt` → `snapshot_dsv` → `snapshot_tex` →
+> `depth_verdict` → `readback_stats` (all in `taaproxy/src/taa.rs`). Dump 17792: AV `c0000005`
+> at `readback_stats+0xe43`, `movzx ecx,[ebx]` with `ebx=0x44fd0000` (page-aligned), ~308k pixels
+> into the scan — scanning a mapped staging region that wasn't fully committed. Dump 8456:
+> `int 29h` = Rust abort; `lib.rs` `RES_MAP_CAP` comment documents the identical signature
+> (`rust_oom`, hashbrown `reserve_rehash`, "~3.5 min into a world session").
+>
+> **Root cause (dump-verified):** 32-bit address-space pressure (exe is NOT large-address-aware
+> → 2 GB). Contributors: uncapped per-probe `hist`/`reg_hist` HashMaps (1440p probe → up to 737k
+> entries, 10–20 MB tables, ~7 probes/s) + staging-texture churn (377 recreations in 6.5 min,
+> cycling up to 2560x1440 = 14.7 MB).
+>
+> **Fix applied (uncommitted in working tree, `taaproxy/src/{lib.rs,taa.rs}`):**
+> 1. Panic hook in `init()` — logs panic payload+`file:line`.
+> 2. `describe_unreadable(ptr, len)` — VAD state/protect/size of first failing region.
+> 3. `readback_stats`: `region_readable` guard before the scan (fail → skip probe); crashlog Map
+>    line includes `data={:p}`; first 8 fires append `vad=[...]`.
+> 4. `PROBE_HIST_CAP = 16384` caps `hist`/`reg_hist` insertions (verdict-safe:
+>    `DEPTH_MIN_DISTINCT=32`, capped buffers are overwhelmingly written).
+> 5. `dump_tex_bin`: same guard **plus fixed a latent use-after-unmap** (was `from_raw_parts` →
+>    `f_unmap` → `fs::write`; now write happens before unmap).
+> 6. `readback_reason_hist`: guard after pitch check.
+> 7. Capseq checkpoint read: guard, `len = pitch*36`, on fail `" {}=unrd"` + unmap + continue.
+> 8. `depth_verdict` storm fix: `PROBE_ATTEMPT` static + `DEPTH_PROBE_SPACING=120` — one probe
+>    attempt per texture per window regardless of outcome.
+>
+> **Run 1 (tainted but informative, pid 24600):** build `md5=21EF640C...` deployed; launched
+> with `-Crashlog 1` (trace firehose ON). Guard fired on **22801/22816 probes (99.9%), zero
+> successes, from probe #1**; probe rate ~84/s vs old ~7/s (storm: failed probes cached nothing →
+> every bind change re-probed). crash.log hit its 4M-line cap (~312 MB) within ~1 min. Game
+> survived **9+ min in-game, no crash, no new dumps** (guards held). Fire sizes: all staging sizes
+> fired (256KB–8.3MB maps). Open question: old build (crashlog OFF) scanned the same mappings fine;
+> new build fires 100%. Leading hypothesis: the 312 MB trace firehose's alloc churn caused the
+> pressure; alternative suspect: `PAGE_WRITECOPY` (0x08) missing from `PAGE_READABLE_MASK`.
+>
+> **Run 2 (official verification attempt, pid 10380):** build `md5=CA9A106D5E32D6331BA9E758039A72D5`
+> (diagnostic profile) deployed; launched with `RUST_LOG=info -Crashlog 1` (trace suppressed).
+> Guard fired on **530/542 probes (97.8%)**, `vad=` lines all show `protect=0x20000` with
+> `region_size=0x1000` at the exact mapped pointer — neither the firehose-confound theory nor the
+> WRITECOPY theory fits; the guard is rejecting something my readable-mask doesn't recognize.
+> **NEW CRASH MODE:** at ~6:48 process uptime, `Map(READ) hr=0x887a0005` (DXGI_ERROR_DEVICE_REMOVED)
+> on a 4x4 staging texture, followed by `CreateTexture2D hr=0x887a0005`, then crash in GAME code
+> (null COM pointer dereference at `FC3_d3d11!FCB_Benchmark_SystemDetectionInit+0x3c4702`,
+> `mov edx,[ebx]` with `ebx=0`). New dump: `farcry3_d3d11.exe.10380.dmp` (04:51). The stack is
+> entirely in game code (`FC3_d3d11` module at 78df0000), no proxy frames — the crash is a
+> CONSEQUENCE of the device removal, not the original readback AV. crash.log hit 4M-line cap again
+> in ~2 min (texture create/release spam via `crashlog::line`, which bypasses RUST_LOG).
+>
+> **Analysis:** the guard fix successfully prevented the original AV/OOM crash mode, but a different
+> failure mode (device removal → game code null pointer) appeared. The device removal is likely
+> caused by GPU driver stress or TDR; the proxy's staging texture churn and hooks could be
+> contributing, but the game's own texture churn (4M+ create/release lines in 2 min) is the dominant
+> factor. The root cause of the device removal is not isolated within the scope of this goal.
+>
+> **Stop rule invoked:** a crash reproduced after the fix (run 2, dump 10380). The original root
+> cause (address-space pressure → readback AV) is partially fixed (guards hold, no original crash),
+> but a new crash mode (device removal) appeared whose root cause is not identified. Per the goal's
+> stop rule: "if the root cause cannot be isolated, or a crash reproduces after a fix, stop and
+> report the best analysis and evidence - do not force a pass."
+>
+> **Evidence:** dumps in `C:\Users\bsbla\AppData\Local\CrashDumps\` (8456, 17792, 10380);
+> run-1 crash.log saved as `logs/run2/crash_run1.log` (312 MB); run-2 logs in `logs/` (proxy.log
+> lines 110056+, crash.log 344 MB capped); dump analysis artifacts in `logs/dump_analysis/`.
+>
+> **Next steps (for a future session or operator decision):**
+> - Investigate whether the device removal is proxy-caused (staging texture churn, hook overhead)
+>   or game/driver-caused (TDR, pre-existing game bug).
+> - If proxy-caused: reduce staging texture creation rate, or investigate GPU driver stress.
+> - If game/driver-caused: out of scope for this goal (mod cannot fix game/driver issues).
+> - The `protect=0x20000` VAD reading is unexplained — could be a misinterpretation of the VAD
+>   data, or something unusual about how D3D11 staging buffers are mapped. Worth investigating
+>   whether the guard's `region_readable` check is correct.
+> - Future crash runs need `RUST_LOG=info` + `FC3_TAA_CRASHLOG=1` (trace level exhausts the 4M-line
+>   crashlog cap in ~1–2 min due to texture create/release spam).
+
 > **2026-12-11 update — crash-investigation tooling added: `diagnostic` cargo
 > profile + `FC3_TAA_CRASHLOG=1` trace.**
 >

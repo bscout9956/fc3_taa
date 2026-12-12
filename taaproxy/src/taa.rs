@@ -1115,6 +1115,13 @@ const DEPTH_PROBE_SPACING: u32 = 120;
 /// which is stable for the lifetime of the resource.
 static DEPTH_VERDICT: OnceLock<Mutex<std::collections::HashMap<usize, (bool, u32)>>> =
     OnceLock::new();
+/// attachment -> last probe *attempt* at resolve #. A failed probe leaves no
+/// verdict in `DEPTH_VERDICT`, and attachments unbind thousands of times a
+/// second, so without this every bind change between resolves re-probes the
+/// same texture — the amplification loop measured during the crash-guard
+/// rollout (~84 probes/s vs the usual ~7). One attempt per attachment per
+/// spacing window, outcome or no outcome.
+static PROBE_ATTEMPT: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 static DEPTH_PROBE_LOGGED: AtomicU32 = AtomicU32::new(0);
 static DGATE_SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// Cap for the depth-candidate registry drain logs.
@@ -1285,6 +1292,21 @@ unsafe fn depth_verdict(
         if fresh {
             return Some(good);
         }
+    }
+    // Attempt rate limiter (see PROBE_ATTEMPT): a stale cache entry means the
+    // last attempt is older than the spacing window; a recent attempt with no
+    // cached verdict means it failed and must not be retried until the window
+    // expires, however many bind changes intervene.
+    {
+        let mut g = PROBE_ATTEMPT
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap();
+        crate::cap_clear(&mut g);
+        if g.get(&key).is_some_and(|&l| now.wrapping_sub(l) < DEPTH_PROBE_SPACING) {
+            return None;
+        }
+        g.insert(key, now);
     }
     let dev = crate::DEVICE.load(Ordering::Relaxed);
     if dev.is_null() || ctx.is_null() {
@@ -3374,8 +3396,17 @@ unsafe fn dump_tex_bin(
         return;
     }
     let pitch = msr.row_pitch as usize;
-    let bytes = std::slice::from_raw_parts(msr.data as *const u8, pitch * h as usize);
-    f_unmap(ctx, staging, 0);
+    let len = pitch * h as usize;
+    // Page-check before reading, same class as the probe guard in readback_stats.
+    if !crate::region_readable(msr.data as usize, len) {
+        log::info!(
+            "taa: [dump] {name} mapped region not readable (data={:p} len={len})",
+            msr.data
+        );
+        f_unmap(ctx, staging, 0);
+        return;
+    }
+    let bytes = std::slice::from_raw_parts(msr.data as *const u8, len);
     let path = format!("{dir}\\{name}.bin");
     match std::fs::write(&path, bytes) {
         Ok(()) => log::info!(
@@ -3383,6 +3414,9 @@ unsafe fn dump_tex_bin(
         ),
         Err(e) => log::info!("taa: [dump] {name} write failed: {e}"),
     }
+    // The read must finish before the mapping goes away: Unmap first leaves
+    // `bytes` pointing at decommitted memory (use-after-unmap on i686).
+    f_unmap(ctx, staging, 0);
 }
 
 static DUMP_TICK: AtomicU32 = AtomicU32::new(0);
@@ -3552,6 +3586,21 @@ impl ProbeVerdict {
 /// A cleared depth-stencil is one value; a nearly cleared one is two or three.
 const DEPTH_MIN_DISTINCT: usize = 32;
 
+/// Ceiling on distinct words recorded per probe histogram (`hist` and `reg_hist`).
+/// On i686 an uncapped histogram is an address-space bomb: a 2560x1440 probe
+/// samples ~737k pixels and can grow a hashbrown table toward 10-20 MB per call,
+/// several calls per second — the allocation-failure abort class documented at
+/// `crate::RES_MAP_CAP` (rust_oom / int 29h, dumps 8456/17792 era). Verdict-safe:
+/// a buffer that reaches 16384 distinct values is far past `DEPTH_MIN_DISTINCT`
+/// and overwhelmingly written, so the cap only turns `distinct` into a lower
+/// bound and freezes `dominant` — which can only push the off-mode share up,
+/// never flip a written verdict to uniform or vice versa. Capped buffers keep
+/// exact `sampled`/`nz`/spatial counts; only the distinct tallies saturate.
+const PROBE_HIST_CAP: usize = 16384;
+
+/// Rate-limit for the VAD detail on guard fires (`describe_unreadable` allocates).
+static UNREADABLE_LOGGED: AtomicU32 = AtomicU32::new(0);
+
 #[allow(clippy::many_single_char_names)]  // w/h are conventional width/height; short names in the dense readback loop
 #[allow(clippy::cast_sign_loss)]  // qi is a literal quad index in 0..=3
 #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
@@ -3634,8 +3683,8 @@ unsafe fn readback_stats(
     }
     // Crashlog: the readback's outcome — HRESULT and mapped geometry — on every
     // attempt, success or failure, so a failed probe is attributable.
-    cl!("readback map label={label} hr={hr:#x} row_pitch={} staging={}x{} frame={frame}",
-        msr.row_pitch, sdesc.width, sdesc.height);
+    cl!("readback map label={label} hr={hr:#x} row_pitch={} staging={}x{} data={:p} frame={frame}",
+        msr.row_pitch, sdesc.width, sdesc.height, msr.data);
     if hr != 0 || msr.data.is_null() {
         log::info!(
             "taa: [rb] {label} unmappable frame={frame}",
@@ -3653,7 +3702,28 @@ unsafe fn readback_stats(
         f_unmap(ctx, staging, 0);
         return None;
     }
-    let bytes = std::slice::from_raw_parts(msr.data as *const u8, pitch * rows);
+    let len = pitch * rows;
+    // On i686 a Map can answer success over a region that is not fully committed
+    // or readable (address-space pressure; the scan then faults at the commit
+    // cliff — dump farcry3_d3d11.exe.17792.dmp died mid-scan at a page-aligned
+    // mapped address). Same guard class as the camera reads: check pages before
+    // any read touches them, and skip the probe instead of dying.
+    if !crate::region_readable(msr.data as usize, len) {
+        cl!("readback unreadable label={label} frame={frame} data={:p} len={len}", msr.data);
+        let k = UNREADABLE_LOGGED.fetch_add(1, Ordering::Relaxed);
+        let vad = if k < 8 {
+            format!(" vad=[{}]", crate::describe_unreadable(msr.data as usize, len))
+        } else {
+            String::new()
+        };
+        log::info!(
+            "taa: [rb] {label} frame={frame} mapped region not fully readable (data={:p} pitch={pitch} rows={rows}){vad} — probe skipped",
+            msr.data
+        );
+        f_unmap(ctx, staging, 0);
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(msr.data as *const u8, len);
 
     let mut sum = [0u64; 4];
     let mut max = [0u8; 4];
@@ -3697,7 +3767,9 @@ unsafe fn readback_stats(
             // cleared attachment look written.
             if idx.is_multiple_of(5) {
                 let word = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
-                *hist.entry(word).or_insert(0) += 1;
+                if hist.len() < PROBE_HIST_CAP {
+                    *hist.entry(word).or_insert(0) += 1;
+                }
                 sampled += 1;
                 let band = if r < h / 4 {
                     0
@@ -3710,7 +3782,9 @@ unsafe fn readback_stats(
                 };
                 let reg = (band * 2 + u64::from(c >= w / 2)) as usize;
                 reg_sampled[reg] += 1;
-                *reg_hist.entry(((reg as u64) << 32) | u64::from(word)).or_insert(0) += 1;
+                if reg_hist.len() < PROBE_HIST_CAP {
+                    *reg_hist.entry(((reg as u64) << 32) | u64::from(word)).or_insert(0) += 1;
+                }
             }
             idx += 1;
             for (lane, &b) in px.iter().enumerate() {
@@ -3903,7 +3977,16 @@ unsafe fn readback_reason_hist(
         f_unmap(ctx, staging, 0);
         return;
     }
-    let bytes = std::slice::from_raw_parts(msr.data as *const u8, pitch * rows);
+    let len = pitch * rows;
+    if !crate::region_readable(msr.data as usize, len) {
+        log::info!(
+            "taa: [hist] frame={frame} mapped region not readable (data={:p} len={len}) — no histogram",
+            msr.data
+        );
+        f_unmap(ctx, staging, 0);
+        return;
+    }
+    let bytes = std::slice::from_raw_parts(msr.data as *const u8, len);
 
     // Byte order follows the format: 87 is B8G8R8A8_UNORM so lane 0 is blue, 28 is
     // R8G8B8A8_UNORM so lane 0 is red. Guessing either way would swap red and blue,
@@ -5541,10 +5624,13 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                         let _ = write!(parts, " {}=map{}", i, hr_name(hr));
                         continue;
                     }
-                    let bytes = std::slice::from_raw_parts(
-                        msr.data as *const u8,
-                        msr.row_pitch as usize * 36,
-                    );
+                    let len = msr.row_pitch as usize * 36;
+                    if !crate::region_readable(msr.data as usize, len) {
+                        let _ = write!(parts, " {}=unrd", i);
+                        f_unmap(ctx, t, 0);
+                        continue;
+                    }
+                    let bytes = std::slice::from_raw_parts(msr.data as *const u8, len);
                     let d = small_distinct(bytes, msr.row_pitch as usize, 64, 36);
                     f_unmap(ctx, t, 0);
                     let _ = write!(parts, " {i}={d}");
