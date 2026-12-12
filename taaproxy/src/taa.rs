@@ -24,7 +24,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use crate::{cl, log};
+use crate::{cl};
 
 type HRESULT = i32;
 
@@ -809,10 +809,10 @@ pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     drop(all);
     let k = ALL_TEX_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 400 {
-        log(format!(
+        log::info!(
             "taa: [alltex] #{} {:p} {}x{} fmt={} samples={} bind={:#x}",
             k, tex, desc.width, desc.height, desc.format, desc.sample_count, desc.bind_flags
-        ));
+        );
     }
 }
 
@@ -922,7 +922,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
     cl!("capture CreateTexture2D hr={:#x} tex={:p} {}x{} fmt={}", hr, new_tex, w, h, desc.format);
     if hr != 0 || new_tex.is_null() {
-        log(format!("taa: [capture] CreateTexture2D hr={}", hr_name(hr)));
+        log::info!("taa: [capture] CreateTexture2D hr={}", hr_name(hr));
         return false;
     }
 
@@ -936,7 +936,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     let hr2 = fsrv(dev, new_tex, &sdesc, &mut srv);
     cl!("capture CreateSRV hr={:#x} srv={:p} tex={:p}", hr2, srv, new_tex);
     if hr2 != 0 || srv.is_null() {
-        log(format!("taa: [capture] CreateSRV hr={}", hr_name(hr2)));
+        log::info!("taa: [capture] CreateSRV hr={}", hr_name(hr2));
         release(new_tex);
         return false;
     }
@@ -951,7 +951,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     CAPTURE_SRV.store(srv, Ordering::Relaxed);
     CAPTURE_W.store(w, Ordering::Relaxed);
     CAPTURE_H.store(h, Ordering::Relaxed);
-    log(format!("taa: [capture] {}x{} depth capture ready", w, h));
+    log::info!("taa: [capture] {}x{} depth capture ready", w, h);
     true
 }
 
@@ -962,16 +962,16 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     let dev = crate::DEVICE.load(Ordering::Relaxed);
     if dev.is_null() || ctx.is_null() {
         if CAPTURE_NULL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
-            log(format!(
+            log::info!(
                 "taa: [capture] skipped: dev={:p} ctx={:p}",
                 dev, ctx
-            ));
+            );
         }
         return;
     }
     if !ensure_capture(dev, w, h) {
         if CAPTURE_FAIL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
-            log("taa: [capture] setup failed; depth stays unavailable");
+            log::info!("taa: [capture] setup failed; depth stays unavailable");
         }
         return;
     }
@@ -999,10 +999,10 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
         let mut dd = Tex2DDesc::default();
         let fd2: TexGetDescFn = std::mem::transmute(*vt(ctex).add(TEX_GET_DESC));
         fd2(ctex, &mut dd);
-        log(format!(
+        log::info!(
             "taa: [dump] src fmt={} slot fmt={} src={:p} slot={:p}",
             sd.format, dd.format, tex, ctex
-        ));
+        );
         dump_tex_bin(dev, ctx, tex, w, h, sd.format, &format!("src_{}x{}", w, h));
         dump_tex_bin(dev, ctx, ctex, w, h, dd.format, &format!("slot_{}x{}", w, h));
     }
@@ -1018,7 +1018,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
             f_sc(ctx, st, ctex);
         }
         if seq < 4000 {
-            log(format!(
+            log::info!(
                 "taa: [capseq] seq={} frame={} src={:p} {}x{} dst={:p} cand={} ck={}",
                 seq,
                 RESOLVES.load(Ordering::Relaxed),
@@ -1028,7 +1028,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
                 ctex,
                 is_depth_candidate(tex),
                 idx
-            ));
+            );
         }
     }
     CAPTURE_TEX.store(ctex, Ordering::Relaxed);
@@ -1038,10 +1038,10 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
         let t = MDCAP_TICK.fetch_add(1, Ordering::Relaxed);
         if t % 120 == 0 {
             let n = RESOLVES.load(Ordering::Relaxed);
-            log(format!(
+            log::info!(
                 "taa: [mdcap] frame={n} src={:p} dst={:p} {}x{}",
                 tex, ctex, w, h
-            ));
+            );
         }
     }
     // Keep the borrowed SRV alias in step with the copied texture. ensure_capture only
@@ -1051,10 +1051,10 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     CAPTURE_W.store(w, Ordering::Relaxed);
     CAPTURE_H.store(h, Ordering::Relaxed);
     if CAPTURE_FIRST_LOGGED.swap(1, Ordering::Relaxed) == 0 {
-        log(format!(
+        log::info!(
             "taa: [capture] first copy issued {}x{} src={:p}",
             w, h, tex
-        ));
+        );
     }
     CAPTURE_SRC.store(tex as usize as u64, Ordering::Relaxed);
     CAPTURED.store(1, Ordering::Relaxed);
@@ -1142,6 +1142,17 @@ static OMIC_USED: AtomicU32 = AtomicU32::new(0);
 const OMIC_FRAME_SPACING: u32 = 2;
 /// texture -> frame of its last fresh [omic] probe.
 static OMIC_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
+
+/// Sizes of the per-resource TAA maps, for the verbose map-size heartbeat.
+pub(crate) fn taa_map_sizes() -> String {
+    format!(
+        "taa: snap={} verdict={} mdprobe={} omic={}",
+        SNAP_STATS.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        DEPTH_VERDICT.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        MDPROBE_LAST.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        OMIC_LAST.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+    )
+}
 /// Per-size frame stamp of the last *written* capture, used by the marker bind
 /// to prefer a fresh full-res depth view over a stale one.
 static CAP_WRITTEN_FRAME: OnceLock<Mutex<std::collections::HashMap<(u32, u32), u32>>> =
@@ -1211,7 +1222,7 @@ unsafe fn present_depth_probe(dev: *mut c_void, ctx: *mut c_void) {
             now,
         );
         if let Some(s) = stats {
-            log(format!(
+            log::info!(
                 "taa: [mdpres] frame={} tex={:p} {}x{} distinct={} dominant={}/{} good={}",
                 now,
                 tex,
@@ -1221,7 +1232,7 @@ unsafe fn present_depth_probe(dev: *mut c_void, ctx: *mut c_void) {
                 s.dominant,
                 s.sampled,
                 s.writes_depth()
-            ));
+            );
         }
     }
 }
@@ -1279,7 +1290,7 @@ unsafe fn depth_verdict(
     if marker_depth_mode() {
         let t = MDVERDICT_TICK.fetch_add(1, Ordering::Relaxed);
         if t % 120 == 0 {
-            log(format!(
+            log::info!(
                 "taa: [mdverdict] frame={now} {:x} {}x{} distinct={} dominant={}/{}",
                 key,
                 w,
@@ -1287,17 +1298,20 @@ unsafe fn depth_verdict(
                 stats.distinct,
                 stats.dominant,
                 stats.sampled
-            ));
+            );
         }
     }
-    DEPTH_VERDICT
-        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-        .lock()
-        .unwrap()
-        .insert(key, (good, now));
+    {
+        let mut g = DEPTH_VERDICT
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap();
+        crate::cap_clear(&mut g);
+        g.insert(key, (good, now));
+    }
     let k = DEPTH_PROBE_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 64 {
-        log(format!(
+        log::info!(
             "taa: [dgate] {:x} {}x{} fmt={} {} (dominant {}/{}, distinct {}, painted {})",
             key,
             w,
@@ -1308,7 +1322,7 @@ unsafe fn depth_verdict(
             stats.sampled,
             stats.distinct,
             stats.nz
-        ));
+        );
     }
     Some(good)
 }
@@ -1428,6 +1442,7 @@ pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
     {
         let mut last =
             OMIC_LAST.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+        crate::cap_clear(&mut last);
         let due = last
             .get(&(tex as usize))
             .map_or(true, |&l| now.wrapping_sub(l) >= OMIC_FRAME_SPACING);
@@ -1457,10 +1472,10 @@ pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
     );
     if let Some(s) = stats {
         let good = s.writes_depth();
-        log(format!(
+        log::info!(
             "taa: [omic] frame={} ctx={:p} tex={:p} {}x{} distinct={} dominant={}/{} good={}",
             now, ctx, tex, d.width, d.height, s.distinct, s.dominant, s.sampled, good
-        ));
+        );
         if good {
             capture_depth(ctx, tex, d.width, d.height);
             let mut m = CAP_WRITTEN_FRAME
@@ -1537,10 +1552,10 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
             if crate::cfg::s58cap() {
                 let k = S58CAP_LOGGED.fetch_add(1, Ordering::Relaxed);
                 if k < 400 {
-                    log(format!(
+                    log::info!(
                         "taa: [s58cap] capture #{} frame={} src={:p} tex={:p} {}x{}",
                         k, now, ctx, tex, d.width, d.height
-                    ));
+                    );
                 }
             }
             return;
@@ -1579,6 +1594,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
             .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
             .lock()
             .unwrap();
+        crate::cap_clear(&mut last);
         let due = last
             .get(&(tex as usize))
             .map_or(true, |&l| now.wrapping_sub(l) >= MDPROBE_FRAME_SPACING);
@@ -1602,7 +1618,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
                 );
                 if let Some(s) = stats {
                     let verdict = s.writes_depth();
-                    log(format!(
+                    log::info!(
                         "taa: [mdprobe] frame={} src={} ctx={:p} imm={} tex={:p} {}x{} distinct={} dominant={}/{} good={}",
                         now,
                         src,
@@ -1615,7 +1631,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
                         s.dominant,
                         s.sampled,
                         verdict
-                    ));
+                    );
                     good = Some(verdict);
                 }
             }
@@ -1654,10 +1670,10 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
         let t = MDSNAP_TICK.fetch_add(1, Ordering::Relaxed);
         if t % 120 == 0 {
             let n = RESOLVES.load(Ordering::Relaxed);
-            log(format!(
+            log::info!(
                 "taa: [mdsnap] frame={n} src={src} ctx={:p} tex={:p} {}x{} fmt={} good={:?} rank={} best={} take={}",
                 ctx, tex, d.width, d.height, d.format, good, rank, best, take
-            ));
+            );
         }
         // Per-context activity summary: which contexts issue OM state changes and
         // which actually issue geometry. Answers "is the scene-rendering context
@@ -1666,7 +1682,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
             let om = crate::thunks::om_per_ctx();
             let (seen, with_dsv, ctxs) = crate::thunks::draw_stats();
             let (w_di, w_dii, w_omrt, w_ecl, w_cdc, w_gic) = crate::thunks::wrap_stats();
-            log(format!(
+            log::info!(
                 "taa: [mdctx] frame={} om_per_ctx={:?} draws seen={} with_dsv={} ecl={} draw_ctxs={:?} wrap di={} dii={} omrt={} ecl={} cdc={} gic={}",
                 RESOLVES.load(Ordering::Relaxed),
                 om,
@@ -1680,16 +1696,16 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
                 w_ecl,
                 w_cdc,
                 w_gic
-            ));
+            );
         }
     }
     if !take {
         let k = DGATE_SKIP_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 24 {
-            log(format!(
+            log::info!(
                 "taa: [dgate] skip capture {:x} {}x{} fmt={} good={:?} rank={} best={}",
                 tex as usize, d.width, d.height, d.format, good, rank, best
-            ));
+            );
         }
         return;
     }
@@ -1735,14 +1751,14 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
                         &format!("xchk_cap{k}"), RESOLVES.load(Ordering::Relaxed),
                     );
                     match (src, cp) {
-                        (Some(a), Some(b)) => log(format!(
+                        (Some(a), Some(b)) => log::info!(
                             "taa: [xchk] {} src={:x} cap={:p} distinct {} vs {} dominant {}/{} vs {}/{} -> {}",
                             format!("{}x{}", d.width, d.height),
                             tex as usize, cap, a.distinct, b.distinct,
                             a.dominant, a.sampled, b.dominant, b.sampled,
                             if a.writes_depth() == b.writes_depth() { "AGREE" } else { "DIVERGE" },
-                        )),
-                        _ => log("taa: [xchk] readback unavailable"),
+                        ),
+                        _ => log::info!("taa: [xchk] readback unavailable"),
                     }
                 }
             }
@@ -1750,10 +1766,10 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     }
     let k = SNAP_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 2000 {
-        log(format!(
+        log::info!(
             "taa: [snap] snapshot #{} src={:p} {}x{} fmt={} samples={}",
             k, tex, d.width, d.height, d.format, d.sample_count
-        ));
+        );
     }
     // ReShade's generic depth addon resets its bookkeeping at three kinds of event,
     // not one: ClearDepthStencilView, a fullscreen draw, and unbinding the DSV. FC3
@@ -1771,6 +1787,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
         let seen = SNAP_STATS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
         let count = {
             let mut guard = seen.lock().unwrap();
+            crate::cap_clear(&mut guard);
             let slot = guard.entry(tex as usize).or_insert(0);
             *slot += 1;
             *slot
@@ -1813,10 +1830,10 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
         src = "local";
     }
     if dsv.is_null() {
-        log(format!(
+        log::info!(
             "taa: [dsv] frame={} LAST_DSV is null (no DSV bound yet)",
             frame
-        ));
+        );
         return;
     }
     let mut res: *mut c_void = std::ptr::null_mut();
@@ -1824,13 +1841,13 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
         std::mem::transmute(*vt(dsv).add(DSV_GET_RESOURCE));
     f_res(dsv, &mut res);
     if res.is_null() {
-        log(format!("taa: [dsv] frame={} GetResource null", frame));
+        log::info!("taa: [dsv] frame={} GetResource null", frame);
         return;
     }
     let _res = OwnedRef(res);
     let tex = qi(res, &IID_ID3D11_TEXTURE2D);
     if tex.is_null() {
-        log(format!("taa: [dsv] frame={} resource is not ID3D11Texture2D", frame));
+        log::info!("taa: [dsv] frame={} resource is not ID3D11Texture2D", frame);
         return;
     }
     let _tex = OwnedRef(tex);
@@ -1839,11 +1856,11 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
         std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
     f_desc(tex, &mut desc);
     let held = DEPTH_TEX.load(Ordering::Relaxed);
-    log(format!(
+    log::info!(
         "taa: [dsv] frame={} tex={:p} fmt={} {}x{} samples={} held={:?} same={} src={}",
         frame, tex, desc.format, desc.width, desc.height, desc.sample_count,
         held, tex == held, src
-    ));
+    );
     readback_stats(dev, ctx, tex, desc.width, desc.height, desc.format, "dsv", frame);
 }
 
@@ -1863,7 +1880,7 @@ pub unsafe fn note_clear_dsv(
     f_res(dsv, &mut res);
     if res.is_null() {
         if CLEAR_NO_RES_LOGGED.swap(1, Ordering::Relaxed) == 0 {
-            log("taa: [clear] GetResource returned null");
+            log::info!("taa: [clear] GetResource returned null");
         }
         return;
     }
@@ -1871,7 +1888,7 @@ pub unsafe fn note_clear_dsv(
     let tex = qi(res, &IID_ID3D11_TEXTURE2D);
     if tex.is_null() {
         if CLEAR_NOT_TEX_LOGGED.swap(1, Ordering::Relaxed) == 0 {
-            log("taa: [clear] clear target is not ID3D11Texture2D");
+            log::info!("taa: [clear] clear target is not ID3D11Texture2D");
         }
         return;
     }
@@ -1886,11 +1903,11 @@ pub unsafe fn note_clear_dsv(
     // that never fires and a gate that silently misses are tellable apart.
     let n = CLEAR_CALL_LOGGED.fetch_add(1, Ordering::Relaxed);
     if n < 10 {
-        log(format!(
+        log::info!(
             "taa: [clear-dbg] #{} tex={:p} fmt={} {}x{} samples={} bind={:#x} back={}x{} ctx={:p}",
             n, tex, desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags,
             BACK_W.load(Ordering::Relaxed), BACK_H.load(Ordering::Relaxed), ctx
-        ));
+        );
     }
 
     // Production path. Only a typeless, single-sample, back-buffer-sized depth
@@ -1927,11 +1944,11 @@ pub unsafe fn note_clear_dsv(
         // Logging the context alongside CTX answers whether this is the immediate
         // context: a deferred context would record for later execution and its
         // staging readback would need different handling.
-        log(format!(
+        log::info!(
             "taa: [clear] target tex={:p} fmt={} {}x{} samples={} bind={:#x} ctx={:p} immediate={:?}",
             tex, desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags,
             ctx, crate::CTX.load(Ordering::Relaxed)
-        ));
+        );
     }
 
     if CLEAR_BURST.load(Ordering::Relaxed) == 0 {
@@ -1986,11 +2003,11 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
         let new_matches = desc.width == bw && desc.height == bh;
         if held_matches && !new_matches {
             if DEPTH_REFUSE_LOGGED.fetch_add(1, Ordering::Relaxed) < 3 {
-                log(format!(
+                log::info!(
                     "taa: keeping {}x{} depth over new {}x{} (back buffer {}x{})",
                     DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed),
                     desc.width, desc.height, bw, bh
-                ));
+                );
             }
             return;
         }
@@ -2002,11 +2019,11 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
         if all.len() >= DEPTH_ALL_CAP {
             let k = DEPTH_REG_DRAIN_LOGGED.fetch_add(1, Ordering::Relaxed);
             if k < 8 {
-                log(format!(
+                log::info!(
                     "taa: [mdcapall] frame={} registry full at {}, draining oldest",
                     RESOLVES.load(Ordering::Relaxed),
                     DEPTH_ALL_CAP
-                ));
+                );
             }
             for c in all.drain(..) {
                 release(c.1.0);
@@ -2017,10 +2034,10 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
         // Sample count is measured, not assumed: a multisampled depth attachment
         // cannot be copied into a single-sample staging texture, and guessing that
         // branch was wrong would hide the one buffer that holds the scene depth.
-        log(format!(
+        log::info!(
             "taa: [depthcand] {:p} {}x{} fmt={} samples={} usage={:#x} bind={:#x}",
             tex, desc.width, desc.height, desc.format, desc.sample_count, desc.usage, desc.bind_flags
-        ));
+        );
     }
     drop(all);
 
@@ -2031,10 +2048,10 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
         }
         seen.push(key);
         drop(seen);
-        log(format!(
+        log::info!(
             "taa: depth-bound texture tex={:p} fmt={} {}x{} samples={} bind={:#x}",
             tex, desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags
-        ));
+        );
     }
     if desc.sample_count != 1 {
         // Multisampled depth cannot be SRV'd; keep looking.
@@ -2042,7 +2059,7 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     }
     let held = qi(tex, &IID_ID3D11_RESOURCE);
     if held.is_null() {
-        log("taa: depth texture QI(ID3D11Resource) failed");
+        log::info!("taa: depth texture QI(ID3D11Resource) failed");
         return;
     }
     release(DEPTH_TEX.swap(held, Ordering::Relaxed));
@@ -2130,10 +2147,10 @@ const CLEAR_BURST_LEN: u32 = 40;
 /// taken across a session.
 pub fn arm_clear_burst() {
     CLEAR_BURST.store(CLEAR_BURST_LEN, Ordering::Relaxed);
-    log(format!(
+    log::info!(
         "### CLEAR BURST ARMED — next {} depth clears snapshotted",
         CLEAR_BURST_LEN
-    ));
+    );
 }
 
 /// Depth-rejection threshold, `gResolve.y`. The shader rejects history whose depth
@@ -2206,7 +2223,7 @@ fn note_swapchain(swapchain: *mut c_void) {
     let ptr = swapchain as usize;
     if !seen.contains(&ptr) {
         seen.push(ptr);
-        log(format!("taa: swapchain #{} obj={ptr:#x}", seen.len()));
+        log::info!("taa: swapchain #{} obj={ptr:#x}", seen.len());
     }
 }
 
@@ -2276,10 +2293,10 @@ pub fn toggle_runtime() -> bool {
     if !paused {
         CLEAR_REQUESTED.store(1, Ordering::Relaxed);
     }
-    log(format!(
+    log::info!(
         "taa: runtime toggle -> TAA {}",
         if paused { "OFF (F9)" } else { "ON (F9)" }
-    ));
+    );
     paused
 }
 
@@ -2300,13 +2317,13 @@ fn env_enabled() -> bool {
         } else {
             "FULL"
         };
-        log(format!(
+        log::info!(
             "taa: FC3_TAA={} -> resolve pass {} [mode={}] readback={}",
             if on { "1" } else { "0" },
             if on { "ENABLED" } else { "disabled (default)" },
             mode,
             diag_readback()
-        ));
+        );
     }
     on
 }
@@ -2406,7 +2423,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
 
     let mut vs = std::ptr::null_mut();
     let hr = fvs(dev, VS_DEPTH.as_ptr(), VS_DEPTH.len(), nulls.as_ptr(), &mut vs);
-    log(format!("taa: CreateVertexShader(depth) hr={} {}", hr_name(hr), if vs.is_null() { "null" } else { "ok" }));
+    log::info!("taa: CreateVertexShader(depth) hr={} {}", hr_name(hr), if vs.is_null() { "null" } else { "ok" });
     if hr != 0 || vs.is_null() {
         return false;
     }
@@ -2414,7 +2431,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
 
     let mut ps = std::ptr::null_mut();
     let hr = fps(dev, PS_DEPTH.as_ptr(), PS_DEPTH.len(), nulls.as_ptr(), &mut ps);
-    log(format!("taa: CreatePixelShader(depth) hr={} {}", hr_name(hr), if ps.is_null() { "null" } else { "ok" }));
+    log::info!("taa: CreatePixelShader(depth) hr={} {}", hr_name(hr), if ps.is_null() { "null" } else { "ok" });
     if hr != 0 || ps.is_null() {
         return false;
     }
@@ -2423,14 +2440,14 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
     let mut vs = std::ptr::null_mut();
     let hr = fvs(dev, VS_NODEPTH.as_ptr(), VS_NODEPTH.len(), nulls.as_ptr(), &mut vs);
     if hr != 0 || vs.is_null() {
-        log(format!("taa: CreateVertexShader(nodepth) hr={}", hr_name(hr)));
+        log::info!("taa: CreateVertexShader(nodepth) hr={}", hr_name(hr));
         return false;
     }
     VS_NODEPTH_OBJ.store(vs, Ordering::Relaxed);
 
     let mut ps = std::ptr::null_mut();
     let hr = fps(dev, PS_NODEPTH.as_ptr(), PS_NODEPTH.len(), nulls.as_ptr(), &mut ps);
-    log(format!("taa: CreatePixelShader(nodepth) hr={}", hr_name(hr)));
+    log::info!("taa: CreatePixelShader(nodepth) hr={}", hr_name(hr));
     if hr != 0 || ps.is_null() {
         return false;
     }
@@ -2456,7 +2473,7 @@ unsafe fn create_diag_shaders(dev: *mut c_void) {
         let mut vs = std::ptr::null_mut();
         let hr = fvs(dev, blob_vs.as_ptr(), blob_vs.len(), nulls.as_ptr(), &mut vs);
         if hr != 0 || vs.is_null() {
-            log(format!("taa: {} VS hr={} null={}", name, hr_name(hr), vs.is_null()));
+            log::info!("taa: {} VS hr={} null={}", name, hr_name(hr), vs.is_null());
         } else {
             slot_vs.store(vs, Ordering::Relaxed);
         }
@@ -2464,19 +2481,19 @@ unsafe fn create_diag_shaders(dev: *mut c_void) {
         let mut ps = std::ptr::null_mut();
         let hr = fps(dev, blob_ps.as_ptr(), blob_ps.len(), nulls.as_ptr(), &mut ps);
         if hr != 0 || ps.is_null() {
-            log(format!("taa: {} PS hr={} null={}", name, hr_name(hr), ps.is_null()));
+            log::info!("taa: {} PS hr={} null={}", name, hr_name(hr), ps.is_null());
         } else {
             slot_ps.store(ps, Ordering::Relaxed);
         }
     }
-    log(format!(
+    log::info!(
         "taa: diag shaders vs=({},{},{}) ps=({},{})",
         !DIAG_CONST_VS_OBJ.load(Ordering::Relaxed).is_null(),
         !DIAG_PASS_VS_OBJ.load(Ordering::Relaxed).is_null(),
         !DIAG_VB_VS_OBJ.load(Ordering::Relaxed).is_null(),
         !DIAG_CONST_PS_OBJ.load(Ordering::Relaxed).is_null(),
         !DIAG_PASS_PS_OBJ.load(Ordering::Relaxed).is_null()
-    ));
+    );
 
     create_diag_vb(dev);
 }
@@ -2510,12 +2527,12 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
     // when a 24-byte initial-data blob was passed. The vertices go up through Map
     // instead, which is the path the constant buffer already proves works.
     let hr = fbuf(dev, &bdesc, std::ptr::null(), &mut vb);
-    log(format!(
+    log::info!(
         "taa: CreateBuffer(diagvb {} bytes vertex, dynamic) hr={} obj={:p}",
         bdesc.byte_width,
         hr_name(hr),
         vb
-    ));
+    );
     if hr != 0 || vb.is_null() {
         return;
     }
@@ -2534,7 +2551,7 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
         depth_pitch: 0,
     };
     if ctx.is_null() {
-        log("taa: diagvb: no immediate context, vertices left uninitialised".to_string());
+        log::info!("taa: diagvb: no immediate context, vertices left uninitialised");
         return;
     }
     let f_map: MapFn = std::mem::transmute(*vt(ctx).add(CTX_MAP));
@@ -2554,16 +2571,16 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
             std::mem::size_of_val(&CORNERS),
         );
         f_unmap(ctx, vb, 0);
-        log(format!(
+        log::info!(
             "taa: diagvb vertices uploaded hr=0x0 data={:p}",
             msr.data
-        ));
+        );
     } else {
-        log(format!(
+        log::info!(
             "taa: diagvb Map(hr={}) data={:p} — vertices left uninitialised",
             hr_name(hr),
             msr.data
-        ));
+        );
         return;
     }
     DIAG_VB_BUF.store(vb, Ordering::Relaxed);
@@ -2587,12 +2604,12 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
         DIAG_VB_VS.len(),
         &mut il,
     );
-    log(format!(
+    log::info!(
         "taa: CreateInputLayout(POS/R32G32_FLOAT stride {}) hr={} obj={:p}",
         STRIDE,
         hr_name(hr),
         il
-    ));
+    );
     if hr == 0 && !il.is_null() {
         DIAG_VB_IL.store(il, Ordering::Relaxed);
     }
@@ -2614,7 +2631,7 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
     };
     let mut sampler = std::ptr::null_mut();
     let hr = fs(dev, &sdesc, &mut sampler);
-    log(format!("taa: CreateSamplerState hr={}", hr_name(hr)));
+    log::info!("taa: CreateSamplerState hr={}", hr_name(hr));
     if hr != 0 || sampler.is_null() {
         return false;
     }
@@ -2632,12 +2649,12 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
     ldesc.min_lod = 0.0;
     let mut sampler_lin = std::ptr::null_mut();
     let hr = fs(dev, &ldesc, &mut sampler_lin);
-    log(format!("taa: CreateSamplerState(linear) hr={}", hr_name(hr)));
+    log::info!("taa: CreateSamplerState(linear) hr={}", hr_name(hr));
     if hr == 0 && !sampler_lin.is_null() {
         SAMPLER_LINEAR.store(sampler_lin, Ordering::Relaxed);
     } else {
         SAMPLER_LINEAR.store(sampler, Ordering::Relaxed);
-        log("taa: WARNING linear history sampler unavailable; history falls back to point");
+        log::warn!("taa: WARNING linear history sampler unavailable; history falls back to point");
     }
 
     // Cull NONE: the fullscreen triangle is wound clockwise on screen, and with
@@ -2654,7 +2671,7 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
     };
     let mut rs = std::ptr::null_mut();
     let hr = frs(dev, &rdesc, &mut rs);
-    log(format!("taa: CreateRasterizerState(cull=none) hr={}", hr_name(hr)));
+    log::info!("taa: CreateRasterizerState(cull=none) hr={}", hr_name(hr));
     if hr != 0 || rs.is_null() {
         return false;
     }
@@ -2672,11 +2689,11 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
     };
     let mut cb = std::ptr::null_mut();
     let hr = fbuf(dev, &bdesc, std::ptr::null_mut(), &mut cb);
-    log(format!(
+    log::info!(
         "taa: CreateBuffer(cb {} bytes) hr={}",
         bdesc.byte_width,
         hr_name(hr)
-    ));
+    );
     if hr != 0 || cb.is_null() {
         return false;
     }
@@ -2734,7 +2751,7 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
                 // not). Try again on a later present, up to a bounded budget.
                 let n = DEPTH_PROBE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                 if n + 1 == DEPTH_PROBE_BUDGET {
-                    log("taa: no depth-stencil texture after 30 presents; jitter-only variant");
+                    log::info!("taa: no depth-stencil texture after 30 presents; jitter-only variant");
                     DEPTH_MODE.store(1, Ordering::Relaxed);
                 }
                 return;
@@ -2745,10 +2762,10 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
                 (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed))
             };
             if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
-                log(format!(
+                log::info!(
                     "taa: depth {}x{} != back buffer {}x{}; not using it this frame",
                     dw, dh, bw, bh
-                ));
+                );
             }
             return;
         }
@@ -2777,21 +2794,21 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
         desc.mip_levels = u32::MAX;
         let mut srv = std::ptr::null_mut();
         let hr = fsrv(dev, tex, &desc, &mut srv);
-        log(format!("taa: depth SRV probe fmt={fmt} hr={}", hr_name(hr)));
+        log::info!("taa: depth SRV probe fmt={fmt} hr={}", hr_name(hr));
         if hr == 0 && !srv.is_null() {
             DEPTH_SRV.store(srv, Ordering::Relaxed);
             DEPTH_MODE.store(2, Ordering::Relaxed);
-            log(format!(
+            log::info!(
                 "taa: depth reprojection AVAILABLE via SRV format {fmt} src={} tex={:p} {}x{}",
                 if using_capture { "capture" } else { "live" },
                 tex,
                 bw,
                 bh
-            ));
+            );
             return;
         }
     }
-    log("taa: depth buffer is not SRV-readable; falling back to the jitter-only variant");
+    log::info!("taa: depth buffer is not SRV-readable; falling back to the jitter-only variant");
     DEPTH_MODE.store(1, Ordering::Relaxed);
 }
 
@@ -2802,20 +2819,20 @@ unsafe fn ensure_init(dev: *mut c_void) -> bool {
     if INIT_TRIED.swap(1, Ordering::Relaxed) != 0 {
         return false;
     }
-    log("taa: initialising resolve pass");
+    log::info!("taa: initialising resolve pass");
     if !create_shaders(dev) {
-        log("taa: shader creation failed; resolve disabled");
+        log::info!("taa: shader creation failed; resolve disabled");
         return false;
     }
     if !create_state_objects(dev) {
-        log("taa: state object creation failed; resolve disabled");
+        log::info!("taa: state object creation failed; resolve disabled");
         return false;
     }
     if diag_readback() {
         map_selftest(dev);
     }
     READY.store(1, Ordering::Relaxed);
-    log("taa: resolve pass initialised");
+    log::info!("taa: resolve pass initialised");
     true
 }
 
@@ -2840,10 +2857,10 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     {
         return true;
     }
-    log(format!(
+    log::info!(
         "taa: (re)creating history buffers {}x{} fmt={} (was {}x{} fmt={})",
         w, h, fmt, cw, ch, cf
-    ));
+    );
 
     for i in 0..2 {
         release(HIST_RTV[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
@@ -2876,7 +2893,7 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         let mut tex = std::ptr::null_mut();
         let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut tex);
         if hr != 0 || tex.is_null() {
-            log(format!("taa: CreateTexture2D(history {i}) hr={}", hr_name(hr)));
+            log::info!("taa: CreateTexture2D(history {i}) hr={}", hr_name(hr));
             return false;
         }
         HIST_TEX[i].store(tex, Ordering::Relaxed);
@@ -2887,7 +2904,7 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         rdesc.view_dimension = RTV_DIM_TEXTURE2D;
         let hr = frtv(dev, tex, &rdesc, &mut rtv);
         if hr != 0 || rtv.is_null() {
-            log(format!("taa: CreateRenderTargetView(history {i}) hr={}", hr_name(hr)));
+            log::info!("taa: CreateRenderTargetView(history {i}) hr={}", hr_name(hr));
             return false;
         }
         HIST_RTV[i].store(rtv, Ordering::Relaxed);
@@ -2900,7 +2917,7 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         sdesc.mip_levels = u32::MAX;
         let hr = fsrv(dev, tex, &sdesc, &mut srv);
         if hr != 0 || srv.is_null() {
-            log(format!("taa: CreateSRV(history {i}) hr={}", hr_name(hr)));
+            log::info!("taa: CreateSRV(history {i}) hr={}", hr_name(hr));
             return false;
         }
         HIST_SRV[i].store(srv, Ordering::Relaxed);
@@ -2948,7 +2965,7 @@ unsafe fn clear_history() {
     // The buffers now hold cleared black, which is not history. `upload_params` holds the
     // next frame at weight 0 rather than blending it in.
     HIST_VALID.store(false, Ordering::Relaxed);
-    log("taa: history buffers cleared");
+    log::info!("taa: history buffers cleared");
 }
 
 /// Copy the freshly-cleared ping-pong slot 0 into the SRV-only history texture. Render thread
@@ -3013,7 +3030,7 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let mut new_tex = std::ptr::null_mut();
     let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
     if hr != 0 || new_tex.is_null() {
-        log(format!("taa: CreateTexture2D(source) hr={}", hr_name(hr)));
+        log::info!("taa: CreateTexture2D(source) hr={}", hr_name(hr));
         return false;
     }
     SRC_TEX.store(new_tex, Ordering::Relaxed);
@@ -3026,7 +3043,7 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let mut srv = std::ptr::null_mut();
     let hr = fsrv(dev, new_tex, &sdesc, &mut srv);
     if hr != 0 || srv.is_null() {
-        log(format!("taa: CreateSRV(source) hr={}", hr_name(hr)));
+        log::info!("taa: CreateSRV(source) hr={}", hr_name(hr));
         return false;
     }
     SRC_SRV.store(srv, Ordering::Relaxed);
@@ -3034,7 +3051,7 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     SRC_W.store(w, Ordering::Relaxed);
     SRC_H.store(h, Ordering::Relaxed);
     SRC_FMT.store(fmt, Ordering::Relaxed);
-    log(format!("taa: source mirror {}x{} fmt={}", w, h, fmt));
+    log::info!("taa: source mirror {}x{} fmt={}", w, h, fmt);
     true
 }
 
@@ -3069,14 +3086,14 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         let mut t = std::ptr::null_mut();
         let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut t);
         if hr != 0 || t.is_null() {
-            log(format!("taa: CreateTexture2D(ring{i}) hr={}", hr_name(hr)));
+            log::info!("taa: CreateTexture2D(ring{i}) hr={}", hr_name(hr));
             return false;
         }
         RING_TEX[i].store(t, Ordering::Relaxed);
         let mut s = std::ptr::null_mut();
         let hr = fsrv(dev, t, &sdesc, &mut s);
         if hr != 0 || s.is_null() {
-            log(format!("taa: CreateSRV(ring{i}) hr={}", hr_name(hr)));
+            log::info!("taa: CreateSRV(ring{i}) hr={}", hr_name(hr));
             return false;
         }
         RING_SRV[i].store(s, Ordering::Relaxed);
@@ -3084,7 +3101,7 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     RING_W.store(w, Ordering::Relaxed);
     RING_H.store(h, Ordering::Relaxed);
     RING_FMT.store(fmt, Ordering::Relaxed);
-    log(format!("taa: cyclic ring {}x{} fmt={}", w, h, fmt));
+    log::info!("taa: cyclic ring {}x{} fmt={}", w, h, fmt);
     true
 }
 
@@ -3141,7 +3158,7 @@ unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let mut new_tex = std::ptr::null_mut();
     let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
     if hr != 0 || new_tex.is_null() {
-        log(format!("taa: CreateTexture2D(histcopy) hr={}", hr_name(hr)));
+        log::info!("taa: CreateTexture2D(histcopy) hr={}", hr_name(hr));
         return false;
     }
     HIST_COPY_TEX.store(new_tex, Ordering::Relaxed);
@@ -3154,7 +3171,7 @@ unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let mut srv = std::ptr::null_mut();
     let hr = fsrv(dev, new_tex, &sdesc, &mut srv);
     if hr != 0 || srv.is_null() {
-        log(format!("taa: CreateSRV(histcopy) hr={}", hr_name(hr)));
+        log::info!("taa: CreateSRV(histcopy) hr={}", hr_name(hr));
         return false;
     }
     HIST_COPY_SRV.store(srv, Ordering::Relaxed);
@@ -3167,10 +3184,10 @@ unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     HIST_COPY_H.store(h, Ordering::Relaxed);
     HIST_COPY_FMT.store(fmt, Ordering::Relaxed);
     if !HIST_COPY_LOGGED.swap(true, Ordering::Relaxed) {
-        log(format!(
+        log::info!(
             "taa: histcopy SRV-only history {}x{} fmt={} tex={:p} srv={:p}",
             w, h, fmt, new_tex, srv
-        ));
+        );
     }
     true
 }
@@ -3190,7 +3207,7 @@ unsafe fn map_selftest(dev: *mut c_void) {
         std::mem::transmute(*vt(dev).add(DEV_GET_IMMEDIATE_CONTEXT));
     f_get_ctx(dev, &mut ctx);
     if ctx.is_null() {
-        log("taa: [maptest] no immediate context");
+        log::info!("taa: [maptest] no immediate context");
         return;
     }
 
@@ -3220,10 +3237,10 @@ unsafe fn map_selftest(dev: *mut c_void) {
         let mut tex = std::ptr::null_mut();
         let chr = ftex(dev, &desc, std::ptr::null_mut(), &mut tex);
         if chr != 0 || tex.is_null() {
-            log(format!(
+            log::info!(
                 "taa: [maptest] {name} CreateTexture2D hr={}",
                 hr_name(chr)
-            ));
+            );
             continue;
         }
         let mut msr = MappedSubresource {
@@ -3239,7 +3256,7 @@ unsafe fn map_selftest(dev: *mut c_void) {
             0,
             &mut msr as *mut MappedSubresource as *mut c_void,
         );
-        log(format!(
+        log::info!(
             "taa: [maptest] {name} create=0x0 Map(READ) hr={} data={} pitch={}",
             hr_name(mhr),
             if msr.data.is_null() {
@@ -3248,7 +3265,7 @@ unsafe fn map_selftest(dev: *mut c_void) {
                 format!("{:?}", msr.data)
             },
             msr.row_pitch
-        ));
+        );
         if mhr == 0 && !msr.data.is_null() {
             f_unmap(ctx, tex, 0);
         }
@@ -3276,7 +3293,7 @@ unsafe fn dump_tex_bin(
         return;
     }
     if !ensure_staging(dev, w, h, fmt) {
-        log(format!("taa: [dump] {name} staging unavailable"));
+        log::info!("taa: [dump] {name} staging unavailable");
         return;
     }
     let staging = STAGING_TEX.load(Ordering::Relaxed);
@@ -3299,7 +3316,7 @@ unsafe fn dump_tex_bin(
         &mut msr as *mut MappedSubresource as *mut c_void,
     );
     if hr != 0 || msr.data.is_null() {
-        log(format!("taa: [dump] {name} map hr={}", hr_name(hr)));
+        log::info!("taa: [dump] {name} map hr={}", hr_name(hr));
         return;
     }
     let pitch = msr.row_pitch as usize;
@@ -3307,11 +3324,11 @@ unsafe fn dump_tex_bin(
     f_unmap(ctx, staging, 0);
     let path = format!("{}\\{}.bin", dir, name);
     match std::fs::write(&path, bytes) {
-        Ok(_) => log(format!(
+        Ok(_) => log::info!(
             "taa: [dump] {name} {}x{} fmt={} pitch={} -> {}",
             w, h, fmt, pitch, path
-        )),
-        Err(e) => log(format!("taa: [dump] {name} write failed: {e}")),
+        ),
+        Err(e) => log::info!("taa: [dump] {name} write failed: {e}"),
     }
 }
 
@@ -3360,7 +3377,7 @@ unsafe fn small_stage(dev: *mut c_void, idx: usize) -> *mut c_void {
     let mut new_tex = std::ptr::null_mut();
     let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
     if hr != 0 || new_tex.is_null() {
-        log(format!("taa: [capseq] small stage {idx} create hr={}", hr_name(hr)));
+        log::info!("taa: [capseq] small stage {idx} create hr={}", hr_name(hr));
         return std::ptr::null_mut();
     }
     ring[idx].store(new_tex, Ordering::Relaxed);
@@ -3411,29 +3428,29 @@ unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         // Whether a USAGE_STAGING texture may carry CPU_ACCESS_READ is not settled
         // by the docs we have locally, so ask the device: retry without it and log
         // both HRESULTs. The next run's log then answers it instead of a guess.
-        log(format!(
+        log::info!(
             "taa: [rb] staging with CPU_ACCESS_READ rejected hr={}, retrying cpu=0",
             hr_name(hr)
-        ));
+        );
         desc.cpu_access_flags = 0;
         new_tex = std::ptr::null_mut();
         hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
     }
     if hr != 0 || new_tex.is_null() {
-        log(format!(
+        log::info!(
             "taa: [rb] CreateTexture2D(staging) hr={}",
             hr_name(hr)
-        ));
+        );
         return false;
     }
     STAGING_TEX.store(new_tex, Ordering::Relaxed);
     STAGING_W.store(w, Ordering::Relaxed);
     STAGING_H.store(h, Ordering::Relaxed);
     STAGING_FMT.store(fmt, Ordering::Relaxed);
-    log(format!(
+    log::info!(
         "taa: [rb] staging texture {}x{} fmt={}",
         w, h, fmt
-    ));
+    );
     true
 }
 
@@ -3516,7 +3533,7 @@ unsafe fn readback_stats(
     let mut sdesc = Tex2DDesc::default();
     let f_tex_desc: TexGetDescFn = std::mem::transmute(*vt(staging).add(TEX_GET_DESC));
     f_tex_desc(staging, &mut sdesc);
-    log(format!(
+    log::info!(
         "taa: [rb] staging desc {}x{} fmt={} usage={} bind={:#x} cpu={:#x} misc={:#x}",
         sdesc.width,
         sdesc.height,
@@ -3525,7 +3542,7 @@ unsafe fn readback_stats(
         sdesc.bind_flags,
         sdesc.cpu_access_flags,
         sdesc.misc_flags
-    ));
+    );
 
     let mut hr = f_map(
         ctx,
@@ -3550,20 +3567,20 @@ unsafe fn readback_stats(
             0,
             &mut msr as *mut MappedSubresource as *mut c_void,
         );
-        log(format!(
+        log::info!(
             "taa: [rb] {label} Map(READ) hr={} Map(READ_WRITE) hr={}",
             hr_name(hr_read),
             hr_name(hr)
-        ));
+        );
     }
     // Crashlog: the readback's outcome — HRESULT and mapped geometry — on every
     // attempt, success or failure, so a failed probe is attributable.
     cl!("readback map label={label} hr={hr:#x} row_pitch={} staging={}x{} frame={frame}",
         msr.row_pitch, sdesc.width, sdesc.height);
     if hr != 0 || msr.data.is_null() {
-        log(format!(
+        log::info!(
             "taa: [rb] {label} unmappable frame={frame}",
-        ));
+        );
         return None;
     }
 
@@ -3571,9 +3588,9 @@ unsafe fn readback_stats(
     let pitch = msr.row_pitch as usize;
     let rows = h as usize;
     if pitch < stride || msr.data.is_null() {
-        log(format!(
+        log::info!(
             "taa: [rb] {label} frame={frame} unusable pitch={pitch} stride={stride}"
-        ));
+        );
         f_unmap(ctx, staging, 0);
         return None;
     }
@@ -3690,7 +3707,7 @@ unsafe fn readback_stats(
     ];
     // Lane order follows the format's byte layout; fmt 87 is B8G8R8A8_UNORM, so
     // lane 0 is blue and lane 3 is alpha.
-    log(format!(
+    log::info!(
         "taa: [rb] {label} frame={frame} {}x{} fmt={} pitch={pitch} \
          mean=({},{},{},{}) max=({},{},{},{})",
         w,
@@ -3698,7 +3715,7 @@ unsafe fn readback_stats(
         fmt,
         mean[0], mean[1], mean[2], mean[3],
         max[0], max[1], max[2], max[3]
-    ));
+    );
     let total = (w as u64) * (h as u64).max(1);
     let bbox = if nz == 0 {
         "none".to_string()
@@ -3708,12 +3725,12 @@ unsafe fn readback_stats(
             min_row, max_row, min_col, max_col
         )
     };
-    log(format!(
+    log::info!(
         "taa: [rb] {label} frame={frame} painted={nz}/{total} ({:.1}%) bbox={} quads=TL:{} TR:{} BL:{} BR:{}",
         (nz as f64) * 100.0 / (total as f64),
         bbox,
         quads[0], quads[1], quads[2], quads[3]
-    ));
+    );
     let dominant = hist.values().max().copied().unwrap_or(0);
     let mut reg_distinct = [0u32; 8];
     let mut reg_dom = [0u32; 8];
@@ -3740,7 +3757,7 @@ unsafe fn readback_stats(
             off
         ));
     }
-    log(format!("taa: [spatial] {label} frame={frame} bands:{spat}"));
+    log::info!("taa: [spatial] {label} frame={frame} bands:{spat}");
     Some(ProbeVerdict {
         sampled,
         dominant,
@@ -3800,7 +3817,7 @@ unsafe fn readback_reason_hist(
         &mut msr as *mut MappedSubresource as *mut c_void,
     );
     if hr != 0 || msr.data.is_null() {
-        log(format!("taa: [hist] frame={frame} Map(READ) hr={} — no histogram", hr_name(hr)));
+        log::info!("taa: [hist] frame={frame} Map(READ) hr={} — no histogram", hr_name(hr));
         return;
     }
 
@@ -3808,9 +3825,9 @@ unsafe fn readback_reason_hist(
     let pitch = msr.row_pitch as usize;
     let rows = h as usize;
     if pitch < stride {
-        log(format!(
+        log::info!(
             "taa: [hist] frame={frame} unusable pitch={pitch} stride={stride}"
-        ));
+        );
         f_unmap(ctx, staging, 0);
         return;
     }
@@ -3874,11 +3891,11 @@ unsafe fn readback_reason_hist(
         .zip(counts.iter())
         .map(|(name, c)| format!("{}={}({:.1}%)", name, c, (*c as f64) * 100.0 / (total as f64)))
         .collect();
-    log(format!(
+    log::info!(
         "taa: [hist] frame={frame} {}x{} fmt={} {} unmatched={} other={}x({},{},{}) total={}",
         w, h, fmt, parts.join(" "), unmatched, other_n,
         first_other[0], first_other[1], first_other[2], total
-    ));
+    );
 }
 
 /// Show the reason map instead of resolving. `FC3_TAA_SHOWDEPTH=5`.
@@ -3946,7 +3963,7 @@ struct SavedState {
 /// frame and the log has a hard line budget.
 unsafe fn step(trace: bool, tag: &str) {
     if trace {
-        log(format!("taa: [save] {tag}"));
+        log::info!("taa: [save] {tag}");
         // stderr channel: the log file has stopped being trustworthy about the
         // crash site (adjacent markers vanish while the binary provably contains
         // them), so mirror the trace where an unbuffered stream records it.
@@ -4182,7 +4199,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         std::ptr::addr_of_mut!(data).cast::<c_void>(),
     );
     if hr != 0 || data.is_null() {
-        log(format!("taa: Map(cb) hr={}", hr_name(hr)));
+        log::info!("taa: Map(cb) hr={}", hr_name(hr));
         return false;
     }
     let mut p = TaaParams::new(w, h);
@@ -4292,7 +4309,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
             for k in 0..4 {
                 maxdiff = maxdiff.max((back.proj_cur[k] - p.proj_cur[k]).abs());
             }
-            log(format!(
+            log::info!(
                 "taa: prov #{n} res={:#x} camframe={}/{} \
                  m=({:.6},{:.6},{:.6},{:.6}) pos=({:.1},{:.1},{:.1}) \
                  cb_vs_struct_maxdiff={:.3e} invVxV_minus_I={:.3e} \
@@ -4306,7 +4323,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
                 m.vp_at_pos[0], m.vp_at_pos[1], m.vp_at_pos[2], m.vp_at_pos[3],
                 m.finite,
                 if p.resolve[3] > 0.5 { "on" } else { "off" },
-            ));
+            );
         }
     }
 
@@ -4338,14 +4355,14 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         if hr != 0 || out.is_null() {
             DEV_CTX_LOGGED.fetch_add(1, Ordering::Relaxed);
             if DEV_CTX_LOGGED.load(Ordering::Relaxed) <= 3 {
-                log(format!(
+                log::info!(
                     "taa: swapchain GetDevice failed hr={} — resolve skipped",
                     hr_name(hr)
-                ));
+                );
             }
             return (std::ptr::null_mut(), std::ptr::null_mut());
         }
-        log(format!("taa: device from swapchain GetDevice = {out:p}"));
+        log::info!("taa: device from swapchain GetDevice = {out:p}");
         dev = out;
         crate::DEVICE.store(dev, Ordering::Relaxed);
         // Depth discovery has to happen in this image, not just in the one that
@@ -4360,7 +4377,7 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         f_get_ctx(dev, &mut out);
         ctx = out;
         if ctx.is_null() {
-            log("taa: GetImmediateContext returned null — resolve skipped");
+            log::info!("taa: GetImmediateContext returned null — resolve skipped");
             return (dev, std::ptr::null_mut());
         }
         crate::CTX.store(ctx, Ordering::Relaxed);
@@ -4472,10 +4489,10 @@ unsafe fn arm_readback_window(n: u32) {
         RB_ARM_WAS.store(rb_on as u32, Ordering::Relaxed);
         if rb_on {
             RB_ARM_AT.store(n.wrapping_add(1), Ordering::Relaxed);
-            log(format!(
+            log::info!(
                 "taa: [rb] readback armed at frame {} (windows {}+, {}+, {}+)",
                 n + 1, n + 1, n + 120, n + 240
-            ));
+            );
         }
     }
 }
@@ -4488,7 +4505,7 @@ unsafe fn arm_readback_window(n: u32) {
 unsafe fn log_resource_identity(r: &ResolveRes) {
     if !IDENT_LOGGED.swap(true, Ordering::Relaxed) {
         let hist_tex = HIST_TEX[r.other].load(Ordering::Relaxed);
-        log(format!(
+        log::info!(
             "taa: [ident] render_tex={:p} hist_tex={:p} src_tex={:p} cur_srv={:p} hist_srv={:p} \
              render_ne_hist={} hist_eq_src={}",
             r.render_tex,
@@ -4498,7 +4515,7 @@ unsafe fn log_resource_identity(r: &ResolveRes) {
             r.history_srv,
             r.render_tex != hist_tex,
             hist_tex == r.src_tex,
-        ));
+        );
     }
 }
 
@@ -4509,9 +4526,9 @@ unsafe fn log_resource_identity(r: &ResolveRes) {
 /// different amount than we pushed. Pointers settle which: a data/zero slot vs a
 /// code slot next to the ones that work.
 unsafe fn vtdump_trace(ctx: *mut c_void) {
-    log("taa: [trace] params uploaded, saving state");
+    log::debug!("taa: [trace] params uploaded, saving state");
     eprintln!("[trace] params uploaded, vtdump-begin");
-    log("taa: [trace] vtdump-begin");
+    log::debug!("taa: [trace] vtdump-begin");
     // Dump the raw slots around the getter block. VSGetConstantBuffers (72)
     // is the one call in save_state that dies on return, while its immediate
     // neighbours 73..77 all return fine, so either the slot holds something
@@ -4528,15 +4545,15 @@ unsafe fn vtdump_trace(ctx: *mut c_void) {
         d.push_str(&format!(" {}={:p}", i, *dv.add(i)));
     }
     eprintln!("[trace] vtdump-built len={}", d.len());
-    log("taa: [trace] vtdump-built");
+    log::debug!("taa: [trace] vtdump-built");
     match std::fs::write("C:/vibedev/fc3_taa/vtdump.log", format!("{d}\n")) {
-        Ok(()) => log("taa: [vtdump] direct write ok"),
-        Err(e) => log(format!("taa: [vtdump] direct write failed: {e}")),
+        Ok(()) => log::info!("taa: [vtdump] direct write ok"),
+        Err(e) => log::info!("taa: [vtdump] direct write failed: {e}"),
     }
     eprintln!("[trace] vtdump-file-written");
-    log(&d);
+    log::debug!("{d}");
     eprintln!("[trace] vtdump-logged");
-    log("taa: [trace] vtdump-logged");
+    log::debug!("taa: [trace] vtdump-logged");
 }
 
 /// Discriminator for the black-frame question (caller gates on n < 3). The
@@ -4572,7 +4589,7 @@ unsafe fn trace_vp_before(ctx: *mut c_void) {
             vp0[i].max_depth
         ));
     }
-    log(&s);
+    log::debug!("{s}");
 }
 
 /// OM state for the resolve: bind the render target, the isolation clear for
@@ -4661,7 +4678,7 @@ unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
             .clone();
         let matching: Vec<&DepthCand> =
             cands.iter().filter(|c| !c.1.0.is_null() && c.3 == bw && c.4 == bh).collect();
-        log(format!(
+        log::info!(
             "taa: [rawdepth] frame={n} held={:?} fmt={} candidates={} matching {}x{} = {}",
             DEPTH_TEX.load(Ordering::Relaxed),
             DEPTH_FMT.load(Ordering::Relaxed),
@@ -4669,7 +4686,7 @@ unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
             bw,
             bh,
             matching.len()
-        ));
+        );
         // Every candidate, any size — the scene depth may not be back-buffer-sized,
         // and a cleared/wrong-size buffer is exactly what we are trying to rule out.
         for (i, c) in cands.iter().enumerate() {
@@ -4684,11 +4701,11 @@ unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
         // at every frame, so the question is no longer "which depth buffer" but "is
         // there any buffer here the game writes scene depth into at all".
         let all = all_textures();
-        log(format!(
+        log::info!(
             "taa: [allsweep] frame={n} tracked={} cap={}",
             all.len(),
             ALL_TEX_CAP
-        ));
+        );
         let mut swept = 0;
         for (i, c) in all.iter().enumerate() {
             if c.2 == 0 || c.3 == 0 || c.2 > 1920 || c.3 > 1080 || swept >= 48 {
@@ -4704,18 +4721,18 @@ unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
         // not be the one bound at Present, and a bound DSV with depth writes off
         // never receives any.
         let work = crate::thunks::dsv_work_snapshot();
-        log(format!("taa: [dsvwork] frame={n} entries={}", work.len()));
+        log::info!("taa: [dsvwork] frame={n} entries={}", work.len());
         for &(dsv, draws, verts) in work.iter().take(16) {
-            log(format!("taa: [dsvwork] dsv={:#x} draws={} verts={}", dsv, draws, verts));
+            log::info!("taa: [dsvwork] dsv={:#x} draws={} verts={}", dsv, draws, verts);
         }
         crate::thunks::dsv_work_reset();
         let (ds, dw, ctxs) = crate::thunks::draw_stats();
-        log(format!(
+        log::info!(
             "taa: [drawstats] frame={n} seen={} with_dsv={} ctxs={:?}",
             ds, dw, ctxs
-        ));
+        );
         for &(c, d, t) in crate::thunks::draw_per_ctx().iter().take(12) {
-            log(format!("taa: [drawctx] ctx={:#x} with_dsv={} draws={}", c, d, t));
+            log::info!("taa: [drawctx] ctx={:#x} with_dsv={} draws={}", c, d, t);
         }
         // The rebind snapshot: what the outgoing attachment held at the moment it
         // was replaced. If this reads real depth while the Present-time reads read
@@ -4832,7 +4849,7 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
             let n = RESOLVES.load(Ordering::Relaxed);
             if n % 120 == 0 {
                 let cap = CAPTURE_SRV.load(Ordering::Relaxed);
-                log(format!(
+                log::info!(
                     "taa: [mdbind] frame={n} bound={:p} origin={} cap={:p} ({}x{}) depsrv={:p} back={}x{} full_fresh={}",
                     depth,
                     origin,
@@ -4843,7 +4860,7 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
                     BACK_W.load(Ordering::Relaxed),
                     BACK_H.load(Ordering::Relaxed),
                     full_fresh,
-                ));
+                );
             }
         }
     }
@@ -4888,12 +4905,12 @@ unsafe fn trace_srv_bind(
         }
         flags.push(if bound[i].is_null() { '0' } else { '1' });
     }
-    log(format!(
+    log::debug!(
         "taa: [trace] PS slots after bind: mode={mode} n_srvs={n_srvs} wanted=({:p},{:p},{}) bound=({flags})",
         r.cur_srv,
         r.history_srv,
         if use_depth && !diag { "depth" } else { "unused" },
-    ));
+    );
     for b in bound.iter() {
         release(*b);
     }
@@ -4927,7 +4944,7 @@ unsafe fn bind_resolve_samplers_cb(ctx: *mut c_void, diag: bool) {
 /// restores and bails.
 unsafe fn bind_vb_il(ctx: *mut c_void, vb: *mut c_void, il: *mut c_void) -> bool {
     if vb.is_null() || il.is_null() {
-        log("taa: DIAG=vb requested but the vertex buffer or input layout is missing — resolve skipped");
+        log::info!("taa: DIAG=vb requested but the vertex buffer or input layout is missing — resolve skipped");
         return false;
     }
     let v = vt(ctx);
@@ -5018,7 +5035,7 @@ unsafe fn trace_state_readback(
             vp_back[i].max_depth
         ));
     }
-    log(format!(
+    log::debug!(
         "taa: [trace] state readback topo={} (want {}) vp={} {}rt=({}) rs=({}) rs_want=({}) ds=({})",
         topo,
         TOPOLOGY_TRIANGLELIST,
@@ -5032,7 +5049,7 @@ unsafe fn trace_state_readback(
         if rs_back.is_null() { "null" } else { "set" },
         if rs_wanted.is_null() { "null" } else { "set" },
         if ds0.is_null() { "null" } else { "set" },
-    ));
+    );
     // A null VS or PS makes Draw a no-op regardless of viewport, so prove the
     // shaders stuck on the context instead of only proving they were created.
     let f_get_vs: GetShaderFn = std::mem::transmute(*v.add(CTX_VS_GET_SHADER));
@@ -5043,7 +5060,7 @@ unsafe fn trace_state_readback(
     let mut ncls = 0u32;
     f_get_vs(ctx, &mut vs_back, &mut cls, &mut ncls);
     f_get_ps(ctx, &mut ps_back, &mut cls, &mut ncls);
-    log(format!(
+    log::debug!(
         "taa: [trace] shaders vs=({} want {}) ps=({} want {})",
         if vs_back.is_null() {
             "null"
@@ -5061,7 +5078,7 @@ unsafe fn trace_state_readback(
             "MISMATCH"
         },
         if ps.is_null() { "null" } else { "set" },
-    ));
+    );
     // The vertex fetch is the one stage no getter used to cover. Prove the VB
     // and IL actually stuck on the context, not merely that we asked for them.
     let f_get_il: GetIlFn = std::mem::transmute(*v.add(CTX_IA_GET_IL));
@@ -5074,7 +5091,7 @@ unsafe fn trace_state_readback(
     let mut vb_off = 0u32;
     f_get_vb(ctx, 0, 1, &mut vb_back, &mut vb_stride, &mut vb_off);
 
-    log(format!(
+    log::debug!(
         "taa: [trace] ia mode={} il=({} want {}) vb=({} stride={} off={} want {})",
         mode,
         if il_back.is_null() {
@@ -5095,7 +5112,7 @@ unsafe fn trace_state_readback(
         vb_stride,
         vb_off,
         if vb.is_null() { "null" } else { "set" },
-    ));
+    );
 
     // A stale sub-rectangle scissor would also clip the triangle away.
     let f_get_sc: GetScissorsFn = std::mem::transmute(*v.add(CTX_RS_GET_SCISSORS));
@@ -5114,7 +5131,7 @@ unsafe fn trace_state_readback(
             sc_back[i].bottom
         ));
     }
-    log(format!(
+    log::debug!(
         "taa: [trace] scissors n={} {} want (0,0)-({},{}); vp_back n={} (0,0) {}x{}",
         sc_n,
         sc_desc,
@@ -5123,7 +5140,7 @@ unsafe fn trace_state_readback(
         vp_n,
         vp_back[0].width,
         vp_back[0].height,
-    ));
+    );
 
     release(rt0);
     release(ds0);
@@ -5149,9 +5166,9 @@ unsafe fn draw_resolve(ctx: *mut c_void, trace: bool) {
     let f_draw: DrawFn = std::mem::transmute(*v.add(CTX_DRAW));
     f_draw(ctx, RESOLVE_VERT_COUNT, 0);
     if trace {
-        log(format!(
+        log::debug!(
             "taa: [trace] draw returned (VertexCount={RESOLVE_VERT_COUNT} StartVertexLocation=0)"
-        ));
+        );
     }
 }
 
@@ -5167,14 +5184,14 @@ unsafe fn copy_resolve_out(ctx: *mut c_void, surface: *mut c_void, render_tex: *
     if histcopy_enabled() {
         let hist_tex = HIST_COPY_TEX.load(Ordering::Relaxed);
         if hist_tex.is_null() {
-            log("taa: histcopy enabled but the history texture is missing — resolve skipped");
+            log::info!("taa: histcopy enabled but the history texture is missing — resolve skipped");
         } else {
             f_copy(ctx, hist_tex, render_tex);
         }
     }
     f_copy(ctx, surface, render_tex);
     if trace {
-        log("taa: [trace] copied back");
+        log::debug!("taa: [trace] copied back");
     }
 }
 
@@ -5237,14 +5254,14 @@ unsafe fn report_camera(n: u32) {
     let (pok, pskip) = crate::camera::patch_stats();
     let patches = format!(" patch=ok:{} skip={}", pok, pskip);
     match crate::camera::report() {
-        Some(r) => log(format!("taa: cam #{} {}{}{}", n + 1, r, frames, patches)),
+        Some(r) => log::info!("taa: cam #{} {}{}{}", n + 1, r, frames, patches),
         // Log the reason too. An absent line is ambiguous; this says whether the
         // decode ran, whether the shared section is available, and how many
         // buffers were rejected on the way.
-        None => log(format!(
+        None => log::info!(
             "taa: cam #{} none ({}){}{}",
             n + 1, crate::camera::diagnose(), frames, patches
-        )),
+        ),
     }
 }
 
@@ -5273,7 +5290,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if hr != 0 || surface.is_null() {
         if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
             SKIP_LOGGED.store(SKIP_LOGGED.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-            log(format!("taa: GetBuffer(ID3D11Texture2D) hr={} — resolve skipped", hr_name(hr)));
+            log::info!("taa: GetBuffer(ID3D11Texture2D) hr={} — resolve skipped", hr_name(hr));
         }
         return;
     }
@@ -5289,10 +5306,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if desc.sample_count > 1 {
         if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
             SKIP_LOGGED.store(SKIP_LOGGED.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-            log(format!(
+            log::info!(
                 "taa: back buffer is {}x MSAA; 2D resolve not applicable — skipped",
                 desc.sample_count
-            ));
+            );
         }
         return;
     }
@@ -5335,10 +5352,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     CAPTURE_SRC.store(peer as usize as u64, Ordering::Relaxed);
                     let n = RESOLVES.load(Ordering::Relaxed);
                     if n % 120 == 0 {
-                        log(format!(
+                        log::info!(
                             "taa: [peerdepth] frame={n} peer={:p} -> own={:p} {}x{}",
                             peer, own, pw, ph
-                        ));
+                        );
                     }
                 }
             }
@@ -5357,10 +5374,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     &format!("caprb{n}"),
                     n,
                 ) {
-                    log(format!(
+                    log::info!(
                         "taa: [capstats] frame={n} cap distinct={} dominant={}/{}",
                         s.distinct, s.dominant, s.sampled
-                    ));
+                    );
                 }
             }
             let live = DEPTH_TEX.load(Ordering::Relaxed);
@@ -5405,7 +5422,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     &format!("s58cap{n}"),
                     n,
                 ) {
-                    log(format!(
+                    log::info!(
                         "taa: [s58cap] present frame={} cap={:p} {}x{} distinct={} dominant={}/{} src={:p}",
                         n,
                         slot,
@@ -5415,7 +5432,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                         s.dominant,
                         s.sampled,
                         S58CAP_SRC.load(Ordering::Relaxed) as *mut c_void
-                    ));
+                    );
                 }
             }
             // Checkpoint C: the resource identity the resolve binds, plus the
@@ -5464,10 +5481,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     parts.push_str(&format!(" {}={}", i, d));
                 }
                 let slot_tex = slot.unwrap_or(std::ptr::null_mut());
-                log(format!(
+                log::info!(
                     "taa: [capseq] checkpointC frame={} bound_srv={:p} bound_tex={:p} slot_tex={:p} match={} ck{}",
                     n, csrv, stex, slot_tex, stex == slot_tex, parts
-                ));
+                );
             }
         }
     }
@@ -5496,7 +5513,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let (vs, ps, n_srvs, mode, diag) = pick_resolve_shaders(use_depth);
     if vs.is_null() || ps.is_null() {
         if diag {
-            log(format!("taa: diag mode {mode} requested but its shaders are missing — resolve skipped"));
+            log::info!("taa: diag mode {mode} requested but its shaders are missing — resolve skipped");
         }
         return;
     }
@@ -5548,7 +5565,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     };
     eprintln!("[trace] save_state returned");
     if n < 3 {
-        log("taa: [trace] state saved");
+        log::debug!("taa: [trace] state saved");
     }
     // History clear, deferred from earlier in this Present. It binds its own render
     // targets and leaves the OM target null; running it after the snapshot means the
@@ -5595,7 +5612,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         trace_state_readback(ctx, &r, vs, ps, il, vb, mode, desc.width, desc.height);
     }
     if trace {
-        log("taa: [trace] state set, drawing");
+        log::debug!("taa: [trace] state set, drawing");
     }
     draw_resolve(ctx, trace);
 
@@ -5620,7 +5637,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         restore_state(ctx, &saved);
     }
     if trace {
-        log("taa: [trace] state restored");
+        log::debug!("taa: [trace] state restored");
     }
     if rb {
         post_resolve_readbacks(dev, ctx, &r, desc.width, desc.height, desc.format, n);
@@ -5636,10 +5653,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
     RESOLVES.store(n + 1, Ordering::Relaxed);
     if n < 5 || (n + 1) % 300 == 0 {
-        log(format!(
+        log::info!(
             "taa: resolve #{} {}x{} fmt={} mode={mode} depth={} history_w={history_weight} (hr deferred)",
             n + 1, desc.width, desc.height, desc.format, use_depth
-        ));
+        );
     }
     if n < 3 || (n + 1) % 300 == 0 {
         report_camera(n);

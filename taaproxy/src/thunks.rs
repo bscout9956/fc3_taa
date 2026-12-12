@@ -21,13 +21,17 @@ use crate::hooks::{
     ORIG_SET_VIEWPORTS, ORIG_UNMAP, ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
 };
 use crate::{
-    camera, cb_dump_count, cb_note_bind, cb_seen, check_budget_gen, cl, crashlog, diag, dump_trace,
-    fnv1a, gamestate, hexn, hud, log, log_once_static_suppressed, looks_like_matrix, matrix_res,
-    Ptr, repeat_static, res_byte_width, taa, usr_budget, verbose, CB_DUMP_TOTAL, CAND_DUMP_TOTAL,
-    EARLY_DUMP_TOTAL, HOT_DUMP_TOTAL, LAST_DSV, MAP_TYPE_SEEN, USR_DUMP_PER_RES, HRESULT,
+    camera, cap_clear, cap_clear_set, cb_dump_count, cb_note_bind, cb_seen, check_budget_gen, cl,
+    clt, crashlog, diag, dump_trace, fnv1a, gamestate, hexn, hud, log_once_static_suppressed,
+    looks_like_matrix, matrix_res, Ptr, region_readable, repeat_static, res_byte_width, taa,
+    usr_budget, verbose, CB_DUMP_TOTAL, CAND_DUMP_TOTAL, EARLY_DUMP_TOTAL, HOT_DUMP_TOTAL,
+    LAST_DSV, MAP_TYPE_SEEN, USR_DUMP_PER_RES, HRESULT,
 };
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
+/// Unmaps skipped because the recorded width exceeds the readable mapping (stale
+/// res_byte_width cache after resource-address reuse).
+static BADMAP_N: AtomicU32 = AtomicU32::new(0);
 
 static DSVCREATE_LOGGED: AtomicU32 = AtomicU32::new(0);
 static GETIMM_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -164,7 +168,7 @@ fn log_no_size_once(res: usize, why: &str) -> bool {
         return false;
     }
     seen.insert(res);
-    log(format!("diag: {why} res={res:#x} — hex dump skipped"));
+    log::info!("diag: {why} res={res:#x} — hex dump skipped");
     true
 }
 
@@ -176,11 +180,11 @@ pub(crate) unsafe extern "system" fn thunk_map(
     map_flags: u32,
     pp_data: *mut *mut c_void,
 ) -> HRESULT {
-    cl!("enter Map this={:p} res={:p} sub={sub_resource} type={map_type} flags={map_flags}",
+    clt!("enter Map this={:p} res={:p} sub={sub_resource} type={map_type} flags={map_flags}",
         this, p_resource);
     let f: MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
     let hr = f(this, p_resource, sub_resource, map_type, map_flags, pp_data);
-    cl!("exit Map hr={hr:#x}");
+    clt!("exit Map hr={hr:#x}");
     // Unmap needs this record to attribute a dump, so with tracing off there is
     // nothing to record and no lock is taken at all — unless the camera watch is on,
     // which needs the mapped pointer too and must work in the shipping configuration.
@@ -211,10 +215,10 @@ pub(crate) unsafe extern "system" fn thunk_map(
         let mb = MAP_LOG_BUDGET.load(Ordering::Relaxed);
         if mb > 0 && verbose() {
             MAP_LOG_BUDGET.store(mb - 1, Ordering::Relaxed);
-            log(format!(
+            log::debug!(
                 "map res={:p} sub={sub_resource} type={map_type} flags={map_flags} data={:p}",
                 p_resource, data
-            ));
+            );
         }
     }
     hr
@@ -291,10 +295,10 @@ unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
     e.last_data = data as usize;
     e.last_type = map_type;
     if ML_DETAIL.fetch_add(1, Ordering::Relaxed) < 6 {
-        log(format!(
+        log::info!(
             "ml: MAP res={res:#x} data={:p} type={map_type} width={w} stage={} slot={} maps={}",
             data, e.stage, e.slot, e.maps
-        ));
+        );
     }
 }
 
@@ -311,7 +315,7 @@ unsafe fn ml_unmap(res: usize) {
         e.open = false;
         ML_UNMAPS.fetch_add(1, Ordering::Relaxed);
         if ML_DETAIL.fetch_add(1, Ordering::Relaxed) < 12 {
-            log(format!(
+            log::info!(
                 "ml: UNMAP res={res:#x} tracked_data={:p} type={} width={} stage={} slot={} maps={} unmaps={}",
                 e.last_data as *mut c_void,
                 e.last_type,
@@ -320,7 +324,7 @@ unsafe fn ml_unmap(res: usize) {
                 e.slot,
                 e.maps,
                 e.unmaps
-            ));
+            );
         }
     }
 }
@@ -363,14 +367,14 @@ unsafe fn ml_summary() {
         .iter()
         .map(|(w, n)| format!("{w}:{n}"))
         .collect();
-    log(format!(
+    log::info!(
         "ml: totals maps={} unmaps={} remap={} widths[min_len={}] {}",
         ML_MAPS.load(Ordering::Relaxed),
         ML_UNMAPS.load(Ordering::Relaxed),
         ML_REMAP.load(Ordering::Relaxed),
         camera::MIN_LEN,
         parts.join(" ")
-    ));
+    );
 }
 
 /// Budget for the "mapped buffer we could not size" probe in thunk_unmap.
@@ -398,12 +402,18 @@ unsafe fn probe_persistent() {
         if w < camera::MIN_LEN || w > 4096 {
             continue;
         }
+        // Same stale-width hazard as thunk_unmap: the record can outlive the
+        // mapping (resource destroyed without Unmap, address reused), so check
+        // the pages before reading.
+        if !region_readable(r.data.0 as usize, w) {
+            continue;
+        }
         shown += 1;
         let slice: &[u8] = unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
-        log(format!(
+        log::info!(
             "probe: persistent res={res:#x} len={w} type={} data={:p} {}",
             r.map_type, r.data.0, camera::explain(slice)
-        ));
+        );
         camera::note(res, r.map_type, r.data.0 as usize, unsafe {
             std::slice::from_raw_parts(r.data.0 as *const u8, w)
         });
@@ -415,7 +425,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
     p_resource: *mut c_void,
     sub_resource: u32,
 ) {
-    cl!("enter Unmap this={:p} res={:p} sub={sub_resource}", this, p_resource);
+    clt!("enter Unmap this={:p} res={:p} sub={sub_resource}", this, p_resource);
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
     if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed) % 20000 == 0 {
         unsafe { probe_persistent() };
@@ -451,13 +461,28 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
             // whether this path is carrying anything once the game is up.
             let n = PROBE_NOSIZE.fetch_add(1, Ordering::Relaxed) + 1;
             if n <= 12 || n % 500 == 0 {
-                log(format!(
+                log::debug!(
                     "probe: unmap res={:p} type={} skipped, width unknown, skip #{}",
                     p_resource, r.map_type, n
-                ));
+                );
             }
             if !r.data.0.is_null() {
                 if w >= camera::MIN_LEN {
+                    // The width can be stale: res_byte_width caches per resource
+                    // address and the streaming system reuses addresses, so the
+                    // real mapping can be smaller than w. Reading off its end is
+                    // a 0xc0000005, so check the pages before any read touches
+                    // them (see region_readable).
+                    if !region_readable(r.data.0 as usize, w) {
+                        let n = BADMAP_N.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n <= 12 || n % 500 == 0 {
+                            log::debug!(
+                                "probe: unmap res={:p} type={} skipped, {} bytes not readable \
+                                 (stale width?), bad #{}",
+                                p_resource, r.map_type, w, n
+                            );
+                        }
+                    } else {
                     // The width histogram shows 896-byte shader-bound buffers mapped and
                     // unmapped in-world — the camera's own size — while the decode counter
                     // stays frozen. So they arrive and are rejected. `note()` logs a
@@ -466,10 +491,10 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                         let sl: &[u8] =
                             unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
                         let why = camera::explain(sl);
-                        log(format!(
+                        log::info!(
                             "ml: explain res={:p} w={w} type={} {}",
                             p_resource, r.map_type, why
-                        ));
+                        );
                     }
                     camera::note(
                         p_resource as usize,
@@ -494,11 +519,12 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                         // A camera arriving through a read-only map would be silently
                         // un-jittered, so make that visible rather than leaving it as a
                         // puzzle about why the offset never lands.
-                        log(format!(
+                        log::info!(
                             "cam: jitter patch refused res={:p} type={} — not a writable \
                              mapping (first of many)",
                             p_resource, r.map_type
-                        ));
+                        );
+                    }
                     }
                 }
             }
@@ -531,7 +557,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
         let cb_upload = true;
         let type_bit = 1u32 << r.map_type.min(31);
         if type_bit != 0 && MAP_TYPE_SEEN.fetch_or(type_bit, Ordering::Relaxed) & type_bit == 0 {
-            log(format!("diag: map type {} seen (first CB-shaped unmap)", r.map_type));
+            log::info!("diag: map type {} seen (first CB-shaped unmap)", r.map_type);
         }
         // A constant buffer is often smaller than the old fixed 1 KB read, so
         // establish the real size first and consume no budget when it is unknown.
@@ -585,7 +611,11 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
         let gate_open = diag::dump_gate_open();
         let early_left = EARLY_DUMP_TOTAL.load(Ordering::Relaxed);
         let allowed = gate_open || early_left > 0;
-        if cb_upload && !r.data.0.is_null() && (in_cb || cb_sized) && w > 0 {
+        // region_readable guards the dump reads the same way as the camera watch
+        // path: a stale cached width makes fnv1a/hexn walk off the real mapping.
+        if cb_upload && !r.data.0.is_null() && (in_cb || cb_sized) && w > 0
+            && region_readable(r.data.0 as usize, w as usize)
+        {
             let n = (1024usize).min(w as usize);
             // A buffer that keeps handing back identical bytes cannot carry a per-frame
             // camera matrix, and one constant buffer burned 1000 dumps of the cb budget
@@ -594,6 +624,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                 log_once_static_suppressed(p_resource as usize);
             } else if total > 0 && allowed {
                 let mut counts = cb_dump_count().lock().unwrap();
+                cap_clear(&mut counts);
                 // Known CBs keep the full budget; the widened set gets a small
                 // per-resource allowance so the dumps spread across many resources
                 // instead of exhausting on the first few.
@@ -617,19 +648,21 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     }
                     let hex = hexn(r.data.0 as *const u8, n);
                     if !hot && looks_like_matrix(r.data.0 as *const u8, n) {
-                        matrix_res().lock().unwrap().insert(p_resource as usize);
-                        log(format!("diag: res={:p} promoted to hot (matrix structure seen)", p_resource));
+                        let mut promoted = matrix_res().lock().unwrap();
+                        cap_clear_set(&mut promoted);
+                        promoted.insert(p_resource as usize);
+                        log::info!("diag: res={:p} promoted to hot (matrix structure seen)", p_resource);
                     }
-                    log(format!(
+                    log::info!(
                         "unmap {tag} res={:p} sub={sub_resource} type={} data={:p} bytes={n}/{w} hex={hex}",
                         p_resource, r.map_type, r.data.0
-                    ));
+                    );
                 }
             }
         }
     }
     f(this, p_resource, sub_resource);
-    cl!("exit Unmap");
+    clt!("exit Unmap");
 }
 
 pub(crate) unsafe extern "system" fn thunk_omset_rt(
@@ -643,7 +676,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
-    cl!("enter OMSetRenderTargets this={:p} num={} rtvs={:p} dsv_in={:p} dsv_out={:p}",
+    clt!("enter OMSetRenderTargets this={:p} num={} rtvs={:p} dsv_in={:p} dsv_out={:p}",
         this, num_views, pp_rtvs, p_dsv, last);
     // ReShade's unbind trigger: whatever the outgoing attachment held is gone the
     // moment the renderer moves on, so copy it out while it is still readable.
@@ -664,7 +697,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     if p_dsv.is_null() {
         let k = OMSET_NULL_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 10 {
-            log(format!("omset_rt-null#{k} this={:p} num={} prev={:p}", this, num_views, last));
+            log::info!("omset_rt-null#{k} this={:p} num={} prev={:p}", this, num_views, last);
         }
     } else {
         crate::camera::publish_dsv_nonnull(p_dsv);
@@ -673,17 +706,17 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
         // attachment the scene draws into, and a 40-line budget was exhausted at
         // world load before any in-world bind was ever logged.
         if k < 4000 {
-            log(format!("omset_rt#{k} this={:p} num={} dsv={:p} prev={:p}", this, num_views, p_dsv, last));
+            log::info!("omset_rt#{k} this={:p} num={} dsv={:p} prev={:p}", this, num_views, p_dsv, last);
         }
     }
     if verbose() && seen_dsv((p_dsv as usize, num_views)) {
-        log(format!(
+        log::debug!(
             "omset_rt num={num_views} dsv={:p} prev={:p}",
             p_dsv, last
-        ));
+        );
     }
     f(this, num_views, pp_rtvs, p_dsv);
-    cl!("exit OMSetRenderTargets");
+    clt!("exit OMSetRenderTargets");
 }
 
 /// Inner capture-observer callback of the chained OMSetRenderTargets pair
@@ -702,14 +735,14 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
     if orig.is_null() {
         // Chaining always stores the previous slot value; null would mean the
         // slot was patched out from under us. Drop the call rather than jump nowhere.
-        log("omset_rt_cap: chain orig null, dropping call");
+        log::info!("omset_rt_cap: chain orig null, dropping call");
         return;
     }
-    cl!("enter OMSetRenderTargets(cap) this={:p} num={} dsv_in={:p}", this, num_views, p_dsv);
+    clt!("enter OMSetRenderTargets(cap) this={:p} num={} dsv_in={:p}", this, num_views, p_dsv);
     crate::taa::omic_probe(this, p_dsv);
     let f: OmSetRtFn = std::mem::transmute(orig);
     f(this, num_views, pp_rtvs, p_dsv);
-    cl!("exit OMSetRenderTargets(cap)");
+    clt!("exit OMSetRenderTargets(cap)");
 }
 
 pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
@@ -725,7 +758,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     let f: OmSetRtUavFn = std::mem::transmute(ORIG_OMSET_RTUAV.load(Ordering::Relaxed));
     let last = LAST_DSV.load(Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
-    cl!("enter OMSetRTUAV this={:p} numRTV={} dsv_in={:p} dsv_out={:p}", this, num_rtvs, p_dsv, last);
+    clt!("enter OMSetRTUAV this={:p} numRTV={} dsv_in={:p} dsv_out={:p}", this, num_rtvs, p_dsv, last);
     // Unconditional, matching thunk_omset_rt: a null DSV must clear the tracked
     // pointer, otherwise depth tracking keeps reporting a view that is no longer
     // bound and the TAA resolve reprojects against a dead depth buffer.
@@ -735,13 +768,13 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
         crate::taa::snapshot_dsv(this, last);
     }
     if p_dsv != last && !p_dsv.is_null() {
-        log(format!(
+        log::info!(
             "omset_rt_uav numRTV={num_rtvs} dsv={:p} uavStart={uav_start} numUAV={num_uavs} prev={:p}",
             p_dsv, last
-        ));
+        );
     }
     f(this, num_rtvs, pp_rtvs, p_dsv, uav_start, num_uavs, pp_uavs, p_uav_initial_counts);
-    cl!("exit OMSetRTUAV");
+    clt!("exit OMSetRTUAV");
 }
 
 pub(crate) unsafe extern "system" fn thunk_set_viewports(
@@ -750,7 +783,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
     p_viewports: *const f32,
 ) {
     let f: SetViewportsFn = std::mem::transmute(ORIG_SET_VIEWPORTS.load(Ordering::Relaxed));
-    cl!("enter RSSetViewports this={:p} n={num_viewports}", this);
+    clt!("enter RSSetViewports this={:p} n={num_viewports}", this);
     if !p_viewports.is_null() && num_viewports >= 1 {
         let n = (num_viewports.min(4)) as usize;
         let mut arr = [0u32; 24];
@@ -766,11 +799,11 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
                 let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
                 s.push_str(&format!(" [{i}]={vp:?}"));
             }
-            log(s);
+            log::debug!("{s}");
         }
     }
     f(this, num_viewports, p_viewports);
-    cl!("exit RSSetViewports");
+    clt!("exit RSSetViewports");
 }
 
 pub(crate) unsafe extern "system" fn thunk_update_subresource(
@@ -783,7 +816,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
     src_depth_pitch: u32,
 ) {
     let f: UpdateSubresFn = std::mem::transmute(ORIG_UPDATE_SUBRES.load(Ordering::Relaxed));
-    cl!("enter UpdateSubresource this={:p} dst={:p} sub={dst_sub_resource} row={src_row_pitch}",
+    clt!("enter UpdateSubresource this={:p} dst={:p} sub={dst_sub_resource} row={src_row_pitch}",
         this, p_dst_resource);
     if !p_src_data.is_null() {
         // Per-dst-resource budget (~8 dumps each) so one busy resource can't
@@ -808,6 +841,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             }
         };
         let mut budgets = usr_budget().lock().unwrap();
+        cap_clear(&mut budgets);
         let entry = budgets
             .entry(p_dst_resource as usize)
             .or_insert_with(|| USR_DUMP_PER_RES.load(Ordering::Relaxed));
@@ -826,10 +860,10 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
         {
             // A probe that never fires proves nothing, so record that it ran.
             if PROBE_USR_SEEN.fetch_add(1, Ordering::Relaxed) < 6 {
-                log(format!(
+                log::info!(
                     "probe: usr candidate res={:p} bound={:?} row={}",
                     p_dst_resource, bound, src_row_pitch
-                ));
+                );
             }
         }
         if camera::watch_enabled()
@@ -841,7 +875,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             // rather than "camera arriving by a path the probe stopped watching".
             let n_seen = PROBE_USR.fetch_add(1, Ordering::Relaxed);
             if n_seen == 4096 {
-                log("probe: usr budget exhausted; sampling 1/64 thereafter");
+                log::info!("probe: usr budget exhausted; sampling 1/64 thereafter");
             }
             if n_seen < 4096 || n_seen % 64 == 0 {
                 if let Some(b) = bound {
@@ -861,11 +895,11 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             match bound {
                 Some(b) => {
                     let n = (256usize).min(b);
-                    log(format!(
+                    log::info!(
                         "usr dst={:p} sub={dst_sub_resource} row={src_row_pitch} depth={src_depth_pitch} bound={bound_tier} bytes={n}/{b} hex={}",
                         p_dst_resource,
                         hexn(p_src_data, n)
-                    ));
+                    );
                 }
                 None => {
                     log_no_size_once(
@@ -880,7 +914,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
         }
     }
     f(this, p_dst_resource, dst_sub_resource, p_dst_box, p_src_data, src_row_pitch, src_depth_pitch);
-    cl!("exit UpdateSubresource");
+    clt!("exit UpdateSubresource");
 }
 
 pub(crate) unsafe extern "system" fn thunk_pscb(
@@ -890,7 +924,7 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
     pp_cbs: *const *mut c_void,
 ) {
     let f: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
-    cl!("enter PSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
+    clt!("enter PSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
         this,
         if pp_cbs.is_null() { std::ptr::null_mut() } else { unsafe { *pp_cbs } });
     if !pp_cbs.is_null() {
@@ -900,7 +934,11 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
         for i in 0..n {
             let cb = unsafe { *pp_cbs.add(i as usize) };
             if !cb.is_null() {
-                cb_seen().lock().unwrap().insert(cb as usize);
+                {
+                    let mut s = cb_seen().lock().unwrap();
+                    cap_clear_set(&mut s);
+                    s.insert(cb as usize);
+                }
                 cb_note_bind(cb as usize);
                 let slot = (start_slot + i) as usize;
                 unsafe { ml_bind(cb as usize, 2, slot as u32) };
@@ -918,14 +956,14 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
             *last = Some(key);
             drop(last);
             PSCB_BUDGET.store(budget - 1, Ordering::Relaxed);
-            log(format!(
+            log::info!(
                 "pscbs slot={start_slot} n={num_buffers} cb={:p}",
                 cb
-            ));
+            );
         }
     }
     f(this, start_slot, num_buffers, pp_cbs);
-    cl!("exit PSSetConstantBuffers");
+    clt!("exit PSSetConstantBuffers");
 }
 
 // VSSetConstantBuffers (slot 7, verified from d3d11.h ID3D11DeviceContextVtbl).
@@ -938,7 +976,7 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
     pp_cbs: *const *mut c_void,
 ) {
     let f: PscbFn = std::mem::transmute(ORIG_VSCB.load(Ordering::Relaxed));
-    cl!("enter VSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
+    clt!("enter VSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
         this,
         if pp_cbs.is_null() { std::ptr::null_mut() } else { unsafe { *pp_cbs } });
     if !pp_cbs.is_null() {
@@ -948,7 +986,11 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
         for i in 0..n {
             let cb = unsafe { *pp_cbs.add(i as usize) };
             if !cb.is_null() {
-                cb_seen().lock().unwrap().insert(cb as usize);
+                {
+                    let mut s = cb_seen().lock().unwrap();
+                    cap_clear_set(&mut s);
+                    s.insert(cb as usize);
+                }
                 cb_note_bind(cb as usize);
                 let slot = (start_slot + i) as usize;
                 unsafe { ml_bind(cb as usize, 1, slot as u32) };
@@ -966,14 +1008,14 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
             *last = Some(key);
             drop(last);
             VSCB_BUDGET.store(budget - 1, Ordering::Relaxed);
-            log(format!(
+            log::info!(
                 "vscbs slot={start_slot} n={num_buffers} cb={:p}",
                 cb
-            ));
+            );
         }
     }
     f(this, start_slot, num_buffers, pp_cbs);
-    cl!("exit VSSetConstantBuffers");
+    clt!("exit VSSetConstantBuffers");
 }
 
 pub(crate) unsafe extern "system" fn thunk_present(
@@ -983,9 +1025,14 @@ pub(crate) unsafe extern "system" fn thunk_present(
 ) -> HRESULT {
     let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-    cl!("enter Present sc={:p} n={n} sync={sync_interval} flags={flags}", this);
+    clt!("enter Present sc={:p} n={n} sync={sync_interval} flags={flags}", this);
     if verbose() && (n <= 10 || n % 120 == 0) {
-        log(format!("present #{n} sync={sync_interval} flags={flags}"));
+        log::debug!(
+            "present #{n} sync={sync_interval} flags={flags} | {} | {} | {}",
+            crate::res_map_sizes(),
+            camera::cam_map_sizes(),
+            taa::taa_map_sizes()
+        );
     }
     diag::present_crosscheck(n);
     // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
@@ -1002,7 +1049,7 @@ pub(crate) unsafe extern "system" fn thunk_present(
     // on top of the resolved output rather than under it.
     unsafe { hud::render_frame(this) };
     let hr = f(this, sync_interval, flags);
-    cl!("exit Present hr={hr:#x}");
+    clt!("exit Present hr={hr:#x}");
     hr
 }
 
@@ -1016,7 +1063,7 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
     p_initial_data: *const c_void,
     pp_texture: *mut *mut c_void,
 ) -> HRESULT {
-    cl!("enter CreateTexture2D this={:p}", this);
+    clt!("enter CreateTexture2D this={:p}", this);
     let f: unsafe extern "system" fn(
         *mut c_void, *const taa::Tex2DDesc, *const c_void, *mut *mut c_void,
     ) -> HRESULT = std::mem::transmute(ORIG_CREATE_TEX2D.load(Ordering::Relaxed));
@@ -1039,7 +1086,7 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
             unsafe { ensure_release_hook_tex(tex) };
         }
     }
-    cl!("exit CreateTexture2D hr={hr:#x}");
+    clt!("exit CreateTexture2D hr={hr:#x}");
     hr
 }
 
@@ -1129,7 +1176,7 @@ unsafe fn adopt_swapchain(sc: *mut c_void) {
             SC_VTABLE.store(vtable, Ordering::Relaxed);
         }
     }
-    log(format!("factory CreateSwapChain -> sc={:p}", sc));
+    log::info!("factory CreateSwapChain -> sc={:p}", sc);
 }
 
 pub(crate) unsafe extern "system" fn thunk_create_swapchain(
@@ -1138,9 +1185,9 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     p_desc: *const c_void,
     pp_swap_chain: *mut *mut c_void,
 ) -> HRESULT {
-    cl!("enter CreateSwapChain this={:p} dev={:p}", this, p_device);
+    clt!("enter CreateSwapChain this={:p} dev={:p}", this, p_device);
     if p_desc.is_null() || pp_swap_chain.is_null() {
-        cl!("exit CreateSwapChain hr=E_INVALIDARG");
+        clt!("exit CreateSwapChain hr=E_INVALIDARG");
         return 0x80070057u32 as i32; // E_INVALIDARG
     }
     // The creation description is the only place the game window is guaranteed to
@@ -1167,7 +1214,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
                 s.push('\n');
             }
         }
-        log(format!("thunk CreateSwapChain desc[0..48]:\n{s}"));
+        log::info!("thunk CreateSwapChain desc[0..48]:\n{s}");
     }
 
     // Forward to the native legacy CreateSwapChain first, and only reach for the
@@ -1180,15 +1227,15 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         let mut sc: *mut c_void = std::ptr::null_mut();
         let hr = f(this, p_device, p_desc, &mut sc);
         if hr == 0 && !sc.is_null() {
-            log(format!("thunk CreateSwapChain legacy-orig hr=0x0"));
+            log::info!("thunk CreateSwapChain legacy-orig hr=0x0");
             *(pp_swap_chain) = sc;
             unsafe { adopt_swapchain(sc) };
-            cl!("exit CreateSwapChain hr={hr:#x} sc={:p}", sc);
+            clt!("exit CreateSwapChain hr={hr:#x} sc={:p}", sc);
             return hr;
         }
-        log(format!(
+        log::info!(
             "thunk CreateSwapChain legacy-orig hr={hr:#x}; falling back to slot15"
-        ));
+        );
     }
     let legacy: LegacySwapChainDesc =
         unsafe { std::ptr::read(p_desc as *const LegacySwapChainDesc) };
@@ -1220,30 +1267,30 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     // meaningful rather than a guess.
     let fac2 = taa::qi(this, &IID_IDXGIFACTORY2);
     if fac2.is_null() {
-        log("thunk CreateSwapChain: factory does not QI to IDXGIFactory2; cannot convert");
-        cl!("exit CreateSwapChain hr=E_NOINTERFACE");
+        log::info!("thunk CreateSwapChain: factory does not QI to IDXGIFactory2; cannot convert");
+        clt!("exit CreateSwapChain hr=E_NOINTERFACE");
         return 0x80004002u32 as i32; // E_NOINTERFACE
     }
     let orig15 = *taa::vt(fac2).add(FAC_CREATE_SWAP_CHAIN_FOR_HWND);
     if orig15.is_null() {
-        log("thunk CreateSwapChain: IDXGIFactory2 slot15 null; cannot convert");
+        log::info!("thunk CreateSwapChain: IDXGIFactory2 slot15 null; cannot convert");
         taa::release(fac2);
-        cl!("exit CreateSwapChain hr=E_INVALIDARG");
+        clt!("exit CreateSwapChain hr=E_INVALIDARG");
         return 0x80070057u32 as i32; // E_INVALIDARG
     }
     let f15: CreateScHwndFn = std::mem::transmute(orig15);
     let mut sc1: *mut c_void = std::ptr::null_mut();
     let hr = f15(fac2, p_device, hwnd, &desc1, &desc_fs, std::ptr::null_mut(), &mut sc1);
-    log(format!(
+    log::info!(
         "thunk CreateSwapChain legacy({}x{} fmt={} win={} eff={}) -> factory2.CreateSwapChainForHwnd hr={hr:#x}",
         desc1.width, desc1.height, desc1.format, desc_fs.windowed, desc1.swap_effect
-    ));
+    );
     if hr == 0 && !sc1.is_null() {
         *(pp_swap_chain) = sc1;
         unsafe { adopt_swapchain(sc1) };
     }
     taa::release(fac2);
-    cl!("exit CreateSwapChain hr={hr:#x} sc={:p}", sc1);
+    clt!("exit CreateSwapChain hr={hr:#x} sc={:p}", sc1);
     hr
 }
 
@@ -1263,12 +1310,12 @@ pub(crate) unsafe extern "system" fn thunk_clear_dsv(
     stencil: u32,
 ) {
     taa::note_clear_dsv(this, dsv, clear_flags, depth, stencil);
-    cl!("enter ClearDepthStencilView this={:p} dsv={:p} flags={clear_flags} depth={depth} stencil={stencil}",
+    clt!("enter ClearDepthStencilView this={:p} dsv={:p} flags={clear_flags} depth={depth} stencil={stencil}",
         this, dsv);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
         std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
     f(this, dsv, clear_flags, depth, stencil);
-    cl!("exit ClearDepthStencilView");
+    clt!("exit ClearDepthStencilView");
 }
 
 /// [dsv2] Log every DSV the device creates with its source resource pointer, so
@@ -1279,7 +1326,7 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     p_desc: *const c_void,
     pp_dsv: *mut *mut c_void,
 ) -> HRESULT {
-    cl!("enter CreateDepthStencilView this={:p} res={:p}", this, p_resource);
+    clt!("enter CreateDepthStencilView this={:p} res={:p}", this, p_resource);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_DSV.load(Ordering::Relaxed));
     let hr = f(this, p_resource, p_desc, pp_dsv);
@@ -1290,12 +1337,12 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
             unsafe { ensure_release_hook_dsv(*pp_dsv) };
         }
     }
-    cl!("exit CreateDepthStencilView hr={:#x} dsv={:p}", hr,
+    clt!("exit CreateDepthStencilView hr={:#x} dsv={:p}", hr,
         if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv });
     let k = DSVCREATE_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 24 {
         let dsv = if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv };
-        log(format!("dsvcreate#{k} res={:p} hr={hr:#x} dsv={:p}", p_resource, dsv));
+        log::info!("dsvcreate#{k} res={:p} hr={hr:#x} dsv={:p}", p_resource, dsv);
     }
     hr
 }
@@ -1348,14 +1395,14 @@ pub(crate) unsafe extern "system" fn thunk_create_srv(
     p_desc: *const c_void,
     pp_srv: *mut *mut c_void,
 ) -> HRESULT {
-    cl!("enter CreateShaderResourceView this={:p} res={:p}", this, p_resource);
+    clt!("enter CreateShaderResourceView this={:p} res={:p}", this, p_resource);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_SRV.load(Ordering::Relaxed));
     let hr = f(this, p_resource, p_desc, pp_srv);
     if hr == 0 && !pp_srv.is_null() {
         note_srv_tex(*pp_srv, p_resource);
     }
-    cl!("exit CreateShaderResourceView hr={hr:#x}");
+    clt!("exit CreateShaderResourceView hr={hr:#x}");
     hr
 }
 
@@ -1367,29 +1414,29 @@ pub(crate) unsafe extern "system" fn thunk_psr(
 ) {
     let f: unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void) =
         std::mem::transmute(ORIG_PSR.load(Ordering::Relaxed));
-    cl!("enter PSSetShaderResources this={:p} slot={start_slot} n={num_views}", this);
+    clt!("enter PSSetShaderResources this={:p} slot={start_slot} n={num_views}", this);
     if !pp_views.is_null() {
         for i in 0..num_views.min(32) {
             crate::taa::psr_snapshot(this, *pp_views.add(i as usize));
         }
     }
     f(this, start_slot, num_views, pp_views);
-    cl!("exit PSSetShaderResources");
+    clt!("exit PSSetShaderResources");
 }
 
 pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx: *mut *mut c_void) {
-    cl!("enter GetImmediateContext this={:p}", this);
+    clt!("enter GetImmediateContext this={:p}", this);
     let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
         std::mem::transmute(ORIG_GET_IMM_CTX.load(Ordering::Relaxed));
     f(this, pp_ctx);
-    cl!("exit GetImmediateContext ctx={:p}",
+    clt!("exit GetImmediateContext ctx={:p}",
         if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx });
     if !pp_ctx.is_null() {
         let ctx = *pp_ctx;
         let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 20 {
             let vt = if ctx.is_null() { std::ptr::null_mut() } else { *(ctx as *mut *mut c_void) };
-            log(format!("getimmctx#{k} dev={:p} ctx={:p} vt={:p}", this, ctx, vt));
+            log::info!("getimmctx#{k} dev={:p} ctx={:p} vt={:p}", this, ctx, vt);
         }
         ensure_obs_hooks(ctx);
     }
@@ -1402,15 +1449,15 @@ pub(crate) unsafe extern "system" fn thunk_create_deferred(
     flags: u32,
     pp_ctx: *mut *mut c_void,
 ) -> HRESULT {
-    cl!("enter CreateDeferredContext this={:p} flags={flags}", this);
+    clt!("enter CreateDeferredContext this={:p} flags={flags}", this);
     let f: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_DEFERRED.load(Ordering::Relaxed));
     let hr = f(this, flags, pp_ctx);
-    cl!("exit CreateDeferredContext hr={hr:#x}");
+    clt!("exit CreateDeferredContext hr={hr:#x}");
     let k = DEFERRED_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 20 {
         let ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
-        log(format!("deferred#{k} dev={:p} flags={flags} hr={hr:#x} ctx={:p}", this, ctx));
+        log::info!("deferred#{k} dev={:p} flags={flags} hr={hr:#x} ctx={:p}", this, ctx);
     }
     if hr == 0 && !pp_ctx.is_null() {
         ensure_obs_hooks(*pp_ctx);
@@ -1569,18 +1616,18 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed(
     base: i32,
 ) {
     let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
-    cl!("enter DrawIndexed this={:p} index_count={index_count} start={start} base={base}", this);
+    clt!("enter DrawIndexed this={:p} index_count={index_count} start={start} base={base}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), index_count as u64);
     f(this, index_count, start, base);
-    cl!("exit DrawIndexed");
+    clt!("exit DrawIndexed");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, start: u32) {
     let f: DrawFn = std::mem::transmute(ORIG_DRAW.load(Ordering::Relaxed));
-    cl!("enter Draw this={:p} count={count} start={start}", this);
+    clt!("enter Draw this={:p} count={count} start={start}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
     f(this, count, start);
-    cl!("exit Draw");
+    clt!("exit Draw");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
@@ -1593,10 +1640,10 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
 ) {
     let f: DrawIndexedInstancedFn =
         std::mem::transmute(ORIG_DRAW_INDEXED_INSTANCED.load(Ordering::Relaxed));
-    cl!("enter DrawIndexedInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
+    clt!("enter DrawIndexedInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
     f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance);
-    cl!("exit DrawIndexedInstanced");
+    clt!("exit DrawIndexedInstanced");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_instanced(
@@ -1607,10 +1654,10 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
     start_instance: u32,
 ) {
     let f: DrawInstancedFn = std::mem::transmute(ORIG_DRAW_INSTANCED.load(Ordering::Relaxed));
-    cl!("enter DrawInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
+    clt!("enter DrawInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
     f(this, count_per_instance, instance_count, start_vertex, start_instance);
-    cl!("exit DrawInstanced");
+    clt!("exit DrawInstanced");
 }
 
 // Indirect draws: the CPU never sees a vertex count, so they are counted as one
@@ -1619,10 +1666,10 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
 pub(crate) unsafe extern "system" fn thunk_draw_auto(this: *mut c_void) {
     let f: unsafe extern "system" fn(*mut c_void) =
         std::mem::transmute(ORIG_DRAW_AUTO.load(Ordering::Relaxed));
-    cl!("enter DrawAuto this={:p}", this);
+    clt!("enter DrawAuto this={:p}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
     f(this);
-    cl!("exit DrawAuto");
+    clt!("exit DrawAuto");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_ii_ind(
@@ -1632,19 +1679,19 @@ pub(crate) unsafe extern "system" fn thunk_draw_ii_ind(
 ) {
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) =
         std::mem::transmute(ORIG_DRAW_II_IND.load(Ordering::Relaxed));
-    cl!("enter DrawIndexedInstancedIndirect this={:p} ib={:p} args={:p}", this, p_index_buffer, p_args);
+    clt!("enter DrawIndexedInstancedIndirect this={:p} ib={:p} args={:p}", this, p_index_buffer, p_args);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
     f(this, p_index_buffer, p_args);
-    cl!("exit DrawIndexedInstancedIndirect");
+    clt!("exit DrawIndexedInstancedIndirect");
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_i_ind(this: *mut c_void, p_args: *mut c_void, offset: u32) {
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) =
         std::mem::transmute(ORIG_DRAW_I_IND.load(Ordering::Relaxed));
-    cl!("enter DrawInstancedIndirect this={:p} args={:p} offset={offset}", this, p_args);
+    clt!("enter DrawInstancedIndirect this={:p} args={:p} offset={offset}", this, p_args);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
     f(this, p_args, offset);
-    cl!("exit DrawInstancedIndirect");
+    clt!("exit DrawInstancedIndirect");
 }
 
 // ExecuteCommandList census: the draw hooks see ~zero geometry on every hooked
@@ -1662,13 +1709,13 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
     let n = ECL_SEEN.fetch_add(1, Ordering::Relaxed);
     let k = ECL_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 5 {
-        log(format!("ecl#{} ctx={:p} list={:p}", n, this, p_command_list));
+        log::info!("ecl#{} ctx={:p} list={:p}", n, this, p_command_list);
     }
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
         std::mem::transmute(ORIG_EXECUTE_COMMAND_LIST.load(Ordering::Relaxed));
-    cl!("enter ExecuteCommandList this={:p} list={:p}", this, p_command_list);
+    clt!("enter ExecuteCommandList this={:p} list={:p}", this, p_command_list);
     f(this, p_command_list);
-    cl!("exit ExecuteCommandList");
+    clt!("exit ExecuteCommandList");
 }
 
 pub(crate) fn ecl_count() -> u64 {
@@ -1679,16 +1726,16 @@ pub(crate) unsafe extern "system" fn thunk_om_set_dss(this: *mut c_void, dss: *m
     let f: OmSetDssFn = std::mem::transmute(ORIG_OM_SET_DSS.load(Ordering::Relaxed));
     let prev = LAST_DSS.load(Ordering::Relaxed);
     LAST_DSS.store(dss, Ordering::Relaxed);
-    cl!("enter OMSetDepthStencilState this={:p} dss={:p} dss_out={:p} stencil_ref={stencil_ref}",
+    clt!("enter OMSetDepthStencilState this={:p} dss={:p} dss_out={:p} stencil_ref={stencil_ref}",
         this, dss, prev);
     if dss != prev {
         let k = DSS_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 40 {
-            log(format!("omset_dss#{k} dss={:p} prev={:p} stencil_ref={}", dss, prev, stencil_ref));
+            log::info!("omset_dss#{k} dss={:p} prev={:p} stencil_ref={}", dss, prev, stencil_ref);
         }
     }
     f(this, dss, stencil_ref);
-    cl!("exit OMSetDepthStencilState");
+    clt!("exit OMSetDepthStencilState");
 }
 
 /// Per-DSV draw workload snapshot, for the resolve image's Present hook.
@@ -1848,12 +1895,12 @@ unsafe fn hook_wrapper(out: *mut c_void, is_ctx: bool) {
         }
     }
     let map = WRAP_ORIG.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    log(format!(
+    log::info!(
         "qi-wrap: hooking {} wrapper {:p} vtable={:p}",
         if is_ctx { "context" } else { "device" },
         out,
         vt
-    ));
+    );
     if is_ctx {
         hook_wrap_slot("wrap DrawIndexed", out, WK_DI, w_thunk_draw_indexed as *mut c_void, map);
         hook_wrap_slot("wrap DrawIndexedInstanced", out, WK_DII, w_thunk_draw_ii as *mut c_void, map);
@@ -1885,19 +1932,19 @@ unsafe fn qi_probe_impl(
     if fresh {
         let name = iid_name(&iid);
         if name == "?" {
-            log(format!(
+            log::info!(
                 "qi: this={:p} riid={} out={:p} hr=0 (unknown IID)",
                 this,
                 iid_hex(&iid),
                 out
-            ));
+            );
         } else if out != this {
-            log(format!(
+            log::info!(
                 "qi: this={:p} riid={} out={:p} hr=0 (WRAPPER)",
                 this, name, out
-            ));
+            );
         } else {
-            log(format!("qi: this={:p} riid={} out=same hr=0", this, name));
+            log::info!("qi: this={:p} riid={} out=same hr=0", this, name);
         }
     }
     // Extended-interface wrappers are separate objects; patch their vtables.
@@ -1929,7 +1976,7 @@ pub(crate) unsafe extern "system" fn thunk_qi_probe_dev(
 
 unsafe fn wrap_first_log(tag: &str, this: *mut c_void, detail: &str) {
     if WRAP_FIRST_LOG.fetch_add(1, Ordering::Relaxed) < 40 {
-        log(format!("wrap: {} this={:p} {}", tag, this, detail));
+        log::info!("wrap: {} this={:p} {}", tag, this, detail);
     }
 }
 

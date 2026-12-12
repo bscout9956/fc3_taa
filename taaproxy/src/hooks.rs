@@ -19,7 +19,7 @@ use crate::thunks::{
     thunk_qi_probe_ctx, thunk_qi_probe_dev, thunk_release_dsv, thunk_release_tex,
     thunk_set_viewports, thunk_unmap, thunk_update_subresource, thunk_vscb,
 };
-use crate::{cfg, log, taa, CTX, DEVICE};
+use crate::{cfg, taa, CTX, DEVICE};
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
@@ -88,23 +88,23 @@ pub(crate) unsafe fn hook_slot(
     orig: &AtomicPtr<c_void>,
 ) -> bool {
     if cfg::nohooks() || cfg::hook_skipped(name) {
-        log(format!("hook {name}: skipped (NOHOOKS={} SKIP={:?})", cfg::nohooks(), cfg::hook_skipped(name)));
+        log::info!("hook {name}: skipped (NOHOOKS={} SKIP={:?})", cfg::nohooks(), cfg::hook_skipped(name));
         return false;
     }
     if obj.is_null() {
-        log(format!("hook {name}: null object"));
+        log::info!("hook {name}: null object");
         return false;
     }
     let vtable = *(obj as *mut *mut c_void);
     if vtable.is_null() {
-        log(format!("hook {name}: null vtable"));
+        log::info!("hook {name}: null vtable");
         return false;
     }
     let slot_addr = (vtable as *mut *mut c_void).add(slot);
     let mut old_prot: u32 = 0;
     if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
         let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
-        log(format!("hook {name}: VirtualProtect failed err={err}"));
+        log::info!("hook {name}: VirtualProtect failed err={err}");
         return false;
     }
     let mut p2: u32 = 0;
@@ -113,10 +113,10 @@ pub(crate) unsafe fn hook_slot(
         // Already hooked (shared vtable, second object): do NOT overwrite orig,
         // which would replace the real function with our thunk and recurse.
         let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
-        log(format!(
+        log::info!(
             "hook {name} slot={slot}: already hooked on vtable={vtable:p}, skipping (prot_restored={})",
             restored != 0
-        ));
+        );
         // The slot does hold our thunk, so callers may still set their guard.
         return true;
     }
@@ -124,18 +124,18 @@ pub(crate) unsafe fn hook_slot(
     if *slot_addr != new_fn {
         *slot_addr = old;
         VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
-        log(format!("hook {name} slot={slot}: write did not stick, rolled back"));
+        log::info!("hook {name} slot={slot}: write did not stick, rolled back");
         return false;
     }
     let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
     if restored == 0 {
-        log(format!("hook {name} slot={slot}: could not restore page protection"));
+        log::info!("hook {name} slot={slot}: could not restore page protection");
     }
     orig.store(old, Ordering::Relaxed);
-    log(format!(
+    log::info!(
         "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
         obj, vtable, old
-    ));
+    );
     true
 }
 
@@ -202,11 +202,11 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
         }
         seen.push(key);
     }
-    log(format!(
+    log::info!(
         "obs: hooking context {:p} vtable={:p}",
         ctx,
         *(ctx as *mut *mut c_void)
-    ));
+    );
     // Chain the capture observer first so the slot order ends up rt -> cap -> native.
     chain_capture_observer(ctx);
     hook_slot("obs OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
@@ -252,7 +252,7 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     }
     let vtable = *(ctx as *mut *mut c_void);
     if vtable.is_null() {
-        log("chain omset_rt_cap: null vtable");
+        log::info!("chain omset_rt_cap: null vtable");
         return;
     }
     {
@@ -267,7 +267,7 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     let mut old_prot: u32 = 0;
     if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
         let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
-        log(format!("chain omset_rt_cap: VirtualProtect failed err={err}"));
+        log::info!("chain omset_rt_cap: VirtualProtect failed err={err}");
         CHAIN_SEEN.lock().unwrap().pop();
         return;
     }
@@ -275,27 +275,27 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     let old = *slot_addr;
     if old == new_fn {
         VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
-        log(format!(
+        log::info!(
             "chain omset_rt_cap slot=33: already chained on vtable={vtable:p}, skipping"
-        ));
+        );
         return;
     }
     *slot_addr = new_fn;
     if *slot_addr != new_fn {
         *slot_addr = old;
         VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
-        log("chain omset_rt_cap slot=33: write did not stick, rolled back");
+        log::info!("chain omset_rt_cap slot=33: write did not stick, rolled back");
         CHAIN_SEEN.lock().unwrap().pop();
         return;
     }
     if VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2) == 0 {
-        log("chain omset_rt_cap slot=33: could not restore page protection");
+        log::info!("chain omset_rt_cap slot=33: could not restore page protection");
     }
     ORIG_OMSET_RT_CAP.store(old, Ordering::Relaxed);
-    log(format!(
+    log::info!(
         "chain omset_rt_cap slot=33 obj={:p} vtable={:p} old={:p}",
         ctx, vtable, old
-    ));
+    );
 }
 
 static CHAIN_SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -345,16 +345,16 @@ pub(crate) unsafe fn hook_wrap_slot(
         *slot_addr = old;
         let mut p2: u32 = 0;
         VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
-        log(format!("hook {name} slot={slot}: write did not stick, rolled back"));
+        log::info!("hook {name} slot={slot}: write did not stick, rolled back");
         return false;
     }
     let mut p2: u32 = 0;
     VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
     orig.lock().unwrap().insert((obj as usize, slot), old as usize);
-    log(format!(
+    log::info!(
         "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
         obj, vtable, old
-    ));
+    );
     true
 }
 pub(crate) static ORIG_DRAW_AUTO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -392,7 +392,7 @@ pub(crate) unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
 
 pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     if !dev.is_null() {
-        log(format!("device={:p}", dev));
+        log::info!("device={:p}", dev);
     }
     // Store the device only alongside the context that gets hooked. Far Cry 3
     // creates several devices, and overwriting DEVICE on each one left it
@@ -402,10 +402,10 @@ pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     if !ctx.is_null() && CTX_HOOKED.load(Ordering::Relaxed) == 0 {
         if !dev.is_null() {
             DEVICE.store(dev, Ordering::Relaxed);
-            log(format!("paired device for hooked context={:p}", dev));
+            log::info!("paired device for hooked context={:p}", dev);
         }
         CTX.store(ctx, Ordering::Relaxed);
-        log(format!("immediate context={:p}", ctx));
+        log::info!("immediate context={:p}", ctx);
         if install_context_hooks(ctx) {
             CTX_HOOKED.store(1, Ordering::Relaxed);
         }

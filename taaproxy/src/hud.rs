@@ -288,7 +288,7 @@ thread_local! {
 pub fn test_force_open() {
     if crate::cfg::hudtest() {
         HUD_VISIBLE.store(true, Ordering::Relaxed);
-        crate::log("taa: [hud] TEST BUILD: forced open");
+        log::info!("taa: [hud] TEST BUILD: forced open");
     }
 }
 
@@ -301,7 +301,7 @@ pub fn toggle() {
         MSG_SEEN_MOUSE.store(0, Ordering::Relaxed);
         MSG_SEEN_KEY.store(0, Ordering::Relaxed);
         MSG_SEEN_SWALLOWED.store(0, Ordering::Relaxed);
-        crate::log(format!("taa: HUD opened ts_ms={ms}"));
+        log::info!("taa: HUD opened ts_ms={ms}");
         return;
     }
     // What the WndProc actually received while the HUD was up. FC3 runs its own
@@ -312,9 +312,9 @@ pub fn toggle() {
     let mouse = MSG_SEEN_MOUSE.swap(0, Ordering::Relaxed);
     let key = MSG_SEEN_KEY.swap(0, Ordering::Relaxed);
     let swallowed = MSG_SEEN_SWALLOWED.swap(0, Ordering::Relaxed);
-    crate::log(format!(
+    log::info!(
         "taa: HUD closed ts_ms={ms} msgs_while_open mouse={mouse} key={key} swallowed={swallowed}"
-    ));
+    );
 }
 
 /// Record the game window from a swapchain creation description. Both creation
@@ -330,7 +330,7 @@ pub unsafe fn note_hwnd(p_desc: *const c_void) {
         return;
     }
     HUD_HWND.store(hwnd, Ordering::Relaxed);
-    crate::log(format!("taa: [hud] window handle captured {hwnd:p}"));
+    log::info!("taa: [hud] window handle captured {hwnd:p}");
 }
 
 /// Called from thunk_present after the TAA resolve and before the original Present.
@@ -350,10 +350,10 @@ pub unsafe fn render_frame(swapchain: *mut c_void) {
     }));
     if result.is_err() {
         if !PANIC_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::log(format!(
+            log::info!(
                 "taa: [hud] panic while drawing ({}); HUD disabled until F10 again",
                 panic_text(result.unwrap_err())
-            ));
+            );
         }
         HUD_VISIBLE.store(false, Ordering::Relaxed);
         // Safe here: the unwinding frame already released the HUD borrow.
@@ -377,7 +377,7 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
             .map_or(false, |hud| hud.swapchain != swapchain)
     });
     if stale {
-        crate::log("taa: [hud] swapchain changed; rebuilding");
+        log::info!("taa: [hud] swapchain changed; rebuilding");
         teardown();
     }
 
@@ -410,7 +410,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
         Some(b) => b,
         None => {
             if !BACKBUF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-                crate::log("taa: [hud] back buffer unavailable; HUD idle");
+                log::info!("taa: [hud] back buffer unavailable; HUD idle");
             }
             return;
         }
@@ -492,9 +492,9 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
         Ok(f) => f,
         Err(e) => {
             if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-                crate::log(format!(
+                log::info!(
                     "taa: [hud] texture feedback rejected ({e:?}); HUD frame skipped"
-                ));
+                );
             }
             restore_render_targets(hud.dctx, &saved);
             taa::release(back);
@@ -539,7 +539,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
             };
             (io.MouseDrawCursor as i32, name, mtxt)
         };
-        crate::log(format!(
+        log::info!(
             "taa: [hud] frame #{} draw valid={} lists={} vtx={} idx={} display={:.0}x{:.0} \
              soft_cursor={} cursor_shape={} mouse={}",
             hud.frames,
@@ -552,7 +552,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
             soft,
             shape_name,
             mouse_txt
-        ));
+        );
     }
     drop(reconciled);
 
@@ -601,9 +601,9 @@ fn dxgi_format(format: TextureFormat) -> u32 {
 
 fn note_tex_fail(what: &str, detail: impl std::fmt::Debug) {
     if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-        crate::log(format!(
+        log::info!(
             "taa: [hud] {what} failed ({detail:?}); request retried next frame"
-        ));
+        );
     }
 }
 
@@ -662,10 +662,10 @@ unsafe fn answer_texture(
             match recreate(textures, id, dev, upload, pixels, *width, *height, bpp, fmt) {
                 Some(tid) => {
                     if !TEX_CREATE_LOGGED.swap(true, Ordering::Relaxed) {
-                        crate::log(format!(
+                        log::info!(
                             "taa: [hud] managed texture created {}x{} fmt={fmt} srv={:#x}",
                             width, height, tid.id()
-                        ));
+                        );
                     }
                     uploaded(request, tid)
                 }
@@ -713,12 +713,12 @@ unsafe fn answer_texture(
             ) {
                 Some(tid) => {
                     if !TEX_UPDATE_LOGGED.swap(true, Ordering::Relaxed) {
-                        crate::log(format!(
+                        log::info!(
                             "taa: [hud] managed texture updated {} rects, {}x{}",
                             rects.len(),
                             width,
                             height
-                        ));
+                        );
                     }
                     uploaded(request, tid)
                 }
@@ -807,10 +807,10 @@ unsafe fn create_texture(
     let hr = create_tex(dev, &desc, &init as *const SubresourceData as *const c_void, &mut tex);
     if hr != 0 || tex.is_null() {
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::log(format!(
+            log::info!(
                 "taa: [hud] CreateTexture2D failed hr={hr:#x} for {}x{} fmt={fmt}",
                 w, h
-            ));
+            );
         }
         return None;
     }
@@ -822,10 +822,10 @@ unsafe fn create_texture(
     if hr != 0 || srv.is_null() {
         taa::release(tex);
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::log(format!(
+            log::info!(
                 "taa: [hud] CreateShaderResourceView failed hr={hr:#x} on {}x{}",
                 w, h
-            ));
+            );
         }
         return None;
     }
@@ -929,7 +929,7 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     let consumer = match ctx.create_synchronous_renderer_consumer() {
         Ok(c) => c,
         Err(e) => {
-            crate::log(format!("taa: [hud] renderer consumer failed: {e:?}; HUD disabled"));
+            log::info!("taa: [hud] renderer consumer failed: {e:?}; HUD disabled");
             drop(ctx);
             taa::release(dev);
             return None;
@@ -937,7 +937,7 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     };
 
     if !dx11::dear_imgui_backend_dx11_init(dev, dctx) {
-        crate::log("taa: [hud] dx11 backend init failed; HUD disabled");
+        log::info!("taa: [hud] dx11 backend init failed; HUD disabled");
         drop(consumer);
         drop(ctx);
         taa::release(dev);
@@ -947,7 +947,7 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     // if the build fails or panics before a Hud ever exists to own them.
     BACKENDS_ACTIVE.store(true, Ordering::Relaxed);
     if !win32::dear_imgui_backend_win32_init(hwnd) {
-        crate::log("taa: [hud] win32 backend init failed; HUD disabled");
+        log::info!("taa: [hud] win32 backend init failed; HUD disabled");
         dx11::dear_imgui_backend_dx11_shutdown();
         BACKENDS_ACTIVE.store(false, Ordering::Relaxed);
         drop(consumer);
@@ -967,7 +967,7 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     // the Rust context tests to choose managed over legacy rendering, so verifying it
     // is both sufficient and honest about where the value came from.
     if !ctx.io().backend_flags().contains(BackendFlags::RENDERER_HAS_TEXTURES) {
-        crate::log("taa: [hud] dx11 backend did not advertise texture support; HUD disabled");
+        log::info!("taa: [hud] dx11 backend did not advertise texture support; HUD disabled");
         dx11::dear_imgui_backend_dx11_shutdown();
         win32::dear_imgui_backend_win32_shutdown();
         BACKENDS_ACTIVE.store(false, Ordering::Relaxed);
@@ -984,9 +984,9 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     gamepatch::apply();
     gamepatch::apply_mouse_reader();
     gamepatch::apply_mouse();
-    crate::log(format!(
+    log::info!(
         "taa: [hud] initialised dev={dev:p} ctx={dctx:p} hwnd={hwnd:p}"
-    ));
+    );
     Some(Box::new(Hud {
         ctx,
         consumer,
@@ -1053,7 +1053,7 @@ fn teardown() {
     }
     remove_wndproc();
     if had_hud {
-        crate::log("taa: [hud] torn down");
+        log::info!("taa: [hud] torn down");
     }
 }
 
@@ -1152,10 +1152,10 @@ unsafe fn drain_messages() {
     if count > 0 {
         let dropped = MSG_DROPPED.swap(0, Ordering::Relaxed);
         if dropped > 0 {
-            crate::log(format!(
+            log::info!(
                 "taa: [hud] {} queued message(s) dropped (queue full)",
                 dropped
-            ));
+            );
         }
     }
     let io = sys::igGetIO_Nil();
@@ -1181,12 +1181,12 @@ unsafe fn install_wndproc(hwnd: *mut c_void) {
         unsafe { SetWindowLongW(hwnd, GWL_WNDPROC, hud_wndproc as *mut c_void as i32) };
     if prev as *mut c_void == cur {
         SUBCLASS_ACTIVE.store(true, Ordering::Relaxed);
-        crate::log(format!("taa: [hud] subclassed {hwnd:p}, orig={:p}", cur));
+        log::info!("taa: [hud] subclassed {hwnd:p}, orig={:p}", cur);
     } else {
         ORIG_WNDPROC.store(std::ptr::null_mut(), Ordering::Relaxed);
-        crate::log(format!(
+        log::info!(
             "taa: [hud] SetWindowLongW rejected ({prev:#x}); input passthrough"
-        ));
+        );
     }
 }
 
@@ -1206,7 +1206,7 @@ fn remove_wndproc() {
     WANT_MOUSE.store(false, Ordering::Relaxed);
     WANT_KEYBOARD.store(false, Ordering::Relaxed);
     WANT_TEXT.store(false, Ordering::Relaxed);
-    crate::log("taa: [hud] window procedure restored");
+    log::info!("taa: [hud] window procedure restored");
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,7 +1223,7 @@ unsafe fn ensure_hwnd(swapchain: *mut c_void) -> *mut c_void {
     // whose creation path is not one of the two we hook.
     if swapchain.is_null() {
         if !NO_HWND_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::log("taa: [hud] no window handle yet; HUD idle");
+            log::info!("taa: [hud] no window handle yet; HUD idle");
         }
         return std::ptr::null_mut();
     }
@@ -1232,15 +1232,15 @@ unsafe fn ensure_hwnd(swapchain: *mut c_void) -> *mut c_void {
         std::mem::transmute(*taa::vt(swapchain).add(SC_GET_DESC));
     if get_desc(swapchain, &mut desc) != 0 || desc.output_window.is_null() {
         if !NO_HWND_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::log("taa: [hud] swapchain carries no window handle; HUD idle");
+            log::info!("taa: [hud] swapchain carries no window handle; HUD idle");
         }
         return std::ptr::null_mut();
     }
     HUD_HWND.store(desc.output_window, Ordering::Relaxed);
-    crate::log(format!(
+    log::info!(
         "taa: [hud] window handle recovered from swapchain {:p}",
         desc.output_window
-    ));
+    );
     desc.output_window
 }
 
@@ -1255,7 +1255,7 @@ unsafe fn swapchain_device(swapchain: *mut c_void) -> Option<*mut c_void> {
         std::mem::transmute(*taa::vt(swapchain).add(taa::SC_GET_DEVICE));
     let mut dev: *mut c_void = std::ptr::null_mut();
     if get_device(swapchain, &taa::IID_ID3D11_DEVICE, &mut dev) != 0 || dev.is_null() {
-        crate::log("taa: [hud] swapchain GetDevice failed; HUD disabled");
+        log::info!("taa: [hud] swapchain GetDevice failed; HUD disabled");
         return None;
     }
     Some(dev)
@@ -1270,7 +1270,7 @@ unsafe fn dev_immediate_context(dev: *mut c_void) -> Option<*mut c_void> {
     let mut ctx: *mut c_void = std::ptr::null_mut();
     f(dev, &mut ctx);
     if ctx.is_null() {
-        crate::log("taa: [hud] GetImmediateContext returned null; HUD disabled");
+        log::info!("taa: [hud] GetImmediateContext returned null; HUD disabled");
         return None;
     }
     Some(ctx)
@@ -1339,10 +1339,10 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     let hr = create_tex(hud.dev, &desc, std::ptr::null(), &mut tex);
     if hr != 0 || tex.is_null() {
         if !RTV_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::log(format!(
+            log::info!(
                 "taa: [hud] CreateTexture2D failed hr={hr:#x} for {}x{} fmt={fmt}; HUD will stay dark",
                 w, h
-            ));
+            );
         }
         return false;
     }
@@ -1353,9 +1353,9 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     if hr != 0 || rtv.is_null() {
         taa::release(tex);
         if !RTV_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::log(format!(
+            log::info!(
                 "taa: [hud] CreateRenderTargetView failed hr={hr:#x} on the HUD surface; HUD will stay dark"
-            ));
+            );
         }
         return false;
     }
@@ -1364,10 +1364,10 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     hud.tex_w = w;
     hud.tex_h = h;
     hud.tex_fmt = fmt;
-    crate::log(format!(
+    log::info!(
         "taa: [hud] private surface {}x{} fmt={fmt} tex={:p} rtv={:p}",
         w, h, tex, rtv
-    ));
+    );
     true
 }
 

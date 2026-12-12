@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use crate::hooks::{install_swapchain_hooks, on_device_created, SC_HOOKED, SWAPCHAIN};
-use crate::{hud, init, log, Ptr, HRESULT, UINT};
+use crate::{hud, init, Ptr, HRESULT, UINT};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -70,15 +70,15 @@ fn forward(name: &str, dll: &str) -> *mut c_void {
     let cname = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
     let h = unsafe { LoadLibraryA(cname.as_bytes().as_ptr()) };
     if h.is_null() {
-        log(format!("FATAL: LoadLibraryA({}) failed", path.display()));
+        log::info!("FATAL: LoadLibraryA({}) failed", path.display());
         return std::ptr::null_mut();
     }
     let cname2 = std::ffi::CString::new(name).unwrap();
     let p = unsafe { GetProcAddress(h, cname2.as_bytes().as_ptr()) };
     if p.is_null() {
-        log(format!("FATAL: GetProcAddress({} from {}) failed", name, dll));
+        log::info!("FATAL: GetProcAddress({} from {}) failed", name, dll);
     }
-    log(format!("resolved {name} from {} [{}]", dll, module_path(h)));
+    log::info!("resolved {name} from {} [{}]", dll, module_path(h));
     guard.push((Box::leak(Box::new(name.to_owned())) as &'static str, Ptr(p)));
     p
 }
@@ -112,7 +112,7 @@ pub unsafe extern "system" fn D3D11CreateDevice(
         p_adapter, driver_type, software, flags, feature_levels,
         feature_levels_count, sdk_version, pp_device, p_feature_level, pp_immediate_context,
     );
-    log(format!("call D3D11CreateDevice -> hr={hr:#x}"));
+    log::info!("call D3D11CreateDevice -> hr={hr:#x}");
     if hr == 0 {
         let dev = if pp_device.is_null() { std::ptr::null_mut() } else { *(pp_device) };
         let ctx = if pp_immediate_context.is_null() { std::ptr::null_mut() } else { *(pp_immediate_context) };
@@ -156,9 +156,9 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
         sdk_version, p_swap_chain_desc, pp_swap_chain, pp_device, p_feature_level,
         pp_immediate_context,
     );
-    log(format!(
+    log::info!(
         "call D3D11CreateDeviceAndSwapChain -> hr={hr:#x}"
-    ));
+    );
     if hr == 0 {
         let dev = if pp_device.is_null() { std::ptr::null_mut() } else { *(pp_device) };
         let ctx = if pp_immediate_context.is_null() { std::ptr::null_mut() } else { *(pp_immediate_context) };
@@ -166,7 +166,7 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
         if !pp_swap_chain.is_null() {
             let sc = *(pp_swap_chain);
             SWAPCHAIN.store(sc, Ordering::Relaxed);
-            log(format!("swapchain={:p}", sc));
+            log::info!("swapchain={:p}", sc);
             if SC_HOOKED.load(Ordering::Relaxed) == 0 && install_swapchain_hooks(sc) {
                 SC_HOOKED.store(1, Ordering::Relaxed);
             }

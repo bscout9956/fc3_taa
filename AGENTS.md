@@ -30,7 +30,6 @@ Canonical run, from a clean process:
 
 ```bash
 cd /c/vibedev/fc3_taa
-mv logs/proxy.log logs/proxy_<run>.log          # always rotate before a run
 pwsh -NoProfile -File tools/launch_game.ps1     # the only supported launcher
 sleep 55                                        # wait before polling state
 tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" //FO CSV //NH   # get the pid
@@ -38,6 +37,23 @@ tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" //FO CSV //NH   # get the pid
 ./harness/.venv/Scripts/python.exe tools/fc3_ctl.py enter  <pid>   # polls until in-game
 ./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status <pid>   # confirm in-game
 ```
+
+### Logging
+
+The proxy logs through the `log` crate facade (`info!`/`warn!`/`error!`/`debug!`) with an
+async file backend in `taaproxy/src/logger.rs`: a writer thread batches records over an
+mpsc channel into `logs/proxy.log`, so the render thread never blocks on disk I/O. Lines
+are stamped `[ts_ms] LEVEL message`. Size-based rotation is automatic — at 16 MB the active
+file becomes `proxy.log.1` (generations `.1`–`.4`, oldest dropped); **no manual rotation
+before a run anymore**. The line-count budget, marker-line exemption, and HUD
+budget-generation reset from the old hand-rolled logger are preserved in `logger.rs`.
+Verbosity is runtime-settable: `FC3_TAA_LOG` (falling back to `RUST_LOG`) with
+`off|error|warn|info|debug|trace`; default is `trace` (everything, as before). The crash
+trace (`logs/crash.log`, `FC3_TAA_CRASHLOG=1`) keeps its own file, its own 4M-line cap
+(stop, no rotation), and its own gate, but is emitted through the same facade: records
+with `target: "crashlog"` route to a second writer thread, so `RUST_LOG` also filters
+them. Milestones use `cl!` (info); per-call enter/exit traces use `clt!` (trace) —
+`RUST_LOG=info` drops the enter/exit firehose and keeps the milestones.
 
 `python` is always `./harness/.venv/Scripts/python.exe`; run the script by path (not by
 module name) so its sibling `fc3_state.py` resolves. Exit codes:

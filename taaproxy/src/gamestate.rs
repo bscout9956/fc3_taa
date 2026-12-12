@@ -102,10 +102,10 @@ pub fn poll() -> Option<u32> {
     }
     if st != LAST.load(Ordering::Relaxed) {
         LAST.store(st, Ordering::Relaxed);
-        crate::log(format!(
+        log::info!(
             "gamestate: state={} mainmenu={:x} inprogress={:x} gameload={:x} pause={:x} endofgame={:x}",
             state_name(st), names[0], names[1], names[2], names[3], names[4]
-        ));
+        );
     }
     Some(st)
 }

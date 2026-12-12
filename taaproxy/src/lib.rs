@@ -12,8 +12,9 @@
 //!                  catches devices created bypassing the proxy's exports;
 //! - `hooks`      — vtable hook installation and the `ORIG_*` statics;
 //! - `thunks`     — the hooked methods themselves and their per-hook state;
-//! - this file    — logging, the shared device/context pointers, and the
-//!                  constant-buffer diagnostic state.
+//! - this file    — the shared device/context pointers, and the
+//!                  constant-buffer diagnostic state; `logger` carries the
+//!                  leveled log facade and its async file backend;
 //!
 //! Stage history: pure forwarding first (stage 1), in-place vtable hooks for
 //! discovery logging (stage 2a), and the temporal resolve in `taa` (stage 3b),
@@ -26,13 +27,10 @@
 //! OMSetDepthStencilView — the DSV arrives via OMSetRenderTargets (slot 33).
 
 use std::ffi::{c_void, CStr};
-use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::collections::HashSet;
 use std::sync::{Mutex, Once, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // taa/camera/cfg/gamestate are pub so the integration tests under tests/ can reach
 // their pure logic (state classification, depth-gate verdict, jitter pattern, shared
@@ -46,6 +44,7 @@ pub(crate) mod diag;
 pub(crate) mod hud;
 mod gamepatch;
 pub mod gamestate;
+pub(crate) mod logger;
 pub(crate) mod proxy;
 pub(crate) mod dxgi_patch;
 pub(crate) mod d3d11_patch;
@@ -63,21 +62,80 @@ extern "system" {
         phModule: *mut *mut c_void,
     ) -> i32;
     fn GetModuleFileNameA(h: *mut c_void, buf: *mut u8, size: u32) -> u32;
+    fn VirtualQuery(
+        lpAddress: *const c_void,
+        lpBuffer: *mut MEMORY_BASIC_INFORMATION,
+        dwLength: u32,
+    ) -> usize;
+}
+
+#[repr(C)]
+struct MEMORY_BASIC_INFORMATION {
+    base_address: usize,
+    allocation_base: usize,
+    allocation_protect: u32,
+    partition_id: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    #[allow(dead_code)]
+    _type: u32,
+}
+
+const MEM_COMMIT: u32 = 0x1000;
+const PAGE_READABLE_MASK: u32 = 0x02 | 0x04 | 0x10 | 0x20 | 0x40; // R, WC, X, XR, XRW
+const PAGE_NOACCESS: u32 = 0x01;
+const PAGE_GUARD: u32 = 0x100;
+
+/// True when every page of [ptr, ptr+len) is committed and readable.
+///
+/// A mapped pointer can outlive its backing: `res_byte_width` caches ByteWidth per
+/// resource address and the cache is never invalidated, so when the streaming system
+/// frees a buffer and a new resource lands on the same address, the cached width can
+/// exceed the real mapping. The `len >= MIN_LEN` guard then passes on the stale width
+/// and the 156-float camera read walks off the end — `0xc0000005` at ptr+0x200, first
+/// 512 bytes committed (dump farcry3_d3d11.exe.13164.dmp, cached width 6276). The
+/// check is page-granular, which is exactly the granularity faults happen at, and it
+/// costs one VirtualQuery per region before any read touches it.
+pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
+    if ptr == 0 || len == 0 {
+        return false;
+    }
+    let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
+    let end = ptr.wrapping_add(len);
+    let mut p = ptr;
+    while p < end {
+        let got = VirtualQuery(
+            p as *const c_void,
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>() as u32,
+        );
+        if got == 0 || mbi.state != MEM_COMMIT || mbi.region_size == 0 {
+            return false;
+        }
+        if mbi.protect & PAGE_NOACCESS != 0 || mbi.protect & PAGE_GUARD != 0 {
+            return false;
+        }
+        if mbi.protect & PAGE_READABLE_MASK == 0 {
+            return false;
+        }
+        p = p.wrapping_add(mbi.region_size);
+    }
+    true
 }
 
 pub fn log_lines() -> u32 {
-    LOG_LINES.load(Ordering::Relaxed)
+    logger::log_lines()
 }
 
 pub fn log_exhausted() -> bool {
-    TRUNCATED_LOGGED.load(Ordering::Relaxed)
+    logger::log_exhausted()
 }
 
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x4;
 const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x2;
 
 
-static LOG: Mutex<Option<File>> = Mutex::new(None);
 static OUR_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static INIT: Once = Once::new();
 static OUR_MARKER: u8 = 0;
@@ -101,11 +159,11 @@ fn our_module_dir() -> PathBuf {
         if len > 0 && (len as usize) < buf.len() {
             // len excludes the NUL; buf is zero-initialised so buf[len] is 0.
             let raw = unsafe { CStr::from_bytes_with_nul(&buf[..len as usize + 1]) };
-            log(format!(
+            log::info!(
                 "our_module_dir: ok={ok} handle={:p} len={len} raw={:?}",
                 handle,
                 raw.map(|c| c.to_string_lossy())
-            ));
+            );
             let path = raw
                 .map(|c| c.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -114,11 +172,11 @@ fn our_module_dir() -> PathBuf {
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| PathBuf::from("."))
         } else {
-            log("WARNING: GetModuleFileNameA failed; assuming cwd");
+            log::warn!("WARNING: GetModuleFileNameA failed; assuming cwd");
             PathBuf::from(".")
         }
     } else {
-        log("WARNING: GetModuleHandleExA failed; assuming cwd");
+        log::warn!("WARNING: GetModuleHandleExA failed; assuming cwd");
         PathBuf::from(".")
     };
     *cached = Some(dir.clone());
@@ -130,13 +188,9 @@ fn our_module_dir() -> PathBuf {
 // produced a 45 MB log whose useful tail was past the budget window. Resolve
 // lines always pass so a run can still be counted after the cap is hit.
 // The budget itself lives in the shared cfg (runtime-settable from the HUD);
-// the line count lives here because log() is the only writer.
-static LOG_LINES: AtomicU32 = AtomicU32::new(0);
-static TRUNCATED_LOGGED: AtomicBool = AtomicBool::new(false);
-/// cfg budget generation last seen by the logger. A HUD "reset counters" bumps
-/// the generation; log() clears the line count and the exhausted flag, and the
-/// dump path re-arms the tier budgets (check_budget_gen).
-static LOG_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
+// the line count lives in logger.rs because the logger is the only writer.
+// Dump budgets keep their own generation watch here; the log budget's
+// generation watch lives in logger.rs.
 static DUMP_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Call tracing (map / omset_rt / vscbs / pscbs / present). Off by default: in a
@@ -159,59 +213,16 @@ pub(crate) fn dump_trace() -> bool {
 }
 
 
-pub(crate) fn log(line: impl AsRef<str>) {
-    let line = line.as_ref();
-    // A HUD budget reset re-opens the line counter: "reset diagnostic counters
-    // and start a fresh capture" applies to the log as well.
-    let gen = cfg::budget_gen();
-    if gen != LOG_GEN_SEEN.load(Ordering::Relaxed) {
-        LOG_GEN_SEEN.store(gen, Ordering::Relaxed);
-        LOG_LINES.store(0, Ordering::Relaxed);
-        TRUNCATED_LOGGED.store(false, Ordering::Relaxed);
-    }
-    // Marker lines are exempt from the budget: they delimit the in-game window
-    // and must survive a log that has already spent its lines.
-    if !line.starts_with("taa: resolve") && !line.starts_with("### ") {
-        let n = LOG_LINES.fetch_add(1, Ordering::Relaxed);
-        if n >= cfg::log_budget() {
-            // Say so once, past the cap, so a run is never silently silent.
-            if !TRUNCATED_LOGGED.swap(true, Ordering::Relaxed) {
-                let mut g = LOG.lock().unwrap();
-                if let Some(f) = g.as_mut() {
-                    let _ = writeln!(f, "### LOG BUDGET EXHAUSTED at {n} lines");
-                }
-            }
-            return;
-        }
-    }
-    let mut guard = LOG.lock().unwrap();
-    if guard.is_none() {
-        let path = PathBuf::from("C:/vibedev/fc3_taa/logs/proxy.log");
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        *guard = OpenOptions::new().create(true).append(true).open(path).ok();
-    }
-    if let Some(f) = guard.as_mut() {
-        // Milliseconds, not seconds. Whole-second resolution made every temporal
-        // correlation inconclusive: a whole frame's worth of buffer writes collapsed
-        // into one timestamp, so "written by the same call" was indistinguishable
-        // from "written at the same time".
-        let t = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let _ = writeln!(f, "[{t}] {line}");
-    }
-}
-
 pub(crate) fn init(first_call: &str) {
     INIT.call_once(|| {
+        // The logger must be registered before anything can log: from here on
+        // every module uses the log crate's macros (see logger.rs).
+        logger::init();
         let dir = our_module_dir();
-        log(format!(
+        log::info!(
             "taaproxy loaded; first export call: {first_call}; module dir: {}",
             dir.display()
-        ));
+        );
         // Detour the real dxgi.dll's CreateDXGIFactory* exports before the
         // first forward to the real d3d11.dll, so the factory hook installs
         // for every caller in the process (see dxgi_patch).
@@ -225,7 +236,6 @@ pub(crate) fn init(first_call: &str) {
         // QIPROBE): catches devices built through the real module, bypassing
         // the proxy's own exports. Needs cfg, so it runs after ensure_initialised.
         unsafe { d3d11_patch::patch_d3d11_exports() };
-        LOG_GEN_SEEN.store(cfg::budget_gen(), Ordering::Relaxed);
         reseed_dump_budgets("startup");
         diag::spawn_marker_thread();
     });
@@ -240,6 +250,46 @@ pub(crate) static DEVICE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut(
 pub(crate) static CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 pub(crate) static LAST_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Cap for every diagnostic map keyed by resource pointer. FC3 streams thousands
+/// of distinct resource pointers per minute (streaming churn), and pointer-keyed
+/// maps grow without bound; on 32-bit the growth hits the address-space ceiling
+/// and the failed allocation aborts the process: `0xc0000409` /
+/// `FAST_FAIL_FATAL_APP_EXIT`, WER bucket
+/// `FAIL_FAST_FATAL_APP_EXIT_c0000409_d3d11.dll!std::alloc::rust_oom`, stack
+/// through `hashbrown::RawTable::reserve_rehash` from the Unmap thunk path —
+/// ~3.5 min into a world session. Every pointer-keyed map is cap-and-cleared at
+/// this size (worst case ~12 maps × ~300 KB ≈ 3–4 MB). Dropping old entries only
+/// costs a repeated "first time" log line or a re-counted budget, never
+/// correctness.
+pub(crate) const RES_MAP_CAP: usize = 8192;
+
+/// Cap-and-clear a pointer-keyed map before mutating (see RES_MAP_CAP).
+pub(crate) fn cap_clear<V>(g: &mut std::collections::HashMap<usize, V>) {
+    if g.len() >= RES_MAP_CAP {
+        g.clear();
+    }
+}
+
+pub(crate) fn cap_clear_set(g: &mut std::collections::HashSet<usize>) {
+    if g.len() >= RES_MAP_CAP {
+        g.clear();
+    }
+}
+
+/// Sizes of the per-resource diagnostic maps, for the verbose map-size heartbeat.
+pub(crate) fn res_map_sizes() -> String {
+    format!(
+        "cb_seen={} cb_bind={} static_run={} supp_logged={} cb_dump={} usr={} matrix={}",
+        cb_seen().lock().map_or(0, |g| g.len()),
+        cb_bind_frame().lock().map_or(0, |g| g.len()),
+        cb_static_run().lock().map_or(0, |g| g.len()),
+        CB_SUPPRESSED_LOGGED.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        cb_dump_count().lock().map_or(0, |g| g.len()),
+        USR_BUDGET.get().map_or(0, |m| m.lock().map_or(0, |g| g.len())),
+        matrix_res().lock().map_or(0, |g| g.len()),
+    )
+}
 
 // Constant-buffer resources observed in PSSetConstantBuffers or
 // VSSetConstantBuffers. Verified via join_pscb_unmap.py: every pscb cb pointer
@@ -274,6 +324,7 @@ fn cb_bind_frame() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
 
 pub(crate) fn cb_note_bind(res: usize) {
     if let Ok(mut g) = cb_bind_frame().lock() {
+        cap_clear(&mut g);
         g.insert(res, unsafe { crate::camera::frame_index() });
     }
 }
@@ -315,14 +366,14 @@ fn reseed_dump_budgets(why: &str) {
     EARLY_DUMP_TOTAL.store(cfg::early_budget(), Ordering::Relaxed);
     HOT_DUMP_TOTAL.store(cfg::hot_budget(), Ordering::Relaxed);
     USR_DUMP_PER_RES.store(cfg::usr_budget(), Ordering::Relaxed);
-    log(format!(
+    log::info!(
         "diag: dump budgets ({why}) cb={} cand={} early={} hot={} usr={}",
         cfg::cb_budget(),
         cfg::cand_budget(),
         cfg::early_budget(),
         cfg::hot_budget(),
         cfg::usr_budget()
-    ));
+    );
 }
 
 /// The HUD can change dump budgets and reset the counters; this code consumes
@@ -370,6 +421,7 @@ pub(crate) unsafe fn fnv1a(ptr: *const u8, n: usize) -> u64 {
 /// in a row. Any change resets the run, so a buffer that alternates keeps dumping.
 pub(crate) fn repeat_static(res: usize, sig: u64) -> bool {
     let mut run = cb_static_run().lock().unwrap();
+    cap_clear(&mut run);
     let entry = run.entry(res).or_insert((sig, 0));
     if entry.0 == sig {
         entry.1 += 1;
@@ -382,11 +434,12 @@ pub(crate) fn repeat_static(res: usize, sig: u64) -> bool {
 
 pub(crate) fn log_once_static_suppressed(res: usize) {
     let mut seen = CB_SUPPRESSED_LOGGED.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap();
+    cap_clear_set(&mut seen);
     if seen.insert(res) {
-        log(format!(
+        log::info!(
             "diag: res=0x{:x} suppressed after {} identical payloads",
             res, STATIC_REPEAT_LIMIT
-        ));
+        );
     }
 }
 
@@ -537,8 +590,11 @@ pub(crate) unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
     RES_SIZE
         .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
         .lock()
-        .ok()?
-        .insert(key, width);
+        .ok()
+        .map(|mut m| {
+            cap_clear(&mut m);
+            m.insert(key, width);
+        })?;
     if width == 0 {
         None
     } else {

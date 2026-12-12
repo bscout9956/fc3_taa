@@ -13,5 +13,6 @@ crate-type = ["cdylib", "rlib"]
 # Workspace members live in the root Cargo.toml; so do [profile.release] and
 # [patch.crates-io] (workspace-root-only sections).
 [dependencies]
+log = "0.4"
 dear-imgui-rs = { path = "vendor/dear-imgui-rs", default-features = false }
 dear-imgui-sys = { path = "vendor/dear-imgui-sys", features = ["backend-shim-dx11", "backend-shim-win32", "build-from-source"] }
