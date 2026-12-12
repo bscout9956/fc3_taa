@@ -27,11 +27,11 @@
 //!
 //! The sign of `m11` is *not* observable here, and does not need to be. It cannot be
 //! separated from the sign of `R_row1` by this data — flipping `m11` does not change `w` —
-//! but it also cancels out of the reprojection: `inv_view_cur` carries `m11` into
+//! and it cancels out of the reprojection: `inv_view_cur` carries `m11` into
 //! `ReconstructView`, while `vp_prev` is built from the same decoded camera, so
 //! `yView = ndcY*w/(-m11)` is undone by `clip.y = (-m11)*(-yView)`. Two runs, one with
-//! `FC3_TAA_M11SIGN=-1` and one with the default, produced byte-identical frames, exactly
-//! as this predicts. `FC3_TAA_M11SIGN` is kept only so the claim stays checkable.
+//! the row sign flipped and one with the default, produced byte-identical frames, exactly
+//! as this predicts. The decode therefore takes the row norm as positive.
 //!
 //! Gated on `FC3_TAA_CAM=1` so the shipping configuration pays nothing.
 
@@ -294,19 +294,6 @@ pub fn watch_enabled() -> bool {
     crate::cfg::cam_watch()
 }
 
-/// `FC3_TAA_CAMSEL=1` publishes only cameras the driver actually bound to a hooked
-/// shader stage, instead of letting the last Unmap of the frame win. Off by default:
-/// nothing yet proves the scene camera is among the bound candidates, so the bound
-/// filter is an experiment rather than a fix.
-#[must_use]
-pub fn cam_select_enabled() -> bool {
-    crate::cfg::cam_select()
-}
-
-fn m11_sign() -> f32 {
-    crate::cfg::m11_sign()
-}
-
 fn norm3(v: &[f32; 3]) -> f32 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
@@ -516,38 +503,17 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // projection at the same position may belong to a pass we do not care about.
             // Counting separates "once at startup" from "once per frame".
             let bound = crate::res_bound_at_stage(res);
-            // "Ever bound" is true for every camera-shaped buffer after its second upload,
-            // so the gate has to ask *when* it was bound. One frame of slack: the bind and
-            // the Unmap both happen inside the frame being rendered, but the binding and
-            // resolve sides advance the shared frame counter on their own sides.
+            // "Ever bound" is true for every camera-shaped buffer after its second
+            // upload, so the heartbeat reports `bindf` — the frame it was last bound —
+            // alongside the booleans.
             let bindf = crate::res_bound_frame(res);
             let now = unsafe { frame_index() };
-            let bound_now = bindf.is_some_and(|f| now.wrapping_sub(f) <= 1);
             let n = decode_counts().lock().map_or(0, |mut g| {
                 crate::cap_clear(&mut g);
                 *g.entry(res).or_insert(0u64) += 1;
                 g[&res]
             });
-            if cam_select_enabled() {
-                if bound_now {
-                    unsafe { publish(res, &cam) };
-                } else if camsel_skip_logged().lock().is_ok_and(|mut g| {
-                    crate::cap_clear_set(&mut g);
-                    g.insert(res)
-                }) {
-                    // One line per distinct buffer the filter throws away, so the run says
-                    // which candidates were rejected and why.
-                    log::info!(
-                        "cam: camsel skip res={res:#x} len={} decodes #{n} bound={} bindf={} now={} {}",
-                        data.len(), i32::from(bound),
-                        bindf.map_or(String::from("-"), |f| f.to_string()), now,
-                        if bound { "(ever bound, not this frame)" } else { "(never bound)" }
-                    );
-                }
-                camsel_account(bound_now);
-            } else {
-                unsafe { publish(res, &cam) };
-            }
+            unsafe { publish(res, &cam) };
             // Heartbeat every 2048 decodes on top of the fixed milestones: a hot
             // resource's decode timeline then has points dense enough to say WHEN
             // it stopped decoding, which the five milestones alone cannot.
@@ -655,49 +621,6 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     }
 }
 
-/// Unbound resources whose camsel skip has already been logged, so a probe buffer that
-/// Unmaps every frame still says something readable.
-fn camsel_skip_logged() -> &'static Mutex<std::collections::HashSet<usize>> {
-    static S: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
-}
-
-/// Per-frame tally of decodes and bound publishes under camsel.
-struct CamselFrame {
-    frame: u32,
-    decodes: u64,
-    bound: u64,
-    logged: u32,
-}
-
-static CAMSEL_FRAME: Mutex<Option<CamselFrame>> = Mutex::new(None);
-
-/// A frame that decoded cameras but published none means the bound filter threw away
-/// everything — including, possibly, the scene camera, which would leave the resolve
-/// running on a stale or absent camera. Say so, for the first few frames only.
-fn camsel_account(bound: bool) {
-    let f = unsafe { frame_index() };
-    if let Ok(mut g) = CAMSEL_FRAME.lock() {
-        let st = g.get_or_insert(CamselFrame { frame: f, decodes: 0, bound: 0, logged: 0 });
-        if st.frame != f {
-            if st.decodes > 0 && st.bound == 0 && st.logged < 3 {
-                st.logged += 1;
-                log::info!(
-                    "cam: camsel frame {} decoded {} camera(s), published none — the scene camera may not be bound to a hooked stage",
-                    st.frame, st.decodes
-                );
-            }
-            st.frame = f;
-            st.decodes = 0;
-            st.bound = 0;
-        }
-        st.decodes += 1;
-        if bound {
-            st.bound += 1;
-        }
-    }
-}
-
 /// Per-resource decode counts, so a resource that updates every frame is told apart
 /// from one that uploaded a single projection at startup.
 fn decode_counts() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
@@ -727,18 +650,6 @@ fn reject_counts() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
 fn reject_logged() -> &'static Mutex<std::collections::HashSet<usize>> {
     static R: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
     R.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
-}
-
-/// Sizes of the per-resource camera maps, for the verbose map-size heartbeat.
-pub(crate) fn cam_map_sizes() -> String {
-    format!(
-        "cam: obs={} decode={} camsel_skip={} reject={} rej_logged={}",
-        observe_count().lock().map_or(0, |g| g.len()),
-        decode_counts().lock().map_or(0, |g| g.len()),
-        camsel_skip_logged().lock().map_or(0, |g| g.len()),
-        reject_counts().lock().map_or(0, |g| g.len()),
-        reject_logged().lock().map_or(0, |g| g.len()),
-    )
 }
 
 static WATCH_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -772,14 +683,8 @@ fn pos_w_tol() -> f32 {
     crate::cfg::pos_w_tol()
 }
 
+/// Pure core of the decode: every guard below is unit-testable without shared state.
 fn decode(f: &[f32]) -> Result<Camera, &'static str> {
-    decode_with(f, m11_sign())
-}
-
-/// Pure core of [`decode`]: `m11_sign` arrives as a parameter instead of being read from
-/// the cfg section, so every guard below is unit-testable without shared state. `decode`
-/// is the only production caller.
-fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
     // Float 155, immediately after the position at 152..154, used to be gated as the
     // position's `w` == 1.0. Run-1 measurement disproved that: it is a dynamic field that
     // drifts to ~1.20-1.27 during gameplay and is shared across buffers, so it identifies
@@ -795,9 +700,9 @@ fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
         head[r] = [f[r * 4], f[r * 4 + 1], f[r * 4 + 2]];
     }
     let m00 = norm3(&head[0]);
-    let m11_abs = norm3(&head[1]);
+    let m11 = norm3(&head[1]);
     let n3 = dot3(&head[3], &head[3]);
-    if !(m00 > 1e-4 && m11_abs > 1e-4 && n3 > 1e-8) {
+    if !(m00 > 1e-4 && m11 > 1e-4 && n3 > 1e-8) {
         return Err("norms");
     }
     // row2.head = -m22 * row3.head, so the dot product gives m22.
@@ -822,10 +727,11 @@ fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
         return Err("identity");
     }
 
-    let s = m11_sign;
+    // The sign of m11 is not observable from this data and cancels out of the
+    // reprojection, so the row norm is taken as positive.
     let r = [
         [head[0][0] / m00, head[0][1] / m00, head[0][2] / m00],
-        [s * head[1][0] / m11_abs, s * head[1][1] / m11_abs, s * head[1][2] / m11_abs],
+        [head[1][0] / m11, head[1][1] / m11, head[1][2] / m11],
         [-head[3][0], -head[3][1], -head[3][2]],
     ];
 
@@ -843,7 +749,7 @@ fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
 
     Ok(Camera {
         m00,
-        m11: s * m11_abs,
+        m11,
         m22,
         m23,
         r,
@@ -1127,20 +1033,6 @@ pub fn jitter_enabled() -> bool {
         return false;
     }
     crate::cfg::jitter()
-}
-
-/// Camera provenance diagnostic (`FC3_TAA_CAMPROV=1`).
-///
-/// It answers one question and no others: are the matrices the resolve shader receives
-/// the matrices the decoder produced, and which resource were they decoded from? That is
-/// a different claim from "the camera is live", which the `taa: cam` line already covers,
-/// and the two were previously conflated.
-///
-/// Rate-limited to the `taa: cam` cadence: at 120 FPS a per-frame line would bury the run
-/// in log and trip the line budget before it said anything useful.
-#[must_use]
-pub fn camprov_enabled() -> bool {
-    crate::cfg::camprov()
 }
 
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while
@@ -1484,8 +1376,8 @@ mod tests {
         (a - b).abs() <= 1e-6
     }
 
-    fn expect_err(f: &[f32], sign: f32) -> &'static str {
-        match decode_with(f, sign) {
+    fn expect_err(f: &[f32]) -> &'static str {
+        match decode(f) {
             Err(guard) => guard,
             Ok(_) => panic!("expected rejection, got Ok"),
         }
@@ -1494,7 +1386,7 @@ mod tests {
     #[test]
     fn decode_round_trips_a_camera() {
         let cam = valid_cam();
-        let out = decode_with(&encode(&cam, 1.0), 1.0).expect("valid buffer decodes");
+        let out = decode(&encode(&cam, 1.0)).expect("valid buffer decodes");
         assert!(close(out.m00, cam.m00) && close(out.m11, cam.m11));
         assert!(close(out.m22, cam.m22) && close(out.m23, cam.m23));
         for i in 0..3 {
@@ -1521,7 +1413,7 @@ mod tests {
             ],
             pos: [1254.0, -37.5, 89.25],
         };
-        let out = decode_with(&encode(&cam, 1.0), 1.0).expect("decodes");
+        let out = decode(&encode(&cam, 1.0)).expect("decodes");
         assert!(close(out.m00, cam.m00) && close(out.m11, cam.m11));
         assert!(close(out.m22, cam.m22) && close(out.m23, cam.m23));
         for i in 0..3 {
@@ -1538,7 +1430,7 @@ mod tests {
         // must still decode — the structural guards, not this float, decide acceptance.
         let cam = valid_cam();
         for pw in [1.0f32, 1.1, 1.2578, 1.5, 0.0, -3.0, 12.0] {
-            assert!(decode_with(&encode(&cam, pw), 1.0).is_ok(), "pos_w={pw} must decode");
+            assert!(decode(&encode(&cam, pw)).is_ok(), "pos_w={pw} must decode");
         }
     }
 
@@ -1547,7 +1439,7 @@ mod tests {
         let cam = valid_cam();
         let mut f = encode(&cam, 1.0);
         f[3] = 1.0; // P*R carries no translation; a nonzero w column is not it.
-        assert_eq!(expect_err(&f, 1.0), "w_col");
+        assert_eq!(expect_err(&f), "w_col");
     }
 
     #[test]
@@ -1557,7 +1449,7 @@ mod tests {
         f[0] = 0.0;
         f[1] = 0.0;
         f[2] = 0.0; // m00 decodes to 0, below the 1e-4 floor.
-        assert_eq!(expect_err(&f, 1.0), "norms");
+        assert_eq!(expect_err(&f), "norms");
     }
 
     #[test]
@@ -1565,11 +1457,11 @@ mod tests {
         let cam = valid_cam();
         let mut f = encode(&cam, 1.0);
         f[11] = 2.0; // m23 is about -zn; anything >= 1 is not this buffer.
-        assert_eq!(expect_err(&f, 1.0), "m22m23");
+        assert_eq!(expect_err(&f), "m22m23");
         // m22 collapsing to zero (row2 head orthogonal to row3 head) also fails.
         let mut cam0 = valid_cam();
         cam0.m22 = 0.0;
-        assert_eq!(expect_err(&encode(&cam0, 1.0), 1.0), "m22m23");
+        assert_eq!(expect_err(&encode(&cam0, 1.0)), "m22m23");
     }
 
     #[test]
@@ -1578,7 +1470,7 @@ mod tests {
         // not a player location; publishing it latched a frozen resolve once.
         let mut cam = valid_cam();
         cam.pos = [0.0, 0.0, 0.0];
-        assert_eq!(expect_err(&encode(&cam, 1.0), 1.0), "identity");
+        assert_eq!(expect_err(&encode(&cam, 1.0)), "identity");
     }
 
     #[test]
@@ -1591,7 +1483,7 @@ mod tests {
         f[12] = 0.0;
         f[13] = 0.0;
         f[14] = -2.0;
-        assert_eq!(expect_err(&f, 1.0), "ortho_norm");
+        assert_eq!(expect_err(&f), "ortho_norm");
     }
 
     #[test]
@@ -1609,20 +1501,7 @@ mod tests {
             ],
             pos: [100.0, 200.0, 300.0],
         };
-        assert_eq!(expect_err(&encode(&cam, 1.0), 1.0), "ortho_dot");
-    }
-
-    #[test]
-    fn decode_applies_m11_sign() {
-        let cam = valid_cam(); // r[1] = (0,1,0), m11 = 1.4
-        // s = -1 flips the decoded row and negates m11.
-        let out = decode_with(&encode(&cam, 1.0), -1.0).expect("decodes");
-        assert!(close(out.m11, -1.4));
-        assert!(close(out.r[1][1], -1.0));
-        // s = +1 leaves it untouched.
-        let out2 = decode_with(&encode(&cam, 1.0), 1.0).expect("decodes");
-        assert!(close(out2.m11, 1.4));
-        assert!(close(out2.r[1][1], 1.0));
+        assert_eq!(expect_err(&encode(&cam, 1.0)), "ortho_dot");
     }
 
     #[test]

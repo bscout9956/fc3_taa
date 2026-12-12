@@ -20,11 +20,8 @@ use std::path::{Path, PathBuf};
 mod shaderc;
 
 // (hlsl source, output stem) — mirrors what taa.rs include_bytes! expects.
-const SOURCES: [(&str, &str); 4] = [
+const SOURCES: [(&str, &str); 1] = [
     ("taa_resolve.hlsl", "taa"),
-    ("diag_const.hlsl", "diagconst"),
-    ("diag_pass.hlsl", "diagpass"),
-    ("diag_vb.hlsl", "diagvb"),
 ];
 
 fn outputs_for(stem: &str) -> Vec<String> {
