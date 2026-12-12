@@ -526,7 +526,7 @@ fn log_defaults_line() {
     }
     let n = word(OFF_RBFRAMES_N);
     if n != RB_FRAMES_DEFAULT.len() as u32 || rb_frames() != RB_FRAMES_DEFAULT.to_vec() {
-        parts.push(format!("rbframes={}", rb_frames().iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")));
+        parts.push(format!("rbframes={}", rb_frames().iter().map(std::string::ToString::to_string).collect::<Vec<_>>().join(",")));
     }
     if parts.is_empty() {
         log::info!("cfg: all settings at defaults");
@@ -780,7 +780,7 @@ pub fn set_rb_frames(frames: &[u32]) {
     set_word(OFF_RBFRAMES_N, n as u32);
     log::info!(
         "cfg: rbframes = {}",
-        frames.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
+        frames.iter().map(std::string::ToString::to_string).collect::<Vec<_>>().join(",")
     );
 }
 

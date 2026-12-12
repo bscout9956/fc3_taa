@@ -170,7 +170,7 @@ fn our_module_dir() -> PathBuf {
                 .map(|c| c.to_string_lossy().into_owned())
                 .unwrap_or_default();
             PathBuf::from(path)
-                .parent().map_or_else(|| PathBuf::from("."), |p| p.to_path_buf())
+                .parent().map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf)
         } else {
             log::warn!("WARNING: GetModuleFileNameA failed; assuming cwd");
             PathBuf::from(".")
