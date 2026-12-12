@@ -572,6 +572,12 @@ pub fn s58cap() -> bool { flag(B_S58CAP) }
 /// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
+/// ReShade-style depth detection switch (`reshade_depth.rs`): `-reshade-depth`
+/// on the game command line or `FC3_TAA_RESHADE_DEPTH=1`. Startup-only, like
+/// NoHooks — the tracker's desc rewrites and event feeds are decided at load,
+/// and there is no runtime path back.
+#[must_use]
+pub fn reshade_depth() -> bool { startup().reshade_depth }
 #[must_use]
 pub fn nostate() -> bool { flag(B_NOSTATE) }
 #[must_use]
@@ -823,6 +829,7 @@ pub struct Startup {
     pub skip_hooks: Vec<String>,
     pub dump_arm_ms: Option<u64>,
     pub hudtest: bool,
+    pub reshade_depth: bool,
 }
 
 impl Startup {
@@ -835,6 +842,45 @@ impl Startup {
                 .ok()
                 .and_then(|v| parse_dump_arm(&v)),
             hudtest: std::env::var_os("FC3_TAA_HUDTEST").is_some(),
+            reshade_depth: std::env::var("FC3_TAA_RESHADE_DEPTH")
+                .is_ok_and(|v| parse_ne0(&v))
+                || command_line_has_reshade_depth(),
+        }
+    }
+}
+
+/// `-reshade-depth` anywhere on the game's command line, case-insensitive. The
+/// proxy is a DLL inside the game process, so `GetCommandLineW` sees exactly the
+/// arguments the launcher passed. ASCII-only scan over the UTF-16 buffer: no
+/// conversion needed, and the pattern is pure ASCII.
+fn command_line_has_reshade_depth() -> bool {
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCommandLineW() -> *const u16;
+        }
+        let s = GetCommandLineW();
+        if s.is_null() {
+            return false;
+        }
+        let pat = b"-reshade-depth";
+        let lower = |c: u16| -> u16 { if c.wrapping_sub(b'A' as u16) < 26 { c + 32 } else { c } };
+        let mut i = 0usize;
+        loop {
+            if *s.add(i) == 0 {
+                return false;
+            }
+            let mut matched = true;
+            for (j, &pc) in pat.iter().enumerate() {
+                if lower(*s.add(i + j)) != lower(u16::from(pc)) {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                return true;
+            }
+            i += 1;
         }
     }
 }

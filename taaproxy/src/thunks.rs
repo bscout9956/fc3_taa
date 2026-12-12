@@ -689,6 +689,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     // `[d3d11.dll]`, but the readback/resolve runs in `[dxgi.dll]`, whose own
     // LAST_DSV static is never set. See camera.rs OFF_DSV.
     crate::camera::publish_dsv(p_dsv);
+    // ReShade path: track the bound depth-stencil per context.
+    crate::reshade_depth::on_bind(this, p_dsv);
     // [dsv2] unconditional (capped) bind log: on native the verbose gate hid
     // whether this thunk fires at all, and LAST_DSV staying null was ambiguous
     // between "never called" and "shared section broken".
@@ -761,6 +763,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     // bound and the TAA resolve reprojects against a dead depth buffer.
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     crate::camera::publish_dsv(p_dsv);
+    crate::reshade_depth::on_bind(this, p_dsv);
     if last != p_dsv {
         crate::taa::snapshot_dsv(this, last);
     }
@@ -788,6 +791,11 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
             for j in 0..6 {
                 arr[i * 6 + j] = vp[j].to_bits();
             }
+        }
+        // ReShade path: the main viewport feeds the per-depth-stencil stats.
+        if crate::cfg::reshade_depth() {
+            let vp0: [f32; 6] = unsafe { std::ptr::read(p_viewports.cast::<[f32; 6]>()) };
+            crate::reshade_depth::on_viewport(this, vp0[2] as u32, vp0[3] as u32);
         }
         if seen_vp((arr, num_viewports)) {
             let mut s = format!("set_viewports n={num_viewports}");
@@ -1062,6 +1070,28 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
     let f: unsafe extern "system" fn(
         *mut c_void, *const taa::Tex2DDesc, *const c_void, *mut *mut c_void,
     ) -> HRESULT = std::mem::transmute(ORIG_CREATE_TEX2D.load(Ordering::Relaxed));
+    // ReShade path (`-reshade-depth`): rewrite depth-stencil creation descriptors
+    // to typeless + shader-resource bind (ReShade's `on_create_resource` D3D11
+    // branch) so the selected depth-stencil can be SRV'd directly, and record it
+    // in the tracker with the game's original descriptor. The classic candidate
+    // path is skipped while the switch is on; `probe_depth` is replaced by
+    // `reshade_depth::run` at present time.
+    if crate::cfg::reshade_depth() && !p_desc.is_null() {
+        let orig = *p_desc;
+        if let Some(rewritten) = crate::reshade_depth::rewrite_texture_desc(&orig) {
+            let hr = f(this, &raw const rewritten, p_initial_data, pp_texture);
+            if hr == 0 && !pp_texture.is_null() {
+                let tex = *pp_texture;
+                crate::reshade_depth::note_texture(tex, &orig);
+                taa::note_any_texture(tex, &rewritten);
+                if crashlog::enabled() {
+                    unsafe { ensure_release_hook_tex(tex) };
+                }
+            }
+            clt!("exit CreateTexture2D hr={hr:#x} (reshade-depth)");
+            return hr;
+        }
+    }
     let hr = f(this, p_desc, p_initial_data, pp_texture);
     if hr == 0 && !p_desc.is_null() && !pp_texture.is_null() {
         let desc = *p_desc;
@@ -1308,6 +1338,9 @@ pub(crate) unsafe extern "system" fn thunk_clear_dsv(
     taa::note_clear_dsv(this, dsv, clear_flags, depth, stencil);
     clt!("enter ClearDepthStencilView this={:p} dsv={:p} flags={clear_flags} depth={depth} stencil={stencil}",
         this, dsv);
+    // ReShade path: DepthCopyBeforeClears — queue the backup copy before the
+    // native clear executes, so the backup holds the written depth.
+    crate::reshade_depth::on_clear(this, dsv, clear_flags, depth);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
         std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
     f(this, dsv, clear_flags, depth, stencil);
@@ -1325,9 +1358,30 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     clt!("enter CreateDepthStencilView this={:p} res={:p}", this, p_resource);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_DSV.load(Ordering::Relaxed));
-    let hr = f(this, p_resource, p_desc, pp_dsv);
+    // ReShade path: fix a default/typeless DSV view format to the typed
+    // depth-stencil format (ReShade's `on_create_resource_view`), so a view over
+    // the rewritten typeless depth resource gets a usable format. An explicit
+    // concrete format from the app passes through untouched.
+    let mut fixed_desc = [0u32; 8]; // D3D11_DEPTH_STENCIL_VIEW_DESC is 32 bytes.
+    let desc_arg: *const c_void = if crate::cfg::reshade_depth() && !p_desc.is_null() {
+        std::ptr::copy_nonoverlapping(p_desc.cast::<u32>(), fixed_desc.as_mut_ptr(), 8);
+        let fmt = fixed_desc[0];
+        let typed = crate::reshade_depth::dsv_view_format(
+            fmt,
+            crate::reshade_depth::resource_typeless_format(p_resource),
+        );
+        if typed != fmt {
+            fixed_desc[0] = typed;
+            log::info!("reshade-depth: DSV view format {fmt} -> {typed} over resource {p_resource:p}");
+        }
+        fixed_desc.as_ptr().cast::<c_void>()
+    } else {
+        p_desc
+    };
+    let hr = f(this, p_resource, desc_arg, pp_dsv);
     if hr == 0 && !pp_dsv.is_null() {
         note_dsv_tex(*pp_dsv, p_resource);
+        crate::reshade_depth::note_dsv(*pp_dsv, p_resource);
         // Crashlog: observe this class's destruction (see thunk_release_dsv).
         if crashlog::enabled() {
             unsafe { ensure_release_hook_dsv(*pp_dsv) };
@@ -1614,6 +1668,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed(
     let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
     clt!("enter DrawIndexed this={:p} index_count={index_count} start={start} base={base}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(index_count));
+    crate::reshade_depth::on_draw(this, u64::from(index_count), 1, false);
     f(this, index_count, start, base);
     clt!("exit DrawIndexed");
 }
@@ -1622,6 +1677,7 @@ pub(crate) unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, s
     let f: DrawFn = std::mem::transmute(ORIG_DRAW.load(Ordering::Relaxed));
     clt!("enter Draw this={:p} count={count} start={start}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count));
+    crate::reshade_depth::on_draw(this, u64::from(count), 1, false);
     f(this, count, start);
     clt!("exit Draw");
 }
@@ -1638,6 +1694,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
         std::mem::transmute(ORIG_DRAW_INDEXED_INSTANCED.load(Ordering::Relaxed));
     clt!("enter DrawIndexedInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count_per_instance) * u64::from(instance_count));
+    crate::reshade_depth::on_draw(this, u64::from(count_per_instance), u64::from(instance_count), false);
     f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance);
     clt!("exit DrawIndexedInstanced");
 }
@@ -1652,6 +1709,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
     let f: DrawInstancedFn = std::mem::transmute(ORIG_DRAW_INSTANCED.load(Ordering::Relaxed));
     clt!("enter DrawInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count_per_instance) * u64::from(instance_count));
+    crate::reshade_depth::on_draw(this, u64::from(count_per_instance), u64::from(instance_count), false);
     f(this, count_per_instance, instance_count, start_vertex, start_instance);
     clt!("exit DrawInstanced");
 }
@@ -1664,6 +1722,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_auto(this: *mut c_void) {
         std::mem::transmute(ORIG_DRAW_AUTO.load(Ordering::Relaxed));
     clt!("enter DrawAuto this={:p}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    crate::reshade_depth::on_draw(this, 0, 1, false);
     f(this);
     clt!("exit DrawAuto");
 }
@@ -1677,6 +1736,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_ii_ind(
         std::mem::transmute(ORIG_DRAW_II_IND.load(Ordering::Relaxed));
     clt!("enter DrawIndexedInstancedIndirect this={:p} ib={:p} args={:p}", this, p_index_buffer, p_args);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    crate::reshade_depth::on_draw(this, 0, 0, true);
     f(this, p_index_buffer, p_args);
     clt!("exit DrawIndexedInstancedIndirect");
 }
@@ -1686,6 +1746,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_i_ind(this: *mut c_void, p_args:
         std::mem::transmute(ORIG_DRAW_I_IND.load(Ordering::Relaxed));
     clt!("enter DrawInstancedIndirect this={:p} args={:p} offset={offset}", this, p_args);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
+    crate::reshade_depth::on_draw(this, 0, 0, true);
     f(this, p_args, offset);
     clt!("exit DrawInstancedIndirect");
 }
@@ -1710,6 +1771,9 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
         std::mem::transmute(ORIG_EXECUTE_COMMAND_LIST.load(Ordering::Relaxed));
     clt!("enter ExecuteCommandList this={:p} list={:p}", this, p_command_list);
+    // ReShade path: a recorded command list executed on a context inherits its
+    // state (ReShade's execute-command-list merge).
+    crate::reshade_depth::on_execute_command_list(this, p_command_list);
     f(this, p_command_list);
     clt!("exit ExecuteCommandList");
 }

@@ -170,7 +170,7 @@ const USAGE_STAGING: u32 = 3;
 
 // um/d3d11.h:1193 and um/d3dcommon.h:315 — separate enums, both put 2D at 4.
 const RTV_DIM_TEXTURE2D: u32 = 4;
-const SRV_DIM_TEXTURE2D: u32 = 4;
+pub(crate) const SRV_DIM_TEXTURE2D: u32 = 4;
 
 // um/d3dcommon.h:132
 const TOPOLOGY_TRIANGLELIST: u32 = 4;
@@ -227,7 +227,7 @@ const _: () = {
     }
 };
 
-const IID_ID3D11_RESOURCE: Guid = Guid {
+pub(crate) const IID_ID3D11_RESOURCE: Guid = Guid {
     data1: 0xdc8e_63f3,
     data2: 0xd12b,
     data3: 0x4952,
@@ -350,12 +350,12 @@ pub(crate) struct RtvDesc {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SrvDesc {
-    format: u32,
-    view_dimension: u32,
-    most_detailed_mip: u32,
-    mip_levels: u32,
-    resource_min_lod_clamp: u32,
-    tail: [u32; 4],
+    pub(crate) format: u32,
+    pub(crate) view_dimension: u32,
+    pub(crate) most_detailed_mip: u32,
+    pub(crate) mip_levels: u32,
+    pub(crate) resource_min_lod_clamp: u32,
+    pub(crate) tail: [u32; 4],
 }
 
 /// Field order is `D3D11_SAMPLER_DESC`'s, verbatim (um/d3d11.h:6034): Filter,
@@ -2138,6 +2138,24 @@ pub(crate) unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     DEPTH_PROBE_ATTEMPTS.store(0, Ordering::Relaxed);
 }
 
+/// Publish a depth source for the resolve: the sample texture, its SRV, its
+/// dimensions and format. Used by the ReShade-style path (`reshade_depth.rs`),
+/// which selects the depth-stencil statistically instead of by candidate order;
+/// the classic `probe_depth` keeps its own inline updates. `tex` gets an owned
+/// reference here, so the resolve can dereference it after the game releases it.
+///
+/// # Safety
+/// `tex` and `srv` must be valid, live COM objects.
+pub(crate) unsafe fn publish_depth_source(tex: *mut c_void, srv: *mut c_void, w: u32, h: u32, fmt: u32) {
+    release(DEPTH_TEX.swap(qi(tex, &IID_ID3D11_RESOURCE), Ordering::Relaxed));
+    release(DEPTH_SRV.swap(srv, Ordering::Relaxed));
+    DEPTH_W.store(w, Ordering::Relaxed);
+    DEPTH_H.store(h, Ordering::Relaxed);
+    DEPTH_FMT.store(fmt, Ordering::Relaxed);
+    DEPTH_MODE.store(2, Ordering::Relaxed);
+    DEPTH_PROBE_ATTEMPTS.store(0, Ordering::Relaxed);
+}
+
 /// Diagnostic split for the black-frame bug. With the resolve enabled the frame
 /// comes out black, and the halves that could cause it are the copy path, the
 /// state save/restore and the shader's temporal math. Env vars, all read once:
@@ -2449,7 +2467,7 @@ struct OwnedRef(*mut c_void);
 /// `Sync`, so the depth enumeration list needs an explicit wrapper to say that
 /// this particular pointer is only ever touched under its mutex.
 #[derive(Clone, Copy)]
-pub(crate) struct SyncPtr(*mut c_void);
+pub(crate) struct SyncPtr(pub *mut c_void);
 
 unsafe impl Send for SyncPtr {}
 unsafe impl Sync for SyncPtr {}
@@ -5475,7 +5493,15 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // buffer dimensions to reject a depth texture that belongs to another size.
     BACK_W.store(desc.width, Ordering::Relaxed);
     BACK_H.store(desc.height, Ordering::Relaxed);
-    probe_depth(dev, desc.width, desc.height);
+    // ReShade-style depth detection (`-reshade-depth`): the ported tracker
+    // commits the frame's statistics, selects the scene depth-stencil by draw
+    // workload and publishes its SRV. Without the switch, the classic candidate
+    // probe runs exactly as before.
+    if crate::cfg::reshade_depth() {
+        crate::reshade_depth::run(dev, ctx, desc.width, desc.height);
+    } else {
+        probe_depth(dev, desc.width, desc.height);
+    }
     // The capture described this frame and has now been consumed. Clearing it here
     // rather than at the end keeps every early return below from leaving a stale
     // frame's depth available to the next present.
