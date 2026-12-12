@@ -41,7 +41,7 @@ static CAPPED: AtomicBool = AtomicBool::new(false);
 static ENABLED: OnceLock<bool> = OnceLock::new();
 
 pub fn enabled() -> bool {
-    *ENABLED.get_or_init(|| crate::cfg::crashlog())
+    *ENABLED.get_or_init(crate::cfg::crashlog)
 }
 
 /// Guarded milestone trace: `crate::cl!("fmt {}", args...)` formats and emits
