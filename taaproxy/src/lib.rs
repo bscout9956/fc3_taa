@@ -452,6 +452,7 @@ pub(crate) fn log_once_static_suppressed(res: usize) {
 /// whether a candidate is genuine, so a false positive costs budget instead of hiding
 /// a matrix — the failure mode that made earlier runs unreadable.
 #[allow(clippy::float_cmp)]  // exact zero/one translation-row check is part of the classifier heuristic
+#[allow(clippy::cast_ptr_alignment)]  // diagnostic scanner over arbitrary memory; x86 tolerates unaligned f32 reads
 pub(crate) unsafe fn looks_like_matrix(ptr: *const u8, n: usize) -> bool {
     let mut f = [0f32; 16];
     let mut off = 0usize;

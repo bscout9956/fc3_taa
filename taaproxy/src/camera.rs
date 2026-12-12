@@ -201,26 +201,32 @@ pub unsafe fn read_dsv_nonnull() -> *mut c_void {
     }
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 pub(crate) unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
     ptr::read_volatile(p.add(off) as *const u32)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 pub(crate) unsafe fn write_u32(p: *mut u8, off: usize, v: u32) {
     ptr::write_volatile(p.add(off).cast::<u32>(), v);
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn read_u64(p: *mut u8, off: usize) -> u64 {
     ptr::read_volatile(p.add(off) as *const u64)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn write_u64(p: *mut u8, off: usize, v: u64) {
     ptr::write_volatile(p.add(off).cast::<u64>(), v);
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn read_f32(p: *mut u8, off: usize) -> f32 {
     ptr::read_volatile(p.add(off) as *const f32)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn write_f32(p: *mut u8, off: usize, v: f32) {
     ptr::write_volatile(p.add(off).cast::<f32>(), v);
 }
@@ -426,6 +432,7 @@ unsafe fn subscribe() -> Option<Camera> {
 /// `data` is reinterpreted as 32-bit floats, so it must be 4-byte aligned;
 /// callers pass slices of page-aligned mapped buffers. The slice must be
 /// valid for its whole length.
+#[allow(clippy::cast_ptr_alignment)]  // documented precondition: callers pass slices of page-aligned mapped buffers
 pub unsafe fn explain(data: &[u8]) -> String {
     let nf = data.len() / 4;
     let f = std::slice::from_raw_parts(data.as_ptr().cast::<f32>(), nf);
@@ -441,6 +448,7 @@ pub unsafe fn explain(data: &[u8]) -> String {
     }
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // documented precondition: callers pass slices of page-aligned mapped buffers
 pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     if !watch_enabled() {
         return;

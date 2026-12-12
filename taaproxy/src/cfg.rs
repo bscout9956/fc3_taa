@@ -366,10 +366,12 @@ fn shared() -> Option<*mut u8> {
     .map(|s| s.0)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn rd(p: *mut u8, off: usize) -> u32 {
     ptr::read_volatile(p.add(off) as *const u32)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn wr(p: *mut u8, off: usize, v: u32) {
     ptr::write_volatile(p.add(off).cast::<u32>(), v);
 }
