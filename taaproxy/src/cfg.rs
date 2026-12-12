@@ -376,32 +376,26 @@ unsafe fn wr(p: *mut u8, off: usize, v: u32) {
 
 /// Read word `off`. Falls back to the per-image copy when no section exists.
 fn word(off: usize) -> u32 {
-    match shared() {
-        Some(p) => unsafe { rd(p, off) },
-        None => {
-            if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("cfg: WARNING shared settings section unavailable; settings are per-image only");
-            }
-            LOCAL_WORDS
-                .get_or_init(|| std::sync::Mutex::new(init_words()))
-                .lock()
-                .unwrap()[off / 4]
+    if let Some(p) = shared() { unsafe { rd(p, off) } } else {
+        if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::warn!("cfg: WARNING shared settings section unavailable; settings are per-image only");
         }
+        LOCAL_WORDS
+            .get_or_init(|| std::sync::Mutex::new(init_words()))
+            .lock()
+            .unwrap()[off / 4]
     }
 }
 
 fn set_word(off: usize, v: u32) {
-    match shared() {
-        Some(p) => unsafe { wr(p, off, v) },
-        None => {
-            if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("cfg: WARNING shared settings section unavailable; settings are per-image only");
-            }
-            LOCAL_WORDS
-                .get_or_init(|| std::sync::Mutex::new(init_words()))
-                .lock()
-                .unwrap()[off / 4] = v;
+    if let Some(p) = shared() { unsafe { wr(p, off, v) } } else {
+        if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::warn!("cfg: WARNING shared settings section unavailable; settings are per-image only");
         }
+        LOCAL_WORDS
+            .get_or_init(|| std::sync::Mutex::new(init_words()))
+            .lock()
+            .unwrap()[off / 4] = v;
     }
 }
 
@@ -470,16 +464,13 @@ pub fn ensure_initialised() {
     if LOGGED.set(()).is_err() {
         return;
     }
-    match shared() {
-        Some(_) => {
-            log::info!("cfg: initialised from environment");
-            log_defaults_line();
-        }
-        None => {
-            let _ = LOCAL_WORDS.get_or_init(|| std::sync::Mutex::new(init_words()));
-            log::info!("cfg: initialised per-image (no shared section)");
-            log_defaults_line();
-        }
+    if let Some(_) = shared() {
+        log::info!("cfg: initialised from environment");
+        log_defaults_line();
+    } else {
+        let _ = LOCAL_WORDS.get_or_init(|| std::sync::Mutex::new(init_words()));
+        log::info!("cfg: initialised per-image (no shared section)");
+        log_defaults_line();
     }
 }
 

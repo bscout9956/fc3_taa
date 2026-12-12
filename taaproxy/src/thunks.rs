@@ -569,14 +569,11 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
         // and vertex data cannot crowd the dump budget out.
         let cb_sized = width.map_or(false, |w| w >= 64 && w <= 4096);
         let in_cb = cb_seen().lock().unwrap().contains(&(p_resource as usize));
-        let w = match width {
-            Some(w) => w,
-            None => {
-                if cb_upload && !r.data.0.is_null() {
-                    log_no_size_once(p_resource as usize, "mapped resource is not an ID3D11Buffer");
-                }
-                0
+        let w = if let Some(w) = width { w } else {
+            if cb_upload && !r.data.0.is_null() {
+                log_no_size_once(p_resource as usize, "mapped resource is not an ID3D11Buffer");
             }
+            0
         };
         // A resource is "hot" once any dump of it has been seen carrying view or
         // projection structure. Blanket dumping spread ~9500 dumps over 1509 resources

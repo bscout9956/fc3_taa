@@ -382,14 +382,11 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
     }
 
     if HUD.with(|h| h.borrow().is_none()) {
-        match build(hwnd, swapchain) {
-            Some(hud) => HUD.with(|h| *h.borrow_mut() = Some(ManuallyDrop::new(hud))),
-            None => {
-                // Backend init failed. Stop retrying until the operator asks again;
-                // a HUD that fails to initialise must not burn a frame per attempt.
-                HUD_VISIBLE.store(false, Ordering::Relaxed);
-                return;
-            }
+        if let Some(hud) = build(hwnd, swapchain) { HUD.with(|h| *h.borrow_mut() = Some(ManuallyDrop::new(hud))) } else {
+            // Backend init failed. Stop retrying until the operator asks again;
+            // a HUD that fails to initialise must not burn a frame per attempt.
+            HUD_VISIBLE.store(false, Ordering::Relaxed);
+            return;
         }
     }
 
@@ -406,14 +403,11 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     // The back buffer texture is kept alive across the copy below, so this returns
     // the texture rather than just its shape. GetBuffer hands back a reference the
     // caller owns; it is released on every path out of this function.
-    let (back, bw, bh, bfmt) = match back_buffer(swapchain) {
-        Some(b) => b,
-        None => {
-            if !BACKBUF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-                log::info!("taa: [hud] back buffer unavailable; HUD idle");
-            }
-            return;
+    let (back, bw, bh, bfmt) = if let Some(b) = back_buffer(swapchain) { b } else {
+        if !BACKBUF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
+            log::info!("taa: [hud] back buffer unavailable; HUD idle");
         }
+        return;
     };
     if bw == 0 || bh == 0 {
         taa::release(back);
@@ -646,15 +640,12 @@ unsafe fn answer_texture(
             }
             let bpp = get_format_bytes_per_pixel(*format) as usize;
             let fmt = dxgi_format(*format);
-            let pixels = match tight_pixels(*width, *height, *row_pitch, pixels, bpp) {
-                Some(p) => p,
-                None => {
-                    note_tex_fail(
-                        "texture row pitch",
-                        &"smaller than one tightly packed row",
-                    );
-                    return request.retry();
-                }
+            let pixels = if let Some(p) = tight_pixels(*width, *height, *row_pitch, pixels, bpp) { p } else {
+                note_tex_fail(
+                    "texture row pitch",
+                    &"smaller than one tightly packed row",
+                );
+                return request.retry();
             };
             if let Some(mut old) = textures.remove(&id) {
                 old.release();
@@ -903,12 +894,9 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
         Some(d) => d,
         None => return None,
     };
-    let dctx = match dev_immediate_context(dev) {
-        Some(c) => c,
-        None => {
-            taa::release(dev);
-            return None;
-        }
+    let dctx = if let Some(c) = dev_immediate_context(dev) { c } else {
+        taa::release(dev);
+        return None;
     };
 
     let mut ctx = Context::create();

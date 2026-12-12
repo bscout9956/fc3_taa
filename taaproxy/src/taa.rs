@@ -2735,38 +2735,35 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
             cands.push((c.1.0, c.3, c.4));
         }
     }
-    let tex: *mut c_void = match cands.iter().find(|(_, w, h)| *w == bw && *h == bh) {
-        Some((t, _, _)) => *t,
-        None => {
-            // No shaped candidate yet: keep the old single-source accounting so the
-            // null budget and the size-mismatch log behave exactly as before.
-            let t = if using_capture {
-                CAPTURE_TEX.load(Ordering::Relaxed)
-            } else {
-                DEPTH_TEX.load(Ordering::Relaxed)
-            };
-            if t.is_null() {
-                // The game has not created a depth texture yet (menu screens often do
-                // not). Try again on a later present, up to a bounded budget.
-                let n = DEPTH_PROBE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-                if n + 1 == DEPTH_PROBE_BUDGET {
-                    log::info!("taa: no depth-stencil texture after 30 presents; jitter-only variant");
-                    DEPTH_MODE.store(1, Ordering::Relaxed);
-                }
-                return;
-            }
-            let (dw, dh) = if using_capture {
-                (CAPTURE_W.load(Ordering::Relaxed), CAPTURE_H.load(Ordering::Relaxed))
-            } else {
-                (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed))
-            };
-            if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
-                log::info!(
-                    "taa: depth {dw}x{dh} != back buffer {bw}x{bh}; not using it this frame"
-                );
+    let tex: *mut c_void = if let Some((t, _, _)) = cands.iter().find(|(_, w, h)| *w == bw && *h == bh) { *t } else {
+        // No shaped candidate yet: keep the old single-source accounting so the
+        // null budget and the size-mismatch log behave exactly as before.
+        let t = if using_capture {
+            CAPTURE_TEX.load(Ordering::Relaxed)
+        } else {
+            DEPTH_TEX.load(Ordering::Relaxed)
+        };
+        if t.is_null() {
+            // The game has not created a depth texture yet (menu screens often do
+            // not). Try again on a later present, up to a bounded budget.
+            let n = DEPTH_PROBE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            if n + 1 == DEPTH_PROBE_BUDGET {
+                log::info!("taa: no depth-stencil texture after 30 presents; jitter-only variant");
+                DEPTH_MODE.store(1, Ordering::Relaxed);
             }
             return;
         }
+        let (dw, dh) = if using_capture {
+            (CAPTURE_W.load(Ordering::Relaxed), CAPTURE_H.load(Ordering::Relaxed))
+        } else {
+            (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed))
+        };
+        if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
+            log::info!(
+                "taa: depth {dw}x{dh} != back buffer {bw}x{bh}; not using it this frame"
+            );
+        }
+        return;
     };
     // A depth buffer that is not the size of the back buffer cannot reproject onto
     // it. Note that this does NOT latch DEPTH_MODE: the game may still be creating
@@ -3865,15 +3862,12 @@ unsafe fn readback_reason_hist(
                     break;
                 }
             }
-            match hit {
-                Some(i) => counts[i] += 1,
-                None => {
-                    unmatched += 1;
-                    if other_n == 0 {
-                        first_other = [r, g, b];
-                    }
-                    other_n += 1;
+            if let Some(i) = hit { counts[i] += 1 } else {
+                unmatched += 1;
+                if other_n == 0 {
+                    first_other = [r, g, b];
                 }
+                other_n += 1;
             }
         }
     }

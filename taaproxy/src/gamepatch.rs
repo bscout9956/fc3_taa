@@ -145,20 +145,17 @@ pub unsafe fn apply() -> bool {
         log_once("FC3_d3d11.dll not found; keyboard patch not applied");
         return false;
     };
-    match unsafe { write_code(base, KB_FUNC_RVA, &RET4) } {
-        Some(saved) => {
-            KB_SAVED.store(pack(&saved), Ordering::Relaxed);
-            KB_PATCHED.store(true, Ordering::Relaxed);
-            log::info!(
-                "taa: [patch] keyboard reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
-                (base + KB_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-            );
-            true
-        }
-        None => {
-            log_once("VirtualProtect failed on keyboard reader");
-            false
-        }
+    if let Some(saved) = unsafe { write_code(base, KB_FUNC_RVA, &RET4) } {
+        KB_SAVED.store(pack(&saved), Ordering::Relaxed);
+        KB_PATCHED.store(true, Ordering::Relaxed);
+        log::info!(
+            "taa: [patch] keyboard reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
+            (base + KB_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
+        );
+        true
+    } else {
+        log_once("VirtualProtect failed on keyboard reader");
+        false
     }
 }
 
@@ -190,20 +187,17 @@ pub unsafe fn apply_mouse_reader() -> bool {
     let Some(base) = module_base() else {
         return false;
     };
-    match unsafe { write_code(base, MOUSE_FUNC_RVA, &RET4) } {
-        Some(saved) => {
-            MOUSE_SAVED.store(pack(&saved), Ordering::Relaxed);
-            MOUSE_PATCHED.store(true, Ordering::Relaxed);
-            log::info!(
-                "taa: [patch] mouse reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
-                (base + MOUSE_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-            );
-            true
-        }
-        None => {
-            log_once("VirtualProtect failed on mouse reader");
-            false
-        }
+    if let Some(saved) = unsafe { write_code(base, MOUSE_FUNC_RVA, &RET4) } {
+        MOUSE_SAVED.store(pack(&saved), Ordering::Relaxed);
+        MOUSE_PATCHED.store(true, Ordering::Relaxed);
+        log::info!(
+            "taa: [patch] mouse reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
+            (base + MOUSE_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
+        );
+        true
+    } else {
+        log_once("VirtualProtect failed on mouse reader");
+        false
     }
 }
 
