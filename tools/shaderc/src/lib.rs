@@ -197,7 +197,7 @@ impl Compiler {
 
             for (i, entry) in entries.iter().enumerate() {
                 let target = targets[i];
-                let (stage, target_s) = if i == 0 {
+                let (stage, profile) = if i == 0 {
                     ("vs", "vs_5_0")
                 } else {
                     ("ps", "ps_5_0")
@@ -247,7 +247,7 @@ impl Compiler {
                 let whr = unsafe { (self.write_blob)(code, wide(&out_path).as_ptr(), 1) };
                 if whr != S_OK {
                     return Err(format!(
-                        "D3DWriteBlobToFile {stage} {target_s} [{variant}] hr=0x{whr:08x}"
+                        "D3DWriteBlobToFile {stage} {profile} [{variant}] hr=0x{whr:08x}"
                     ));
                 }
 
@@ -263,7 +263,7 @@ impl Compiler {
 
                 produced.push(BlobInfo {
                     stage,
-                    target: target_s,
+                    target: profile,
                     variant,
                     bytes: bytes.len(),
                     path: out_path,

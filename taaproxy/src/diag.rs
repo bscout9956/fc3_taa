@@ -451,6 +451,7 @@ fn cbread_enabled() -> bool {
 /// Copy `cb` into the staging buffer and log its bytes. Returns false if any
 /// step failed; the caller has already checked that `CopyResource` returns void
 /// and therefore proves nothing on its own, so the mapped bytes are the evidence.
+#[allow(clippy::many_single_char_names)]  // short scratch bindings in the readback path
 unsafe fn readback_cb(
     dev: *mut c_void,
     ctx: *mut c_void,

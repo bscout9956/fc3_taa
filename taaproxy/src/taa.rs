@@ -993,7 +993,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     // The slot for this size, not whichever size was created last: with a per-size
     // cache those diverge, and copying into the wrong one silently mislabels the
     // capture the resolve goes on to read.
-    let (ctex, csrv) = {
+    let (slot_tex, slot_srv) = {
         let slots = CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
         match slots.lock().unwrap().get(&(w, h)) {
             Some(s) => (s.tex.0, s.srv.0),
@@ -1002,8 +1002,8 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     };
     let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
     // Crashlog: the capture's source attachment and destination slot.
-    cl!("capture src={:p} dst={:p} {}x{} ctx={:p}", tex, ctex, w, h, ctx);
-    f_copy(ctx, ctex, tex);
+    cl!("capture src={:p} dst={:p} {}x{} ctx={:p}", tex, slot_tex, w, h, ctx);
+    f_copy(ctx, slot_tex, tex);
     // Ground-truth dumps while the s58cap diagnostic is up: the source attachment
     // and the slot it was copied into, every 120th capture, so the bytes can be
     // inspected offline instead of inferred from statistics.
@@ -1012,14 +1012,14 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
         let fd: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
         fd(tex, &raw mut sd);
         let mut dd = Tex2DDesc::default();
-        let fd2: TexGetDescFn = std::mem::transmute(*vt(ctex).add(TEX_GET_DESC));
-        fd2(ctex, &raw mut dd);
+        let fd2: TexGetDescFn = std::mem::transmute(*vt(slot_tex).add(TEX_GET_DESC));
+        fd2(slot_tex, &raw mut dd);
         log::info!(
             "taa: [dump] src fmt={} slot fmt={} src={:p} slot={:p}",
-            sd.format, dd.format, tex, ctex
+            sd.format, dd.format, tex, slot_tex
         );
         dump_tex_bin(dev, ctx, tex, w, h, sd.format, &format!("src_{w}x{h}"));
-        dump_tex_bin(dev, ctx, ctex, w, h, dd.format, &format!("slot_{w}x{h}"));
+        dump_tex_bin(dev, ctx, slot_tex, w, h, dd.format, &format!("slot_{w}x{h}"));
     }
     // Per-event checkpoint: queue a small copy of the slot right behind the main
     // copy so its GPU queue position equals the copy's, and log the event order.
@@ -1030,7 +1030,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
         let st = small_stage(dev, idx);
         if !st.is_null() {
             let f_sc: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-            f_sc(ctx, st, ctex);
+            f_sc(ctx, st, slot_tex);
         }
         if seq < 4000 {
             log::info!(
@@ -1040,13 +1040,13 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
                 tex,
                 w,
                 h,
-                ctex,
+                slot_tex,
                 is_depth_candidate(tex),
                 idx
             );
         }
     }
-    CAPTURE_TEX.store(ctex, Ordering::Relaxed);
+    CAPTURE_TEX.store(slot_tex, Ordering::Relaxed);
     // A-E trace: capture executions while a depth marker is up, so "the marker
     // refreshes the snapshot" is observable rather than inferred.
     if marker_depth_mode() {
@@ -1054,14 +1054,14 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
         if t.is_multiple_of(120) {
             let n = RESOLVES.load(Ordering::Relaxed);
             log::info!(
-                "taa: [mdcap] frame={n} src={tex:p} dst={ctex:p} {w}x{h}"
+                "taa: [mdcap] frame={n} src={tex:p} dst={slot_tex:p} {w}x{h}"
             );
         }
     }
     // Keep the borrowed SRV alias in step with the copied texture. ensure_capture only
     // stores CAPTURE_SRV when the slot is first created, so a later re-copy of a
     // different size would otherwise leave CAPTURE_SRV viewing a stale slot.
-    CAPTURE_SRV.store(csrv, Ordering::Relaxed);
+    CAPTURE_SRV.store(slot_srv, Ordering::Relaxed);
     CAPTURE_W.store(w, Ordering::Relaxed);
     CAPTURE_H.store(h, Ordering::Relaxed);
     if CAPTURE_FIRST_LOGGED.swap(1, Ordering::Relaxed) == 0 {
@@ -1077,7 +1077,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     // the capture moment is the chained inner observer ([omic], omic_probe), which
     // runs at the GPU-timeline phase the two-image build's capture image had.
     if marker_depth_mode() {
-        crate::cfg::peer_capture_set(ctex, w, h);
+        crate::cfg::peer_capture_set(slot_tex, w, h);
     }
 }
 
@@ -3548,6 +3548,7 @@ impl ProbeVerdict {
 /// A cleared depth-stencil is one value; a nearly cleared one is two or three.
 const DEPTH_MIN_DISTINCT: usize = 32;
 
+#[allow(clippy::many_single_char_names)]  // w/h are conventional width/height; short names in the dense readback loop
 unsafe fn readback_stats(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -3830,6 +3831,7 @@ unsafe fn readback_stats(
 /// Reads `tex` (the resolve's render target, after the copy-back has already read it)
 /// through a same-format staging copy. Same bounded, delayed, mapped-once readback the
 /// other diagnostics use -- no synchronous per-pixel work in the render path.
+#[allow(clippy::many_single_char_names)]  // w/h conventional dimensions; r/g/b are conventional color components
 unsafe fn readback_reason_hist(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -4014,6 +4016,7 @@ unsafe fn step(trace: bool, tag: &str) {
     }
 }
 
+#[allow(clippy::similar_names, clippy::many_single_char_names)]  // bindings mirror D3D11 context-method abbreviations and SavedState fields
 unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     let mut s = SavedState::default();
     let v = vt(ctx);
@@ -4141,6 +4144,7 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     s
 }
 
+#[allow(clippy::similar_names)]  // binding names deliberately mirror the D3D11 context methods they wrap
 unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
     let v = vt(ctx);
     let f_set_rt: OmRtFn = std::mem::transmute(*v.add(CTX_OM_RT));
@@ -4798,6 +4802,7 @@ unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
 /// SRVs, samplers and constant buffers are deliberately left alone: with no
 /// shader attached, they are inert. Only stages the game actually had bound are
 /// touched, so no NULL bind is issued where nothing was bound.
+#[allow(clippy::similar_names)]  // binding names deliberately mirror the D3D11 context methods they wrap
 unsafe fn bind_resolve_shaders(ctx: *mut c_void, vs: *mut c_void, ps: *mut c_void, saved: &SavedState) {
     let v = vt(ctx);
     let f_rs: RsStateFn = std::mem::transmute(*v.add(CTX_RS_STATE));
@@ -5030,6 +5035,7 @@ unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
 /// Read the pipeline state back *after* setting it (caller gates on trace). A
 /// setter that silently rejects its argument would otherwise look identical to a
 /// draw that ran.
+#[allow(clippy::similar_names)]  // binding names deliberately parallel the COM stage abbreviations they wrap
 unsafe fn trace_state_readback(
     ctx: *mut c_void,
     r: &ResolveRes,
