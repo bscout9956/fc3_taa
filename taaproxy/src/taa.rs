@@ -27,6 +27,8 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::{cl};
 
+// Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
+#[allow(clippy::upper_case_acronyms)]
 type HRESULT = i32;
 
 // ---------------------------------------------------------------------------
@@ -928,11 +930,13 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     }
 
     let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
-    let mut sdesc = SrvDesc::default();
-    sdesc.format = FMT_R24_UNORM_X8_TYPELESS;
-    sdesc.view_dimension = SRV_DIM_TEXTURE2D;
-    sdesc.most_detailed_mip = 0;
-    sdesc.mip_levels = u32::MAX;
+    let sdesc = SrvDesc {
+        format: FMT_R24_UNORM_X8_TYPELESS,
+        view_dimension: SRV_DIM_TEXTURE2D,
+        most_detailed_mip: 0,
+        mip_levels: u32::MAX,
+        ..Default::default()
+    };
     let mut srv = std::ptr::null_mut();
     let hr2 = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
     cl!("capture CreateSRV hr={:#x} srv={:p} tex={:p}", hr2, srv, new_tex);
@@ -2780,11 +2784,13 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
     ];
 
     for &fmt in &tried_formats {
-        let mut desc = SrvDesc::default();
-        desc.format = fmt;
-        desc.view_dimension = SRV_DIM_TEXTURE2D;
-        desc.most_detailed_mip = 0;
-        desc.mip_levels = u32::MAX;
+        let desc = SrvDesc {
+            format: fmt,
+            view_dimension: SRV_DIM_TEXTURE2D,
+            most_detailed_mip: 0,
+            mip_levels: u32::MAX,
+            ..Default::default()
+        };
         let mut srv = std::ptr::null_mut();
         let hr = fsrv(dev, tex, &raw const desc, &raw mut srv);
         log::info!("taa: depth SRV probe fmt={fmt} hr={}", hr_name(hr));
@@ -2891,9 +2897,11 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         HIST_TEX[i].store(tex, Ordering::Relaxed);
 
         let mut rtv = std::ptr::null_mut();
-        let mut rdesc = RtvDesc::default();
-        rdesc.format = FMT_UNKNOWN;
-        rdesc.view_dimension = RTV_DIM_TEXTURE2D;
+        let rdesc = RtvDesc {
+            format: FMT_UNKNOWN,
+            view_dimension: RTV_DIM_TEXTURE2D,
+            ..Default::default()
+        };
         let hr = frtv(dev, tex, &raw const rdesc, &raw mut rtv);
         if hr != 0 || rtv.is_null() {
             log::info!("taa: CreateRenderTargetView(history {i}) hr={}", hr_name(hr));
@@ -2902,11 +2910,13 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         HIST_RTV[i].store(rtv, Ordering::Relaxed);
 
         let mut srv = std::ptr::null_mut();
-        let mut sdesc = SrvDesc::default();
-        sdesc.format = FMT_UNKNOWN;
-        sdesc.view_dimension = SRV_DIM_TEXTURE2D;
-        sdesc.most_detailed_mip = 0;
-        sdesc.mip_levels = u32::MAX;
+        let sdesc = SrvDesc {
+            format: FMT_UNKNOWN,
+            view_dimension: SRV_DIM_TEXTURE2D,
+            most_detailed_mip: 0,
+            mip_levels: u32::MAX,
+            ..Default::default()
+        };
         let hr = fsrv(dev, tex, &raw const sdesc, &raw mut srv);
         if hr != 0 || srv.is_null() {
             log::info!("taa: CreateSRV(history {i}) hr={}", hr_name(hr));
@@ -3027,11 +3037,13 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     }
     SRC_TEX.store(new_tex, Ordering::Relaxed);
 
-    let mut sdesc = SrvDesc::default();
-    sdesc.format = FMT_UNKNOWN;
-    sdesc.view_dimension = SRV_DIM_TEXTURE2D;
-    sdesc.most_detailed_mip = 0;
-    sdesc.mip_levels = u32::MAX;
+    let sdesc = SrvDesc {
+        format: FMT_UNKNOWN,
+        view_dimension: SRV_DIM_TEXTURE2D,
+        most_detailed_mip: 0,
+        mip_levels: u32::MAX,
+        ..Default::default()
+    };
     let mut srv = std::ptr::null_mut();
     let hr = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
     if hr != 0 || srv.is_null() {
@@ -3069,11 +3081,13 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         sample_count: 1, sample_quality: 0, usage: USAGE_DEFAULT,
         bind_flags: BIND_SHADER_RESOURCE, cpu_access_flags: 0, misc_flags: 0,
     };
-    let mut sdesc = SrvDesc::default();
-    sdesc.format = FMT_UNKNOWN;
-    sdesc.view_dimension = SRV_DIM_TEXTURE2D;
-    sdesc.most_detailed_mip = 0;
-    sdesc.mip_levels = u32::MAX;
+    let sdesc = SrvDesc {
+        format: FMT_UNKNOWN,
+        view_dimension: SRV_DIM_TEXTURE2D,
+        most_detailed_mip: 0,
+        mip_levels: u32::MAX,
+        ..Default::default()
+    };
     for i in 0..3 {
         let mut t = std::ptr::null_mut();
         let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut t);
@@ -3155,11 +3169,13 @@ unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     }
     HIST_COPY_TEX.store(new_tex, Ordering::Relaxed);
 
-    let mut sdesc = SrvDesc::default();
-    sdesc.format = FMT_UNKNOWN;
-    sdesc.view_dimension = SRV_DIM_TEXTURE2D;
-    sdesc.most_detailed_mip = 0;
-    sdesc.mip_levels = u32::MAX;
+    let sdesc = SrvDesc {
+        format: FMT_UNKNOWN,
+        view_dimension: SRV_DIM_TEXTURE2D,
+        most_detailed_mip: 0,
+        mip_levels: u32::MAX,
+        ..Default::default()
+    };
     let mut srv = std::ptr::null_mut();
     let hr = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
     if hr != 0 || srv.is_null() {

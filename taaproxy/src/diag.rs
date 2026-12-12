@@ -32,6 +32,8 @@ extern "system" {
     fn MessageBeep(u_type: u32);
 }
 
+// Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
+#[allow(clippy::upper_case_acronyms)]
 type HRESULT = i32;
 type MapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut *mut c_void) -> HRESULT;
 type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);

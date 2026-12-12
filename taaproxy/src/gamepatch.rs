@@ -235,6 +235,8 @@ const GETCURSORPOS_IAT_RVA: usize = 0x01BE_17A8;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+// Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
+#[allow(clippy::upper_case_acronyms)]
 struct POINT {
     x: i32,
     y: i32,

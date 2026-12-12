@@ -51,7 +51,10 @@ pub(crate) mod d3d11_patch;
 pub(crate) mod hooks;
 pub(crate) mod thunks;
 
+// Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
+#[allow(clippy::upper_case_acronyms)]
 pub(crate) type HRESULT = i32;
+#[allow(clippy::upper_case_acronyms)]
 pub(crate) type UINT = u32;
 
 #[link(name = "kernel32")]
