@@ -1889,7 +1889,7 @@ unsafe fn hook_wrapper(out: *mut c_void, is_ctx: bool) {
         return;
     }
     {
-        let mut seen = WRAP_VTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        let seen = WRAP_VTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
         if !seen.lock().unwrap().insert(vt as usize) {
             return;
         }
@@ -1926,7 +1926,7 @@ unsafe fn qi_probe_impl(
     let out = *ppv;
     let iid = read_iid(riid);
     let fresh = {
-        let mut seen = QI_LOG_SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        let seen = QI_LOG_SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
         seen.lock().unwrap().insert((this as usize, iid))
     };
     if fresh {

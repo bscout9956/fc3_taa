@@ -1,6 +1,5 @@
 // Test whether ANY name-based LoadLibrary works in a 32-bit process.
 use std::ffi::c_void;
-use std::ptr;
 
 #[link(name = "kernel32")]
 extern "system" {

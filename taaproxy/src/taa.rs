@@ -905,7 +905,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     }
 
     let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
-    let mut desc = Tex2DDesc {
+    let desc = Tex2DDesc {
         width: w,
         height: h,
         mip_levels: 1,
@@ -3361,7 +3361,7 @@ unsafe fn small_stage(dev: *mut c_void, idx: usize) -> *mut c_void {
         return t;
     }
     let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
-    let mut desc = Tex2DDesc {
+    let desc = Tex2DDesc {
         width: 64,
         height: 36,
         mip_levels: 1,

@@ -69,7 +69,7 @@ fn main() {
         if p_factory1_raw.is_null() { println!("no CreateDXGIFactory1"); return; }
         type FnFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
         let p_factory1: FnFactory1 = std::mem::transmute_copy(&p_factory1_raw);
-        let iid: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0xf2, 0x6f, 0xba, 0x4d,
+        let _iid: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0xf2, 0x6f, 0xba, 0x4d,
             0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87];
         // NOTE: IID_IDXGIFactory1 = {770aae78-f26f-4dba-a829-253c83d1b387}
         let iid: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d,
@@ -82,7 +82,7 @@ fn main() {
         let hinst = GetModuleHandleA(ptr::null());
         let cls = CString::new("ScMatrixWindow").unwrap();
         let wc = WNDCLASSA {
-            style: 0, lpfnWndProc: wnd_proc as usize, cbClsExtra: 0, cbWndExtra: 0,
+            style: 0, lpfnWndProc: wnd_proc as *const () as usize, cbClsExtra: 0, cbWndExtra: 0,
             hInstance: hinst, hIcon: ptr::null_mut(), hCursor: ptr::null_mut(), hbrBackground: ptr::null_mut(),
             lpszMenuName: ptr::null(), lpszClassName: cls.as_ptr() as *const u8,
         };
