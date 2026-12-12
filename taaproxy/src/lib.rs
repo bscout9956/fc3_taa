@@ -5,16 +5,16 @@
 //!
 //! - `proxy`      — native DLL resolution and the `#[no_mangle]` exports;
 //! - `dxgi_patch` — in-process detour of the real `dxgi.dll`'s
-//!                  `CreateDXGIFactory*` exports, the single-DLL replacement
-//!                  for the old two-image deployment;
+//!   `CreateDXGIFactory*` exports, the single-DLL replacement
+//!   for the old two-image deployment;
 //! - `d3d11_patch` — in-process detour of the real `d3d11.dll`'s
-//!                  `D3D11CreateDevice*` exports (QIPROBE-gated diagnostic):
-//!                  catches devices created bypassing the proxy's exports;
+//!   `D3D11CreateDevice*` exports (QIPROBE-gated diagnostic):
+//!   catches devices created bypassing the proxy's exports;
 //! - `hooks`      — vtable hook installation and the `ORIG_*` statics;
 //! - `thunks`     — the hooked methods themselves and their per-hook state;
 //! - this file    — the shared device/context pointers, and the
-//!                  constant-buffer diagnostic state; `logger` carries the
-//!                  leveled log facade and its async file backend;
+//!   constant-buffer diagnostic state; `logger` carries the
+//!   leveled log facade and its async file backend;
 //!
 //! Stage history: pure forwarding first (stage 1), in-place vtable hooks for
 //! discovery logging (stage 2a), and the temporal resolve in `taa` (stage 3b),

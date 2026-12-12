@@ -352,7 +352,7 @@ pub unsafe fn render_frame(swapchain: *mut c_void) {
         if !PANIC_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
                 "taa: [hud] panic while drawing ({}); HUD disabled until F10 again",
-                panic_text(panic_payload)
+                panic_text(&panic_payload)
             );
         }
         HUD_VISIBLE.store(false, Ordering::Relaxed);
@@ -1387,7 +1387,7 @@ unsafe fn restore_render_targets(dctx: *mut c_void, saved: &SavedTargets) {
     set_rt(dctx, 8, saved.rt.as_ptr(), saved.dsv);
 }
 
-fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {
+fn panic_text(e: &Box<dyn std::any::Any + Send>) -> String {
     if let Some(s) = e.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = e.downcast_ref::<String>() {

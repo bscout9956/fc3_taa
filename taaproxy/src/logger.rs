@@ -159,7 +159,7 @@ pub fn init() {
         std::thread::Builder::new()
             .name("fc3taalog".into())
             .stack_size(64 * 1024)
-            .spawn(move || writer_loop(rx, LOG_PATH, ROTATE_BYTES))
+            .spawn(move || writer_loop(&rx, LOG_PATH, ROTATE_BYTES))
             .ok();
         // Crash trace: its own writer thread and file, no rotation (the cap in
         // crashlog.rs stops the writes instead).
@@ -168,14 +168,14 @@ pub fn init() {
         std::thread::Builder::new()
             .name("fc3taclog".into())
             .stack_size(64 * 1024)
-            .spawn(move || writer_loop(crx, crate::crashlog::CRASHLOG_PATH, 0))
+            .spawn(move || writer_loop(&crx, crate::crashlog::CRASHLOG_PATH, 0))
             .ok();
         let filter = level_filter();
         let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(filter));
     });
 }
 
-fn writer_loop(rx: Receiver<Entry>, path: &str, rotate_bytes: u64) {
+fn writer_loop(rx: &Receiver<Entry>, path: &str, rotate_bytes: u64) {
     let mut writer: Option<BufWriter<File>> = None;
     let mut active_size: u64 = 0;
     loop {

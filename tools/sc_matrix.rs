@@ -55,8 +55,8 @@ struct SwapChainDesc {
     flags: u32,
 }
 
-extern "system" fn wnd_proc(_h: *mut c_void, _m: u32, _w: usize, _l: isize) -> isize {
-    unsafe { DefWindowProcA(_h, _m, _w, _l) }
+extern "system" fn wnd_proc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe { DefWindowProcA(hwnd, msg, wparam, lparam) }
 }
 
 fn main() {

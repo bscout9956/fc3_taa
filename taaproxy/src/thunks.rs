@@ -6,6 +6,7 @@
 //! lifecycle counters, dump budgets, draw-workload tables.
 
 use std::ffi::c_void;
+use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -790,7 +791,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
             let mut s = format!("set_viewports n={num_viewports}");
             for i in 0..n {
                 let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6).cast::<[f32; 6]>()) };
-                s.push_str(&format!(" [{i}]={vp:?}"));
+                let _ = write!(s, " [{i}]={vp:?}");
             }
             log::debug!("{s}");
         }
@@ -1199,7 +1200,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         let bytes = unsafe { std::slice::from_raw_parts(p_desc.cast::<u8>(), 48) };
         let mut s = String::with_capacity(48 * 3);
         for (i, b) in bytes.iter().enumerate() {
-            s.push_str(&format!("{b:02x} "));
+            let _ = write!(s, "{b:02x} ");
             if i % 16 == 15 {
                 s.push('\n');
             }
@@ -1851,7 +1852,6 @@ fn iid_name(b: &[u8; 16]) -> &'static str {
 }
 
 fn iid_hex(b: &[u8; 16]) -> String {
-    use std::fmt::Write;
     let mut s = String::with_capacity(32);
     for x in b {
         let _ = write!(s, "{x:02x}");

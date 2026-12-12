@@ -21,6 +21,7 @@
 //!   below), so the game never loads `d3dcompiler_47.dll` at runtime.
 
 use std::ffi::c_void;
+use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -3733,13 +3734,14 @@ unsafe fn readback_stats(
         } else {
             (s - reg_dom[reg] as u64) as f64 * 100.0 / s as f64
         };
-        spat.push_str(&format!(
+        let _ = write!(
+            spat,
             " b{}{}:d={},off={:.1}%",
             reg / 2,
             if reg % 2 == 0 { 'L' } else { 'R' },
             reg_distinct[reg],
             off
-        ));
+        );
     }
     log::info!("taa: [spatial] {label} frame={frame} bands:{spat}");
     Some(ProbeVerdict {
@@ -4520,7 +4522,7 @@ unsafe fn vtdump_trace(ctx: *mut c_void) {
         *dv.add(CTX_PS_SHADER)
     );
     for i in 64..100 {
-        d.push_str(&format!(" {}={:p}", i, *dv.add(i)));
+        let _ = write!(d, " {}={:p}", i, *dv.add(i));
     }
     eprintln!("[trace] vtdump-built len={}", d.len());
     log::debug!("taa: [trace] vtdump-built");
@@ -4556,7 +4558,8 @@ unsafe fn trace_vp_before(ctx: *mut c_void) {
     let mut s = String::from("taa: [trace] vp_before n=");
     s.push_str(&vp0_n.to_string());
     for (i, vp) in vp0.iter().enumerate().take(cnt) {
-        s.push_str(&format!(
+        let _ = write!(
+            s,
             " [{}]=({},{}) {}x{} d{}..{}",
             i,
             vp.x,
@@ -4565,7 +4568,7 @@ unsafe fn trace_vp_before(ctx: *mut c_void) {
             vp.height,
             vp.min_depth,
             vp.max_depth
-        ));
+        );
     }
     log::debug!("{s}");
 }
@@ -5001,7 +5004,8 @@ unsafe fn trace_state_readback(
     let rs_wanted = RS_CULL_NONE.load(Ordering::Relaxed);
     let mut vp_desc = String::new();
     for (i, vp) in vp_back.iter().enumerate().take(vp_cnt) {
-        vp_desc.push_str(&format!(
+        let _ = write!(
+            vp_desc,
             "[{}]=({},{}) {}x{} d{}..{} ",
             i,
             vp.x,
@@ -5010,7 +5014,7 @@ unsafe fn trace_state_readback(
             vp.height,
             vp.min_depth,
             vp.max_depth
-        ));
+        );
     }
     log::debug!(
         "taa: [trace] state readback topo={} (want {}) vp={} {}rt=({}) rs=({}) rs_want=({}) ds=({})",
@@ -5099,14 +5103,15 @@ unsafe fn trace_state_readback(
     let sc_cnt = (sc_n as usize).min(2);
     let mut sc_desc = String::new();
     for (i, sc) in sc_back.iter().enumerate().take(sc_cnt) {
-        sc_desc.push_str(&format!(
+        let _ = write!(
+            sc_desc,
             "[{}]=({},{})-({},{}) ",
             i,
             sc.left,
             sc.top,
             sc.right,
             sc.bottom
-        ));
+        );
     }
     log::debug!(
         "taa: [trace] scissors n={} {} want (0,0)-({},{}); vp_back n={} (0,0) {}x{}",
@@ -5445,7 +5450,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                         (&raw mut msr).cast::<c_void>(),
                     );
                     if hr != 0 || msr.data.is_null() {
-                        parts.push_str(&format!(" {}=map{}", i, hr_name(hr)));
+                        let _ = write!(parts, " {}=map{}", i, hr_name(hr));
                         continue;
                     }
                     let bytes = std::slice::from_raw_parts(
@@ -5454,7 +5459,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     );
                     let d = small_distinct(bytes, msr.row_pitch as usize, 64, 36);
                     f_unmap(ctx, t, 0);
-                    parts.push_str(&format!(" {i}={d}"));
+                    let _ = write!(parts, " {i}={d}");
                 }
                 let slot_tex = slot.unwrap_or(std::ptr::null_mut());
                 log::info!(
