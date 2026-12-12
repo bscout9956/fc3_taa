@@ -40,7 +40,6 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use crate::log;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -443,10 +442,10 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                     format!("{:08x}", v)
                 })
                 .collect();
-            log(format!(
+            log::info!(
                 "cam: obs #{n} res={res:#x} len={} type={map_type} data={ptr:#x} head=[{}]",
                 data.len(), head.join(" ")
-            ));
+            );
         }
     }
 
@@ -454,12 +453,12 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     // indistinguishable from a working pipeline: the resolve's own log line cannot see
     // a decode that happened on the other hook path.
     if !WATCH_LOGGED.swap(true, Ordering::Relaxed) {
-        log(format!(
+        log::info!(
             "cam: watch active in this image, section={}, min_len={}, buf_len={}",
             if shared().is_some() { "ok" } else { "FAILED" },
             MIN_LEN,
             data.len()
-        ));
+        );
     }
 
     match decode(f) {
@@ -495,12 +494,12 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                 } else if camsel_skip_logged().lock().map_or(false, |mut g| g.insert(res)) {
                     // One line per distinct buffer the filter throws away, so the run says
                     // which candidates were rejected and why.
-                    log(format!(
+                    log::info!(
                         "cam: camsel skip res={res:#x} len={} decodes #{n} bound={} bindf={} now={} {}",
                         data.len(), if bound { 1 } else { 0 },
                         bindf.map_or(String::from("-"), |f| f.to_string()), now,
                         if bound { "(ever bound, not this frame)" } else { "(never bound)" }
-                    ));
+                    );
                 }
                 camsel_account(bound_now);
             } else {
@@ -510,13 +509,13 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // resource's decode timeline then has points dense enough to say WHEN
             // it stopped decoding, which the five milestones alone cannot.
             if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 || n % 2048 == 0 {
-                log(format!(
+                log::info!(
                     "cam: decode #{n} res={res:#x} len={} bound={} bindf={} now={} m00={:.6} m11={:.6}                      m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
                     data.len(), if bound { 1 } else { 0 },
                     bindf.map_or(String::from("-"), |f| f.to_string()), now,
                     cam.m00, cam.m11, cam.m22, cam.m23,
                     cam.pos[0], cam.pos[1], cam.pos[2]
-                ));
+                );
             }
         }
         Err(why) => {
@@ -591,7 +590,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                     None => (0u64, 0u32, 0.0f32, 0.0f32),
                 };
                 let nxt = unsafe { frame_index() };
-                log(format!(
+                log::info!(
                     "cam: reject #{rn} res={res:#x} len={} type={map_type} why={why} \
                      tol={} pwdev={} nz={} wasdec={} \
                      pubres={pubres:#x} same={} pubf={} nxt={} age={} \
@@ -603,7 +602,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                     pub_m00, pub_m11, m00 - pub_m00, m11a - pub_m11.abs(),
                     pw, g(3), g(7), g(15), g(11), m00, m11a, n3,
                     head.join(" "), posrow.join(" ")
-                ));
+                );
             }
         }
     }
@@ -636,10 +635,10 @@ fn camsel_account(bound: bool) {
         if st.frame != f {
             if st.decodes > 0 && st.bound == 0 && st.logged < 3 {
                 st.logged += 1;
-                log(format!(
+                log::info!(
                     "cam: camsel frame {} decoded {} camera(s), published none — the scene camera may not be bound to a hooked stage",
                     st.frame, st.decodes
-                ));
+                );
             }
             st.frame = f;
             st.decodes = 0;
@@ -1178,15 +1177,15 @@ fn log_patch_signature(cam: &Camera, res: usize) {
             (e.0, e.1.len())
         });
     if n == 1 {
-        log(format!(
+        log::info!(
             "cam: jitter signature m00={:.6} m11={:.6} m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
             cam.m00, cam.m11, cam.m22, cam.m23, cam.pos[0], cam.pos[1], cam.pos[2]
-        ));
+        );
     } else if n % 1000 == 0 {
-        log(format!(
+        log::info!(
             "cam: jitter signature m00={:.6} m11={:.6} seen={} times over {} resources",
             cam.m00, cam.m11, n, nres
-        ));
+        );
     }
 }
 
@@ -1248,10 +1247,10 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     if !camera_shape_hint(p) {
         bump_patch(true);
         if !SKIP_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
-            log(format!(
+            log::info!(
                 "cam: jitter patch skipped res={res:#x} len={len}: not the camera \
                  (shape hint failed; first of many)"
-            ));
+            );
         }
         return false;
     }
@@ -1262,18 +1261,18 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     let Ok(cam) = decode(&f) else {
         bump_patch(true);
         if !SKIP_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
-            log(format!(
+            log::info!(
                 "cam: jitter patch skipped res={res:#x} len={len}: not the camera \
                  (decode rejected; first of many)"
-            ));
+            );
         }
         return false;
     };
     bump_patch(false);
     if !PATCH_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
-        log(format!(
+        log::info!(
             "cam: jitter patch applied res={res:#x} jx={jx:.3e} jy={jy:.3e} frame={k}"
-        ));
+        );
     }
     log_patch_signature(&cam, res);
     let get = |i: usize| -> f32 { f[i] };

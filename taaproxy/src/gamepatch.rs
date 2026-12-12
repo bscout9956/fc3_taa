@@ -132,7 +132,7 @@ fn unpack(packed: u32) -> [u8; PATCH_LEN] {
 
 fn log_once(msg: impl AsRef<str>) {
     if !FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-        crate::log(format!("taa: [patch] {}", msg.as_ref()));
+        log::info!("taa: [patch] {}", msg.as_ref());
     }
 }
 
@@ -149,10 +149,10 @@ pub unsafe fn apply() -> bool {
         Some(saved) => {
             KB_SAVED.store(pack(&saved), Ordering::Relaxed);
             KB_PATCHED.store(true, Ordering::Relaxed);
-            crate::log(format!(
+            log::info!(
                 "taa: [patch] keyboard reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
                 (base + KB_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-            ));
+            );
             true
         }
         None => {
@@ -174,10 +174,10 @@ pub unsafe fn revert() {
     };
     let saved = unpack(KB_SAVED.load(Ordering::Relaxed));
     if unsafe { restore_code(base, KB_FUNC_RVA, &saved) } {
-        crate::log(format!(
+        log::info!(
             "taa: [patch] keyboard reader restored at {:p} ({:02X} {:02X} {:02X})",
             (base + KB_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-        ));
+        );
     }
 }
 
@@ -194,10 +194,10 @@ pub unsafe fn apply_mouse_reader() -> bool {
         Some(saved) => {
             MOUSE_SAVED.store(pack(&saved), Ordering::Relaxed);
             MOUSE_PATCHED.store(true, Ordering::Relaxed);
-            crate::log(format!(
+            log::info!(
                 "taa: [patch] mouse reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
                 (base + MOUSE_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-            ));
+            );
             true
         }
         None => {
@@ -219,10 +219,10 @@ pub unsafe fn revert_mouse_reader() {
     };
     let saved = unpack(MOUSE_SAVED.load(Ordering::Relaxed));
     if unsafe { restore_code(base, MOUSE_FUNC_RVA, &saved) } {
-        crate::log(format!(
+        log::info!(
             "taa: [patch] mouse reader restored at {:p} ({:02X} {:02X} {:02X})",
             (base + MOUSE_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-        ));
+        );
     }
 }
 
@@ -319,10 +319,10 @@ pub unsafe fn apply_mouse() -> bool {
         *slot = gcp_stub as *const c_void as u32;
         VirtualProtect(slot as *mut c_void, 4, old, &mut old);
     }
-    crate::log(format!(
+    log::info!(
         "taa: [patch] cursor parked (GetCursorPos IAT {slot:p} {:08x} -> stub)",
         saved
-    ));
+    );
     true
 }
 
@@ -349,7 +349,7 @@ pub unsafe fn revert_mouse() {
         }
     }
     REAL_GCP.store(0, Ordering::Relaxed);
-    crate::log("taa: [patch] cursor unparked");
+    log::info!("taa: [patch] cursor unparked");
 }
 
 // ---------------------------------------------------------------------------

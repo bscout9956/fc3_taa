@@ -12,8 +12,9 @@
 //!                  catches devices created bypassing the proxy's exports;
 //! - `hooks`      — vtable hook installation and the `ORIG_*` statics;
 //! - `thunks`     — the hooked methods themselves and their per-hook state;
-//! - this file    — logging, the shared device/context pointers, and the
-//!                  constant-buffer diagnostic state.
+//! - this file    — the shared device/context pointers, and the
+//!                  constant-buffer diagnostic state; `logger` carries the
+//!                  leveled log facade and its async file backend;
 //!
 //! Stage history: pure forwarding first (stage 1), in-place vtable hooks for
 //! discovery logging (stage 2a), and the temporal resolve in `taa` (stage 3b),
@@ -26,13 +27,10 @@
 //! OMSetDepthStencilView — the DSV arrives via OMSetRenderTargets (slot 33).
 
 use std::ffi::{c_void, CStr};
-use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::collections::HashSet;
 use std::sync::{Mutex, Once, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // taa/camera/cfg/gamestate are pub so the integration tests under tests/ can reach
 // their pure logic (state classification, depth-gate verdict, jitter pattern, shared
@@ -46,6 +44,7 @@ pub(crate) mod diag;
 pub(crate) mod hud;
 mod gamepatch;
 pub mod gamestate;
+pub(crate) mod logger;
 pub(crate) mod proxy;
 pub(crate) mod dxgi_patch;
 pub(crate) mod d3d11_patch;
@@ -66,18 +65,17 @@ extern "system" {
 }
 
 pub fn log_lines() -> u32 {
-    LOG_LINES.load(Ordering::Relaxed)
+    logger::log_lines()
 }
 
 pub fn log_exhausted() -> bool {
-    TRUNCATED_LOGGED.load(Ordering::Relaxed)
+    logger::log_exhausted()
 }
 
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x4;
 const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x2;
 
 
-static LOG: Mutex<Option<File>> = Mutex::new(None);
 static OUR_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static INIT: Once = Once::new();
 static OUR_MARKER: u8 = 0;
@@ -101,11 +99,11 @@ fn our_module_dir() -> PathBuf {
         if len > 0 && (len as usize) < buf.len() {
             // len excludes the NUL; buf is zero-initialised so buf[len] is 0.
             let raw = unsafe { CStr::from_bytes_with_nul(&buf[..len as usize + 1]) };
-            log(format!(
+            log::info!(
                 "our_module_dir: ok={ok} handle={:p} len={len} raw={:?}",
                 handle,
                 raw.map(|c| c.to_string_lossy())
-            ));
+            );
             let path = raw
                 .map(|c| c.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -114,11 +112,11 @@ fn our_module_dir() -> PathBuf {
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| PathBuf::from("."))
         } else {
-            log("WARNING: GetModuleFileNameA failed; assuming cwd");
+            log::warn!("WARNING: GetModuleFileNameA failed; assuming cwd");
             PathBuf::from(".")
         }
     } else {
-        log("WARNING: GetModuleHandleExA failed; assuming cwd");
+        log::warn!("WARNING: GetModuleHandleExA failed; assuming cwd");
         PathBuf::from(".")
     };
     *cached = Some(dir.clone());
@@ -130,13 +128,9 @@ fn our_module_dir() -> PathBuf {
 // produced a 45 MB log whose useful tail was past the budget window. Resolve
 // lines always pass so a run can still be counted after the cap is hit.
 // The budget itself lives in the shared cfg (runtime-settable from the HUD);
-// the line count lives here because log() is the only writer.
-static LOG_LINES: AtomicU32 = AtomicU32::new(0);
-static TRUNCATED_LOGGED: AtomicBool = AtomicBool::new(false);
-/// cfg budget generation last seen by the logger. A HUD "reset counters" bumps
-/// the generation; log() clears the line count and the exhausted flag, and the
-/// dump path re-arms the tier budgets (check_budget_gen).
-static LOG_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
+// the line count lives in logger.rs because the logger is the only writer.
+// Dump budgets keep their own generation watch here; the log budget's
+// generation watch lives in logger.rs.
 static DUMP_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Call tracing (map / omset_rt / vscbs / pscbs / present). Off by default: in a
@@ -159,59 +153,16 @@ pub(crate) fn dump_trace() -> bool {
 }
 
 
-pub(crate) fn log(line: impl AsRef<str>) {
-    let line = line.as_ref();
-    // A HUD budget reset re-opens the line counter: "reset diagnostic counters
-    // and start a fresh capture" applies to the log as well.
-    let gen = cfg::budget_gen();
-    if gen != LOG_GEN_SEEN.load(Ordering::Relaxed) {
-        LOG_GEN_SEEN.store(gen, Ordering::Relaxed);
-        LOG_LINES.store(0, Ordering::Relaxed);
-        TRUNCATED_LOGGED.store(false, Ordering::Relaxed);
-    }
-    // Marker lines are exempt from the budget: they delimit the in-game window
-    // and must survive a log that has already spent its lines.
-    if !line.starts_with("taa: resolve") && !line.starts_with("### ") {
-        let n = LOG_LINES.fetch_add(1, Ordering::Relaxed);
-        if n >= cfg::log_budget() {
-            // Say so once, past the cap, so a run is never silently silent.
-            if !TRUNCATED_LOGGED.swap(true, Ordering::Relaxed) {
-                let mut g = LOG.lock().unwrap();
-                if let Some(f) = g.as_mut() {
-                    let _ = writeln!(f, "### LOG BUDGET EXHAUSTED at {n} lines");
-                }
-            }
-            return;
-        }
-    }
-    let mut guard = LOG.lock().unwrap();
-    if guard.is_none() {
-        let path = PathBuf::from("C:/vibedev/fc3_taa/logs/proxy.log");
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        *guard = OpenOptions::new().create(true).append(true).open(path).ok();
-    }
-    if let Some(f) = guard.as_mut() {
-        // Milliseconds, not seconds. Whole-second resolution made every temporal
-        // correlation inconclusive: a whole frame's worth of buffer writes collapsed
-        // into one timestamp, so "written by the same call" was indistinguishable
-        // from "written at the same time".
-        let t = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let _ = writeln!(f, "[{t}] {line}");
-    }
-}
-
 pub(crate) fn init(first_call: &str) {
     INIT.call_once(|| {
+        // The logger must be registered before anything can log: from here on
+        // every module uses the log crate's macros (see logger.rs).
+        logger::init();
         let dir = our_module_dir();
-        log(format!(
+        log::info!(
             "taaproxy loaded; first export call: {first_call}; module dir: {}",
             dir.display()
-        ));
+        );
         // Detour the real dxgi.dll's CreateDXGIFactory* exports before the
         // first forward to the real d3d11.dll, so the factory hook installs
         // for every caller in the process (see dxgi_patch).
@@ -225,7 +176,6 @@ pub(crate) fn init(first_call: &str) {
         // QIPROBE): catches devices built through the real module, bypassing
         // the proxy's own exports. Needs cfg, so it runs after ensure_initialised.
         unsafe { d3d11_patch::patch_d3d11_exports() };
-        LOG_GEN_SEEN.store(cfg::budget_gen(), Ordering::Relaxed);
         reseed_dump_budgets("startup");
         diag::spawn_marker_thread();
     });
@@ -315,14 +265,14 @@ fn reseed_dump_budgets(why: &str) {
     EARLY_DUMP_TOTAL.store(cfg::early_budget(), Ordering::Relaxed);
     HOT_DUMP_TOTAL.store(cfg::hot_budget(), Ordering::Relaxed);
     USR_DUMP_PER_RES.store(cfg::usr_budget(), Ordering::Relaxed);
-    log(format!(
+    log::info!(
         "diag: dump budgets ({why}) cb={} cand={} early={} hot={} usr={}",
         cfg::cb_budget(),
         cfg::cand_budget(),
         cfg::early_budget(),
         cfg::hot_budget(),
         cfg::usr_budget()
-    ));
+    );
 }
 
 /// The HUD can change dump budgets and reset the counters; this code consumes
@@ -383,10 +333,10 @@ pub(crate) fn repeat_static(res: usize, sig: u64) -> bool {
 pub(crate) fn log_once_static_suppressed(res: usize) {
     let mut seen = CB_SUPPRESSED_LOGGED.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap();
     if seen.insert(res) {
-        log(format!(
+        log::info!(
             "diag: res=0x{:x} suppressed after {} identical payloads",
             res, STATIC_REPEAT_LIMIT
-        ));
+        );
     }
 }
 

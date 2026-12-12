@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{DEVICE, CTX, camera, cfg, cl, log, taa};
+use crate::{DEVICE, CTX, camera, cfg, cl, taa};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -91,18 +91,18 @@ fn dump_gate_enabled() -> bool {
 /// arm below: the two paths must do exactly the same thing, or a run that cannot
 /// deliver a keypress is instrumented differently from one that can.
 fn marker(why: &str) {
-    log(format!(
+    log::info!(
         "### MARKER {why} ts_ms={}",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0)
-    ));
+    );
 }
 
 fn open_dump_gate() {
     if dump_gate_enabled() && !DUMP_OPEN.swap(true, Ordering::Relaxed) {
-        log("### DUMP GATE OPEN — CB dumps now sampling");
+        log::info!("### DUMP GATE OPEN — CB dumps now sampling");
     }
 }
 
@@ -131,9 +131,9 @@ fn arm_preclear_only(why: &str) {
     if taa::diag_clear() {
         taa::arm_clear_burst();
     } else {
-        log(format!(
+        log::info!(
             "### MARKER {why}: pre-clear disabled (FC3_TAA_CLEARDEPTH), nothing armed"
-        ));
+        );
     }
 }
 
@@ -144,7 +144,7 @@ fn arm_preclear_only(why: &str) {
 /// the world is on screen.
 fn fire_cbread_burst(why: &str) {
     if !cbread_enabled() {
-        log(format!("### MARKER {why}: CB readback disabled (FC3_TAA_CBREAD), nothing armed"));
+        log::info!("### MARKER {why}: CB readback disabled (FC3_TAA_CBREAD), nothing armed");
         return;
     }
     let burst = CBREAD_BURST.fetch_add(1, Ordering::Relaxed) + 1;
@@ -158,12 +158,12 @@ fn fire_cbread_burst(why: &str) {
             .collect::<Vec<_>>()
             .join(",")
     };
-    log(format!(
+    log::info!(
         "### MARKER {why} CB readback burst #{burst} armed for {CBREAD_SAMPLE_FRAMES} frames \
          vs_slots=[{}] ps_slots=[{}]",
         slots(&VS_CB_SLOTS),
         slots(&PS_CB_SLOTS)
-    ));
+    );
 }
 
 /// Start a fresh dense CB scan. The reset comes *before* the marker line, so nothing
@@ -177,7 +177,7 @@ fn start_cbcan_scan() {
     CBCAN_READS.store(0, Ordering::Relaxed);
     CBCAN_DEADLINE_MS.store(0, Ordering::Relaxed);
     CBCAN_OPENED_MS.store(0, Ordering::Relaxed);
-    log(format!(
+    log::info!(
         "### MARKER cbcan-scan armed ts_ms={} binds={} ms={} (GPU-synchronising)",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -185,7 +185,7 @@ fn start_cbcan_scan() {
             .unwrap_or(0),
         cbcan_binds(),
         cbcan_window_ms()
-    ));
+    );
 }
 
 /// Dense-scan status for the HUD: closed, reads taken, hook-site bind calls seen, and
@@ -459,7 +459,7 @@ unsafe fn readback_cb(
     dedup_key: Option<usize>,
 ) -> bool {
     let Some(width) = crate::res_byte_width(cb) else {
-        log(format!("taa: [cbread] {label} res_byte_width unknown — skipped"));
+        log::info!("taa: [cbread] {label} res_byte_width unknown — skipped");
         return false;
     };
     // CopyResource copies the resource's whole ByteWidth, so the staging buffer
@@ -468,9 +468,9 @@ unsafe fn readback_cb(
     // the readback cap is refused instead.
     const CBREAD_MAX_BYTES: u32 = 4096;
     if width > CBREAD_MAX_BYTES {
-        log(format!(
+        log::info!(
             "taa: [cbread] {label} res_byte_width={width} exceeds {CBREAD_MAX_BYTES} — skipped"
-        ));
+        );
         return false;
     }
     if CBREAD_STAGING_SIZE.load(Ordering::Relaxed) < width {
@@ -489,10 +489,10 @@ unsafe fn readback_cb(
         let fbuf: CreateBufferFn = std::mem::transmute(*taa::vt(dev).add(DEV_CREATE_BUFFER));
         let mut staging = std::ptr::null_mut();
         let hr = fbuf(dev, &desc, std::ptr::null_mut(), &mut staging);
-        log(format!(
+        log::info!(
             "taa: [cbread] CreateBuffer(staging {} bytes cpu={:#x}) hr={}",
             width, desc.cpu_access_flags, hr
-        ));
+        );
         if hr != 0 || staging.is_null() {
             CBREAD_STAGING.store(std::ptr::null_mut(), Ordering::Relaxed);
             return false;
@@ -522,7 +522,7 @@ unsafe fn readback_cb(
     // Crashlog: the readback's HRESULT on every attempt, success or failure.
     cl!("cbread {label} Map hr={hr:#x} width={width}");
     if hr != 0 || mb.data.is_null() {
-        log(format!("taa: [cbread] {label} Map(READ) failed hr={hr} — CopyResource into a CPU-readable buffer may be rejected"));
+        log::info!("taa: [cbread] {label} Map(READ) failed hr={hr} — CopyResource into a CPU-readable buffer may be rejected");
         return false;
     }
     let elapsed = crate::now_ms().saturating_sub(t0);
@@ -551,9 +551,9 @@ unsafe fn readback_cb(
         // the reads independently, because frame= can stall.
         let fr = unsafe { camera::frame_index() };
         let seq = CBREAD_SEQ.fetch_add(1, Ordering::Relaxed);
-        log(format!(
+        log::info!(
             "taa: [cbread] {label} frame={fr} seq={seq} ms={elapsed} bytes={n} hex={hex}"
-        ));
+        );
     }
     f_unmap(ctx, staging, 0);
     true
@@ -608,24 +608,24 @@ fn cbcan_gate() -> bool {
     if binds == 0 {
         CBCAN_OPENED_MS.store(now, Ordering::Relaxed);
         CBCAN_DEADLINE_MS.store(now + cbcan_window_ms(), Ordering::Relaxed);
-        log(format!(
+        log::info!(
             "taa: [cbcan] window open for {} binds / {} ms at frame={}",
             cbcan_binds(),
             cbcan_window_ms(),
             unsafe { camera::frame_index() }
-        ));
+        );
     }
     let budget = cbcan_binds();
     if binds >= budget || now >= CBCAN_DEADLINE_MS.load(Ordering::Relaxed) {
         if !CBCAN_CLOSED.swap(true, Ordering::Relaxed) {
             let reason = if binds >= budget { "binds" } else { "deadline" };
-            log(format!(
+            log::info!(
                 "taa: [cbcan] window closed after {} binds / {} ms at frame={} reads={} reason={reason}",
                 binds,
                 now - CBCAN_OPENED_MS.load(Ordering::Relaxed),
                 unsafe { camera::frame_index() },
                 CBCAN_READS.load(Ordering::Relaxed)
-            ));
+            );
         }
         return false;
     }
@@ -736,11 +736,11 @@ pub(crate) fn present_crosscheck(frame: u32) {
             ctx = c2;
             pvs = v2;
             pps = p2;
-            log(format!(
+            log::info!(
                 "taa: [cbread] took published slots dev={dev:p} ctx={ctx:p} vs={} ps={}",
                 pvs.iter().filter(|p| !p.is_null()).count(),
                 pps.iter().filter(|p| !p.is_null()).count()
-            ));
+            );
         }
         if !dev.is_null() && !ctx.is_null() {
             let burst = CBREAD_BURST.load(Ordering::Relaxed);

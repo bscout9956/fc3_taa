@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use crate::hooks::on_device_created;
-use crate::{cfg, log, HRESULT};
+use crate::{cfg, HRESULT};
 use crate::dxgi_patch::{load_system_dll, patch_one};
 use crate::proxy::system_dll_path;
 
@@ -60,7 +60,7 @@ unsafe extern "system" fn thunk_d3d11_create_device(
         p_adapter, driver_type, software, flags, feature_levels,
         feature_levels_count, sdk_version, pp_device, p_feature_level, pp_immediate_context,
     );
-    log(format!("d3d11 detour D3D11CreateDevice -> hr={hr:#x}"));
+    log::info!("d3d11 detour D3D11CreateDevice -> hr={hr:#x}");
     if hr == 0 {
         let dev = if pp_device.is_null() { std::ptr::null_mut() } else { *(pp_device) };
         let ctx = if pp_immediate_context.is_null() { std::ptr::null_mut() } else { *(pp_immediate_context) };
@@ -93,7 +93,7 @@ unsafe extern "system" fn thunk_d3d11_create_device_and_swap_chain(
         sdk_version, p_swap_chain_desc, pp_swap_chain, pp_device, p_feature_level,
         pp_immediate_context,
     );
-    log(format!("d3d11 detour D3D11CreateDeviceAndSwapChain -> hr={hr:#x}"));
+    log::info!("d3d11 detour D3D11CreateDeviceAndSwapChain -> hr={hr:#x}");
     if hr == 0 {
         let dev = if pp_device.is_null() { std::ptr::null_mut() } else { *(pp_device) };
         let ctx = if pp_immediate_context.is_null() { std::ptr::null_mut() } else { *(pp_immediate_context) };
@@ -117,7 +117,7 @@ pub(crate) unsafe fn patch_d3d11_exports() {
         Some(h) => h,
         None => return,
     };
-    log(format!("d3d11 patch: real d3d11.dll module={:p}", h));
+    log::info!("d3d11 patch: real d3d11.dll module={:p}", h);
     patch_one(
         "d3d11 patch", "D3D11CreateDevice", h,
         thunk_d3d11_create_device as *mut c_void, &TRAMP_CREATE_DEVICE,
