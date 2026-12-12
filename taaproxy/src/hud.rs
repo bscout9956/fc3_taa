@@ -348,11 +348,11 @@ pub unsafe fn render_frame(swapchain: *mut c_void) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         unsafe { render_frame_inner(swapchain) }
     }));
-    if result.is_err() {
+    if let Err(panic_payload) = result {
         if !PANIC_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
                 "taa: [hud] panic while drawing ({}); HUD disabled until F10 again",
-                panic_text(result.unwrap_err())
+                panic_text(panic_payload)
             );
         }
         HUD_VISIBLE.store(false, Ordering::Relaxed);
@@ -392,7 +392,7 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
 
     HUD.with(|h| {
         if let Some(hud) = h.borrow_mut().as_mut() {
-            frame(&mut **hud, swapchain);
+            frame(hud, swapchain);
         }
     });
 }
@@ -497,7 +497,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     };
     let raw: *mut sys::ImDrawData = {
         let dd = reconciled.draw_data();
-        unsafe { dd.raw() as *const sys::ImDrawData as *mut sys::ImDrawData }
+        unsafe { std::ptr::from_ref::<sys::ImDrawData>(dd.raw()).cast_mut() }
     };
     dx11::dear_imgui_backend_dx11_render_draw_data(raw);
 
@@ -676,7 +676,7 @@ unsafe fn answer_texture(
             };
             let bpp = get_format_bytes_per_pixel(*format) as usize;
             // Nothing to update. Leave the request pending; ImGui re-issues the create.
-            if !textures.get(&id).is_some_and(|t| !t.srv.is_null()) {
+            if textures.get(&id).is_none_or(|t| t.srv.is_null()) {
                 return request.retry();
             }
             if let Some(t) = textures.get(&id) {

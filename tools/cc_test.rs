@@ -8,9 +8,9 @@ extern "system" {
 fn main() {
     unsafe {
         println!("GetCurrentProcessId = {}", GetCurrentProcessId());
-        let h = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+        let h = GetModuleHandleA(c"kernel32.dll".as_ptr().cast::<u8>());
         println!("GetModuleHandleA(kernel32.dll) = {h:?} err={}", GetLastError());
-        let h2 = GetModuleHandleA(b"KERNEL32.DLL\0".as_ptr());
+        let h2 = GetModuleHandleA(c"KERNEL32.DLL".as_ptr().cast::<u8>());
         println!("GetModuleHandleA(KERNEL32.DLL) = {h2:?}");
     }
 }

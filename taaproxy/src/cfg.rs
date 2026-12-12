@@ -464,7 +464,7 @@ pub fn ensure_initialised() {
     if LOGGED.set(()).is_err() {
         return;
     }
-    if let Some(_) = shared() {
+    if shared().is_some() {
         log::info!("cfg: initialised from environment");
         log_defaults_line();
     } else {

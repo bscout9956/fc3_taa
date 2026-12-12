@@ -75,7 +75,7 @@ unsafe fn make_trampoline(prefix: &str, export: *mut c_void) -> *mut c_void {
     let jmp_at = (slab as usize + 5) as *mut u8;
     *jmp_at = 0xE9;
     let rel: i32 = (export as usize + 5).wrapping_sub(jmp_at as usize + 5) as i32;
-    std::ptr::copy_nonoverlapping((&raw const rel).cast::<u8>(), jmp_at.offset(1), 4);
+    std::ptr::copy_nonoverlapping((&raw const rel).cast::<u8>(), jmp_at.add(1), 4);
     let mut old = 0u32;
     VirtualProtect(slab, 32, PAGE_EXECUTE_READ, &raw mut old);
     slab
@@ -104,7 +104,7 @@ unsafe fn patch_export(prefix: &str, name: &str, export: *mut c_void, thunk: *mu
     }
     std::ptr::write(export.cast::<u8>(), 0xE9);
     let rel: i32 = (thunk as usize).wrapping_sub(export as usize + 5) as i32;
-    std::ptr::copy_nonoverlapping((&raw const rel).cast::<u8>(), export.cast::<u8>().offset(1), 4);
+    std::ptr::copy_nonoverlapping((&raw const rel).cast::<u8>(), export.cast::<u8>().add(1), 4);
     VirtualProtect(export, 5, old, &raw mut old);
     log::info!("{prefix}: {name} export={export:p} -> thunk, trampoline={tramp:p}");
     tramp

@@ -1747,7 +1747,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
                     match (src, cp) {
                         (Some(a), Some(b)) => log::info!(
                             "taa: [xchk] {} src={:x} cap={:p} distinct {} vs {} dominant {}/{} vs {}/{} -> {}",
-                            format!("{}x{}", d.width, d.height),
+                            format_args!("{}x{}", d.width, d.height),
                             tex as usize, cap, a.distinct, b.distinct,
                             a.dominant, a.sampled, b.dominant, b.sampled,
                             if a.writes_depth() == b.writes_depth() { "AGREE" } else { "DIVERGE" },
@@ -3314,7 +3314,7 @@ unsafe fn dump_tex_bin(
     f_unmap(ctx, staging, 0);
     let path = format!("{dir}\\{name}.bin");
     match std::fs::write(&path, bytes) {
-        Ok(_) => log::info!(
+        Ok(()) => log::info!(
             "taa: [dump] {name} {w}x{h} fmt={fmt} pitch={pitch} -> {path}"
         ),
         Err(e) => log::info!("taa: [dump] {name} write failed: {e}"),
@@ -4262,11 +4262,8 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         let n = PULSE_N.fetch_add(1, Ordering::Relaxed);
         p.jitter_cur[2] = if n.is_multiple_of(PULSE_PERIOD) { 1.0 } else { 0.0 };
     }
-    std::ptr::copy_nonoverlapping(
-        &raw const p,
-        data.cast::<TaaParams>(),
-        std::mem::size_of::<TaaParams>(),
-    );
+    // One element: copy_nonoverlapping's count is in elements of T, not bytes.
+    std::ptr::copy_nonoverlapping(&raw const p, data.cast::<TaaParams>(), 1);
 
     // --- Camera provenance (FC3_TAA_CAMPROV) ---------------------------------
     // The last link before the shader. Comparing the struct against itself proves nothing,

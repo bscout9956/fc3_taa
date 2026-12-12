@@ -29,7 +29,10 @@ fn cfg_section_abi() {
     assert_eq!(cfg::OFF_SHOWDEPTH, 12);
 }
 
+// Constant assertions are deliberate tripwires: they pin the shared-section ABI
+// layout (state words stay in the free gap between OFF_TAA_OFF and OFF_DSV).
 #[test]
+#[allow(clippy::assertions_on_constants)]
 fn camera_and_state_section_abi() {
     // tools/taa_toggle.py: pause/off flag at OFF_TAA_OFF=128 in Local\FC3TAA_Cam.
     // tools/fc3_ctl.py + AGENTS.md: state word at offset 132, pause latch at 136.

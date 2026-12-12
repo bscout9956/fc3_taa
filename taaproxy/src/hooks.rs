@@ -361,7 +361,6 @@ pub(crate) static ORIG_DRAW_I_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::
 /// Patch the context slots we observe. Returns true only if every slot is hooked,
 /// so the caller's guard is left unset when any patch failed and a later attempt
 /// can retry them.
-
 unsafe fn install_context_hooks(ctx: *mut c_void) -> bool {
     if ctx.is_null() {
         return false;

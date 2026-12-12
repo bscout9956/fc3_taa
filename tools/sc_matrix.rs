@@ -65,12 +65,10 @@ fn main() {
         let path = CString::new("C:\\WINDOWS\\SysWOW64\\dxgi.dll").unwrap();
         let h_dxgi = LoadLibraryA(path.as_bytes().as_ptr());
         if h_dxgi.is_null() { println!("cannot load native dxgi"); return; }
-        let p_factory1_raw = GetProcAddress(h_dxgi, b"CreateDXGIFactory1\0".as_ptr());
+        let p_factory1_raw = GetProcAddress(h_dxgi, c"CreateDXGIFactory1".as_ptr().cast::<u8>());
         if p_factory1_raw.is_null() { println!("no CreateDXGIFactory1"); return; }
         type FnFactory1 = unsafe extern "system" fn(*const u8, *mut *mut c_void) -> i32;
         let p_factory1: FnFactory1 = std::mem::transmute_copy(&p_factory1_raw);
-        let _iid: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0xf2, 0x6f, 0xba, 0x4d,
-            0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87];
         // NOTE: IID_IDXGIFactory1 = {770aae78-f26f-4dba-a829-253c83d1b387}
         let iid: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d,
             0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87];
@@ -96,7 +94,7 @@ fn main() {
         let path_d3d = CString::new("C:\\WINDOWS\\SysWOW64\\d3d11.dll").unwrap();
         let h_d3d = LoadLibraryA(path_d3d.as_bytes().as_ptr());
         if h_d3d.is_null() { println!("cannot load native d3d11"); return; }
-        let p_create_raw = GetProcAddress(h_d3d, b"D3D11CreateDevice\0".as_ptr());
+        let p_create_raw = GetProcAddress(h_d3d, c"D3D11CreateDevice".as_ptr().cast::<u8>());
         type FnCreateDevice = unsafe extern "system" fn(
             *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,
             *mut *mut c_void, *mut u32, *mut *mut c_void) -> i32;

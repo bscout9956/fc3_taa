@@ -118,7 +118,7 @@ unsafe fn restore_code(base: usize, rva: usize, saved: &[u8; PATCH_LEN]) -> bool
     true
 }
 
-fn pack(saved: &[u8; PATCH_LEN]) -> u32 {
+fn pack(saved: [u8; PATCH_LEN]) -> u32 {
     (saved[0] as u32) | ((saved[1] as u32) << 8) | ((saved[2] as u32) << 16)
 }
 
@@ -146,7 +146,7 @@ pub unsafe fn apply() -> bool {
         return false;
     };
     if let Some(saved) = unsafe { write_code(base, KB_FUNC_RVA, &RET4) } {
-        KB_SAVED.store(pack(&saved), Ordering::Relaxed);
+        KB_SAVED.store(pack(saved), Ordering::Relaxed);
         KB_PATCHED.store(true, Ordering::Relaxed);
         log::info!(
             "taa: [patch] keyboard reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
@@ -188,7 +188,7 @@ pub unsafe fn apply_mouse_reader() -> bool {
         return false;
     };
     if let Some(saved) = unsafe { write_code(base, MOUSE_FUNC_RVA, &RET4) } {
-        MOUSE_SAVED.store(pack(&saved), Ordering::Relaxed);
+        MOUSE_SAVED.store(pack(saved), Ordering::Relaxed);
         MOUSE_PATCHED.store(true, Ordering::Relaxed);
         log::info!(
             "taa: [patch] mouse reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
@@ -360,7 +360,7 @@ mod tests {
             [0xFF, 0xFF, 0xFF],
             [0x90, 0x12, 0x34],
         ] {
-            assert_eq!(unpack(pack(&bytes)), bytes);
+            assert_eq!(unpack(pack(bytes)), bytes);
         }
     }
 
@@ -368,7 +368,7 @@ mod tests {
     fn pack_is_little_endian_and_covers_every_patch_byte() {
         // Byte 0 lands in the low byte, so the word reads in memory order —
         // the same order write_code stores and restore_code restores.
-        assert_eq!(pack(&RET4), 0x4C2);
+        assert_eq!(pack(RET4), 0x4C2);
         assert_eq!(unpack(0x4C2), RET4);
         // PATCH_LEN is exactly 3: pack reads every byte, unpack writes every byte.
         assert_eq!(PATCH_LEN, 3);

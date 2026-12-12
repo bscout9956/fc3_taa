@@ -33,7 +33,8 @@ extern "system" {
 /// recurse, so the load is always by full path.
 pub(crate) fn system_dll_path(dll: &str) -> PathBuf {
     let mut root = [0u8; 512];
-    let n = unsafe { GetEnvironmentVariableA(b"SystemRoot\0".as_ptr(), root.as_mut_ptr(), 512) };
+    let n =
+        unsafe { GetEnvironmentVariableA(c"SystemRoot".as_ptr().cast::<u8>(), root.as_mut_ptr(), 512) };
     let root = if n > 0 && (n as usize) < root.len() {
         String::from_utf8_lossy(&root[..n as usize]).into_owned()
     } else {

@@ -360,7 +360,7 @@ unsafe fn ml_summary() {
         }
         Err(_) => return,
     };
-    top.sort_by(|a, b| b.1.cmp(&a.1));
+    top.sort_by_key(|b| std::cmp::Reverse(b.1));
     top.truncate(10);
     let parts: Vec<String> = top
         .iter()
@@ -398,7 +398,7 @@ unsafe fn probe_persistent() {
             continue;
         }
         let w = res_byte_width(res as *mut c_void).unwrap_or(0) as usize;
-        if w < camera::MIN_LEN || w > 4096 {
+        if !(camera::MIN_LEN..=4096).contains(&w) {
             continue;
         }
         // Same stale-width hazard as thunk_unmap: the record can outlive the
@@ -465,6 +465,8 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     p_resource, r.map_type, n
                 );
             }
+            // Collapsing would reindent a 60-line diagnostic block; kept split for readability.
+            #[allow(clippy::collapsible_if)]
             if !r.data.0.is_null() {
                 if w >= camera::MIN_LEN {
                     // The width can be stale: res_byte_width caches per resource
@@ -503,7 +505,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // off before the comparison — a WRITE_DISCARD|DO_NOT_WAIT mapping is
                     // writable and must not be mistaken for a read-only one.
                     let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
-                    if matches!(map_kind, 2 | 3 | 4 | 5) {
+                    if matches!(map_kind, 2..=5) {
                         camera::patch_jitter(p_resource as usize, r.data.0 as usize, w);
                     } else if !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
                         // A camera arriving through a read-only map would be silently
@@ -567,7 +569,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
         // stage-agnostic, so also accept any CB-shaped buffer — the only channel
         // that can see every upload. Non-CB-sized buffers are skipped so staging
         // and vertex data cannot crowd the dump budget out.
-        let cb_sized = width.is_some_and(|w| w >= 64 && w <= 4096);
+        let cb_sized = width.is_some_and(|w| (64..=4096).contains(&w));
         let in_cb = cb_seen().lock().unwrap().contains(&(p_resource as usize));
         let w = if let Some(w) = width { w } else {
             if cb_upload && !r.data.0.is_null() {
@@ -1852,7 +1854,12 @@ fn iid_name(b: &[u8; 16]) -> &'static str {
 }
 
 fn iid_hex(b: &[u8; 16]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    use std::fmt::Write;
+    let mut s = String::with_capacity(32);
+    for x in b {
+        let _ = write!(s, "{x:02x}");
+    }
+    s
 }
 
 unsafe fn read_iid(riid: *const u8) -> [u8; 16] {

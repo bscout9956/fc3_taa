@@ -73,7 +73,10 @@ fn jitter_is_a_two_by_two_grid_at_quarter_pixel() {
     assert_eq!(jitter_px(7), jitter_px(3));
 }
 
+// The constant assertion is a deliberate tripwire: the 896-byte camera buffer the
+// decode accepts must always clear the MIN_LEN floor.
 #[test]
+#[allow(clippy::assertions_on_constants)]
 fn camera_buffer_min_length_is_624() {
     // MIN_LEN = (POS_IDX + 4) * 4 with POS_IDX = 152. The 896-byte camera buffer the
     // decode accepts must clear this floor.

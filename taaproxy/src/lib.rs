@@ -160,7 +160,7 @@ fn our_module_dir() -> PathBuf {
         let len = unsafe { GetModuleFileNameA(handle, buf.as_mut_ptr(), buf.len() as u32) };
         if len > 0 && (len as usize) < buf.len() {
             // len excludes the NUL; buf is zero-initialised so buf[len] is 0.
-            let raw = unsafe { CStr::from_bytes_with_nul(&buf[..len as usize + 1]) };
+            let raw = unsafe { CStr::from_bytes_with_nul(&buf[..=(len as usize)]) };
             log::info!(
                 "our_module_dir: ok={ok} handle={:p} len={len} raw={:?}",
                 handle,
@@ -474,10 +474,10 @@ pub(crate) unsafe fn looks_like_matrix(ptr: *const u8, n: usize) -> bool {
                     }
                 }
             }
-            if ortho && f[12] == 0.0 && f[13] == 0.0 && f[14] == 0.0 && f[15] == 1.0 {
-                if (0..12).any(|k| f[k].abs() > 1e-3) {
-                    return true;
-                }
+            if ortho && f[12] == 0.0 && f[13] == 0.0 && f[14] == 0.0 && f[15] == 1.0
+                && (0..12).any(|k| f[k].abs() > 1e-3)
+            {
+                return true;
             }
             // projection: the w-producing vector is [0,0,±1,0] in the last row or last
             // column, with plausible x/y scales and a non-degenerate depth row.
@@ -511,11 +511,16 @@ pub(crate) fn usr_budget() -> &'static Mutex<std::collections::HashMap<usize, u3
 }
 
 pub(crate) fn hexn(p: *const u8, n: usize) -> String {
+    use std::fmt::Write;
     if p.is_null() {
         return "<null>".to_string();
     }
     let bytes = unsafe { std::slice::from_raw_parts(p, n) };
-    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("")
+    let mut s = String::with_capacity(n * 2);
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
 }
 
 // ---------------------------------------------------------------------------

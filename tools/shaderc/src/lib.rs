@@ -111,9 +111,8 @@ impl Compiler {
         if handle.is_null() {
             return Err(format!("LoadLibraryA({dll}) failed"));
         }
-        let p_compile = GetProcAddress(handle, b"D3DCompile\0".as_ptr().cast::<c_char>());
-        let p_write =
-            GetProcAddress(handle, b"D3DWriteBlobToFile\0".as_ptr().cast::<c_char>());
+        let p_compile = GetProcAddress(handle, c"D3DCompile".as_ptr());
+        let p_write = GetProcAddress(handle, c"D3DWriteBlobToFile".as_ptr());
         if p_compile.is_null() {
             return Err("GetProcAddress(D3DCompile) failed".to_string());
         }
