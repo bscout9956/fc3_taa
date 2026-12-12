@@ -154,6 +154,7 @@ unsafe impl Sync for CfgPtr {}
 static LOCAL_WORDS: OnceLock<std::sync::Mutex<[u32; SHM_SIZE / 4]>> = OnceLock::new();
 static LOCAL_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 fn init_words() -> [u32; SHM_SIZE / 4] {
     let mut w = [0u32; SHM_SIZE / 4];
     let mut flags = 0u32;
@@ -327,6 +328,7 @@ pub fn diag_name(code: u32) -> &'static str {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 unsafe fn init_shared() -> Option<*mut u8> {
     let name: Vec<u16> = SHM_NAME.encode_utf16().chain(std::iter::once(0)).collect();
     let h = CreateFileMappingW(ptr::null_mut(), ptr::null(), PAGE_READWRITE, 0, SHM_SIZE as u32, name.as_ptr());
@@ -444,6 +446,7 @@ pub fn peer_capture_get() -> Option<(*mut c_void, u32, u32)> {
     Some((tex as *mut c_void, word(OFF_PEER_CAPW), word(OFF_PEER_CAPH)))
 }
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 fn set_u64(off: usize, v: u64) {
     set_word(off, v as u32);
     set_word(off + 4, (v >> 32) as u32);
@@ -477,6 +480,7 @@ pub fn ensure_initialised() {
 }
 
 #[allow(clippy::float_cmp)]  // knob defaults are bit-exact literals; != detects user deviation from default
+#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 fn log_defaults_line() {
     let mut parts: Vec<String> = Vec::new();
     if flag(B_TAA) { parts.push("taa=1".into()); }
@@ -775,6 +779,7 @@ pub fn request_cbcan_scan() {
     log::info!("cfg: dense scan requested (gen {g})");
 }
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 pub fn set_rb_frames(frames: &[u32]) {
     let n = frames.len().min(RBFRAMES_MAX);
     for (i, f) in frames.iter().enumerate().take(n) {

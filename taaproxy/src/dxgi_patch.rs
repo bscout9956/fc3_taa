@@ -65,7 +65,7 @@ type CreateFactory2Fn = unsafe extern "system" fn(u32, *const u8, *mut *mut c_vo
 /// Allocate a slab holding the stolen five-byte prologue followed by a jmp
 /// back to `export + 5`. The prologue is position-independent, so a verbatim
 /// copy needs no relocation; the jmp back is computed at runtime.
-#[allow(clippy::cast_possible_wrap)]  // x86 jump displacements are mod-2^32 by definition; wrapping_sub makes the intent explicit
+#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]  // x86 jump displacements are mod-2^32 by definition; wrapping_sub makes the intent explicit
 unsafe fn make_trampoline(prefix: &str, export: *mut c_void) -> *mut c_void {
     let slab = VirtualAlloc(std::ptr::null_mut(), 32, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE);
     if slab.is_null() {
@@ -85,7 +85,7 @@ unsafe fn make_trampoline(prefix: &str, export: *mut c_void) -> *mut c_void {
 /// Replace the first five bytes of `export` with a jmp to `thunk`, returning
 /// the trampoline that runs the original prologue, or null on any failure.
 /// Refuses to patch when the prologue is not the expected one.
-#[allow(clippy::cast_possible_wrap)]  // x86 jump displacements are mod-2^32 by definition; wrapping_sub makes the intent explicit
+#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]  // x86 jump displacements are mod-2^32 by definition; wrapping_sub makes the intent explicit
 unsafe fn patch_export(prefix: &str, name: &str, export: *mut c_void, thunk: *mut c_void) -> *mut c_void {
     let mut old = 0u32;
     if VirtualProtect(export, 5, PAGE_EXECUTE_READWRITE, &raw mut old) == 0 {

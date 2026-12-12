@@ -47,6 +47,7 @@ extern "system" {
     fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
 }
 
+#[allow(clippy::cast_possible_truncation)]  // HWND fits u32 on the i686 target; shared-memory word format
 fn game_base() -> usize {
     let cached = BASE.load(Ordering::Relaxed);
     if cached != 0 {

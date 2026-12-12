@@ -200,6 +200,7 @@ pub(crate) fn cbcan_status() -> (bool, u32, u32, u64) {
 }
 
 #[allow(clippy::cast_sign_loss)]  // i16->u16 is a deliberate bit reinterpretation of the Win32 pressed bit (0x8000)
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 pub(crate) fn spawn_marker_thread() {
     std::thread::spawn(|| {
         // TEMPORARY verification hook — remove with hud::test_force_open.
@@ -315,6 +316,7 @@ const CBSLOTS_SIZE: usize = CBSLOTS_PID_OFF + 4;
 /// compile time rather than debugging it as garbage pointers at runtime.
 const _: () = assert!(std::mem::size_of::<usize>() == 4);
 
+#[allow(clippy::cast_possible_truncation)]  // pointer words and compile-time constants fit u32 on the i686 target
 fn cbslots_write(
     dev: *mut c_void,
     ctx: *mut c_void,

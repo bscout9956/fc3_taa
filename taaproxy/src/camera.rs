@@ -154,6 +154,7 @@ pub fn toggle_taa_paused() -> bool {
 /// # Safety
 /// `dsv` must point to a live `ID3D11DepthStencilView`: the pointer-sized word
 /// is later dereferenced in-process by the resolve image. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
+#[allow(clippy::cast_possible_truncation)]  // i686 target: pointer values fit u32; shared-memory word format
 pub unsafe fn publish_dsv(dsv: *mut c_void) {
     if let Some(p) = shared() {
         write_u32(p, OFF_DSV, dsv as usize as u32);
@@ -179,6 +180,7 @@ pub unsafe fn read_dsv() -> *mut c_void {
 /// # Safety
 /// `dsv` must point to a live `ID3D11DepthStencilView`: the pointer-sized word
 /// is later dereferenced in-process by the resolve image. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
+#[allow(clippy::cast_possible_truncation)]  // i686 target: pointer values fit u32; shared-memory word format
 pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
     if dsv.is_null() {
         return;

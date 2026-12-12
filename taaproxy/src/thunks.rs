@@ -910,6 +910,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
     clt!("exit UpdateSubresource");
 }
 
+#[allow(clippy::cast_possible_truncation)]  // cb fits usize on i686; slot is a small index
 pub(crate) unsafe extern "system" fn thunk_pscb(
     this: *mut c_void,
     start_slot: u32,
@@ -961,6 +962,7 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
 // VSSetConstantBuffers (slot 7, verified from d3d11.h ID3D11DeviceContextVtbl).
 // View/projection matrices are typically bound here, not to the PS — this hook
 // was missing in v3, which is why the menu-only run captured no FOV matrix.
+#[allow(clippy::cast_possible_truncation)]  // cb fits usize on i686; slot is a small index
 pub(crate) unsafe extern "system" fn thunk_vscb(
     this: *mut c_void,
     start_slot: u32,

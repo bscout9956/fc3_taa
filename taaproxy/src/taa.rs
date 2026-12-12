@@ -2552,6 +2552,7 @@ unsafe fn create_diag_shaders(dev: *mut c_void) {
 /// attempt built a layout from a 64-byte all-zero dummy blob, which produced a
 /// zero-element signature and crashed the driver on the following draw; using
 /// the real bytecode is what the API asks for and cannot mismatch.
+#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 unsafe fn create_diag_vb(dev: *mut c_void) {
     // (-1,-1) (3,-1) (-1,3) as R32G32_FLOAT — the oversized triangle that covers
     // all of [-1,1]^2, identical to the SV_VertexID version's output.
@@ -2661,6 +2662,7 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 unsafe fn create_state_objects(dev: *mut c_void) -> bool {
     let fs: CreateSamplerFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SAMPLER));
     let sdesc = SamplerDesc {
@@ -3553,6 +3555,7 @@ const DEPTH_MIN_DISTINCT: usize = 32;
 #[allow(clippy::many_single_char_names)]  // w/h are conventional width/height; short names in the dense readback loop
 #[allow(clippy::cast_sign_loss)]  // qi is a literal quad index in 0..=3
 #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
+#[allow(clippy::cast_possible_truncation)]  // i686 indices fit u32; channel means bounded 0..255
 unsafe fn readback_stats(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -4838,6 +4841,7 @@ unsafe fn bind_resolve_shaders(ctx: *mut c_void, vs: *mut c_void, ps: *mut c_voi
 
 /// t0 = current frame, t1 = history, t2 = depth (depth variant only). The
 /// diag `pass` shader wants t0 alone; `const` wants no textures at all.
+#[allow(clippy::cast_possible_truncation)]  // bounded SRV counts; ring-index wrap arithmetic is by design
 unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, diag: bool, n_srvs: usize) {
     let v = vt(ctx);
     // t0=current, t1=history, t2=depth; the cyclic ring adds t3..t5 (raw frames k-1..k-3,
@@ -4932,6 +4936,7 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
 /// a render target or UAV, so "we set the SRV" is not proof it is still set.
 /// Read the slots back and log what actually survived (caller gates on n < 3).
 /// The getter hands back `AddRef`'d references, so they are released again here.
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 unsafe fn trace_srv_bind(
     ctx: *mut c_void,
     r: &ResolveRes,
@@ -5327,6 +5332,7 @@ unsafe fn report_camera(n: u32) {
 ///
 /// # Panics
 /// if the CAPTURES mutex is poisoned (a thread panicked while holding it).
+#[allow(clippy::cast_possible_truncation)]  // i686 target: index fits u32
 pub unsafe fn on_present(swapchain: *mut c_void) {
     if !enabled() {
         return;

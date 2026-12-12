@@ -100,6 +100,7 @@ const PAGE_GUARD: u32 = 0x100;
 /// 512 bytes committed (dump `farcry3_d3d11.exe.13164.dmp`, cached width 6276). The
 /// check is page-granular, which is exactly the granularity faults happen at, and it
 /// costs one `VirtualQuery` per region before any read touches it.
+#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     if ptr == 0 || len == 0 {
         return false;
@@ -145,6 +146,7 @@ static OUR_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static INIT: Once = Once::new();
 static OUR_MARKER: u8 = 0;
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 fn our_module_dir() -> PathBuf {
     let mut cached = OUR_DIR.lock().unwrap();
     if let Some(d) = cached.as_ref() {
@@ -564,6 +566,7 @@ type BufGetDescFn = unsafe extern "system" fn(*mut c_void, *mut BufferDesc);
 // GetDesc=10.
 const OBJ_BUF_GET_DESC: usize = 10;
 
+#[allow(clippy::cast_possible_truncation)]  // elapsed milliseconds are bounded far below u64::MAX
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
