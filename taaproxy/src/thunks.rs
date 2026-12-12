@@ -271,7 +271,7 @@ static ML_DETAIL: AtomicU64 = AtomicU64::new(0);
 /// `present #N` lines from the resolve image, so any lifecycle line can be placed against
 /// the present count at the moment it was written.
 unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
-    if !cb_seen().lock().map_or(false, |s| s.contains(&res)) {
+    if !cb_seen().lock().is_ok_and(|s| s.contains(&res)) {
         return;
     }
     let mut g = match maplife().lock() {
@@ -302,7 +302,7 @@ unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
 }
 
 unsafe fn ml_unmap(res: usize) {
-    if !cb_seen().lock().map_or(false, |s| s.contains(&res)) {
+    if !cb_seen().lock().is_ok_and(|s| s.contains(&res)) {
         return;
     }
     let mut g = match maplife().lock() {
@@ -567,7 +567,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
         // stage-agnostic, so also accept any CB-shaped buffer — the only channel
         // that can see every upload. Non-CB-sized buffers are skipped so staging
         // and vertex data cannot crowd the dump budget out.
-        let cb_sized = width.map_or(false, |w| w >= 64 && w <= 4096);
+        let cb_sized = width.is_some_and(|w| w >= 64 && w <= 4096);
         let in_cb = cb_seen().lock().unwrap().contains(&(p_resource as usize));
         let w = if let Some(w) = width { w } else {
             if cb_upload && !r.data.0.is_null() {
@@ -850,7 +850,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
         // CB-sized sources that are actually bound to a shader stage, which keeps this a
         // narrow scan instead of a decode of every upload in the frame.
         if camera::watch_enabled()
-            && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
+            && cb_seen().lock().is_ok_and(|s| s.contains(&(p_dst_resource as usize)))
         {
             // A probe that never fires proves nothing, so record that it ran.
             if PROBE_USR_SEEN.fetch_add(1, Ordering::Relaxed) < 6 {
@@ -860,7 +860,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             }
         }
         if camera::watch_enabled()
-            && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
+            && cb_seen().lock().is_ok_and(|s| s.contains(&(p_dst_resource as usize)))
         {
             // Full rate for the first 4096, then 1-in-64 sampling instead of silence.
             // The old hard budget died during scene init, so an in-world switch to

@@ -490,7 +490,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // resolve sides advance the shared frame counter on their own sides.
             let bindf = crate::res_bound_frame(res);
             let now = unsafe { frame_index() };
-            let bound_now = bindf.map_or(false, |f| now.wrapping_sub(f) <= 1);
+            let bound_now = bindf.is_some_and(|f| now.wrapping_sub(f) <= 1);
             let n = decode_counts().lock().map_or(0, |mut g| {
                 crate::cap_clear(&mut g);
                 *g.entry(res).or_insert(0u64) += 1;
@@ -499,7 +499,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             if cam_select_enabled() {
                 if bound_now {
                     unsafe { publish(res, &cam) };
-                } else if camsel_skip_logged().lock().map_or(false, |mut g| {
+                } else if camsel_skip_logged().lock().is_ok_and(|mut g| {
                     crate::cap_clear_set(&mut g);
                     g.insert(res)
                 }) {
@@ -549,7 +549,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                 *g.entry(res).or_insert(0u64) += 1;
                 g[&res]
             });
-            if reject_logged().lock().map_or(false, |mut g| {
+            if reject_logged().lock().is_ok_and(|mut g| {
                 crate::cap_clear_set(&mut g);
                 g.insert(res)
             }) || rn.is_multiple_of(REJECT_LOG_EVERY)
@@ -1271,7 +1271,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     // 15.6 FPS measured on the same build and scene).
     if patched_frames()
         .lock()
-        .map_or(false, |mut g| {
+        .is_ok_and(|mut g| {
             crate::cap_clear(&mut g);
             if g.get(&res) == Some(&k) {
                 true // already examined this frame

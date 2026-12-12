@@ -374,7 +374,7 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
     let stale = HUD.with(|h| {
         h.borrow()
             .as_ref()
-            .map_or(false, |hud| hud.swapchain != swapchain)
+            .is_some_and(|hud| hud.swapchain != swapchain)
     });
     if stale {
         log::info!("taa: [hud] swapchain changed; rebuilding");

@@ -310,7 +310,7 @@ pub(crate) fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
 /// the camera the game rendered with from ones it merely uploaded.
 #[must_use]
 pub fn res_bound_at_stage(res: usize) -> bool {
-    cb_seen().lock().map_or(false, |g| g.contains(&res))
+    cb_seen().lock().is_ok_and(|g| g.contains(&res))
 }
 
 // Frame each resource was last bound at a hooked shader stage. `CB_SEEN` answers "ever

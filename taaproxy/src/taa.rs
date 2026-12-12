@@ -1442,7 +1442,7 @@ pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
         crate::cap_clear(&mut last);
         let due = last
             .get(&(tex as usize))
-            .map_or(true, |&l| now.wrapping_sub(l) >= OMIC_FRAME_SPACING);
+            .is_none_or(|&l| now.wrapping_sub(l) >= OMIC_FRAME_SPACING);
         if !due {
             return;
         }
@@ -1594,7 +1594,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
         crate::cap_clear(&mut last);
         let due = last
             .get(&(tex as usize))
-            .map_or(true, |&l| now.wrapping_sub(l) >= MDPROBE_FRAME_SPACING);
+            .is_none_or(|&l| now.wrapping_sub(l) >= MDPROBE_FRAME_SPACING);
         if due {
             last.insert(tex as usize, now);
             drop(last);
@@ -4817,7 +4817,7 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
                 full_fresh = CAP_WRITTEN_FRAME
                     .get()
                     .and_then(|m| m.lock().unwrap().get(&(bw, bh)).copied())
-                    .map_or(false, |s| now.wrapping_sub(s) < CAP_FRESH_FRAMES);
+                    .is_some_and(|s| now.wrapping_sub(s) < CAP_FRESH_FRAMES);
                 if full_fresh {
                     if let Some(slots) = CAPTURES.get() {
                         if let Some(slot) = slots.lock().unwrap().get(&(bw, bh)) {
