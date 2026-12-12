@@ -965,6 +965,48 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     };
     let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
     f_copy(ctx, ctex, tex);
+    // Ground-truth dumps while the s58cap diagnostic is up: the source attachment
+    // and the slot it was copied into, every 120th capture, so the bytes can be
+    // inspected offline instead of inferred from statistics.
+    if crate::cfg::s58cap() && DUMP_TICK.fetch_add(1, Ordering::Relaxed) % 120 == 0 {
+        let mut sd = Tex2DDesc::default();
+        let fd: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
+        fd(tex, &mut sd);
+        let mut dd = Tex2DDesc::default();
+        let fd2: TexGetDescFn = std::mem::transmute(*vt(ctex).add(TEX_GET_DESC));
+        fd2(ctex, &mut dd);
+        log(format!(
+            "taa: [dump] src fmt={} slot fmt={} src={:p} slot={:p}",
+            sd.format, dd.format, tex, ctex
+        ));
+        dump_tex_bin(dev, ctx, tex, w, h, sd.format, &format!("src_{}x{}", w, h));
+        dump_tex_bin(dev, ctx, ctex, w, h, dd.format, &format!("slot_{}x{}", w, h));
+    }
+    // Per-event checkpoint: queue a small copy of the slot right behind the main
+    // copy so its GPU queue position equals the copy's, and log the event order.
+    // Mapped at the next Present (checkpoint C) once every copy has executed.
+    if crate::cfg::s58cap() {
+        let seq = CAP_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let idx = (SMALL_RING_TICK.fetch_add(1, Ordering::Relaxed) as usize) % SMALL_RING;
+        let st = small_stage(dev, idx);
+        if !st.is_null() {
+            let f_sc: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+            f_sc(ctx, st, ctex);
+        }
+        if seq < 4000 {
+            log(format!(
+                "taa: [capseq] seq={} frame={} src={:p} {}x{} dst={:p} cand={} ck={}",
+                seq,
+                RESOLVES.load(Ordering::Relaxed),
+                tex,
+                w,
+                h,
+                ctex,
+                is_depth_candidate(tex),
+                idx
+            ));
+        }
+    }
     CAPTURE_TEX.store(ctex, Ordering::Relaxed);
     // A-E trace: capture executions while a depth marker is up, so "the marker
     // refreshes the snapshot" is observable rather than inferred.
@@ -1268,12 +1310,46 @@ fn screen_shaped(w: u32, h: u32) -> bool {
     shaped_like_back(w, h, bw, bh)
 }
 
+/// Set while the resolve is installing its own OM state. `set_resolve_om_state`
+/// unbinds the game's depth DSV (it draws into a proxy render target with no
+/// depth-stencil), and that DSV change looks exactly like a renderer bind change
+/// to the OMSetRenderTargets observer. Capturing the outgoing attachment at that
+/// moment copies the engine's post-clear depth over the valid frame capture right
+/// before the resolve samples it — the slot flips valid→cleared one line before the
+/// draw. Narrowly scoped: only the resolve's own OM call is suppressed here; the
+/// game's 3D-pass DSV observations, capture selection, shader sampling and formats
+/// are untouched.
+static RESOLVE_OM_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// RAII: holds RESOLVE_OM_ACTIVE for the duration of the resolve's OM setup, so
+/// the flag is reset even if the call panics or returns early.
+struct ResolveOmGuard;
+
+impl ResolveOmGuard {
+    fn new() -> Self {
+        RESOLVE_OM_ACTIVE.store(true, Ordering::Relaxed);
+        ResolveOmGuard
+    }
+}
+
+impl Drop for ResolveOmGuard {
+    fn drop(&mut self) {
+        RESOLVE_OM_ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Rebind snapshot: copy the outgoing depth attachment into the proxy-owned
 /// capture before the renderer replaces it. Draw-call instrumentation proved the
 /// geometry never traverses a hooked context, so workload-based selection is not
 /// available; this captures by the only event that is observable, the bind change.
 pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() {
+        return;
+    }
+    // The resolve's own OM-state change unbinds the game's depth DSV; capturing it
+    // would copy the post-clear attachment over the valid capture immediately before
+    // the resolve draws. Skip only this self-inflicted observation.
+    if RESOLVE_OM_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
     snapshot_tex(ctx, crate::thunks::dsv_texture(dsv), "om");
@@ -3123,6 +3199,129 @@ unsafe fn map_selftest(dev: *mut c_void) {
     }
 }
 
+/// Ground-truth CPU dump (diagnostics only, FC3_TAA_S58CAP): copy `tex` through
+/// a staging texture in its own format and write the raw bytes to a .bin next
+/// to the format meta, for offline inspection. The distinct/dominant statistics
+/// proved not trustworthy enough to judge capture content by themselves, so the
+/// bytes go to disk and get looked at.
+unsafe fn dump_tex_bin(
+    dev: *mut c_void,
+    ctx: *mut c_void,
+    tex: *mut c_void,
+    w: u32,
+    h: u32,
+    fmt: u32,
+    name: &str,
+) {
+    let dir = std::env::var("FC3_TAA_DUMPDIR")
+        .unwrap_or_else(|_| "C:\\vibedev\\fc3_taa\\evidence\\s76_dump".to_string());
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if !ensure_staging(dev, w, h, fmt) {
+        log(format!("taa: [dump] {name} staging unavailable"));
+        return;
+    }
+    let staging = STAGING_TEX.load(Ordering::Relaxed);
+    let v = vt(ctx);
+    let f_copy: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
+    f_copy(ctx, staging, tex);
+    let mut msr = MappedSubresource {
+        data: std::ptr::null_mut(),
+        row_pitch: 0,
+        depth_pitch: 0,
+    };
+    let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
+    let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
+    let hr = f_map(
+        ctx,
+        staging,
+        0,
+        MAP_READ,
+        0,
+        &mut msr as *mut MappedSubresource as *mut c_void,
+    );
+    if hr != 0 || msr.data.is_null() {
+        log(format!("taa: [dump] {name} map hr={}", hr_name(hr)));
+        return;
+    }
+    let pitch = msr.row_pitch as usize;
+    let bytes = std::slice::from_raw_parts(msr.data as *const u8, pitch * h as usize);
+    f_unmap(ctx, staging, 0);
+    let path = format!("{}\\{}.bin", dir, name);
+    match std::fs::write(&path, bytes) {
+        Ok(_) => log(format!(
+            "taa: [dump] {name} {}x{} fmt={} pitch={} -> {}",
+            w, h, fmt, pitch, path
+        )),
+        Err(e) => log(format!("taa: [dump] {name} write failed: {e}")),
+    }
+}
+
+static DUMP_TICK: AtomicU32 = AtomicU32::new(0);
+
+// --- capture-overwrite attribution (diagnostics only, FC3_TAA_S58CAP) -----------
+//
+// The CPU dump proved the copy lands but not what the resolve later samples.
+// These statics attribute a slot-content change to a specific copy event: every
+// copy into the slot queues a small async checkpoint copy right behind it (same
+// queue position), and the checkpoints are mapped once at the next Present,
+// after all of the frame's copies have executed. No stall lands on the capture
+// path itself.
+static CAP_EVENT_SEQ: AtomicU32 = AtomicU32::new(0);
+static SMALL_RING_TICK: AtomicU32 = AtomicU32::new(0);
+/// Number of checkpoint slots in the ring; more copies per frame than this would
+/// alias, so the ring depth is logged alongside.
+const SMALL_RING: usize = 8;
+static SMALL_TEX: OnceLock<Vec<AtomicPtr<c_void>>> = OnceLock::new();
+
+/// One small staging texture for checkpoint `idx`, created on first use.
+unsafe fn small_stage(dev: *mut c_void, idx: usize) -> *mut c_void {
+    let ring = SMALL_TEX.get_or_init(|| {
+        (0..SMALL_RING)
+            .map(|_| AtomicPtr::new(std::ptr::null_mut()))
+            .collect()
+    });
+    let t = ring[idx].load(Ordering::Relaxed);
+    if !t.is_null() {
+        return t;
+    }
+    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+    let mut desc = Tex2DDesc {
+        width: 64,
+        height: 36,
+        mip_levels: 1,
+        array_size: 1,
+        format: FMT_R24G8_TYPELESS,
+        sample_count: 1,
+        sample_quality: 0,
+        usage: USAGE_STAGING,
+        bind_flags: 0,
+        cpu_access_flags: CPU_ACCESS_READ,
+        misc_flags: 0,
+    };
+    let mut new_tex = std::ptr::null_mut();
+    let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    if hr != 0 || new_tex.is_null() {
+        log(format!("taa: [capseq] small stage {idx} create hr={}", hr_name(hr)));
+        return std::ptr::null_mut();
+    }
+    ring[idx].store(new_tex, Ordering::Relaxed);
+    new_tex
+}
+
+/// Distinct 24-bit depth values over a mapped small checkpoint, for the
+/// per-event content report.
+fn small_distinct(bytes: &[u8], pitch: usize, w: usize, h: usize) -> usize {
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for row in bytes.chunks(pitch).take(h) {
+        for px in row[..w * 4].chunks_exact(4) {
+            seen.insert((px[0] as u32) | ((px[1] as u32) << 8) | ((px[2] as u32) << 16));
+        }
+    }
+    seen.len()
+}
+
 /// A USAGE_STAGING texture matching `fmt` at `w`x`h`, for readback only.
 unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let tex = STAGING_TEX.load(Ordering::Relaxed);
@@ -4326,6 +4525,10 @@ unsafe fn trace_vp_before(ctx: *mut c_void) {
 /// ClearRenderTargetView is immune to culling, topology, vertex shaders and
 /// input layout, so a green screen cannot be explained by any of those.
 unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void, mode: &str) {
+    // Suppress the capture observer for this OM-state change only: binding the proxy
+    // render target with a NULL depth-stencil unbinds the game's (post-clear) depth
+    // DSV, which would otherwise re-capture cleared depth over the valid slot.
+    let _om_guard = ResolveOmGuard::new();
     let v = vt(ctx);
     let f_set_rt: OmRtFn = std::mem::transmute(*v.add(CTX_OM_RT));
     let one_rt: [*mut c_void; 1] = [render_rtv];
@@ -5149,6 +5352,57 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                         S58CAP_SRC.load(Ordering::Relaxed) as *mut c_void
                     ));
                 }
+            }
+            // Checkpoint C: the resource identity the resolve binds, plus the
+            // per-event checkpoint contents — each checkpoint's queue position
+            // equals its copy's, so a changed checkpoint pinpoints the copy that
+            // replaced the slot content.
+            let csrv = CAPTURE_SRV.load(Ordering::Relaxed);
+            let stex = if csrv.is_null() {
+                std::ptr::null_mut()
+            } else {
+                crate::thunks::srv_texture(csrv)
+            };
+            if let Some(ring) = SMALL_TEX.get() {
+                let mut parts = String::new();
+                for i in 0..SMALL_RING {
+                    let t = ring[i].load(Ordering::Relaxed);
+                    if t.is_null() {
+                        continue;
+                    }
+                    let v = vt(ctx);
+                    let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
+                    let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
+                    let mut msr = MappedSubresource {
+                        data: std::ptr::null_mut(),
+                        row_pitch: 0,
+                        depth_pitch: 0,
+                    };
+                    let hr = f_map(
+                        ctx,
+                        t,
+                        0,
+                        MAP_READ,
+                        0,
+                        &mut msr as *mut MappedSubresource as *mut c_void,
+                    );
+                    if hr != 0 || msr.data.is_null() {
+                        parts.push_str(&format!(" {}=map{}", i, hr_name(hr)));
+                        continue;
+                    }
+                    let bytes = std::slice::from_raw_parts(
+                        msr.data as *const u8,
+                        msr.row_pitch as usize * 36,
+                    );
+                    let d = small_distinct(bytes, msr.row_pitch as usize, 64, 36);
+                    f_unmap(ctx, t, 0);
+                    parts.push_str(&format!(" {}={}", i, d));
+                }
+                let slot_tex = slot.unwrap_or(std::ptr::null_mut());
+                log(format!(
+                    "taa: [capseq] checkpointC frame={} bound_srv={:p} bound_tex={:p} slot_tex={:p} match={} ck{}",
+                    n, csrv, stex, slot_tex, stex == slot_tex, parts
+                ));
             }
         }
     }
