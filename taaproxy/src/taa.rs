@@ -1544,6 +1544,7 @@ fn is_depth_candidate(tex: *mut c_void) -> bool {
 static S58CAP_LOGGED: AtomicU32 = AtomicU32::new(0);
 static S58CAP_SRC: AtomicU64 = AtomicU64::new(0);
 
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     if tex.is_null() || ctx.is_null() {
         return;
@@ -3556,6 +3557,7 @@ const DEPTH_MIN_DISTINCT: usize = 32;
 #[allow(clippy::cast_sign_loss)]  // qi is a literal quad index in 0..=3
 #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
 #[allow(clippy::cast_possible_truncation)]  // i686 indices fit u32; channel means bounded 0..255
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]  // diagnostic readback with distinct stats per dimension; splitting would be a restructure
 unsafe fn readback_stats(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -5048,6 +5050,7 @@ unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
 /// setter that silently rejects its argument would otherwise look identical to a
 /// draw that ran.
 #[allow(clippy::similar_names)]  // binding names deliberately parallel the COM stage abbreviations they wrap
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]  // traced state readback mirrors the D3D11 stage bindings it inspects
 unsafe fn trace_state_readback(
     ctx: *mut c_void,
     r: &ResolveRes,
@@ -5333,6 +5336,7 @@ unsafe fn report_camera(n: u32) {
 /// # Panics
 /// if the CAPTURES mutex is poisoned (a thread panicked while holding it).
 #[allow(clippy::cast_possible_truncation)]  // i686 target: index fits u32
+#[allow(clippy::too_many_lines)]  // per-present pipeline orchestration; splitting it would be a restructure (out of scope)
 pub unsafe fn on_present(swapchain: *mut c_void) {
     if !enabled() {
         return;

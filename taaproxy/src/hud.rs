@@ -398,6 +398,7 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
 }
 
 #[allow(clippy::cast_precision_loss)]  // frame times and display sizes are bounded, exact in f32
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     drain_messages();
 
@@ -615,6 +616,7 @@ fn uploaded(request: &TextureRequest, tid: TextureId) -> TextureFeedback {
 /// Answer one request. Takes the texture map and the device as separate arguments rather
 /// than `&mut Hud`: the caller holds a mutable borrow of `hud.ctx` through the pending
 /// frame, and only field-level borrows of `hud` are allowed alongside it.
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 unsafe fn answer_texture(
     request: &TextureRequest,
     textures: &mut HashMap<SnapshotTextureId, HudTexture>,
@@ -735,6 +737,7 @@ unsafe fn answer_texture(
 
 /// Build the texture and view pair for one managed texture and record it. The old entry,
 /// if any, has already been removed and released by the caller.
+#[allow(clippy::too_many_arguments)]  // argument list mirrors the D3D11/companion call it forwards to; regrouping would be a restructure
 unsafe fn recreate(
     textures: &mut HashMap<SnapshotTextureId, HudTexture>,
     id: SnapshotTextureId,

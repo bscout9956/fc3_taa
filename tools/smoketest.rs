@@ -108,6 +108,7 @@ extern "system" fn wnd_proc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: 
     unsafe { DefWindowProcA(hwnd, msg, wparam, lparam) }
 }
 
+#[allow(clippy::too_many_lines)]  // smoketest main runs the whole scenario sequence; splitting would be a restructure
 fn main() {
     // The proxy logs "present #N" only under FC3_TAA_VERBOSE; the PASS check
     // below needs that line, so turn it on before any proxy export is called.

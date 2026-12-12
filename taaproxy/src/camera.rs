@@ -451,6 +451,7 @@ pub unsafe fn explain(data: &[u8]) -> String {
 }
 
 #[allow(clippy::cast_ptr_alignment)]  // documented precondition: callers pass slices of page-aligned mapped buffers
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     if !watch_enabled() {
         return;
@@ -1250,6 +1251,7 @@ pub fn patch_stats() -> (u64, u64) {
 /// `m00`/`m11` are row *norms*, so they identify the projection's scale and are unchanged
 /// by rotation. `pos` disambiguates cameras that differ only in where they sit.
 fn log_patch_signature(cam: &Camera, res: usize) {
+    #[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
     static SEEN: OnceLock<Mutex<std::collections::HashMap<(u32, u32), (u64, std::collections::HashSet<usize>)>>> =
         OnceLock::new();
     let key = (cam.m00.to_bits(), cam.m11.to_bits());

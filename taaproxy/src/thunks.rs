@@ -63,6 +63,7 @@ fn map_info() -> &'static Mutex<std::collections::HashMap<usize, MapRec>> {
 // fired thousands of times a second and produced a 1 GB log that buried the CB
 // dumps. Logging each distinct config once instead keeps every transition that
 // matters and drops the repeats.
+#[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
 static SEEN_VP: OnceLock<Mutex<std::collections::HashSet<([u32; 24], u32)>>> = OnceLock::new();
 static SEEN_DSV: OnceLock<Mutex<std::collections::HashSet<(usize, u32)>>> = OnceLock::new();
 const SEEN_MAX: usize = 8192;
@@ -417,6 +418,7 @@ unsafe fn probe_persistent() {
     }
 }
 
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 pub(crate) unsafe extern "system" fn thunk_unmap(
     this: *mut c_void,
     p_resource: *mut c_void,
@@ -1774,6 +1776,7 @@ use crate::hooks::{hook_wrap_slot, ORIG_QI_CTX, ORIG_QI_DEV};
 
 static WRAP_ORIG: OnceLock<Mutex<std::collections::HashMap<(usize, usize), usize>>> =
     OnceLock::new();
+#[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
 static QI_LOG_SEEN: OnceLock<Mutex<std::collections::HashSet<(usize, [u8; 16])>>> =
     OnceLock::new();
 static WRAP_VTS: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
