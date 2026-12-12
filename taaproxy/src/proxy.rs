@@ -76,7 +76,7 @@ fn forward(name: &str, dll: &str) -> *mut c_void {
     let cname2 = std::ffi::CString::new(name).unwrap();
     let p = unsafe { GetProcAddress(h, cname2.as_bytes().as_ptr()) };
     if p.is_null() {
-        log::info!("FATAL: GetProcAddress({} from {}) failed", name, dll);
+        log::info!("FATAL: GetProcAddress({name} from {dll}) failed");
     }
     log::info!("resolved {name} from {} [{}]", dll, module_path(h));
     guard.push((Box::leak(Box::new(name.to_owned())) as &'static str, Ptr(p)));
@@ -166,7 +166,7 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
         if !pp_swap_chain.is_null() {
             let sc = *(pp_swap_chain);
             SWAPCHAIN.store(sc, Ordering::Relaxed);
-            log::info!("swapchain={:p}", sc);
+            log::info!("swapchain={sc:p}");
             if SC_HOOKED.load(Ordering::Relaxed) == 0 && install_swapchain_hooks(sc) {
                 SC_HOOKED.store(1, Ordering::Relaxed);
             }

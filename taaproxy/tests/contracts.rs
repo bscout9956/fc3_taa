@@ -75,8 +75,8 @@ fn flags_a_bits_match_the_python_tool() {
     ];
     let mut seen = std::collections::HashSet::new();
     for b in bits {
-        assert!(b.is_power_of_two(), "flag {:x} is not a single bit", b);
-        assert!(seen.insert(b), "duplicate flag bit {:x}", b);
+        assert!(b.is_power_of_two(), "flag {b:x} is not a single bit");
+        assert!(seen.insert(b), "duplicate flag bit {b:x}");
     }
 }
 
@@ -100,16 +100,15 @@ fn showdepth_modes_match_between_hud_and_shader() {
         "rejection reason map",
     ];
     for m in modes {
-        assert!(hud.contains(m), "hud.rs missing SHOWDEPTH label: {}", m);
+        assert!(hud.contains(m), "hud.rs missing SHOWDEPTH label: {m}");
     }
 
     // The shader selects the modes descending on gResolve.z: 5,4,3,2,1 map to the
     // thresholds >4.5, >3.5, >2.5, >1.5, >0.5 (mode 0 falls through to the real resolve).
     for t in ["> 4.5", "> 3.5", "> 2.5", "> 1.5", "> 0.5"] {
         assert!(
-            hlsl.contains(&format!("gResolve.z {}", t)),
-            "shader missing diagnostic branch gResolve.z {}",
-            t
+            hlsl.contains(&format!("gResolve.z {t}")),
+            "shader missing diagnostic branch gResolve.z {t}"
         );
     }
     assert!(
@@ -132,6 +131,6 @@ fn resolve_mode_labels_are_present() {
         "pass-through (shader)",
         "vertex-buffer diagnostic",
     ] {
-        assert!(hud.contains(m), "hud.rs missing resolve-mode label: {}", m);
+        assert!(hud.contains(m), "hud.rs missing resolve-mode label: {m}");
     }
 }

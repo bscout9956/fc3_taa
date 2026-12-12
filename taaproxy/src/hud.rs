@@ -535,7 +535,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
             let mtxt = if mx.abs() > 1.0e6 || my.abs() > 1.0e6 {
                 "off-window".to_string()
             } else {
-                format!("({:.0},{:.0})", mx, my)
+                format!("({mx:.0},{my:.0})")
             };
             (io.MouseDrawCursor as i32, name, mtxt)
         };
@@ -808,8 +808,7 @@ unsafe fn create_texture(
     if hr != 0 || tex.is_null() {
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
-                "taa: [hud] CreateTexture2D failed hr={hr:#x} for {}x{} fmt={fmt}",
-                w, h
+                "taa: [hud] CreateTexture2D failed hr={hr:#x} for {w}x{h} fmt={fmt}"
             );
         }
         return None;
@@ -823,8 +822,7 @@ unsafe fn create_texture(
         taa::release(tex);
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
-                "taa: [hud] CreateShaderResourceView failed hr={hr:#x} on {}x{}",
-                w, h
+                "taa: [hud] CreateShaderResourceView failed hr={hr:#x} on {w}x{h}"
             );
         }
         return None;
@@ -1153,8 +1151,7 @@ unsafe fn drain_messages() {
         let dropped = MSG_DROPPED.swap(0, Ordering::Relaxed);
         if dropped > 0 {
             log::info!(
-                "taa: [hud] {} queued message(s) dropped (queue full)",
-                dropped
+                "taa: [hud] {dropped} queued message(s) dropped (queue full)"
             );
         }
     }
@@ -1181,7 +1178,7 @@ unsafe fn install_wndproc(hwnd: *mut c_void) {
         unsafe { SetWindowLongW(hwnd, GWL_WNDPROC, hud_wndproc as *mut c_void as i32) };
     if prev as *mut c_void == cur {
         SUBCLASS_ACTIVE.store(true, Ordering::Relaxed);
-        log::info!("taa: [hud] subclassed {hwnd:p}, orig={:p}", cur);
+        log::info!("taa: [hud] subclassed {hwnd:p}, orig={cur:p}");
     } else {
         ORIG_WNDPROC.store(std::ptr::null_mut(), Ordering::Relaxed);
         log::info!(
@@ -1340,8 +1337,7 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     if hr != 0 || tex.is_null() {
         if !RTV_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
-                "taa: [hud] CreateTexture2D failed hr={hr:#x} for {}x{} fmt={fmt}; HUD will stay dark",
-                w, h
+                "taa: [hud] CreateTexture2D failed hr={hr:#x} for {w}x{h} fmt={fmt}; HUD will stay dark"
             );
         }
         return false;
@@ -1365,8 +1361,7 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     hud.tex_h = h;
     hud.tex_fmt = fmt;
     log::info!(
-        "taa: [hud] private surface {}x{} fmt={fmt} tex={:p} rtv={:p}",
-        w, h, tex, rtv
+        "taa: [hud] private surface {w}x{h} fmt={fmt} tex={tex:p} rtv={rtv:p}"
     );
     true
 }
@@ -1802,7 +1797,7 @@ fn isolation_section(ui: &Ui) {
     ui.text("Readback frames");
     for i in 0..RB_SLOTS {
         let mut v = with_ui(|s| s.rb_frames[i]);
-        let edited = ui.input_int(&format!("frame {}###rbf{}", i, i), &mut v);
+        let edited = ui.input_int(&format!("frame {i}###rbf{i}"), &mut v);
         with_ui(|s| s.rb_frames[i] = v);
         if edited {
             commit_rb_frames();
@@ -1939,11 +1934,11 @@ fn cb_section(ui: &Ui) {
         // applies from here on, and one that also resets the consumer counters so the
         // next capture actually samples again.
         ui.same_line();
-        if ui.button(&format!("apply###a{}", i)) && edited {
+        if ui.button(&format!("apply###a{i}")) && edited {
             set_tier(i, val, false);
         }
         ui.same_line();
-        if ui.button(&format!("reset+fresh###r{}", i)) {
+        if ui.button(&format!("reset+fresh###r{i}")) {
             set_tier(i, val, true);
         }
     }
@@ -2027,9 +2022,9 @@ mod tests {
             let (blit, pass, code) = resolve_mode_effect(idx);
             // Never both set (idx 0 clears both), and the mode code is zero
             // unless the mode is a diagnostic code itself (indices 3..5).
-            assert!(!(blit && pass), "idx {}: blit/pass not exclusive", idx);
+            assert!(!(blit && pass), "idx {idx}: blit/pass not exclusive");
             if idx < 3 {
-                assert_eq!(code, 0, "idx {}: unexpected diag code", idx);
+                assert_eq!(code, 0, "idx {idx}: unexpected diag code");
             }
         }
     }

@@ -21,7 +21,7 @@ fn main() {
     let stem = args.get(2).map(|s| s.as_str()).unwrap_or("taa");
 
     let compiler = unsafe { shaderc::Compiler::load() }.unwrap_or_else(|e| {
-        eprintln!("{}", e);
+        eprintln!("{e}");
         std::process::exit(3);
     });
 

@@ -214,7 +214,7 @@ pub(crate) unsafe fn patch_dxgi_exports() {
     let Some(h) = load_system_dll(&path) else {
         return;
     };
-    log::info!("dxgi patch: real dxgi.dll module={:p}", h);
+    log::info!("dxgi patch: real dxgi.dll module={h:p}");
     patch_one("dxgi patch", "CreateDXGIFactory", h, thunk_dxgi_create_factory as *mut c_void, &TRAMP_FACTORY);
     patch_one("dxgi patch", "CreateDXGIFactory1", h, thunk_dxgi_create_factory1 as *mut c_void, &TRAMP_FACTORY1);
     patch_one("dxgi patch", "CreateDXGIFactory2", h, thunk_dxgi_create_factory2 as *mut c_void, &TRAMP_FACTORY2);

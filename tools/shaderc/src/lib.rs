@@ -109,7 +109,7 @@ impl Compiler {
         let dll_c = CString::new(dll).unwrap();
         let handle = LoadLibraryA(dll_c.as_ptr());
         if handle.is_null() {
-            return Err(format!("LoadLibraryA({}) failed", dll));
+            return Err(format!("LoadLibraryA({dll}) failed"));
         }
         let p_compile = GetProcAddress(handle, b"D3DCompile\0".as_ptr() as *const c_char);
         let p_write =
@@ -183,7 +183,7 @@ impl Compiler {
                 } else {
                     ("ps", "ps_5_0")
                 };
-                let out_path = out_dir.join(format!("{}_{}_{}.cso", stem, stage, variant));
+                let out_path = out_dir.join(format!("{stem}_{stage}_{variant}.cso"));
 
                 let mut code: *mut c_void = ptr::null_mut();
                 let mut errs: *mut c_void = ptr::null_mut();
@@ -214,7 +214,7 @@ impl Compiler {
                     // Dump the compiler's error blob so the message is visible.
                     if !errs.is_null() {
                         let err_path =
-                            out_dir.join(format!("{}_{}_{}_errmsg.txt", stem, stage, variant));
+                            out_dir.join(format!("{stem}_{stage}_{variant}_errmsg.txt"));
                         let ew = wide(&err_path);
                         if unsafe { (self.write_blob)(errs, ew.as_ptr(), 1) } == S_OK {
                             if let Ok(b) = fs::read(&err_path) {
@@ -228,8 +228,7 @@ impl Compiler {
                 let whr = unsafe { (self.write_blob)(code, wide(&out_path).as_ptr(), 1) };
                 if whr != S_OK {
                     return Err(format!(
-                        "D3DWriteBlobToFile {} {} [{}] hr=0x{:08x}",
-                        stage, target_s, variant, whr
+                        "D3DWriteBlobToFile {stage} {target_s} [{variant}] hr=0x{whr:08x}"
                     ));
                 }
 

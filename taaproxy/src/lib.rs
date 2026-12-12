@@ -437,8 +437,7 @@ pub(crate) fn log_once_static_suppressed(res: usize) {
     cap_clear_set(&mut seen);
     if seen.insert(res) {
         log::info!(
-            "diag: res=0x{:x} suppressed after {} identical payloads",
-            res, STATIC_REPEAT_LIMIT
+            "diag: res=0x{res:x} suppressed after {STATIC_REPEAT_LIMIT} identical payloads"
         );
     }
 }

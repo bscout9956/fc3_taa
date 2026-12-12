@@ -227,10 +227,10 @@ fn writer_loop(rx: Receiver<Entry>, path: &str, rotate_bytes: u64) {
 
 /// proxy.log -> proxy.log.1 -> ... -> proxy.log.<ROTATE_KEEP>, oldest dropped.
 fn rotate(path: &Path) {
-    let oldest = path.with_extension(format!("log.{}", ROTATE_KEEP));
+    let oldest = path.with_extension(format!("log.{ROTATE_KEEP}"));
     let _ = std::fs::remove_file(&oldest);
     for i in (1..ROTATE_KEEP).rev() {
-        let from = path.with_extension(format!("log.{}", i));
+        let from = path.with_extension(format!("log.{i}"));
         let to = path.with_extension(format!("log.{}", i + 1));
         let _ = std::fs::rename(&from, &to);
     }

@@ -117,7 +117,7 @@ pub(crate) unsafe fn patch_d3d11_exports() {
         Some(h) => h,
         None => return,
     };
-    log::info!("d3d11 patch: real d3d11.dll module={:p}", h);
+    log::info!("d3d11 patch: real d3d11.dll module={h:p}");
     patch_one(
         "d3d11 patch", "D3D11CreateDevice", h,
         thunk_d3d11_create_device as *mut c_void, &TRAMP_CREATE_DEVICE,

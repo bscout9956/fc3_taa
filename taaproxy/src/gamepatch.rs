@@ -320,8 +320,7 @@ pub unsafe fn apply_mouse() -> bool {
         VirtualProtect(slot as *mut c_void, 4, old, &raw mut old);
     }
     log::info!(
-        "taa: [patch] cursor parked (GetCursorPos IAT {slot:p} {:08x} -> stub)",
-        saved
+        "taa: [patch] cursor parked (GetCursorPos IAT {slot:p} {saved:08x} -> stub)"
     );
     true
 }

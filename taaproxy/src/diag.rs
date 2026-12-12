@@ -683,7 +683,7 @@ pub(crate) fn hook_bind(ps: bool, slot: usize, cb: *mut c_void) {
                     hd,
                     hc,
                     cb,
-                    &format!("b{hb} hook {stage}slot{slot} cb={:p}", cb),
+                    &format!("b{hb} hook {stage}slot{slot} cb={cb:p}"),
                     // The dense scan needs per-frame coverage, so it skips dedup:
                     // a buffer that never changes still has to be seen each frame.
                     if scan { None } else { Some(key) },
@@ -761,7 +761,7 @@ pub(crate) fn present_crosscheck(frame: u32) {
                             dev,
                             ctx,
                             cb,
-                            &format!("b{burst} frame={frame} {name}slot{i} cb={:p}", cb),
+                            &format!("b{burst} frame={frame} {name}slot{i} cb={cb:p}"),
                             Some(base + i),
                         );
                     }

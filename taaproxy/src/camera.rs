@@ -440,7 +440,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             let head: Vec<String> = (0..8usize)
                 .map(|i| {
                     let v = if i < nf { f[i].to_bits() } else { 0 };
-                    format!("{:08x}", v)
+                    format!("{v:08x}")
                 })
                 .collect();
             log::info!(

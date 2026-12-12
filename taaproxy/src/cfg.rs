@@ -503,24 +503,24 @@ fn log_defaults_line() {
     if flag(B_CRASHLOG) { parts.push("crashlog=1".into()); }
     if !flag(B_DUMPGATE) { parts.push("dumpgate=0".into()); }
     let sd = rd_f32(OFF_SHOWDEPTH);
-    if sd != 0.0 { parts.push(format!("showdepth={}", sd)); }
+    if sd != 0.0 { parts.push(format!("showdepth={sd}")); }
     let dm = word(OFF_DIAG);
     if dm != 0 { parts.push(format!("diag={}", diag_name(dm))); }
     let hw = rd_f32(OFF_HW);
-    if hw != 0.5 { parts.push(format!("hw={}", hw)); }
+    if hw != 0.5 { parts.push(format!("hw={hw}")); }
     let dt = rd_f32(OFF_DT);
-    if dt != 0.2 { parts.push(format!("dt={}", dt)); }
+    if dt != 0.2 { parts.push(format!("dt={dt}")); }
     let posw = rd_f32(OFF_POSW);
-    if posw != 0.2 { parts.push(format!("posw={}", posw)); }
+    if posw != 0.2 { parts.push(format!("posw={posw}")); }
     if rd_f32(OFF_M11SIGN) != 1.0 { parts.push("m11sign=-1".into()); }
     let cbmax = word(OFF_CBREAD_MAX);
-    if cbmax != 4000 { parts.push(format!("cbread_max={}", cbmax)); }
+    if cbmax != 4000 { parts.push(format!("cbread_max={cbmax}")); }
     let binds = word(OFF_CBCAN_BINDS);
-    if binds != 4000 { parts.push(format!("cbcan_binds={}", binds)); }
+    if binds != 4000 { parts.push(format!("cbcan_binds={binds}")); }
     let ms = rd_u64(OFF_CBCAN_MS);
-    if ms != 2000 { parts.push(format!("cbcan_ms={}", ms)); }
+    if ms != 2000 { parts.push(format!("cbcan_ms={ms}")); }
     let lb = word(OFF_LOGBUDGET);
-    if lb != 200_000 { parts.push(format!("logbudget={}", lb)); }
+    if lb != 200_000 { parts.push(format!("logbudget={lb}")); }
     for (name, off, def) in [
         ("cb_budget", OFF_CB_BUDGET, 8000u32),
         ("cand_budget", OFF_CAND_BUDGET, 6000),
@@ -529,7 +529,7 @@ fn log_defaults_line() {
         ("usr_budget", OFF_USR_BUDGET, 8),
     ] {
         let v = word(off);
-        if v != def { parts.push(format!("{}={}", name, v)); }
+        if v != def { parts.push(format!("{name}={v}")); }
     }
     let n = word(OFF_RBFRAMES_N);
     if n != RB_FRAMES_DEFAULT.len() as u32 || rb_frames() != RB_FRAMES_DEFAULT.to_vec() {
@@ -619,26 +619,26 @@ pub fn set_taa_enabled(v: bool) {
             log::info!("cfg: camera decode enabled with resolve (required for reprojection)");
         }
     }
-    log::info!("cfg: taa = {}", v);
+    log::info!("cfg: taa = {v}");
 }
-pub fn set_diag_pass(v: bool) { set_flag(B_PASS, v); log::info!("cfg: pass = {}", v); }
-pub fn set_diag_blit(v: bool) { set_flag(B_BLIT, v); log::info!("cfg: blit = {}", v); }
-pub fn set_diag_readback(v: bool) { set_flag(B_RB, v); log::info!("cfg: rb = {}", v); }
-pub fn set_diag_rawdepth(v: bool) { set_flag(B_RAWDEPTH, v); log::info!("cfg: rawdepth = {}", v); }
-pub fn set_diag_clear(v: bool) { set_flag(B_CLEARDEPTH, v); log::info!("cfg: cleardepth = {}", v); }
-pub fn set_histcopy(v: bool) { set_flag(B_HISTCOPY, v); log::info!("cfg: histcopy = {}", v); }
-pub fn set_nostate(v: bool) { set_flag(B_NOSTATE, v); log::info!("cfg: nostate = {}", v); }
-pub fn set_cam_watch(v: bool) { set_flag(B_CAM, v); log::info!("cfg: cam = {}", v); }
-pub fn set_cam_select(v: bool) { set_flag(B_CAMSEL, v); log::info!("cfg: camsel = {}", v); }
-pub fn set_jitter(v: bool) { set_flag(B_JITTER, v); log::info!("cfg: jitter = {}", v); }
-pub fn set_camprov(v: bool) { set_flag(B_CAMPROV, v); log::info!("cfg: camprov = {}", v); }
-pub fn set_verbose(v: bool) { set_flag(B_VERBOSE, v); log::info!("cfg: verbose = {}", v); }
-pub fn set_dump_trace(v: bool) { set_flag(B_DUMP, v); log::info!("cfg: dump = {}", v); }
-pub fn set_cbread(v: bool) { set_flag(B_CBREAD, v); log::info!("cfg: cbread = {}", v); }
-pub fn set_cbcan(v: bool) { set_flag(B_CBCAN, v); log::info!("cfg: cbcan = {}", v); }
-pub fn set_dump_gate(v: bool) { set_flag(B_DUMPGATE, v); log::info!("cfg: dumpgate = {}", v); }
+pub fn set_diag_pass(v: bool) { set_flag(B_PASS, v); log::info!("cfg: pass = {v}"); }
+pub fn set_diag_blit(v: bool) { set_flag(B_BLIT, v); log::info!("cfg: blit = {v}"); }
+pub fn set_diag_readback(v: bool) { set_flag(B_RB, v); log::info!("cfg: rb = {v}"); }
+pub fn set_diag_rawdepth(v: bool) { set_flag(B_RAWDEPTH, v); log::info!("cfg: rawdepth = {v}"); }
+pub fn set_diag_clear(v: bool) { set_flag(B_CLEARDEPTH, v); log::info!("cfg: cleardepth = {v}"); }
+pub fn set_histcopy(v: bool) { set_flag(B_HISTCOPY, v); log::info!("cfg: histcopy = {v}"); }
+pub fn set_nostate(v: bool) { set_flag(B_NOSTATE, v); log::info!("cfg: nostate = {v}"); }
+pub fn set_cam_watch(v: bool) { set_flag(B_CAM, v); log::info!("cfg: cam = {v}"); }
+pub fn set_cam_select(v: bool) { set_flag(B_CAMSEL, v); log::info!("cfg: camsel = {v}"); }
+pub fn set_jitter(v: bool) { set_flag(B_JITTER, v); log::info!("cfg: jitter = {v}"); }
+pub fn set_camprov(v: bool) { set_flag(B_CAMPROV, v); log::info!("cfg: camprov = {v}"); }
+pub fn set_verbose(v: bool) { set_flag(B_VERBOSE, v); log::info!("cfg: verbose = {v}"); }
+pub fn set_dump_trace(v: bool) { set_flag(B_DUMP, v); log::info!("cfg: dump = {v}"); }
+pub fn set_cbread(v: bool) { set_flag(B_CBREAD, v); log::info!("cfg: cbread = {v}"); }
+pub fn set_cbcan(v: bool) { set_flag(B_CBCAN, v); log::info!("cfg: cbcan = {v}"); }
+pub fn set_dump_gate(v: bool) { set_flag(B_DUMPGATE, v); log::info!("cfg: dumpgate = {v}"); }
 
-pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log::info!("cfg: showdepth = {}", v); }
+pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log::info!("cfg: showdepth = {v}"); }
 
 pub fn set_diag_mode(code: u32) {
     set_word(OFF_DIAG, code);
@@ -648,25 +648,25 @@ pub fn set_diag_mode(code: u32) {
 pub fn set_history_weight(v: f32) {
     let v = clamp_hw(v);
     set_f32(OFF_HW, v);
-    log::info!("cfg: hw = {}", v);
+    log::info!("cfg: hw = {v}");
 }
 
-pub fn set_depth_threshold(v: f32) { set_f32(OFF_DT, v); log::info!("cfg: dt = {}", v); }
-pub fn set_pos_w_tol(v: f32) { set_f32(OFF_POSW, v); log::info!("cfg: posw = {}", v); }
+pub fn set_depth_threshold(v: f32) { set_f32(OFF_DT, v); log::info!("cfg: dt = {v}"); }
+pub fn set_pos_w_tol(v: f32) { set_f32(OFF_POSW, v); log::info!("cfg: posw = {v}"); }
 
 pub fn set_m11_sign(sign: f32) {
     let v = norm_sign(sign);
     set_f32(OFF_M11SIGN, v);
-    log::info!("cfg: m11sign = {}", v);
+    log::info!("cfg: m11sign = {v}");
 }
 
-pub fn set_cbread_max(v: u32) { set_word(OFF_CBREAD_MAX, v); log::info!("cfg: cbread_max = {}", v); }
-pub fn set_cbcan_binds(v: u32) { set_word(OFF_CBCAN_BINDS, v); log::info!("cfg: cbcan_binds = {}", v); }
-pub fn set_cbcan_ms(v: u64) { set_u64(OFF_CBCAN_MS, v); log::info!("cfg: cbcan_ms = {}", v); }
+pub fn set_cbread_max(v: u32) { set_word(OFF_CBREAD_MAX, v); log::info!("cfg: cbread_max = {v}"); }
+pub fn set_cbcan_binds(v: u32) { set_word(OFF_CBCAN_BINDS, v); log::info!("cfg: cbcan_binds = {v}"); }
+pub fn set_cbcan_ms(v: u64) { set_u64(OFF_CBCAN_MS, v); log::info!("cfg: cbcan_ms = {v}"); }
 
 pub fn set_log_budget(v: u32) {
     set_word(OFF_LOGBUDGET, v);
-    log::info!("cfg: logbudget = {}", v);
+    log::info!("cfg: logbudget = {v}");
 }
 
 /// Set one dump-tier budget. `reset` bumps the generation so consumers re-arm
@@ -683,7 +683,7 @@ pub fn set_tier_budget(name: &str, off: usize, v: u32, reset: bool) {
 pub fn bump_budget_gen() {
     let g = word(OFF_BUDGET_GEN).wrapping_add(1);
     set_word(OFF_BUDGET_GEN, g);
-    log::info!("cfg: budget gen -> {} (dump counters re-arm)", g);
+    log::info!("cfg: budget gen -> {g} (dump counters re-arm)");
 }
 
 /// Named wrappers so hud.rs never has to know a word offset. `reset` is the plan's
@@ -711,21 +711,21 @@ pub fn preclear_arm_gen() -> u32 { word(OFF_PRECLEAR_ARM_GEN) }
 pub fn request_arm() {
     let g = word(OFF_ARM_GEN).wrapping_add(1);
     set_word(OFF_ARM_GEN, g);
-    log::info!("cfg: marker/dump-gate arm requested (gen {})", g);
+    log::info!("cfg: marker/dump-gate arm requested (gen {g})");
 }
 
 /// Request the pre-clear depth burst on its own.
 pub fn request_preclear_arm() {
     let g = word(OFF_PRECLEAR_ARM_GEN).wrapping_add(1);
     set_word(OFF_PRECLEAR_ARM_GEN, g);
-    log::info!("cfg: pre-clear arm requested (gen {})", g);
+    log::info!("cfg: pre-clear arm requested (gen {g})");
 }
 
 /// Request the CB readback burst on its own.
 pub fn request_cbread_arm() {
     let g = word(OFF_CBREAD_ARM_GEN).wrapping_add(1);
     set_word(OFF_CBREAD_ARM_GEN, g);
-    log::info!("cfg: cbread arm requested (gen {})", g);
+    log::info!("cfg: cbread arm requested (gen {g})");
 }
 
 /// Request a fresh dense CB scan. Consumers reset their closed/count/deadline state
@@ -733,7 +733,7 @@ pub fn request_cbread_arm() {
 pub fn request_cbcan_scan() {
     let g = word(OFF_CBSCAN_GEN).wrapping_add(1);
     set_word(OFF_CBSCAN_GEN, g);
-    log::info!("cfg: dense scan requested (gen {})", g);
+    log::info!("cfg: dense scan requested (gen {g})");
 }
 
 pub fn set_rb_frames(frames: &[u32]) {

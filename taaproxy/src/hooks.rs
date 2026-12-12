@@ -133,8 +133,7 @@ pub(crate) unsafe fn hook_slot(
     }
     orig.store(old, Ordering::Relaxed);
     log::info!(
-        "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
-        obj, vtable, old
+        "hook {name} slot={slot} obj={obj:p} vtable={vtable:p} old={old:p}"
     );
     true
 }
@@ -293,8 +292,7 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     }
     ORIG_OMSET_RT_CAP.store(old, Ordering::Relaxed);
     log::info!(
-        "chain omset_rt_cap slot=33 obj={:p} vtable={:p} old={:p}",
-        ctx, vtable, old
+        "chain omset_rt_cap slot=33 obj={ctx:p} vtable={vtable:p} old={old:p}"
     );
 }
 
@@ -352,8 +350,7 @@ pub(crate) unsafe fn hook_wrap_slot(
     VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
     orig.lock().unwrap().insert((obj as usize, slot), old as usize);
     log::info!(
-        "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
-        obj, vtable, old
+        "hook {name} slot={slot} obj={obj:p} vtable={vtable:p} old={old:p}"
     );
     true
 }
@@ -392,7 +389,7 @@ pub(crate) unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
 
 pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     if !dev.is_null() {
-        log::info!("device={:p}", dev);
+        log::info!("device={dev:p}");
     }
     // Store the device only alongside the context that gets hooked. Far Cry 3
     // creates several devices, and overwriting DEVICE on each one left it
@@ -402,10 +399,10 @@ pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     if !ctx.is_null() && CTX_HOOKED.load(Ordering::Relaxed) == 0 {
         if !dev.is_null() {
             DEVICE.store(dev, Ordering::Relaxed);
-            log::info!("paired device for hooked context={:p}", dev);
+            log::info!("paired device for hooked context={dev:p}");
         }
         CTX.store(ctx, Ordering::Relaxed);
-        log::info!("immediate context={:p}", ctx);
+        log::info!("immediate context={ctx:p}");
         if install_context_hooks(ctx) {
             CTX_HOOKED.store(1, Ordering::Relaxed);
         }

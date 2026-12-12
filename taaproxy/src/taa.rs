@@ -951,7 +951,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     CAPTURE_SRV.store(srv, Ordering::Relaxed);
     CAPTURE_W.store(w, Ordering::Relaxed);
     CAPTURE_H.store(h, Ordering::Relaxed);
-    log::info!("taa: [capture] {}x{} depth capture ready", w, h);
+    log::info!("taa: [capture] {w}x{h} depth capture ready");
     true
 }
 
@@ -963,8 +963,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     if dev.is_null() || ctx.is_null() {
         if CAPTURE_NULL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
             log::info!(
-                "taa: [capture] skipped: dev={:p} ctx={:p}",
-                dev, ctx
+                "taa: [capture] skipped: dev={dev:p} ctx={ctx:p}"
             );
         }
         return;
@@ -1003,8 +1002,8 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
             "taa: [dump] src fmt={} slot fmt={} src={:p} slot={:p}",
             sd.format, dd.format, tex, ctex
         );
-        dump_tex_bin(dev, ctx, tex, w, h, sd.format, &format!("src_{}x{}", w, h));
-        dump_tex_bin(dev, ctx, ctex, w, h, dd.format, &format!("slot_{}x{}", w, h));
+        dump_tex_bin(dev, ctx, tex, w, h, sd.format, &format!("src_{w}x{h}"));
+        dump_tex_bin(dev, ctx, ctex, w, h, dd.format, &format!("slot_{w}x{h}"));
     }
     // Per-event checkpoint: queue a small copy of the slot right behind the main
     // copy so its GPU queue position equals the copy's, and log the event order.
@@ -1039,8 +1038,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
         if t % 120 == 0 {
             let n = RESOLVES.load(Ordering::Relaxed);
             log::info!(
-                "taa: [mdcap] frame={n} src={:p} dst={:p} {}x{}",
-                tex, ctex, w, h
+                "taa: [mdcap] frame={n} src={tex:p} dst={ctex:p} {w}x{h}"
             );
         }
     }
@@ -1052,8 +1050,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     CAPTURE_H.store(h, Ordering::Relaxed);
     if CAPTURE_FIRST_LOGGED.swap(1, Ordering::Relaxed) == 0 {
         log::info!(
-            "taa: [capture] first copy issued {}x{} src={:p}",
-            w, h, tex
+            "taa: [capture] first copy issued {w}x{h} src={tex:p}"
         );
     }
     CAPTURE_SRC.store(tex as usize as u64, Ordering::Relaxed);
@@ -1218,7 +1215,7 @@ unsafe fn present_depth_probe(dev: *mut c_void, ctx: *mut c_void) {
             w,
             h,
             fmt,
-            &format!("mdpres_{:x}", ptr),
+            &format!("mdpres_{ptr:x}"),
             now,
         );
         if let Some(s) = stats {
@@ -1277,7 +1274,7 @@ unsafe fn depth_verdict(
     if dev.is_null() || ctx.is_null() {
         return None;
     }
-    let label = format!("dgate_{:x}", key);
+    let label = format!("dgate_{key:x}");
     let stats = match readback_stats(dev, ctx, tex, w, h, fmt, &label, now) {
         None => return None,
         Some(v) => v,
@@ -1831,8 +1828,7 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
     }
     if dsv.is_null() {
         log::info!(
-            "taa: [dsv] frame={} LAST_DSV is null (no DSV bound yet)",
-            frame
+            "taa: [dsv] frame={frame} LAST_DSV is null (no DSV bound yet)"
         );
         return;
     }
@@ -1841,13 +1837,13 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
         std::mem::transmute(*vt(dsv).add(DSV_GET_RESOURCE));
     f_res(dsv, &raw mut res);
     if res.is_null() {
-        log::info!("taa: [dsv] frame={} GetResource null", frame);
+        log::info!("taa: [dsv] frame={frame} GetResource null");
         return;
     }
     let _res = OwnedRef(res);
     let tex = qi(res, &IID_ID3D11_TEXTURE2D);
     if tex.is_null() {
-        log::info!("taa: [dsv] frame={} resource is not ID3D11Texture2D", frame);
+        log::info!("taa: [dsv] frame={frame} resource is not ID3D11Texture2D");
         return;
     }
     let _tex = OwnedRef(tex);
@@ -2148,8 +2144,7 @@ const CLEAR_BURST_LEN: u32 = 40;
 pub fn arm_clear_burst() {
     CLEAR_BURST.store(CLEAR_BURST_LEN, Ordering::Relaxed);
     log::info!(
-        "### CLEAR BURST ARMED — next {} depth clears snapshotted",
-        CLEAR_BURST_LEN
+        "### CLEAR BURST ARMED — next {CLEAR_BURST_LEN} depth clears snapshotted"
     );
 }
 
@@ -2763,8 +2758,7 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
             };
             if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
                 log::info!(
-                    "taa: depth {}x{} != back buffer {}x{}; not using it this frame",
-                    dw, dh, bw, bh
+                    "taa: depth {dw}x{dh} != back buffer {bw}x{bh}; not using it this frame"
                 );
             }
             return;
@@ -2858,8 +2852,7 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         return true;
     }
     log::info!(
-        "taa: (re)creating history buffers {}x{} fmt={} (was {}x{} fmt={})",
-        w, h, fmt, cw, ch, cf
+        "taa: (re)creating history buffers {w}x{h} fmt={fmt} (was {cw}x{ch} fmt={cf})"
     );
 
     for i in 0..2 {
@@ -3051,7 +3044,7 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     SRC_W.store(w, Ordering::Relaxed);
     SRC_H.store(h, Ordering::Relaxed);
     SRC_FMT.store(fmt, Ordering::Relaxed);
-    log::info!("taa: source mirror {}x{} fmt={}", w, h, fmt);
+    log::info!("taa: source mirror {w}x{h} fmt={fmt}");
     true
 }
 
@@ -3101,7 +3094,7 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     RING_W.store(w, Ordering::Relaxed);
     RING_H.store(h, Ordering::Relaxed);
     RING_FMT.store(fmt, Ordering::Relaxed);
-    log::info!("taa: cyclic ring {}x{} fmt={}", w, h, fmt);
+    log::info!("taa: cyclic ring {w}x{h} fmt={fmt}");
     true
 }
 
@@ -3185,8 +3178,7 @@ unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     HIST_COPY_FMT.store(fmt, Ordering::Relaxed);
     if !HIST_COPY_LOGGED.swap(true, Ordering::Relaxed) {
         log::info!(
-            "taa: histcopy SRV-only history {}x{} fmt={} tex={:p} srv={:p}",
-            w, h, fmt, new_tex, srv
+            "taa: histcopy SRV-only history {w}x{h} fmt={fmt} tex={new_tex:p} srv={srv:p}"
         );
     }
     true
@@ -3322,11 +3314,10 @@ unsafe fn dump_tex_bin(
     let pitch = msr.row_pitch as usize;
     let bytes = std::slice::from_raw_parts(msr.data as *const u8, pitch * h as usize);
     f_unmap(ctx, staging, 0);
-    let path = format!("{}\\{}.bin", dir, name);
+    let path = format!("{dir}\\{name}.bin");
     match std::fs::write(&path, bytes) {
         Ok(_) => log::info!(
-            "taa: [dump] {name} {}x{} fmt={} pitch={} -> {}",
-            w, h, fmt, pitch, path
+            "taa: [dump] {name} {w}x{h} fmt={fmt} pitch={pitch} -> {path}"
         ),
         Err(e) => log::info!("taa: [dump] {name} write failed: {e}"),
     }
@@ -3448,8 +3439,7 @@ unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     STAGING_H.store(h, Ordering::Relaxed);
     STAGING_FMT.store(fmt, Ordering::Relaxed);
     log::info!(
-        "taa: [rb] staging texture {}x{} fmt={}",
-        w, h, fmt
+        "taa: [rb] staging texture {w}x{h} fmt={fmt}"
     );
     true
 }
@@ -3721,8 +3711,7 @@ unsafe fn readback_stats(
         "none".to_string()
     } else {
         format!(
-            "rows {}..={} cols {}..={}",
-            min_row, max_row, min_col, max_col
+            "rows {min_row}..={max_row} cols {min_col}..={max_col}"
         )
     };
     log::info!(
@@ -4723,16 +4712,15 @@ unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
         let work = crate::thunks::dsv_work_snapshot();
         log::info!("taa: [dsvwork] frame={n} entries={}", work.len());
         for &(dsv, draws, verts) in work.iter().take(16) {
-            log::info!("taa: [dsvwork] dsv={:#x} draws={} verts={}", dsv, draws, verts);
+            log::info!("taa: [dsvwork] dsv={dsv:#x} draws={draws} verts={verts}");
         }
         crate::thunks::dsv_work_reset();
         let (ds, dw, ctxs) = crate::thunks::draw_stats();
         log::info!(
-            "taa: [drawstats] frame={n} seen={} with_dsv={} ctxs={:?}",
-            ds, dw, ctxs
+            "taa: [drawstats] frame={n} seen={ds} with_dsv={dw} ctxs={ctxs:?}"
         );
         for &(c, d, t) in crate::thunks::draw_per_ctx().iter().take(12) {
-            log::info!("taa: [drawctx] ctx={:#x} with_dsv={} draws={}", c, d, t);
+            log::info!("taa: [drawctx] ctx={c:#x} with_dsv={d} draws={t}");
         }
         // The rebind snapshot: what the outgoing attachment held at the moment it
         // was replaced. If this reads real depth while the Present-time reads read
@@ -5252,7 +5240,7 @@ unsafe fn report_camera(n: u32) {
     // changing every frame": ~1 per present is right, ~0 means the sequence is stuck,
     // ~2 means it is applied twice.
     let (pok, pskip) = crate::camera::patch_stats();
-    let patches = format!(" patch=ok:{} skip={}", pok, pskip);
+    let patches = format!(" patch=ok:{pok} skip={pskip}");
     match crate::camera::report() {
         Some(r) => log::info!("taa: cam #{} {}{}{}", n + 1, r, frames, patches),
         // Log the reason too. An absent line is ambiguous; this says whether the
@@ -5353,8 +5341,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     let n = RESOLVES.load(Ordering::Relaxed);
                     if n % 120 == 0 {
                         log::info!(
-                            "taa: [peerdepth] frame={n} peer={:p} -> own={:p} {}x{}",
-                            peer, own, pw, ph
+                            "taa: [peerdepth] frame={n} peer={peer:p} -> own={own:p} {pw}x{ph}"
                         );
                     }
                 }
@@ -5478,7 +5465,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     );
                     let d = small_distinct(bytes, msr.row_pitch as usize, 64, 36);
                     f_unmap(ctx, t, 0);
-                    parts.push_str(&format!(" {}={}", i, d));
+                    parts.push_str(&format!(" {i}={d}"));
                 }
                 let slot_tex = slot.unwrap_or(std::ptr::null_mut());
                 log::info!(

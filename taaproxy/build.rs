@@ -31,7 +31,7 @@ fn outputs_for(stem: &str) -> Vec<String> {
     let mut v = Vec::new();
     for stage in ["vs", "ps"] {
         for variant in ["depth", "nodepth"] {
-            v.push(format!("{}_{}_{}.cso", stem, stage, variant));
+            v.push(format!("{stem}_{stage}_{variant}.cso"));
         }
     }
     v
@@ -40,7 +40,7 @@ fn outputs_for(stem: &str) -> Vec<String> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     for (src, _) in SOURCES {
-        println!("cargo:rerun-if-changed=../tools/{}", src);
+        println!("cargo:rerun-if-changed=../tools/{src}");
     }
     // OUT_DIR is a run-time variable for build scripts (env!() is compile-time).
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set")).join("shaders");
@@ -61,7 +61,7 @@ fn main() {
     for (src, stem) in SOURCES {
         compiler
             .compile_source(&tools.join(src), &out_dir, stem)
-            .unwrap_or_else(|e| panic!("shader compile failed for {}: {}", src, e));
+            .unwrap_or_else(|e| panic!("shader compile failed for {src}: {e}"));
     }
 }
 

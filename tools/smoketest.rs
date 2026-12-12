@@ -370,7 +370,7 @@ fn main() {
                     dxgi export detour + factory->CreateSwapChain->Present hook chain verified");
                 std::process::exit(0);
             } else {
-                fail(format!("hook chain incomplete (hr1={hr1:#x} hr2={hr2:#x} loghits={})", ok));
+                fail(format!("hook chain incomplete (hr1={hr1:#x} hr2={hr2:#x} loghits={ok})"));
             }
         } else {
             fail(format!("cannot read {logp}"));
