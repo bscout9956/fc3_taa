@@ -170,9 +170,7 @@ fn our_module_dir() -> PathBuf {
                 .map(|c| c.to_string_lossy().into_owned())
                 .unwrap_or_default();
             PathBuf::from(path)
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("."))
+                .parent().map_or_else(|| PathBuf::from("."), |p| p.to_path_buf())
         } else {
             log::warn!("WARNING: GetModuleFileNameA failed; assuming cwd");
             PathBuf::from(".")
@@ -559,8 +557,7 @@ const OBJ_BUF_GET_DESC: usize = 10;
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 // ByteWidth per resource, so repeated dumps of the same buffer do not re-QI.

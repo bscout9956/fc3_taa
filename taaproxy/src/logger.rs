@@ -197,7 +197,7 @@ fn writer_loop(rx: Receiver<Entry>, path: &str, rotate_bytes: u64) {
             if let Some(parent) = p.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            active_size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            active_size = std::fs::metadata(p).map_or(0, |m| m.len());
             if rotate_bytes > 0 && active_size >= rotate_bytes {
                 rotate(p);
                 active_size = 0;

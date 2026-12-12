@@ -95,8 +95,7 @@ fn marker(why: &str) {
         "### MARKER {why} ts_ms={}",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
+            .map_or(0, |d| d.as_millis())
     );
 }
 
@@ -181,8 +180,7 @@ fn start_cbcan_scan() {
         "### MARKER cbcan-scan armed ts_ms={} binds={} ms={} (GPU-synchronising)",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0),
+            .map_or(0, |d| d.as_millis()),
         cbcan_binds(),
         cbcan_window_ms()
     );

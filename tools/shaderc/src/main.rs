@@ -18,7 +18,7 @@ fn main() {
     }
     let src_path = PathBuf::from(&args[0]);
     let out_dir = PathBuf::from(&args[1]);
-    let stem = args.get(2).map(|s| s.as_str()).unwrap_or("taa");
+    let stem = args.get(2).map_or("taa", |s| s.as_str());
 
     let compiler = unsafe { shaderc::Compiler::load() }.unwrap_or_else(|e| {
         eprintln!("{e}");

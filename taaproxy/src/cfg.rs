@@ -193,7 +193,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     // over jittered FXAA'd frames (gradient energy 4.52 / 3.38 / 2.34 at
     // hw 0 / 0.5 / 0.9 — TAA_AUDIT.md §3). 0.5 halves that at the cost of some
     // convergence; it is the audit's recommended starting point, not a cure.
-    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map(clamp_hw).unwrap_or(0.5).to_bits();
+    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map_or(0.5, clamp_hw).to_bits();
     w[OFF_DT / 4] = env_f32("FC3_TAA_DT").unwrap_or(0.2).to_bits();
     // 0.2, not 0.0: the per-sample field at float 155 sits near 1.086, so the
     // exact ==1.0 test rejected the real camera 6.3M times and left the resolve
@@ -289,11 +289,11 @@ fn parse_frames(s: &str) -> Vec<u32> {
 }
 
 fn env_eq1(name: &str) -> bool {
-    std::env::var(name).map(|v| parse_eq1(&v)).unwrap_or(false)
+    std::env::var(name).is_ok_and(|v| parse_eq1(&v))
 }
 
 fn env_ne0(name: &str, default: bool) -> bool {
-    std::env::var(name).map(|v| parse_ne0(&v)).unwrap_or(default)
+    std::env::var(name).map_or(default, |v| parse_ne0(&v))
 }
 
 fn env_f32(name: &str) -> Option<f32> {
@@ -821,8 +821,7 @@ impl Startup {
     fn from_env() -> Self {
         Startup {
             nohooks: std::env::var("FC3_TAA_NOHOOKS")
-                .map(|v| parse_nohooks(&v))
-                .unwrap_or(false),
+                .is_ok_and(|v| parse_nohooks(&v)),
             skip_hooks: parse_skip_hooks(&std::env::var("FC3_TAA_SKIP_HOOKS").unwrap_or_default()),
             dump_arm_ms: std::env::var("FC3_TAA_DUMPARM_MS")
                 .ok()
