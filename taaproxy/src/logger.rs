@@ -17,7 +17,7 @@
 //! `logs/crash.log` (crashlog.rs) keeps its own file, cap, and gate, but is
 //! emitted through this same pipeline: records with `target: "crashlog"` are
 //! routed to a second writer thread, so they get the batched async writes and
-//! RUST_LOG level control while staying outside the proxy.log budget.
+//! `RUST_LOG` level control while staying outside the proxy.log budget.
 
 use log::{Level, LevelFilter, Metadata, Record};
 use std::fs::{File, OpenOptions};
@@ -45,7 +45,7 @@ static TX_CRASH: OnceLock<Sender<Entry>> = OnceLock::new();
 static LINES: AtomicU32 = AtomicU32::new(0);
 static TRUNCATED_LOGGED: AtomicBool = AtomicBool::new(false);
 /// cfg budget generation last seen by the logger; a HUD "reset counters" bumps
-/// it, and log() clears the line count and the exhausted flag with it.
+/// it, and `log()` clears the line count and the exhausted flag with it.
 static LOG_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Runtime level filter: `FC3_TAA_LOG`, else `RUST_LOG`, else trace (everything).
@@ -145,7 +145,7 @@ impl log::Log for ProxyLogger {
 }
 
 /// Register the logger and start the writer thread. Idempotent; call once,
-/// before any macro site can fire (init() does this first).
+/// before any macro site can fire (`init()` does this first).
 pub fn init() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -225,7 +225,7 @@ fn writer_loop(rx: Receiver<Entry>, path: &str, rotate_bytes: u64) {
     }
 }
 
-/// proxy.log -> proxy.log.1 -> ... -> proxy.log.<ROTATE_KEEP>, oldest dropped.
+/// proxy.log -> proxy.log.1 -> ... -> proxy.log.<`ROTATE_KEEP`>, oldest dropped.
 fn rotate(path: &Path) {
     let oldest = path.with_extension(format!("log.{ROTATE_KEEP}"));
     let _ = std::fs::remove_file(&oldest);

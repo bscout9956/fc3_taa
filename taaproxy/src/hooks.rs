@@ -77,7 +77,7 @@ static OBS_SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Patch one vtable slot to `new_fn`, keeping the previous pointer in `orig`.
 ///
 /// Returns true only when the slot is confirmed to hold `new_fn` afterwards, so a
-/// failed VirtualProtect or a write that did not stick can never leave a caller's
+/// failed `VirtualProtect` or a write that did not stick can never leave a caller's
 /// "already hooked" guard set — which would permanently block a retry. The page
 /// protection is restored on every exit path.
 pub(crate) unsafe fn hook_slot(
@@ -159,13 +159,13 @@ pub(crate) unsafe fn hook_factory(factory: *mut c_void) {
 pub(crate) static ORIG_CLEAR_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static CLEAR_HOOKED: AtomicU32 = AtomicU32::new(0);
 
-/// Install the ClearDepthStencilView hook on `ctx`.
+/// Install the `ClearDepthStencilView` hook on `ctx`.
 ///
-/// The resolve runs wherever Present was hooked, and that is where BACK_W gets
+/// The resolve runs wherever Present was hooked, and that is where `BACK_W` gets
 /// set; a capture taken without the back-buffer size cannot be validated against
 /// it, and its capture texture would be invisible to the resolve regardless.
 ///
-/// Kept out of install_context_hooks on purpose: that function is all-or-nothing and
+/// Kept out of `install_context_hooks` on purpose: that function is all-or-nothing and
 /// leaves its guard unset when any slot fails, which would make the next device
 /// creation retry and double-hook the slots that already succeeded.
 pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
@@ -183,11 +183,11 @@ pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
     }
 }
 
-/// [dsv2] Observation hooks on a context: OMSetRT (33), OMSetRTUAV (34),
-/// ClearDepthStencilView (53). The immediate context returned by
-/// D3D11CreateDevice never sees OMSetRenderTargets in the native run, so every
+/// [dsv2] Observation hooks on a context: `OMSetRT` (33), `OMSetRTUAV` (34),
+/// `ClearDepthStencilView` (53). The immediate context returned by
+/// `D3D11CreateDevice` never sees `OMSetRenderTargets` in the native run, so every
 /// context the game obtains — from any device, immediate or deferred — gets the
-/// same observation set. Deduped per context; hook_slot's already-hooked guard
+/// same observation set. Deduped per context; `hook_slot`'s already-hooked guard
 /// keeps shared vtables from being patched twice.
 pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     if ctx.is_null() {
@@ -233,7 +233,7 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     }
 }
 
-/// Chain the capture-observer thunk onto OMSetRenderTargets (slot 33) of `ctx`'s
+/// Chain the capture-observer thunk onto `OMSetRenderTargets` (slot 33) of `ctx`'s
 /// vtable, preserving whatever the slot held into `ORIG_OMSET_RT_CAP`.
 ///
 /// This restores the two-image architecture's chained observation pair inside the
@@ -243,7 +243,7 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
 /// the GPU-timeline phase shift the two-image build had by accident (two DLL images
 /// chaining the same slot). Must run BEFORE `hook_slot(..., 33, thunk_omset_rt, ...)`
 /// on each vtable so the chain order ends up slot -> rt -> cap -> native.
-/// Deduped per vtable (mirrors hook_slot's already-hooked guard); the global orig
+/// Deduped per vtable (mirrors `hook_slot`'s already-hooked guard); the global orig
 /// is last-wins across vtables, mirroring `ORIG_OMSET_RT`'s existing semantics.
 pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     if ctx.is_null() || cfg::nohooks() {
@@ -415,12 +415,12 @@ pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     ensure_device_hooks(dev);
 }
 
-/// Hook ID3D11Device::CreateTexture2D so the game's depth-stencil texture can be
+/// Hook `ID3D11Device::CreateTexture2D` so the game's depth-stencil texture can be
 /// found. Idempotent.
 ///
 /// This is called from two places on purpose: FC3 reaches the device through
 /// D3D11CreateDevice/D3D11CreateDeviceAndSwapChain, and the factory path reaches
-/// it again through CreateSwapChain (see taa::device_and_context). Hooking twice
+/// it again through `CreateSwapChain` (see `taa::device_and_context`). Hooking twice
 /// is harmless: the second caller captures the first caller's thunk as its
 /// "original" and the calls chain through to the native DLL exactly once each.
 pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
@@ -479,7 +479,7 @@ pub(crate) static ORIG_RELEASE_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr:
 static RELEASE_TEX_HOOKED: AtomicU32 = AtomicU32::new(0);
 static RELEASE_DSV_HOOKED: AtomicU32 = AtomicU32::new(0);
 
-/// Observe destruction of every ID3D11Texture2D instance (crashlog only).
+/// Observe destruction of every `ID3D11Texture2D` instance (crashlog only).
 pub(crate) unsafe fn ensure_release_hook_tex(obj: *mut c_void) {
     if obj.is_null() || RELEASE_TEX_HOOKED.load(Ordering::Relaxed) != 0 {
         return;
@@ -495,7 +495,7 @@ pub(crate) unsafe fn ensure_release_hook_tex(obj: *mut c_void) {
     }
 }
 
-/// Observe destruction of every ID3D11DepthStencilView instance (crashlog only).
+/// Observe destruction of every `ID3D11DepthStencilView` instance (crashlog only).
 pub(crate) unsafe fn ensure_release_hook_dsv(obj: *mut c_void) {
     if obj.is_null() || RELEASE_DSV_HOOKED.load(Ordering::Relaxed) != 0 {
         return;

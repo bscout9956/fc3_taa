@@ -4,7 +4,7 @@
 //! input is polled below the message layer. §9l then located both readers precisely:
 //!
 //!   * **Keyboard** — `FUN_1160e140` (file RVA `0x160e140`), reached only through a
-//!     vtable, reads a buffered `GetDeviceData` off the DirectInput device at
+//!     vtable, reads a buffered `GetDeviceData` off the `DirectInput` device at
 //!     `param_1 + 0x2e28` and walks a 256-slot key table at `param_1 + 8`.
 //!   * **Mouse** — `FUN_116094c0` (file RVA `0x16094c0`), vtable slot +7 of the mouse
 //!     driver's vtable at file RVA `0x1f60c18` (stored into the input manager at
@@ -69,7 +69,7 @@ static KB_PATCHED: AtomicBool = AtomicBool::new(false);
 static KB_SAVED: AtomicU32 = AtomicU32::new(0);
 static MOUSE_PATCHED: AtomicBool = AtomicBool::new(false);
 static MOUSE_SAVED: AtomicU32 = AtomicU32::new(0);
-/// Separate from MOUSE_PATCHED: cursor parking and the mouse code patch are
+/// Separate from `MOUSE_PATCHED`: cursor parking and the mouse code patch are
 /// independent, reversible operations and must not share one flag.
 static CURSOR_PATCHED: AtomicBool = AtomicBool::new(false);
 static FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -248,7 +248,7 @@ struct POINT {
 
 type GetCursorPosFn = unsafe extern "system" fn(*mut POINT) -> i32;
 
-/// The real GetCursorPos, kept so the stub can learn the position once and freeze it.
+/// The real `GetCursorPos`, kept so the stub can learn the position once and freeze it.
 static REAL_GCP: AtomicU32 = AtomicU32::new(0);
 static PARK_X: AtomicI32 = AtomicI32::new(i32::MIN);
 static PARK_Y: AtomicI32 = AtomicI32::new(0);
@@ -325,7 +325,7 @@ pub unsafe fn apply_mouse() -> bool {
     true
 }
 
-/// Restore the original GetCursorPos pointer.
+/// Restore the original `GetCursorPos` pointer.
 pub unsafe fn revert_mouse() {
     if !CURSOR_PATCHED.load(Ordering::Relaxed) {
         return;

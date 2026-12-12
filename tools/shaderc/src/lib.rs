@@ -127,7 +127,7 @@ impl Compiler {
         })
     }
 
-    /// Compile one .hlsl source for both stages and both DEPTH_REJECTION
+    /// Compile one .hlsl source for both stages and both `DEPTH_REJECTION`
     /// variants, writing `{stem}_{vs|ps}_{depth|nodepth}.cso` into `out_dir`
     /// (created if missing). Every written blob is re-read and magic-checked.
     /// Returns the 4 blobs, or Err with the compiler's message (an

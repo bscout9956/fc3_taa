@@ -13,7 +13,7 @@
 //!
 //! Levels: milestones use `cl!` (info), per-call enter/exit traces use `clt!`
 //! (trace) — so `RUST_LOG=info` keeps the milestones and drops the
-//! enter/exit firehose. Gated on FC3_TAA_CRASHLOG=1 (cfg::B_CRASHLOG); when
+//! enter/exit firehose. Gated on `FC3_TAA_CRASHLOG=1` (`cfg::B_CRASHLOG`); when
 //! disabled, a call site costs one `enabled()` check and nothing else —
 //! callers must still guard any `format!` behind `enabled()`, since the
 //! format itself runs before this module can decline the line.
@@ -58,7 +58,7 @@ macro_rules! cl {
 }
 
 /// Guarded per-call trace (enter/exit of hooked methods): same gate at trace
-/// level, checked before the `format!` runs, so a coarser RUST_LOG drops the
+/// level, checked before the `format!` runs, so a coarser `RUST_LOG` drops the
 /// firehose at zero cost while milestones through `cl!` stay.
 #[macro_export]
 macro_rules! clt {

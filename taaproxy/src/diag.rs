@@ -1,5 +1,5 @@
 //! Dump-gate, marker-thread and constant-buffer-readback machinery, extracted
-//! from lib.rs so the hot path (Present, Map/Unmap, SetConstantBuffers) carries
+//! from lib.rs so the hot path (Present, Map/Unmap, `SetConstantBuffers`) carries
 //! thin call sites instead of interleaved instrumentation.
 //!
 //! Gate, do not delete: these were hard-won debugging tools and
@@ -80,7 +80,7 @@ const TOGGLE_VK: i32 = 0x78; // VK_F9
 /// consumed an entire dump budget before the world loaded, so the in-game
 /// window — the only region where the camera actually moves — was sampled zero
 /// times. Gating on the marker spends the budget on gameplay instead. Set
-/// FC3_TAA_DUMPGATE=0 to sample from startup regardless.
+/// `FC3_TAA_DUMPGATE=0` to sample from startup regardless.
 static DUMP_OPEN: AtomicBool = AtomicBool::new(false);
 
 fn dump_gate_enabled() -> bool {
@@ -269,7 +269,7 @@ pub(crate) fn spawn_marker_thread() {
     });
 }
 
-/// Last CB bound to each VS and PS slot. Written by the two SetConstantBuffers
+/// Last CB bound to each VS and PS slot. Written by the two `SetConstantBuffers`
 /// thunks and read back once per frame at Present.
 static VS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
     [const { AtomicPtr::new(std::ptr::null_mut()) }; 16];
@@ -279,19 +279,19 @@ static PS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
 /// Handing the constant-buffer slot table from the d3d11 copy of this crate to
 /// the dxgi copy, which is the one that sees Present.
 ///
-/// They are separate loaded images with separate statics. SetConstantBuffers
+/// They are separate loaded images with separate statics. `SetConstantBuffers`
 /// runs in the d3d11 copy, so only it ever has CB pointers; Present runs in the
 /// dxgi copy, which found an empty table and skipped every CB — hence zero
 /// readback lines ever, despite the burst arming correctly.
 ///
 /// A named file mapping was tried first and does not work here: both copies ask
-/// for the byte-identical name inside the same process and OpenFileMappingW
-/// still returns ERROR_FILE_NOT_FOUND. A small binary file sidesteps the name
+/// for the byte-identical name inside the same process and `OpenFileMappingW`
+/// still returns `ERROR_FILE_NOT_FOUND`. A small binary file sidesteps the name
 /// lookup entirely, and because both sides only touch it while the F10 burst is
 /// armed, the I/O stays bounded to the burst rather than every frame.
 ///
-/// Bind-time readback is live, not deferred to Present: the two SetConstantBuffers
-/// thunks call `readback_cb` directly (thunk_vscb / thunk_pscb). This paragraph used to
+/// Bind-time readback is live, not deferred to Present: the two `SetConstantBuffers`
+/// thunks call `readback_cb` directly (`thunk_vscb` / `thunk_pscb`). This paragraph used to
 /// claim the readback stays at Present because copying from inside the hook re-entered
 /// the context and faulted; that is no longer true and the logs disprove it — several
 /// runs carry thousands of successful `hook vsslot`/`hook psslot` reads with no fault.
@@ -366,7 +366,7 @@ fn cbslots_read() -> Option<(*mut c_void, *mut c_void, [*mut c_void; 16], [*mut 
     Some((g(4) as *mut c_void, g(8) as *mut c_void, vs, ps))
 }
 
-/// Reads taken from inside a SetConstantBuffers hook during the current burst.
+/// Reads taken from inside a `SetConstantBuffers` hook during the current burst.
 /// Bind time is the only moment the world's own CBs are known to be bound, and
 /// at Present the game has already moved on to UI buffers — every one of which
 /// read back as all zeros.
@@ -449,7 +449,7 @@ fn cbread_enabled() -> bool {
 }
 
 /// Copy `cb` into the staging buffer and log its bytes. Returns false if any
-/// step failed; the caller has already checked that CopyResource returns void
+/// step failed; the caller has already checked that `CopyResource` returns void
 /// and therefore proves nothing on its own, so the mapped bytes are the evidence.
 unsafe fn readback_cb(
     dev: *mut c_void,
@@ -562,7 +562,7 @@ unsafe fn readback_cb(
 /// Dense per-frame constant-buffer scan.
 ///
 /// The throttled CBREAD path allows roughly one read per fourteen frames at 120 FPS
-/// (CBREAD_MIN_GAP_MS=120 against an 8.3 ms frame), which is far too sparse to answer
+/// (`CBREAD_MIN_GAP_MS=120` against an 8.3 ms frame), which is far too sparse to answer
 /// "does any bound buffer decode as a camera, every frame". This mode drops the
 /// throttle for a bounded window so every bind is read and logged, and
 /// tools/camdecode.py decodes the payloads offline. Every read is still a forced GPU
@@ -638,12 +638,12 @@ fn cbcan_gate() -> bool {
 // ---------------------------------------------------------------------------
 
 /// True when CB dumps are allowed to run: either the gate is not enabled at all
-/// (FC3_TAA_DUMPGATE=0), or the operator has opened it.
+/// (`FC3_TAA_DUMPGATE=0`), or the operator has opened it.
 pub(crate) fn dump_gate_open() -> bool {
     !dump_gate_enabled() || DUMP_OPEN.load(Ordering::Relaxed)
 }
 
-/// One SetConstantBuffers bind, from either hook. `ps` selects the stage; the slot
+/// One `SetConstantBuffers` bind, from either hook. `ps` selects the stage; the slot
 /// table is tracked regardless of the log budget, and the readback sampling below
 /// is the diagnostic.
 ///
@@ -693,12 +693,12 @@ pub(crate) fn hook_bind(ps: bool, slot: usize, cb: *mut c_void) {
     }
 }
 
-/// Publish the slot table for the other DLL image (see CBSLOTS_PATH above).
+/// Publish the slot table for the other DLL image (see `CBSLOTS_PATH` above).
 ///
-/// Gated on the dump gate, not merely on CBREAD being enabled. cbslots_write does a
+/// Gated on the dump gate, not merely on CBREAD being enabled. `cbslots_write` does a
 /// full file create-and-write, and this runs once per bind: with CBREAD on and the
 /// gate closed it was dozens of disk writes per frame, which alone held the game at
-/// about 1 FPS. The comment on CBSLOTS_PATH has always claimed the I/O stays bounded
+/// about 1 FPS. The comment on `CBSLOTS_PATH` has always claimed the I/O stays bounded
 /// to the burst; until now nothing enforced it.
 pub(crate) fn publish_slots() {
     if cbread_enabled() && DUMP_OPEN.load(Ordering::Relaxed) {
@@ -716,7 +716,7 @@ pub(crate) fn publish_slots() {
 }
 
 /// Diagnostic: read the constant buffers the shader was actually bound to at
-/// the end of the frame (called from thunk_present). This sees GPU-side contents,
+/// the end of the frame (called from `thunk_present`). This sees GPU-side contents,
 /// so it answers the one question Map/Unmap dumps cannot: whether any bound CB
 /// carries a per-frame camera matrix regardless of how the game got the bytes in
 /// there. Kept as a cross-check to the bind-time reads in `hook_bind`; at Present

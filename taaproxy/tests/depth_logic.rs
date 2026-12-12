@@ -1,4 +1,4 @@
-//! Pins the two pure decisions behind the depth-capture fix (TAA_AUDIT.md §10.7,
+//! Pins the two pure decisions behind the depth-capture fix (`TAA_AUDIT.md` §10.7,
 //! session 49) and the jitter pattern:
 //!
 //!   * `ProbeVerdict::writes_depth` — the content gate that decides whether a depth

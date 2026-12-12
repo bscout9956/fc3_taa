@@ -11,10 +11,10 @@
 //! Because floats 0..15 are `P * R`, the projection's own entries are readable off the
 //! data rather than hardcoded:
 //!
-//!   row0.head = m00 * R_row0          ->  m00 = |row0.head|
-//!   row1.head = m11 * R_row1          ->  |m11| = |row1.head|
-//!   row2.head = m22 * R_row2          ->  m22 = -(row2.head . row3.head)/|row3.head|^2
-//!   row3.head = -R_row2               ->  R_row2 = -row3.head
+//!   row0.head = m00 * `R_row0`          ->  m00 = |row0.head|
+//!   row1.head = m11 * `R_row1`          ->  |m11| = |row1.head|
+//!   row2.head = m22 * `R_row2`          ->  m22 = -(row2.head . row3.head)/|row3.head|^2
+//!   row3.head = -`R_row2`               ->  `R_row2` = -row3.head
 //!   float 11   = m23                  ( = zn*zf/(zn-zf), about -zn for a distant far plane )
 //!
 //! `m22` and `m23` together pin the far plane: with zn = 0.1, zf = m22*zn/(m22+1), which
@@ -33,7 +33,7 @@
 //! `FC3_TAA_M11SIGN=-1` and one with the default, produced byte-identical frames, exactly
 //! as this predicts. `FC3_TAA_M11SIGN` is kept only so the claim stays checkable.
 //!
-//! Gated on FC3_TAA_CAM=1 so the shipping configuration pays nothing.
+//! Gated on `FC3_TAA_CAM=1` so the shipping configuration pays nothing.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -66,7 +66,7 @@ const FILE_MAP_WRITE: u32 = 0x0002;
 
 /// The camera is decoded in the Map/Unmap hooks and read by the resolve at the
 /// Present hook — different hook paths, and the section between them is also what
-/// external tools (fc3_state.py, tools/live_depth.py) read. The proxy used to
+/// external tools (`fc3_state.py`, `tools/live_depth.py`) read. The proxy used to
 /// ship as two DLL images (`d3d11.dll`, `dxgi.dll`) with private statics, which
 /// is why a plain `static` hands the resolve nothing: the decode ran, and the
 /// log showed no camera line at all. A named section is shared by every part of
@@ -91,14 +91,14 @@ const OFF_NXT: usize = 96;
 /// frame the resolve consumed the camera *for*; this reports the frame it was captured
 /// *during*. A frozen value here under a running `OFF_NXT` is a stale camera, and nothing
 /// else in the log could tell that apart from a correctly advancing one. Occupies the
-/// padding between OFF_NXT (96..100) and OFF_WH (104), so the layout is unchanged.
+/// padding between `OFF_NXT` (96..100) and `OFF_WH` (104), so the layout is unchanged.
 const OFF_PUBFRAME: usize = 100;
 /// Render size as two f32, written by whichever side knows the swapchain description.
 const OFF_WH: usize = 104;
 /// Jitter patch outcomes. These live in the section rather than in a `static`
 /// because the jitter patcher and the `cam #N` line that reports them sit on
 /// different hook paths, and the section keeps one source of truth that external
-/// readers see too — the same trap as BACK_W.
+/// readers see too — the same trap as `BACK_W`.
 const OFF_PATCH_OK: usize = 112;
 const OFF_PATCH_SKIP: usize = 120;
 /// Runtime TAA pause.
@@ -118,9 +118,9 @@ pub const OFF_TAA_OFF: usize = 128;
 /// Published by the path that hooks `OMSetRenderTargets` so the resolve/readback
 /// path can read back the buffer the renderer actually used. The DSV is a
 /// process-wide COM pointer, so the raw address is enough; the reader
-/// QueryInterfaces it in-process.
+/// `QueryInterfaces` it in-process.
 const OFF_DSV: usize = 200;
-/// [dsv2] Last NON-NULL DSV bound. The plain OFF_DSV word also records null
+/// [dsv2] Last NON-NULL DSV bound. The plain `OFF_DSV` word also records null
 /// unbinds, so at readback time it can be 0 even though the scene pass bound a
 /// real DSV moments earlier; this word keeps the last real bind for diagnosis.
 const OFF_DSV_NONNULL: usize = 204;
@@ -147,7 +147,7 @@ pub fn toggle_taa_paused() -> bool {
 }
 
 /// Publish the depth-stencil view the rendering image just bound. The address is
-/// written as a pointer-sized word; the resolve image QueryInterfaces it in-process.
+/// written as a pointer-sized word; the resolve image `QueryInterfaces` it in-process.
 /// Called from the `OMSetRenderTargets` / `OMSetRenderTargetsAndUnorderedAccessViews`
 /// thunks in the image that hooks the context (`[d3d11.dll]`).
 pub unsafe fn publish_dsv(dsv: *mut c_void) {
@@ -166,7 +166,7 @@ pub unsafe fn read_dsv() -> *mut c_void {
     }
 }
 
-/// [dsv2] Record the last non-null DSV bind (nulls are ignored, unlike OFF_DSV).
+/// [dsv2] Record the last non-null DSV bind (nulls are ignored, unlike `OFF_DSV`).
 pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
     if dsv.is_null() {
         return;
@@ -313,7 +313,7 @@ static CAM_PREV: Mutex<Option<PrevFrame>> = Mutex::new(None);
 
 /// Publication count at the previous Present. Compared against the current count to
 /// tell "a new camera arrived" from "the same camera is being re-labelled every frame".
-/// u64::MAX so the first Present is never reported as stale.
+/// `u64::MAX` so the first Present is never reported as stale.
 static LAST_PUB_STAMP: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Monotonic count of camera publications. `publish()` increments it, so two consecutive
@@ -820,9 +820,9 @@ fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
 /// V = [R | -R*p], then VP = P*V. Row-major, matching the shader's layout.
 ///
 /// `jitter` is the NDC offset the frame was rendered with. In view-space P the offset
-/// belongs in column 2: clip.x = m00*x_view + P[0][2]*z_view, and w = -z_view, so
+/// belongs in column 2: clip.x = m00*`x_view` + P[0][2]*`z_view`, and w = -`z_view`, so
 /// P[0][2] = -jx contributes exactly +jx*w and nothing depth-dependent. Baking it into
-/// the matrix that becomes the *next* frame's vp_prev is what keeps the history chain
+/// the matrix that becomes the *next* frame's `vp_prev` is what keeps the history chain
 /// consistent — each stored matrix already carries the offset its own frame used.
 /// World -> view, built from the decoded camera. Exposed separately so the provenance
 /// diagnostic can check inv(V) against the V it claims to invert, rather than trusting
@@ -870,7 +870,7 @@ fn build_vp(cam: &Camera, jitter: Option<(f32, f32)>) -> M4 {
 /// because zn=0.1 against zf~=7993 spans world units of thousands against clip units of
 /// ~1; in float32 the composed inverse leaves a residual of 0.26 even for numpy's own.
 /// `inv(V)` alone has unit rotation and a translation of ~1254, so handing it to the
-/// shader separately keeps every intermediate bounded. tools/check_vp_inv.py checks the
+/// shader separately keeps every intermediate bounded. `tools/check_vp_inv.py` checks the
 /// product against a numeric inverse.
 fn inv_view(cam: &Camera) -> M4 {
     let mut out = [[0f32; 4]; 4];
@@ -889,7 +889,7 @@ fn inv_view(cam: &Camera) -> M4 {
 
 /// What the resolve needs for one present.
 pub struct PresentMatrices {
-    /// World space <- view space, current frame. Bounded intermediates; see inv_view.
+    /// World space <- view space, current frame. Bounded intermediates; see `inv_view`.
     pub inv_view_cur: M4,
     /// World space -> clip space of the frame history was drawn with.
     pub vp_prev: M4,
@@ -897,15 +897,15 @@ pub struct PresentMatrices {
     /// to recover `w` from the depth buffer: `z_view = -m23 / (z_ndc + m22)`, and
     /// `w = -z_view`. Without them an unprojection has no way to scale the clip vector.
     pub proj_cur: [f32; 4],
-    /// The offset the current frame was rendered with, in pixels. ReconstructView has to
+    /// The offset the current frame was rendered with, in pixels. `ReconstructView` has to
     /// remove it from the NDC it recovers from depth, or every reprojected pixel lands
     /// off by the jitter. gJitterPrev stays zero: the previous frame's offset is already
-    /// baked into vp_prev, so the shader has nothing to undo there.
+    /// baked into `vp_prev`, so the shader has nothing to undo there.
     pub jitter_cur: [f32; 4],
     /// The frame index `inv_view_cur` was built from, and the one `vp_prev` came from.
     /// Reported so a run can rule out pairing the current frame's depth with a stale
     /// camera: if these are equal, or if prev lags cur by more than one, the two frames
-    /// being reprojected against each other are not adjacent. u32::MAX means "none yet".
+    /// being reprojected against each other are not adjacent. `u32::MAX` means "none yet".
     pub cam_frame: u32,
     pub prev_frame: u32,
     /// True when no new camera was published between this Present and the previous one.
@@ -927,8 +927,8 @@ pub struct PresentMatrices {
     /// to their source in one log line.
     pub cam_m: [f32; 4],
     pub cam_pos: [f32; 3],
-    /// max |V * inv(V) - I|. Near zero means inv_view really inverts the V these rows
-    /// describe; it is not tautological, because inv_view builds from r/pos while V is
+    /// max |V * inv(V) - I|. Near zero means `inv_view` really inverts the V these rows
+    /// describe; it is not tautological, because `inv_view` builds from r/pos while V is
     /// composed separately.
     pub inv_residual: f32,
     /// VP * (pos, 1). Must be (0, 0, m23, 0): the camera origin sits at the principal
@@ -1229,7 +1229,7 @@ fn log_patch_signature(cam: &Camera, res: usize) {
     }
 }
 
-/// The cheapest of decode()'s guards, tested before reading the whole buffer.
+/// The cheapest of `decode()`'s guards, tested before reading the whole buffer.
 ///
 /// Four volatile reads reject nearly every buffer on this path: the matrix's w column must
 /// be empty, and `m23` must sit within a projection's range (about -zn). Only a buffer that
@@ -1249,14 +1249,14 @@ unsafe fn camera_shape_hint(p: *mut u8) -> bool {
 /// offset was applied.
 ///
 /// The buffer must pass the camera decode, not merely look matrix-shaped. Every mapped
-/// buffer of at least MIN_LEN bytes reaches this hook, and the previous guard -- floats
+/// buffer of at least `MIN_LEN` bytes reaches this hook, and the previous guard -- floats
 /// 12..14 merely non-zero -- admitted shadow matrices and other uploads that share this
 /// path. Because the dedup below is keyed per resource per frame, a *different* buffer
 /// took the offset on different frames, which is what made shadows spazz and geometry
 /// stretch into slivers across the viewport. Confirmed by A/B on one build: the only
-/// difference was FC3_TAA_JITTER, and the artifacts disappeared.
+/// difference was `FC3_TAA_JITTER`, and the artifacts disappeared.
 ///
-/// decode()'s own guards are what exclude those: an empty w column, m23 within a
+/// `decode()`'s own guards are what exclude those: an empty w column, m23 within a
 /// projection's range, a non-origin position, and orthonormal rows. Arbitrary buffers
 /// fail them.
 pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
@@ -1337,7 +1337,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
 /// `VP * (pos, 1)` must land on `(0, 0, m23, 0)`: the camera's own origin sits at the
 /// principal point, one near-plane unit down the axis, so `w = -z_view = 0` and
 /// `z = m22*0 + m23`. If the live decode disagrees with the offline one in
-/// tools/check_vp.py, the plumbing — not the math — is what broke.
+/// `tools/check_vp.py`, the plumbing — not the math — is what broke.
 #[must_use]
 pub fn report() -> Option<String> {
     let cam = unsafe { subscribe() }?;
@@ -1398,7 +1398,7 @@ mod tests {
 
     /// Build the float layout `decode` consumes from a camera: matrix rows
     /// [m00*r0 | 0], [m11*r1 | 0], [-m22*r3head | m23], [-r2 | 0], then the
-    /// position at POS_IDX. Inverse of the decode's own extraction, so the
+    /// position at `POS_IDX`. Inverse of the decode's own extraction, so the
     /// round-trip tests exercise the real field recovery, not a mirror of it.
     fn encode(cam: &Camera, pos_w: f32) -> Vec<f32> {
         let mut f = vec![0.0f32; POS_IDX + 4];

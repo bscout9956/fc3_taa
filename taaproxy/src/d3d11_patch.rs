@@ -13,7 +13,7 @@
 //! `8B FF 55 8B EC` (verified against the local SysWOW64\d3d11.dll), so the
 //! trampoline machinery from `dxgi_patch` applies unchanged.
 //!
-//! Gated on the QIPROBE flag (FC3_TAA_QIPROBE=1): one probe run carries both
+//! Gated on the QIPROBE flag (`FC3_TAA_QIPROBE=1)`: one probe run carries both
 //! diagnostics, so there is a single knob to enable.
 
 use std::ffi::c_void;
@@ -28,7 +28,7 @@ static PATCHED: AtomicBool = AtomicBool::new(false);
 static TRAMP_CREATE_DEVICE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TRAMP_CREATE_DEVICE_SC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-/// D3D11CreateDevice / D3D11CreateDeviceAndSwapChain with the out-params kept
+/// `D3D11CreateDevice` / `D3D11CreateDeviceAndSwapChain` with the out-params kept
 /// opaque; the thunk only needs `pp_device` and `pp_immediate_context`.
 type CreateDeviceFn = unsafe extern "system" fn(
     *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,

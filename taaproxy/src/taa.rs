@@ -4,7 +4,7 @@
 //! driven from `thunk_present` in the parent module, i.e. after the game has
 //! finished drawing the frame and before the swapchain hands it to DXGI.
 //!
-//! Everything here is gated on FC3_TAA=1 so the shipping configuration (variable
+//! Everything here is gated on `FC3_TAA=1` so the shipping configuration (variable
 //! unset) keeps the currently-working pass-through behaviour untouched.
 //!
 //! Design notes that are easy to get wrong:
@@ -17,8 +17,8 @@
 //! * Pipeline state is saved and restored around the draw. Leaving our shaders,
 //!   render targets or rasteriser bound would corrupt the next frame, and the
 //!   goal explicitly forbids broken rendering.
-//! * The shader bytecode is embedded at compile time (see the include_bytes!
-//!   below), so the game never loads d3dcompiler_47.dll at runtime.
+//! * The shader bytecode is embedded at compile time (see the `include_bytes`!
+//!   below), so the game never loads `d3dcompiler_47.dll` at runtime.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
@@ -193,10 +193,10 @@ const MAP_READ: u32 = 1;
 const MAP_READ_WRITE: u32 = 3;
 const MAP_WRITE_DISCARD: u32 = 4;
 
-/// um/d3d11.h:2228 struct D3D11_MAPPED_SUBRESOURCE. This is what Map's last
+/// um/d3d11.h:2228 struct `D3D11_MAPPED_SUBRESOURCE`. This is what Map's last
 /// parameter actually points at, and Map writes all of it unconditionally —
 /// passing a bare `void**` to a 4-byte local overflows the struct into the
-/// neighbouring stack slots, and it also throws RowPitch away, which a texture
+/// neighbouring stack slots, and it also throws `RowPitch` away, which a texture
 /// readback needs because pitch is implementation-defined.
 #[repr(C)]
 struct MappedSubresource {
@@ -356,10 +356,10 @@ pub(crate) struct SrvDesc {
     tail: [u32; 4],
 }
 
-/// Field order is D3D11_SAMPLER_DESC's, verbatim (um/d3d11.h:6034): Filter,
-/// AddressU/V/W, MipLODBias, MaxAnisotropy, ComparisonFunc, BorderColor[4],
-/// MinLOD, MaxLOD. An earlier version here had BorderColor/MinLOD/MaxLOD before
-/// MipLODBias, which fed MaxAnisotropy a zero — outside the legal 1..16 range.
+/// Field order is `D3D11_SAMPLER_DESC`'s, verbatim (um/d3d11.h:6034): Filter,
+/// AddressU/V/W, `MipLODBias`, `MaxAnisotropy`, `ComparisonFunc`, `BorderColor`[4],
+/// `MinLOD`, `MaxLOD`. An earlier version here had BorderColor/MinLOD/MaxLOD before
+/// `MipLODBias`, which fed `MaxAnisotropy` a zero — outside the legal 1..16 range.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct SamplerDesc {
@@ -402,7 +402,7 @@ struct Viewport {
     max_depth: f32,
 }
 
-/// DXGI_SCISSOR_RECT
+/// `DXGI_SCISSOR_RECT`
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct ScissorRect {
@@ -412,8 +412,8 @@ struct ScissorRect {
     bottom: i32,
 }
 
-/// um/d3d11.h struct D3D11_INPUT_ELEMENT_DESC. `SemanticName` is an LPCSTR, i.e.
-/// a pointer to a NUL-terminated string that D3D11 reads at CreateInputLayout
+/// um/d3d11.h struct `D3D11_INPUT_ELEMENT_DESC`. `SemanticName` is an LPCSTR, i.e.
+/// a pointer to a NUL-terminated string that D3D11 reads at `CreateInputLayout`
 /// time, so the statics it points at must outlive the call — they do, being
 /// `&'static [u8]`.
 #[repr(C)]
@@ -427,12 +427,12 @@ struct InputElementDesc {
     instance_data_step_rate: u32,
 }
 
-/// Matches the `TaaParams` cbuffer in taa_resolve.hlsl, 192 bytes.
+/// Matches the `TaaParams` cbuffer in `taa_resolve.hlsl`, 192 bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct TaaParams {
     /// World space <- view space, current frame. Not inv(VP): cond(VP) is 4.4e7 on this
-    /// camera, so the composed float32 inverse is lossy. See camera::inv_view.
+    /// camera, so the composed float32 inverse is lossy. See `camera::inv_view`.
     inv_view_cur: [[f32; 4]; 4],
     view_proj_prev: [[f32; 4]; 4],
     /// m00, m11, m22, m23 of the current projection, so the shader can recover `w`
@@ -443,7 +443,7 @@ struct TaaParams {
     resolve: [f32; 4],
     inv_res: [f32; 4],
     /// World -> clip of the history frames k-1, k-2, k-3, transposed on upload like
-    /// view_proj_prev. Only the cyclic accumulation (gCyclic.x) reads these.
+    /// `view_proj_prev`. Only the cyclic accumulation (gCyclic.x) reads these.
     view_proj_m2: [[[f32; 4]; 4]; 3],
     /// x = 1 enables the cyclic accumulation; 0 keeps the EMA.
     cyclic: [f32; 4],
@@ -720,8 +720,8 @@ static RING_FMT: AtomicU32 = AtomicU32::new(0);
 /// Frame counter for the ring; incremented once per present after the resolve copy.
 static FRAME_N: AtomicU32 = AtomicU32::new(0);
 /// View-projections of frames k-1, k-2, k-3 (transposed, ready to upload), newest first.
-/// OnceLock<Mutex<..>> matches the DEPTH_SEEN/ALL_TEX pattern in this file; rustc 1.96
-/// rejects a LazyLock static initializer for this nested-array type.
+/// `OnceLock`<Mutex<..>> matches the `DEPTH_SEEN/ALL_TEX` pattern in this file; rustc 1.96
+/// rejects a `LazyLock` static initializer for this nested-array type.
 static VP_HIST: OnceLock<Mutex<[[[f32; 4]; 4]; 3]>> = OnceLock::new();
 
 // Readback only: a USAGE_STAGING texture we copy a resource into so we can look
@@ -786,7 +786,7 @@ static ALL_TEX: OnceLock<Mutex<Vec<AnyTex>>> = OnceLock::new();
 const ALL_TEX_CAP: usize = 96;
 static ALL_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-/// Called from the ID3D11Device::CreateTexture2D thunk for every texture, not only
+/// Called from the `ID3D11Device::CreateTexture2D` thunk for every texture, not only
 /// the depth-stencil ones.
 pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     if tex.is_null() {
@@ -858,7 +858,7 @@ static CAPTURE_FIRST_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// sizes constantly, and a single capture texture was released and recreated on
 /// every change: the log filled with "capture ready" lines and each copy chased a
 /// target the next snapshot was about to throw away. The map owns the references
-/// for the lifetime of the process; CAPTURE_TEX/SRV/W/H describe the slot that was
+/// for the lifetime of the process; `CAPTURE_TEX/SRV/W/H` describe the slot that was
 /// captured most recently and are borrowed aliases into it.
 struct CaptureSlot {
     tex: SyncPtr,
@@ -870,13 +870,13 @@ static CAPTURES: OnceLock<Mutex<std::collections::HashMap<(u32, u32), CaptureSlo
 /// gate miss and a hook that never fires must be distinguishable from the log alone.
 static CLEAR_CALL_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// Set once a capture has been issued for the frame now being presented, and cleared
-/// by on_present. Without it the resolve would quietly consume the previous frame's
+/// by `on_present`. Without it the resolve would quietly consume the previous frame's
 /// depth, which reprojects against the wrong camera and presents as a subtle
 /// smearing bug rather than as a missing capture.
 static CAPTURED: AtomicU32 = AtomicU32::new(0);
 
 /// Record a texture the game created with the depth-stencil bind flag. Called from
-/// the ID3D11Device::CreateTexture2D thunk in the parent module.
+/// the `ID3D11Device::CreateTexture2D` thunk in the parent module.
 ///
 /// A depth texture is only readable as an SRV if it was created TYPELESS, so the
 /// format is logged rather than assumed; we keep the most recent single-sample
@@ -890,10 +890,10 @@ static CAPTURED: AtomicU32 = AtomicU32::new(0);
 /// is cleared.
 ///
 /// The DSV arrives as the clear's own argument, so the target is known without a
-/// binding hook — there is no OMSetDepthStencilView in D3D11 to hook, and
-/// OMGetDepthStencilState returns the state object rather than the view.
+/// binding hook — there is no `OMSetDepthStencilView` in D3D11 to hook, and
+/// `OMGetDepthStencilState` returns the state object rather than the view.
 ///
-/// GetResource and QueryInterface each AddRef, so both owned references are held by
+/// `GetResource` and `QueryInterface` each `AddRef`, so both owned references are held by
 /// guards and released on every path out of this function.
 /// Create the GPU-resident depth capture and its SRV, once, at back-buffer size.
 unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
@@ -1129,13 +1129,13 @@ static MDPROBE_BUSY: AtomicU32 = AtomicU32::new(0);
 const MDPROBE_FRAME_SPACING: u32 = 2;
 /// texture -> frame of its last fresh probe.
 static MDPROBE_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
-/// Budget for the chained inner-observer probes ([omic], see omic_probe) —
+/// Budget for the chained inner-observer probes ([omic], see `omic_probe`) —
 /// independent of the [mdprobe] budget so the two moments never starve each other.
-/// Serialisation against mdprobe is shared through MDPROBE_BUSY (one staging texture).
+/// Serialisation against mdprobe is shared through `MDPROBE_BUSY` (one staging texture).
 const OMIC_CAP: u32 = 4000;
 static OMIC_USED: AtomicU32 = AtomicU32::new(0);
 /// One fresh [omic] probe per texture per this many resolved frames (same
-/// reasoning as MDPROBE_FRAME_SPACING: the engine re-binds the same DSV ~20x/frame).
+/// reasoning as `MDPROBE_FRAME_SPACING`: the engine re-binds the same DSV ~20x/frame).
 const OMIC_FRAME_SPACING: u32 = 2;
 /// texture -> frame of its last fresh [omic] probe.
 static OMIC_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
@@ -1348,7 +1348,7 @@ fn screen_shaped(w: u32, h: u32) -> bool {
 /// Set while the resolve is installing its own OM state. `set_resolve_om_state`
 /// unbinds the game's depth DSV (it draws into a proxy render target with no
 /// depth-stencil), and that DSV change looks exactly like a renderer bind change
-/// to the OMSetRenderTargets observer. Capturing the outgoing attachment at that
+/// to the `OMSetRenderTargets` observer. Capturing the outgoing attachment at that
 /// moment copies the engine's post-clear depth over the valid frame capture right
 /// before the resolve samples it — the slot flips valid→cleared one line before the
 /// draw. Narrowly scoped: only the resolve's own OM call is suppressed here; the
@@ -1356,7 +1356,7 @@ fn screen_shaped(w: u32, h: u32) -> bool {
 /// are untouched.
 static RESOLVE_OM_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// RAII: holds RESOLVE_OM_ACTIVE for the duration of the resolve's OM setup, so
+/// RAII: holds `RESOLVE_OM_ACTIVE` for the duration of the resolve's OM setup, so
 /// the flag is reset even if the call panics or returns early.
 struct ResolveOmGuard;
 
@@ -1395,7 +1395,7 @@ pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
 /// ("om") always reads the attachment after the engine's depth clear in the merged
 /// single-image build; the bind moment lands at a different point of the GPU
 /// timeline and is the phase that can hold written depth. Marker-gated and
-/// verdict-gated inside snapshot_tex, so normal resolves pay nothing.
+/// verdict-gated inside `snapshot_tex`, so normal resolves pay nothing.
 pub unsafe fn bind_snapshot(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() || !marker_depth_mode() {
         return;
@@ -1405,13 +1405,13 @@ pub unsafe fn bind_snapshot(ctx: *mut c_void, dsv: *mut c_void) {
 
 /// Chained inner-observer moment (`[omic]`): a fresh content probe of the
 /// back-buffer-sized depth candidate bound at this OM call, executed from the
-/// second chained callback (thunk_omset_rt_cap) AFTER the outer callback's
+/// second chained callback (`thunk_omset_rt_cap`) AFTER the outer callback's
 /// snapshot/probe GPU work has been queued — the GPU-timeline phase shift the
 /// two-image build had by accident, and the phase that read written scene depth.
 /// On a written verdict it re-captures: `capture_depth` refreshes the capture
-/// slot and publishes the peer words, and the CAP_WRITTEN_FRAME stamp lets the
+/// slot and publishes the peer words, and the `CAP_WRITTEN_FRAME` stamp lets the
 /// marker bind prefer the full-res capture. Independent budget/spacing state;
-/// serialised against [mdprobe] via MDPROBE_BUSY (shared staging texture).
+/// serialised against [mdprobe] via `MDPROBE_BUSY` (shared staging texture).
 /// Marker-gated, so normal resolves pay nothing.
 pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() || !marker_depth_mode() {
@@ -1806,9 +1806,9 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
 }
 
 /// Diagnostic: read back the depth-stencil the game actually bound this frame
-/// (LAST_DSV, tracked by the OMSetRenderTargets hook) and report its contents.
-/// The held DEPTH_TEX is a guess ("newest back-buffer-sized"); LAST_DSV is what
-/// the renderer really used, so if it holds scene depth while DEPTH_TEX reads
+/// (`LAST_DSV`, tracked by the `OMSetRenderTargets` hook) and report its contents.
+/// The held `DEPTH_TEX` is a guess ("newest back-buffer-sized"); `LAST_DSV` is what
+/// the renderer really used, so if it holds scene depth while `DEPTH_TEX` reads
 /// cleared, the resolve is pointed at the wrong buffer.
 unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
     // Prefer the DSV published via the shared section — the canonical record of
@@ -2073,22 +2073,22 @@ pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
 /// comes out black, and the halves that could cause it are the copy path, the
 /// state save/restore and the shader's temporal math. Env vars, all read once:
 ///
-///   FC3_TAA_PASS=1  run the full resolve draw but force history weight 0, so
+///   `FC3_TAA_PASS=1`  run the full resolve draw but force history weight 0, so
 ///                   the shader reduces to `lerp(cur, hist, 0) == cur`. Still
 ///                   exercises copy-in, every state change and the copy-back.
-///   FC3_TAA_BLIT=1  copy the back buffer into the mirror and straight back
+///   `FC3_TAA_BLIT=1`  copy the back buffer into the mirror and straight back
 ///                   again, touching no pipeline state and drawing nothing.
-///   FC3_TAA_RB=1    log the mean of every byte lane of three resources on a few
+///   `FC3_TAA_RB=1`    log the mean of every byte lane of three resources on a few
 ///                   sampled frames: the mirror after copy-in, the render target
 ///                   after the draw, and the back buffer after copy-back.
 ///
 /// PASS black => the copy or the state save/restore is at fault.
-/// BLIT black => CopyResource against the swapchain back buffer is at fault.
+/// BLIT black => `CopyResource` against the swapchain back buffer is at fault.
 /// Both clean => the temporal math (history, clamp, blend) is at fault.
 ///
 /// The readback is the decisive one: a screenshot cannot tell "the copy never
 /// landed" from "the shader produced black", but the mean of the mirror's bytes
-/// can. All-zero mirror mean with a visible game frame means CopyResource is not
+/// can. All-zero mirror mean with a visible game frame means `CopyResource` is not
 /// bringing the back buffer's pixels into our texture at all.
 fn diag_pass() -> bool {
     crate::cfg::diag_pass()
@@ -2098,10 +2098,10 @@ fn diag_blit() -> bool {
     crate::cfg::diag_blit()
 }
 
-/// Structural bisection for the present-path fault. When FC3_TAA_NOSTATE=1,
-/// save_state is not called at all and both restore_state calls are skipped, so
+/// Structural bisection for the present-path fault. When `FC3_TAA_NOSTATE=1`,
+/// `save_state` is not called at all and both `restore_state` calls are skipped, so
 /// nothing between those two points runs. A crash that disappears here lives in
-/// that pair; one that survives is somewhere earlier in on_present.
+/// that pair; one that survives is somewhere earlier in `on_present`.
 /// Known cost: the game's pipeline state is left as our resolve left it, which is
 /// fine for answering "does it still crash" and wrong for judging rendering.
 fn nostate() -> bool {
@@ -2117,7 +2117,7 @@ fn diag_readback() -> bool {
 /// The grayscale diagnostic showed the SRV reads 1.0 across the whole in-world frame,
 /// which has two causes that call for opposite fixes: the resource genuinely holds the
 /// cleared value and is never written, or it is written and the typeless view does not
-/// expose the depth bits. CopyResource into a staging texture of the same format and
+/// expose the depth bits. `CopyResource` into a staging texture of the same format and
 /// reading the bytes bypasses the SRV, the sampler and the shader, so it separates them.
 fn diag_rawdepth() -> bool {
     crate::cfg::diag_rawdepth()
@@ -2176,7 +2176,7 @@ fn diag_mode() -> &'static str {
 
 
 
-/// The frames to read back, from the shared cfg (seeded from FC3_TAA_RBFRAMES,
+/// The frames to read back, from the shared cfg (seeded from `FC3_TAA_RBFRAMES`,
 /// comma-separated, or the default spread; the HUD can edit the list at runtime).
 ///
 /// The default list only reaches frame 299, which in-game is a couple of seconds in —
@@ -2186,7 +2186,7 @@ fn diag_mode() -> &'static str {
 ///
 /// Readback stalls the pipeline, so it is bounded and spread out: the first few
 /// resolves show whether anything ever lands, later ones show whether it survives
-/// accumulation. Callers gate on diag_readback() first, so the small per-call
+/// accumulation. Callers gate on `diag_readback()` first, so the small per-call
 /// allocation only happens when readback is on.
 /// Frame at which a HUD-triggered readback window opens, and the value readback
 /// had when it was last checked. The compiled default list only reaches the splash
@@ -2223,7 +2223,7 @@ fn note_swapchain(swapchain: *mut c_void) {
     }
 }
 
-/// The pause state itself lives in the shared section (camera.rs OFF_TAA_OFF), because
+/// The pause state itself lives in the shared section (camera.rs `OFF_TAA_OFF`), because
 /// the jitter patcher and the resolve sit on different hook paths and must not disagree
 /// about it. Kept apart from ENABLED, whose value is also what the startup log reports,
 /// so that line cannot come to lie about how the run was launched.
@@ -2257,7 +2257,7 @@ pub fn history_valid() -> bool {
     HIST_VALID.load(Ordering::Relaxed)
 }
 
-/// DEPTH_MODE: 0 undecided, 1 no usable depth, 2 usable. Kept as the raw number
+/// `DEPTH_MODE`: 0 undecided, 1 no usable depth, 2 usable. Kept as the raw number
 /// plus a name so the HUD can show both without re-deriving the mapping.
 pub fn depth_mode() -> u32 {
     DEPTH_MODE.load(Ordering::Relaxed)
@@ -2336,7 +2336,7 @@ pub(crate) unsafe fn vt(obj: *mut c_void) -> *mut *mut c_void {
 }
 
 /// Crashlog resolve-span marker: logs "resolve begin" on construction and
-/// "resolve end" on drop, so every early return in on_present still closes the
+/// "resolve end" on drop, so every early return in `on_present` still closes the
 /// span and the trace shows how far each frame's resolve got. Returns None when
 /// the trace is off, so a disabled build pays nothing beyond the check.
 struct ResolveSpan;
@@ -2458,7 +2458,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
 
 /// Diagnostic shaders are optional: if one fails to create, the real resolve is
 /// still usable and the diag mode simply falls back to it. So this never makes
-/// create_shaders fail.
+/// `create_shaders` fail.
 unsafe fn create_diag_shaders(dev: *mut c_void) {
     let fvs: CreateShaderFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_VS));
     let fps: CreateShaderFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_PS));
@@ -2499,7 +2499,7 @@ unsafe fn create_diag_shaders(dev: *mut c_void) {
 
 /// Vertex buffer + input layout for the DIAG=vb isolation mode: the same
 /// fullscreen triangle as diagconst, but with the corners fetched as a POS
-/// attribute instead of generated from SV_VertexID.
+/// attribute instead of generated from `SV_VertexID`.
 ///
 /// The input signature is taken from the diagvb VS bytecode itself. An earlier
 /// attempt built a layout from a 64-byte all-zero dummy blob, which produced a
@@ -2701,8 +2701,8 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
 }
 
 /// Try to get an SRV of the game's depth texture. Only TYPELESS depth formats
-/// can be read back, so this usually fails for a plain D24_UNORM_S8_UINT or
-/// D32_FLOAT buffer — that is expected, not an error.
+/// can be read back, so this usually fails for a plain `D24_UNORM_S8_UINT` or
+/// `D32_FLOAT` buffer — that is expected, not an error.
 unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
     if DEPTH_MODE.load(Ordering::Relaxed) != 0 {
         return;
@@ -2985,9 +2985,9 @@ unsafe fn seed_hist_copy(ctx: *mut c_void) {
 /// return it, so the resolve shader can sample the current frame.
 ///
 /// We cannot make an SRV of the back buffer itself. The swapchain creates its
-/// buffers with D3D11_BIND_RENDER_TARGET only and no D3D11_BIND_SHADER_RESOURCE,
-/// and CreateShaderResourceView validates the bind flags, so it answers
-/// E_INVALIDARG (0x80070057) however correct the view descriptor is. The
+/// buffers with `D3D11_BIND_RENDER_TARGET` only and no `D3D11_BIND_SHADER_RESOURCE`,
+/// and `CreateShaderResourceView` validates the bind flags, so it answers
+/// `E_INVALIDARG` (0x80070057) however correct the view descriptor is. The
 /// history textures here use a byte-identical descriptor and succeed, which is
 /// what isolates the cause to the resource rather than the descriptor.
 ///
@@ -3052,9 +3052,9 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     true
 }
 
-/// The mod-3 raw-frame ring for the cyclic accumulation. BIND_SHADER_RESOURCE only (never
+/// The mod-3 raw-frame ring for the cyclic accumulation. `BIND_SHADER_RESOURCE` only (never
 /// a render target), byte-identical descriptor to the source mirror; released and
-/// recreated whenever size/format change, matching ensure_source's invalidation.
+/// recreated whenever size/format change, matching `ensure_source`'s invalidation.
 unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     if RING_W.load(Ordering::Relaxed) == w
         && RING_H.load(Ordering::Relaxed) == h
@@ -3103,7 +3103,7 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
 }
 
 /// Push this present's previous-frame view-projection (transposed) into the ring history,
-/// newest first, so VP_HIST[0..3] describes frames k-1, k-2, k-3.
+/// newest first, so `VP_HIST`[0..3] describes frames k-1, k-2, k-3.
 fn push_vp_hist(vp_prev: &[[f32; 4]; 4]) {
     let t = transpose_for_hlsl(*vp_prev);
     let mut h = VP_HIST
@@ -3120,7 +3120,7 @@ fn cyclic_enabled() -> bool {
 }
 
 /// The SRV-only texture that carries history when `FC3_TAA_HISTCOPY` is on. Created
-/// with BIND_SHADER_RESOURCE alone, so it can never be bound as a render target and the
+/// with `BIND_SHADER_RESOURCE` alone, so it can never be bound as a render target and the
 /// driver never has to reconcile a write with a read of the same resource.
 unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let tex = HIST_COPY_TEX.load(Ordering::Relaxed);
@@ -3190,12 +3190,12 @@ unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
 
 /// Map a tiny texture two different ways and report both HRESULTs.
 ///
-/// Readback on the real staging texture answers E_INVALIDARG for both
-/// D3D11_MAP_READ and D3D11_MAP_READ_WRITE even though GetDesc confirms a valid
-/// USAGE_STAGING descriptor, and Map's vtable slot and signature are both
+/// Readback on the real staging texture answers `E_INVALIDARG` for both
+/// `D3D11_MAP_READ` and `D3D11_MAP_READ_WRITE` even though `GetDesc` confirms a valid
+/// `USAGE_STAGING` descriptor, and Map's vtable slot and signature are both
 /// verified against d3d11.h. So the question is no longer "is my call right" but
-/// "which kind of texture can this device map at all". A 4x4 USAGE_STAGING
-/// texture and a 4x4 USAGE_DEFAULT texture with CPU_ACCESS_READ separate those
+/// "which kind of texture can this device map at all". A 4x4 `USAGE_STAGING`
+/// texture and a 4x4 `USAGE_DEFAULT` texture with `CPU_ACCESS_READ` separate those
 /// two answers without touching the game.
 unsafe fn map_selftest(dev: *mut c_void) {
     let mut ctx = std::ptr::null_mut();
@@ -3269,7 +3269,7 @@ unsafe fn map_selftest(dev: *mut c_void) {
     }
 }
 
-/// Ground-truth CPU dump (diagnostics only, FC3_TAA_S58CAP): copy `tex` through
+/// Ground-truth CPU dump (diagnostics only, `FC3_TAA_S58CAP)`: copy `tex` through
 /// a staging texture in its own format and write the raw bytes to a .bin next
 /// to the format meta, for offline inspection. The distinct/dominant statistics
 /// proved not trustworthy enough to judge capture content by themselves, so the
@@ -3391,7 +3391,7 @@ fn small_distinct(bytes: &[u8], pitch: usize, w: usize, h: usize) -> usize {
     seen.len()
 }
 
-/// A USAGE_STAGING texture matching `fmt` at `w`x`h`, for readback only.
+/// A `USAGE_STAGING` texture matching `fmt` at `w`x`h`, for readback only.
 unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let tex = STAGING_TEX.load(Ordering::Relaxed);
     if !tex.is_null()
@@ -3451,7 +3451,7 @@ unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
 /// Copy `tex` into the staging texture and log the mean and maximum of each of
 /// its four byte lanes.
 ///
-/// This exists because CopyResource returns void: a normal return proves nothing
+/// This exists because `CopyResource` returns void: a normal return proves nothing
 /// about whether pixels moved. A frame that looks black on screen can only be
 /// localised by reading bytes — an all-zero mirror while the game is visibly
 /// rendering means the copy never landed, while a non-zero mirror with a black
@@ -3769,7 +3769,7 @@ unsafe fn readback_stats(
 /// those two need opposite fixes.
 ///
 /// Byte-exact matching against pure primaries, not a nearest-colour search: the resolve
-/// runs with blending disabled (OMSetBlendState is passed a null state), so a written
+/// runs with blending disabled (`OMSetBlendState` is passed a null state), so a written
 /// pixel is exactly the colour the shader returned and 8-bit rounding cannot merge two
 /// reasons. Anything matching no reason is reported as `unmatched` rather than folded
 /// into a bucket, which is what keeps an undrawn render target from being misread as
@@ -3953,7 +3953,7 @@ struct SavedState {
 /// Step marker for `save_state`. The resolve died somewhere inside here with no
 /// further log line, and every slot it touches is verified correct, so the only
 /// way to tell "the call crashed" from "the call returned garbage" is to name
-/// each one on the way through. Gated on `trace` because save_state runs every
+/// each one on the way through. Gated on `trace` because `save_state` runs every
 /// frame and the log has a hard line budget.
 unsafe fn step(trace: bool, tag: &str) {
     if trace {
@@ -4327,17 +4327,17 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
 
 /// Resolve the device and immediate context for this call.
 ///
-/// FC3 builds its device through the D3D11CreateDevice exports, but its render
-/// swapchain comes through the DXGI factory (see dxgi_patch), so the code that
+/// FC3 builds its device through the `D3D11CreateDevice` exports, but its render
+/// swapchain comes through the DXGI factory (see `dxgi_patch`), so the code that
 /// already holds a swapchain must not assume the DEVICE/CTX statics were filled
 /// by the same call path — the smoketest builds the device through
-/// D3D11CreateDevice and the swapchain through the factory, which is exactly
+/// `D3D11CreateDevice` and the swapchain through the factory, which is exactly
 /// that split.
 ///
 /// Rather than rely on the statics, derive both from the swapchain we are
-/// already holding: IDXGISwapChain::GetDevice (slot 7) hands back the
-/// ID3D11Device, and ID3D11Device::GetImmediateContext (slot 40) the context.
-/// Both return AddRef'd pointers, which we keep for the lifetime of the
+/// already holding: `IDXGISwapChain::GetDevice` (slot 7) hands back the
+/// `ID3D11Device`, and `ID3D11Device::GetImmediateContext` (slot 40) the context.
+/// Both return `AddRef`'d pointers, which we keep for the lifetime of the
 /// process so the cache can never dangle.
 unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_void) {
     let mut dev = crate::DEVICE.load(Ordering::Relaxed);
@@ -4409,7 +4409,7 @@ struct ResolveRes {
 /// only the mirror at t0. The RT, blend, depth, rasteriser, viewport and scissor
 /// setup in the caller is identical in every mode, so a failure there narrows the
 /// cause to the copy chain or the state path rather than the temporal math.
-/// Returns (vs, ps, n_srvs, mode, diag).
+/// Returns (vs, ps, `n_srvs`, mode, diag).
 unsafe fn pick_resolve_shaders(use_depth: bool) -> (*mut c_void, *mut c_void, usize, &'static str, bool) {
     let mode = diag_mode();
     let diag = mode != "off";
@@ -4514,7 +4514,7 @@ unsafe fn log_resource_identity(r: &ResolveRes) {
 }
 
 /// Opening the vtdump window: dump the raw context slots around the getter block
-/// (caller gates on n < 3). VSGetConstantBuffers (72) is the one call in save_state
+/// (caller gates on n < 3). `VSGetConstantBuffers` (72) is the one call in `save_state`
 /// that dies on return, while its immediate neighbours 73..77 all return fine, so
 /// either the slot holds something that is not that function or the callee pops a
 /// different amount than we pushed. Pointers settle which: a data/zero slot vs a
@@ -4553,9 +4553,9 @@ unsafe fn vtdump_trace(ctx: *mut c_void) {
 /// Discriminator for the black-frame question (caller gates on n < 3). The
 /// readback after the setters reports zero viewports; reading them *before* we
 /// touch anything separates two very different stories:
-///   vp_before non-zero, vp_after zero -> our RSSetViewports is actively
+///   `vp_before` non-zero, `vp_after` zero -> our `RSSetViewports` is actively
 ///                                        clearing the state, so stop fighting.
-///   vp_before also zero               -> the game reaches Present with no
+///   `vp_before` also zero               -> the game reaches Present with no
 ///                                        viewport at all; setting one is
 ///                                        correct and the fault is elsewhere.
 unsafe fn trace_vp_before(ctx: *mut c_void) {
@@ -4596,7 +4596,7 @@ unsafe fn trace_vp_before(ctx: *mut c_void) {
 ///   green + magenta wedge-> both work, but the geometry still misses part.
 ///   black                -> the RT binding or the copy-back is broken, and the
 ///                           draw is irrelevant.
-/// ClearRenderTargetView is immune to culling, topology, vertex shaders and
+/// `ClearRenderTargetView` is immune to culling, topology, vertex shaders and
 /// input layout, so a green screen cannot be explained by any of those.
 unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void, mode: &str) {
     // Suppress the capture observer for this OM-state change only: binding the proxy
@@ -4629,7 +4629,7 @@ unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void, mode: 
 /// depth-stencil is unbound at this point, so the copy is not reading a resource
 /// that is simultaneously bound for writing.
 ///
-/// The lane means are not per-channel colour: R24G8_TYPELESS has an
+/// The lane means are not per-channel colour: `R24G8_TYPELESS` has an
 /// implementation-defined byte layout, so read them as "is any of this 0xFF" rather
 /// than as R/G/B. A cleared D24S8 gives 0xFF in every depth byte; a buffer the game
 /// actually wrote has structure and lower means.
@@ -4747,7 +4747,7 @@ unsafe fn diag_rawdepth_pass(dev: *mut c_void, ctx: *mut c_void, n: u32) {
 ///
 /// The resolve binds only VS and PS, so a tessellation or geometry stage the
 /// game left bound would still run on our draw. Unbind those stages for the
-/// duration of the resolve; restore_state re-binds them afterwards. Their
+/// duration of the resolve; `restore_state` re-binds them afterwards. Their
 /// SRVs, samplers and constant buffers are deliberately left alone: with no
 /// shader attached, they are inert. Only stages the game actually had bound are
 /// touched, so no NULL bind is issued where nothing was bound.
@@ -4874,7 +4874,7 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
 /// D3D11 nulls shader-resource slots automatically when a resource is bound as
 /// a render target or UAV, so "we set the SRV" is not proof it is still set.
 /// Read the slots back and log what actually survived (caller gates on n < 3).
-/// The getter hands back AddRef'd references, so they are released again here.
+/// The getter hands back `AddRef`'d references, so they are released again here.
 unsafe fn trace_srv_bind(
     ctx: *mut c_void,
     r: &ResolveRes,
@@ -4954,7 +4954,7 @@ unsafe fn bind_vb_il(ctx: *mut c_void, vb: *mut c_void, il: *mut c_void) -> bool
 
 /// Viewport and scissor are asserted *last*, immediately before the draw, so no
 /// intermediate call can clobber them. A degenerate scissor rect clips every
-/// pixel of a Draw while leaving ClearRenderTargetView untouched, which is
+/// pixel of a Draw while leaving `ClearRenderTargetView` untouched, which is
 /// exactly the "clear paints, draw does not" symptom being chased here.
 unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
     let v = vt(ctx);
@@ -5142,17 +5142,17 @@ unsafe fn trace_state_readback(
     release(ps_back);
 }
 
-/// ID3D11DeviceContext::Draw(VertexCount, StartVertexLocation). Both the
+/// `ID3D11DeviceContext::Draw(VertexCount`, `StartVertexLocation`). Both the
 /// diag and resolve shaders are a single oversized fullscreen triangle, so
 /// the count is 3 and there is no base offset.
 ///
-/// An earlier session passed (0, 0) after reading "SV_VertexID became 3, 4, 5"
+/// An earlier session passed (0, 0) after reading "`SV_VertexID` became 3, 4, 5"
 /// as proof that the second argument was not a vertex count. That observation
-/// is exactly correct D3D11 behaviour, not an anomaly: BaseVertexLocation is
+/// is exactly correct D3D11 behaviour, not an anomaly: `BaseVertexLocation` is
 /// *added* to the vertex index, so (0, 3) feeds 3, 4, 5 while drawing nothing,
 /// because the count was 0. The count was simply never set, which is why the
 /// context state read back perfect while the draw painted nothing and no error
-/// was logged. ClearRenderTargetView is unaffected by any of this, which
+/// was logged. `ClearRenderTargetView` is unaffected by any of this, which
 /// is what made "clear paints, draw does not" the surviving symptom.
 unsafe fn draw_resolve(ctx: *mut c_void, trace: bool) {
     let v = vt(ctx);
@@ -5167,8 +5167,8 @@ unsafe fn draw_resolve(ctx: *mut c_void, trace: bool) {
 
 /// With the gate on, hand this frame's result to the SRV-only history texture now,
 /// before anything samples it. This is the whole of the fix: the resolve keeps
-/// drawing into HIST_TEX, which is never sampled, and the next frame reads a texture
-/// that was only ever written by CopyResource and only ever sampled as an SRV.
+/// drawing into `HIST_TEX`, which is never sampled, and the next frame reads a texture
+/// that was only ever written by `CopyResource` and only ever sampled as an SRV.
 /// Then copy the resolved texture into the back buffer so the game's frame is
 /// what actually gets presented.
 unsafe fn copy_resolve_out(ctx: *mut c_void, surface: *mut c_void, render_tex: *mut c_void, trace: bool) {
@@ -5258,7 +5258,7 @@ unsafe fn report_camera(n: u32) {
     }
 }
 
-/// Called from thunk_present, before the frame is handed to DXGI.
+/// Called from `thunk_present`, before the frame is handed to DXGI.
 pub unsafe fn on_present(swapchain: *mut c_void) {
     if !enabled() {
         return;

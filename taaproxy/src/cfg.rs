@@ -122,21 +122,21 @@ pub const B_DUMPGATE: u32 = 1 << 16;
 /// Motion-correct cyclic accumulation (box over the jitter cycle, each ring slot
 /// reprojected). Off by default so the EMA resolve is untouched until verified.
 pub const B_CYCLIC: u32 = 1 << 17;
-/// QueryInterface probe (diagnostic): hooks slot 0 on every hooked context and
+/// `QueryInterface` probe (diagnostic): hooks slot 0 on every hooked context and
 /// device to catch extended-interface wrappers (ID3D11DeviceContext1..4 /
 /// ID3D11Device1..4) through which the engine might submit geometry past the
-/// base vtable hooks. Off by default; FC3_TAA_QIPROBE=1 enables it.
+/// base vtable hooks. Off by default; `FC3_TAA_QIPROBE=1` enables it.
 pub const B_QIPROBE: u32 = 1 << 18;
-/// s58-capture reproduction PoC (diagnostic): copies the back-buffer-sized depth
-/// candidate at every OMSetRenderTargets unbind with no verdict probe and no
+/// s58-capture reproduction `PoC` (diagnostic): copies the back-buffer-sized depth
+/// candidate at every `OMSetRenderTargets` unbind with no verdict probe and no
 /// readback sync, reproducing the two-DLL build's inside-the-window capture. Off by
-/// default; FC3_TAA_S58CAP=1 enables it.
+/// default; `FC3_TAA_S58CAP=1` enables it.
 pub const B_S58CAP: u32 = 1 << 19;
 /// Crash-investigation trace (diagnostic): entry/exit of every hooked D3D11
 /// method, DSV in/out transitions, capture src/dst pointers, readback HRESULTs,
 /// resolve begin/end and resource-destruction events, each stamped with the
 /// calling thread id, written to logs/crash.log outside the proxy.log budget.
-/// Off by default; FC3_TAA_CRASHLOG=1 enables it. Intended for the
+/// Off by default; `FC3_TAA_CRASHLOG=1` enables it. Intended for the
 /// `diagnostic` cargo profile (release + debug info), see Cargo.toml.
 pub const B_CRASHLOG: u32 = 1 << 20;
 
@@ -279,8 +279,8 @@ fn norm_sign(sign: f32) -> f32 {
 }
 
 /// Comma-separated frame list: each element trimmed, unparseable elements
-/// dropped, list capped at RBFRAMES_MAX. An empty or garbage string yields an
-/// empty list, which rb_frames() then reads as "use the defaults".
+/// dropped, list capped at `RBFRAMES_MAX`. An empty or garbage string yields an
+/// empty list, which `rb_frames()` then reads as "use the defaults".
 fn parse_frames(s: &str) -> Vec<u32> {
     s.split(',')
         .filter_map(|e| e.trim().parse::<u32>().ok())
@@ -462,8 +462,8 @@ fn set_flag(bit: u32, on: bool) {
     set_word(OFF_FLAGS_A, if on { cur | bit } else { cur & !bit });
 }
 
-/// Called once from lib.rs init(): the section is already initialised
-/// (shared() guarantees that on first map); this only logs what the run's
+/// Called once from lib.rs `init()`: the section is already initialised
+/// (`shared()` guarantees that on first map); this only logs what the run's
 /// settings are, so a captured log stays reproducible (plan §7).
 pub fn ensure_initialised() {
     static LOGGED: OnceLock<()> = OnceLock::new();
@@ -562,16 +562,16 @@ pub fn diag_rawdepth() -> bool { flag(B_RAWDEPTH) }
 pub fn diag_clear() -> bool { flag(B_CLEARDEPTH) }
 #[must_use]
 pub fn histcopy() -> bool { flag(B_HISTCOPY) }
-/// Motion-correct cyclic accumulation on/off (B_CYCLIC).
+/// Motion-correct cyclic accumulation on/off (`B_CYCLIC`).
 #[must_use]
 pub fn cyclic() -> bool { flag(B_CYCLIC) }
-/// QueryInterface probe on/off (B_QIPROBE, diagnostic).
+/// `QueryInterface` probe on/off (`B_QIPROBE`, diagnostic).
 #[must_use]
 pub fn qiprobe() -> bool { flag(B_QIPROBE) }
-/// s58-capture reproduction PoC on/off (B_S58CAP, diagnostic).
+/// s58-capture reproduction `PoC` on/off (`B_S58CAP`, diagnostic).
 #[must_use]
 pub fn s58cap() -> bool { flag(B_S58CAP) }
-/// Crash-investigation trace on/off (B_CRASHLOG, diagnostic).
+/// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
 #[must_use]
@@ -878,9 +878,9 @@ pub fn dump_arm_ms() -> Option<u64> {
     startup().dump_arm_ms
 }
 
-/// FC3_TAA_HUDTEST: open the HUD at load. Temporary verification hook — the
+/// `FC3_TAA_HUDTEST`: open the HUD at load. Temporary verification hook — the
 /// render path cannot be exercised from a script because F10 needs a real
-/// keypress (GetAsyncKeyState ignores injected keys).
+/// keypress (`GetAsyncKeyState` ignores injected keys).
 #[must_use]
 pub fn hudtest() -> bool {
     startup().hudtest

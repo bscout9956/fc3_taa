@@ -18,13 +18,13 @@
 //!
 //! Stage history: pure forwarding first (stage 1), in-place vtable hooks for
 //! discovery logging (stage 2a), and the temporal resolve in `taa` (stage 3b),
-//! gated on FC3_TAA=1 and driven from thunk_present. FC3 creates its device
+//! gated on `FC3_TAA=1` and driven from `thunk_present`. FC3 creates its device
 //! through D3D11CreateDevice/D3D11CreateDeviceAndSwapChain but builds its
-//! render swapchain through the DXGI factory's CreateSwapChain slot 10 —
+//! render swapchain through the DXGI factory's `CreateSwapChain` slot 10 —
 //! reached via the `dxgi_patch` detour — and both paths funnel into
-//! thunk_present. Slot numbers verified from the local Windows SDK
-//! 10.0.26100.0 headers with tools/vtslot.py. Note: ID3D11DeviceContext has NO
-//! OMSetDepthStencilView — the DSV arrives via OMSetRenderTargets (slot 33).
+//! `thunk_present`. Slot numbers verified from the local Windows SDK
+//! 10.0.26100.0 headers with tools/vtslot.py. Note: `ID3D11DeviceContext` has NO
+//! `OMSetDepthStencilView` — the DSV arrives via `OMSetRenderTargets` (slot 33).
 
 use std::ffi::{c_void, CStr};
 use std::path::PathBuf;
@@ -89,14 +89,14 @@ const PAGE_GUARD: u32 = 0x100;
 
 /// True when every page of [ptr, ptr+len) is committed and readable.
 ///
-/// A mapped pointer can outlive its backing: `res_byte_width` caches ByteWidth per
+/// A mapped pointer can outlive its backing: `res_byte_width` caches `ByteWidth` per
 /// resource address and the cache is never invalidated, so when the streaming system
 /// frees a buffer and a new resource lands on the same address, the cached width can
 /// exceed the real mapping. The `len >= MIN_LEN` guard then passes on the stale width
 /// and the 156-float camera read walks off the end — `0xc0000005` at ptr+0x200, first
-/// 512 bytes committed (dump farcry3_d3d11.exe.13164.dmp, cached width 6276). The
+/// 512 bytes committed (dump `farcry3_d3d11.exe.13164.dmp`, cached width 6276). The
 /// check is page-granular, which is exactly the granularity faults happen at, and it
-/// costs one VirtualQuery per region before any read touches it.
+/// costs one `VirtualQuery` per region before any read touches it.
 pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     if ptr == 0 || len == 0 {
         return false;
@@ -195,20 +195,20 @@ fn our_module_dir() -> PathBuf {
 // generation watch lives in logger.rs.
 static DUMP_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
-/// Call tracing (map / omset_rt / vscbs / pscbs / present). Off by default: in a
+/// Call tracing (map / `omset_rt` / vscbs / pscbs / present). Off by default: in a
 /// 60 s run these outnumbered the constant-buffer dumps about 9:1 and spent the
 /// whole line budget in the menu, leaving the in-game window empty. Set
-/// FC3_TAA_VERBOSE=1 to trace them; the hex dumps are unaffected.
+/// `FC3_TAA_VERBOSE=1` to trace them; the hex dumps are unaffected.
 pub(crate) fn verbose() -> bool {
     cfg::verbose()
 }
 
 /// Whether Map/Unmap byte tracing is on. Off by default: Far Cry 3 Unmaps
 /// textures constantly while streaming, and each such Unmap used to cost a
-/// mutex pair plus a COM QueryInterface that always failed (a texture is not an
-/// ID3D11Buffer), and the failure was never cached. Measured on the native
+/// mutex pair plus a COM `QueryInterface` that always failed (a texture is not an
+/// `ID3D11Buffer`), and the failure was never cached. Measured on the native
 /// chain: hooks on = 7.7 FPS mean, Map/Unmap skipped = 127.1, no-proxy
-/// baseline = 126.3. Set FC3_TAA_DUMP=1 to restore the dumps used to hunt
+/// baseline = 126.3. Set `FC3_TAA_DUMP=1` to restore the dumps used to hunt
 /// camera matrices.
 pub(crate) fn dump_trace() -> bool {
     cfg::dump_trace()
@@ -266,7 +266,7 @@ pub(crate) static LAST_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mu
 /// correctness.
 pub(crate) const RES_MAP_CAP: usize = 8192;
 
-/// Cap-and-clear a pointer-keyed map before mutating (see RES_MAP_CAP).
+/// Cap-and-clear a pointer-keyed map before mutating (see `RES_MAP_CAP`).
 pub(crate) fn cap_clear<V>(g: &mut std::collections::HashMap<usize, V>) {
     if g.len() >= RES_MAP_CAP {
         g.clear();
@@ -307,8 +307,8 @@ pub(crate) fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
 ///
 /// The camera decode finds roughly twenty buffers per frame carrying camera-shaped data,
 /// and they are not all the same camera — probes, and more than one projection at the
-/// camera's own position. A resource that was bound at VSSetConstantBuffers or
-/// PSSetConstantBuffers is one the driver actually consumed for a draw, which separates
+/// camera's own position. A resource that was bound at `VSSetConstantBuffers` or
+/// `PSSetConstantBuffers` is one the driver actually consumed for a draw, which separates
 /// the camera the game rendered with from ones it merely uploaded.
 #[must_use]
 pub fn res_bound_at_stage(res: usize) -> bool {
@@ -347,7 +347,7 @@ pub(crate) fn cb_dump_count() -> &'static Mutex<std::collections::HashMap<usize,
 // a gameplay frame's geometry passes were covered.
 pub(crate) static CB_DUMP_TOTAL: AtomicU32 = AtomicU32::new(8000);
 /// Separate reserve for the widened set — buffers CB-sized but never seen bound at a
-/// hooked stage. Kept apart from CB_DUMP_TOTAL so the known CBs cannot starve it.
+/// hooked stage. Kept apart from `CB_DUMP_TOTAL` so the known CBs cannot starve it.
 pub(crate) static CAND_DUMP_TOTAL: AtomicU32 = AtomicU32::new(6000);
 /// Dumps permitted before the operator presses F10, so startup and resize constant
 /// buffers — where the projection matrix is written — are not skipped by the gate.
@@ -357,7 +357,7 @@ pub(crate) static EARLY_DUMP_TOTAL: AtomicU32 = AtomicU32::new(4000);
 pub(crate) static MAP_TYPE_SEEN: AtomicU32 = AtomicU32::new(0);
 /// Reserve for promoted ("hot") buffers — those already seen carrying matrix structure.
 pub(crate) static HOT_DUMP_TOTAL: AtomicU32 = AtomicU32::new(20000);
-/// UpdateSubresource dumps per destination resource. At 8 the per-frame camera
+/// `UpdateSubresource` dumps per destination resource. At 8 the per-frame camera
 /// update of a long-lived CB is visible only for its first eight uploads, which all
 /// land during load; a gameplay capture then sees no CB uploads whatsoever.
 pub(crate) static USR_DUMP_PER_RES: AtomicU32 = AtomicU32::new(8);
@@ -421,7 +421,7 @@ pub(crate) unsafe fn fnv1a(ptr: *const u8, n: usize) -> u64 {
     h
 }
 
-/// True when this resource has now repeated the same bytes STATIC_REPEAT_LIMIT times
+/// True when this resource has now repeated the same bytes `STATIC_REPEAT_LIMIT` times
 /// in a row. Any change resets the run, so a buffer that alternates keeps dumping.
 pub(crate) fn repeat_static(res: usize, sig: u64) -> bool {
     let mut run = cb_static_run().lock().unwrap();
@@ -567,7 +567,7 @@ pub(crate) fn now_ms() -> u64 {
 static RES_SIZE: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 
 /// Exact readable byte count for a mapped D3D11 buffer. None when the resource is
-/// not a buffer (textures carry no ByteWidth) or the QI/GetDesc fails — callers
+/// not a buffer (textures carry no `ByteWidth`) or the QI/GetDesc fails — callers
 /// must then skip the dump rather than guess a length.
 pub(crate) unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
     if res.is_null() {

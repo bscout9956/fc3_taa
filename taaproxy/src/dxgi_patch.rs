@@ -8,12 +8,12 @@
 //! at init it loads the real `dxgi.dll` by full path and replaces the first
 //! five bytes of each `CreateDXGIFactory*` export with a jmp to the thunk
 //! below. Each thunk runs the original prologue from a trampoline, forwards
-//! to the native export, and hooks the returned factory's CreateSwapChain
+//! to the native export, and hooks the returned factory's `CreateSwapChain`
 //! slot via `hooks::hook_factory`.
 //!
 //! All three exports start with the classic position-independent prologue
 //! `8B FF 55 8B EC` (mov edi,edi; push ebp; mov ebp,esp), verified against
-//! the local SysWOW64\dxgi.dll (10.0.26100.x, md5 matches the WinSxS copy).
+//! the local SysWOW64\dxgi.dll (10.0.26100.x, md5 matches the `WinSxS` copy).
 //! The prologue is copied verbatim into the trampoline, so nothing needs
 //! relocation. Any other prologue is refused with a log line and that export
 //! stays unpatched — the factory hook then never installs, which the in-game

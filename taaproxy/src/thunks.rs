@@ -30,7 +30,7 @@ use crate::{
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
 /// Unmaps skipped because the recorded width exceeds the readable mapping (stale
-/// res_byte_width cache after resource-address reuse).
+/// `res_byte_width` cache after resource-address reuse).
 static BADMAP_N: AtomicU32 = AtomicU32::new(0);
 
 static DSVCREATE_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -101,8 +101,8 @@ type UpdateSubresFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *
 type PscbFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
 type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT;
 
-/// d3d11.h:1283 D3D11_MAP_FLAG_DO_NOT_WAIT. A flag OR'd into the map type, not a type
-/// of its own, so it has to be masked off before comparing against D3D11_MAP values.
+/// d3d11.h:1283 `D3D11_MAP_FLAG_DO_NOT_WAIT`. A flag OR'd into the map type, not a type
+/// of its own, so it has to be masked off before comparing against `D3D11_MAP` values.
 const D3D11_MAP_DO_NOT_WAIT: u32 = 0x0010_0000;
 /// One-shot log for a camera-shaped buffer that arrived through a read-only mapping.
 static READMAP_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -123,15 +123,15 @@ struct D3D11Box {
 // this keeps that visible in the log without repeating a line per frame.
 static NO_SIZE_LOGGED: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
 
-/// Byte count the caller's source array must hold for an UpdateSubresource,
-/// derived from the box extents and row pitch (d3d11.h UpdateSubresource layout:
-/// `depth` slices of `rows` rows, row_pitch bytes each). None when the box is
+/// Byte count the caller's source array must hold for an `UpdateSubresource`,
+/// derived from the box extents and row pitch (d3d11.h `UpdateSubresource` layout:
+/// `depth` slices of `rows` rows, `row_pitch` bytes each). None when the box is
 /// null (whole subresource, extents unknown), the row pitch is zero (tightly
 /// packed, pixel size unknown), or the extents are empty.
 ///
 /// A null box is recoverable for buffers: the whole subresource is copied
-/// tightly packed, so the source array is exactly ByteWidth long. That case is
-/// handled by the caller via res_byte_width, not here — the box alone cannot
+/// tightly packed, so the source array is exactly `ByteWidth` long. That case is
+/// handled by the caller via `res_byte_width`, not here — the box alone cannot
 /// tell us the element size.
 fn subresource_byte_bound(p_dst_box: *const c_void, row_pitch: u32) -> Option<usize> {
     if p_dst_box.is_null() || row_pitch == 0 {
@@ -376,13 +376,13 @@ unsafe fn ml_summary() {
     );
 }
 
-/// Budget for the "mapped buffer we could not size" probe in thunk_unmap.
+/// Budget for the "mapped buffer we could not size" probe in `thunk_unmap`.
 static PROBE_NOSIZE: AtomicU64 = AtomicU64::new(0);
-/// Budget for the UpdateSubresource camera probe in thunk_update_subresource.
+/// Budget for the `UpdateSubresource` camera probe in `thunk_update_subresource`.
 static PROBE_USR: AtomicU64 = AtomicU64::new(0);
-/// Proof the UpdateSubresource probe's filter is actually reached.
+/// Proof the `UpdateSubresource` probe's filter is actually reached.
 static PROBE_USR_SEEN: AtomicU64 = AtomicU64::new(0);
-/// Budget for the "why was this 896-byte buffer rejected" explanation in thunk_unmap.
+/// Budget for the "why was this 896-byte buffer rejected" explanation in `thunk_unmap`.
 static EXPLAIN_N: AtomicU64 = AtomicU64::new(0);
 /// Unmap calls since the last persistent-mapping scan.
 static PROBE_SCAN: AtomicU64 = AtomicU64::new(0);
@@ -717,8 +717,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     clt!("exit OMSetRenderTargets");
 }
 
-/// Inner capture-observer callback of the chained OMSetRenderTargets pair
-/// (see hooks::chain_capture_observer). Runs AFTER the outer `thunk_omset_rt`
+/// Inner capture-observer callback of the chained `OMSetRenderTargets` pair
+/// (see `hooks::chain_capture_observer`). Runs AFTER the outer `thunk_omset_rt`
 /// has queued its snapshot/probe GPU work, so this probe lands at the shifted
 /// GPU-timeline phase the two-image build observed by accident — the phase that
 /// read written scene depth (`[omic]` evidence, Phase-2 topology reproduction).
@@ -1343,7 +1343,7 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
 
 type ReleaseFn = unsafe extern "system" fn(*mut c_void);
 
-/// Crashlog identity for a texture being released. GetDesc is read-only and safe
+/// Crashlog identity for a texture being released. `GetDesc` is read-only and safe
 /// while the object is still alive inside its own Release call; a null vtable —
 /// the freed-object shape this trace hunts for — degrades to the pointer instead
 /// of faulting here.
@@ -1362,8 +1362,8 @@ unsafe fn tex_identity(p: *mut c_void) -> String {
     )
 }
 
-/// Crashlog only (installed from thunk_create_texture2d while the trace is on):
-/// logs every ID3D11Texture2D destruction with its identity and thread, then
+/// Crashlog only (installed from `thunk_create_texture2d` while the trace is on):
+/// logs every `ID3D11Texture2D` destruction with its identity and thread, then
 /// forwards to the native Release.
 pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) {
     crashlog::line(format!("release tex={:p} {}", this, tex_identity(this)));
@@ -1371,14 +1371,14 @@ pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) {
     f(this)
 }
 
-/// Crashlog only (installed from thunk_create_dsv while the trace is on).
+/// Crashlog only (installed from `thunk_create_dsv` while the trace is on).
 pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) {
     crashlog::line(format!("release dsv={this:p}"));
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_DSV.load(Ordering::Relaxed));
     f(this)
 }
 
-/// [dsv2] Log every context the device hands out via GetImmediateContext and
+/// [dsv2] Log every context the device hands out via `GetImmediateContext` and
 /// observation-hook it. The returned context may carry a heap vtable (the first
 /// one does), so the vtable is logged with it.
 // SRV creation and binding: the engine sampling its own depth is the moment the
@@ -1437,7 +1437,7 @@ pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx
 }
 
 /// [dsv2] Same for deferred contexts: the renderer may bind on a deferred context
-/// and execute via ExecuteCommandList, which no existing hook observes.
+/// and execute via `ExecuteCommandList`, which no existing hook observes.
 pub(crate) unsafe extern "system" fn thunk_create_deferred(
     this: *mut c_void,
     flags: u32,
@@ -2065,7 +2065,7 @@ pub(crate) unsafe extern "system" fn w_thunk_get_imm_ctx(
     hr
 }
 
-/// (DrawIndexed, DrawIndexedInstanced, OMSetRT, ECL, CreateDeferred, GetImmCtx)
+/// (`DrawIndexed`, `DrawIndexedInstanced`, `OMSetRT`, ECL, `CreateDeferred`, `GetImmCtx`)
 /// seen on extended-interface wrappers.
 pub(crate) fn wrap_stats() -> (u64, u64, u64, u64, u64, u64) {
     (
