@@ -336,7 +336,7 @@ unsafe fn init_shared() -> Option<*mut u8> {
     if v.is_null() {
         None
     } else {
-        Some(v as *mut u8)
+        Some(v.cast::<u8>())
     }
 }
 
@@ -370,7 +370,7 @@ unsafe fn rd(p: *mut u8, off: usize) -> u32 {
 }
 
 unsafe fn wr(p: *mut u8, off: usize, v: u32) {
-    ptr::write_volatile(p.add(off) as *mut u32, v)
+    ptr::write_volatile(p.add(off).cast::<u32>(), v)
 }
 
 /// Read word `off`. Falls back to the per-image copy when no section exists.

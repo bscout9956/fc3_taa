@@ -188,7 +188,7 @@ pub(crate) unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
 }
 
 pub(crate) unsafe fn write_u32(p: *mut u8, off: usize, v: u32) {
-    ptr::write_volatile(p.add(off) as *mut u32, v)
+    ptr::write_volatile(p.add(off).cast::<u32>(), v)
 }
 
 unsafe fn read_u64(p: *mut u8, off: usize) -> u64 {
@@ -196,7 +196,7 @@ unsafe fn read_u64(p: *mut u8, off: usize) -> u64 {
 }
 
 unsafe fn write_u64(p: *mut u8, off: usize, v: u64) {
-    ptr::write_volatile(p.add(off) as *mut u64, v)
+    ptr::write_volatile(p.add(off).cast::<u64>(), v)
 }
 
 unsafe fn read_f32(p: *mut u8, off: usize) -> f32 {
@@ -204,7 +204,7 @@ unsafe fn read_f32(p: *mut u8, off: usize) -> f32 {
 }
 
 unsafe fn write_f32(p: *mut u8, off: usize, v: f32) {
-    ptr::write_volatile(p.add(off) as *mut f32, v)
+    ptr::write_volatile(p.add(off).cast::<f32>(), v)
 }
 
 unsafe fn init_shared() -> Option<*mut u8> {
@@ -217,7 +217,7 @@ unsafe fn init_shared() -> Option<*mut u8> {
     if v.is_null() {
         None
     } else {
-        Some(v as *mut u8)
+        Some(v.cast::<u8>())
     }
 }
 
@@ -401,7 +401,7 @@ unsafe fn subscribe() -> Option<Camera> {
 /// persistent-mapping probe runs into.
 pub unsafe fn explain(data: &[u8]) -> String {
     let nf = data.len() / 4;
-    let f = std::slice::from_raw_parts(data.as_ptr() as *const f32, nf);
+    let f = std::slice::from_raw_parts(data.as_ptr().cast::<f32>(), nf);
     let head: Vec<String> = (0..8.min(nf))
         .map(|i| format!("{:08x}", f[i].to_bits()))
         .collect();
@@ -423,7 +423,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     }
     let nf = data.len() / 4;
     // SAFETY: `data` is a live mapped buffer of at least nf*4 bytes; f32 is Pod.
-    let f = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const f32, nf) };
+    let f = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<f32>(), nf) };
 
     // Constant-buffer-shaped buffers only. The question this answers is whether such a
     // buffer is ever written at all: the first Unmap of several 896-byte buffers reads

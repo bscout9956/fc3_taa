@@ -2328,7 +2328,7 @@ fn env_enabled() -> bool {
 // ---------------------------------------------------------------------------
 
 pub(crate) unsafe fn vt(obj: *mut c_void) -> *mut *mut c_void {
-    *(obj as *mut *mut *mut c_void)
+    *obj.cast::<*mut *mut c_void>()
 }
 
 /// Crashlog resolve-span marker: logs "resolve begin" on construction and
@@ -3246,7 +3246,7 @@ unsafe fn map_selftest(dev: *mut c_void) {
             0,
             MAP_READ,
             0,
-            &raw mut msr as *mut c_void,
+            (&raw mut msr).cast::<c_void>(),
         );
         log::info!(
             "taa: [maptest] {name} create=0x0 Map(READ) hr={} data={} pitch={}",
@@ -3305,7 +3305,7 @@ unsafe fn dump_tex_bin(
         0,
         MAP_READ,
         0,
-        &raw mut msr as *mut c_void,
+        (&raw mut msr).cast::<c_void>(),
     );
     if hr != 0 || msr.data.is_null() {
         log::info!("taa: [dump] {name} map hr={}", hr_name(hr));
@@ -3540,7 +3540,7 @@ unsafe fn readback_stats(
         0,
         MAP_READ,
         0,
-        &raw mut msr as *mut c_void,
+        (&raw mut msr).cast::<c_void>(),
     );
     if hr != 0 || msr.data.is_null() {
         let hr_read = hr;
@@ -3555,7 +3555,7 @@ unsafe fn readback_stats(
             0,
             MAP_READ_WRITE,
             0,
-            &raw mut msr as *mut c_void,
+            (&raw mut msr).cast::<c_void>(),
         );
         log::info!(
             "taa: [rb] {label} Map(READ) hr={} Map(READ_WRITE) hr={}",
@@ -3803,7 +3803,7 @@ unsafe fn readback_reason_hist(
         0,
         MAP_READ,
         0,
-        &raw mut msr as *mut c_void,
+        (&raw mut msr).cast::<c_void>(),
     );
     if hr != 0 || msr.data.is_null() {
         log::info!("taa: [hist] frame={frame} Map(READ) hr={} — no histogram", hr_name(hr));
@@ -4272,7 +4272,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     }
     std::ptr::copy_nonoverlapping(
         &raw const p,
-        data as *mut TaaParams,
+        data.cast::<TaaParams>(),
         std::mem::size_of::<TaaParams>(),
     );
 
@@ -5453,7 +5453,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                         0,
                         MAP_READ,
                         0,
-                        &raw mut msr as *mut c_void,
+                        (&raw mut msr).cast::<c_void>(),
                     );
                     if hr != 0 || msr.data.is_null() {
                         parts.push_str(&format!(" {}=map{}", i, hr_name(hr)));

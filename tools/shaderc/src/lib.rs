@@ -111,9 +111,9 @@ impl Compiler {
         if handle.is_null() {
             return Err(format!("LoadLibraryA({dll}) failed"));
         }
-        let p_compile = GetProcAddress(handle, b"D3DCompile\0".as_ptr() as *const c_char);
+        let p_compile = GetProcAddress(handle, b"D3DCompile\0".as_ptr().cast::<c_char>());
         let p_write =
-            GetProcAddress(handle, b"D3DWriteBlobToFile\0".as_ptr() as *const c_char);
+            GetProcAddress(handle, b"D3DWriteBlobToFile\0".as_ptr().cast::<c_char>());
         if p_compile.is_null() {
             return Err("GetProcAddress(D3DCompile) failed".to_string());
         }
@@ -189,13 +189,13 @@ impl Compiler {
                 let mut errs: *mut c_void = ptr::null_mut();
                 let hr = unsafe {
                     (self.compile)(
-                        src.as_ptr() as *const c_char,
+                        src.as_ptr().cast::<c_char>(),
                         src.len(),
                         src_name.as_ptr(),
                         defines.as_ptr(),
                         ptr::null_mut(),
-                        entry.as_ptr() as *const c_char,
-                        target.as_ptr() as *const c_char,
+                        entry.as_ptr().cast::<c_char>(),
+                        target.as_ptr().cast::<c_char>(),
                         0,
                         0,
                         &raw mut code,

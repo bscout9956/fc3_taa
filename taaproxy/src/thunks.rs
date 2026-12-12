@@ -137,7 +137,7 @@ fn subresource_byte_bound(p_dst_box: *const c_void, row_pitch: u32) -> Option<us
     if p_dst_box.is_null() || row_pitch == 0 {
         return None;
     }
-    let b = unsafe { *(p_dst_box as *const D3D11Box) };
+    let b = unsafe { *p_dst_box.cast::<D3D11Box>() };
     // D3D11_BOX right/bottom/back are EXCLUSIVE, not inclusive: MSDN states "the values
     // for right, bottom, and back are each one pixel past the end of the pixels that are
     // included in the box region". The +1 here therefore overestimated by a row and a
@@ -785,7 +785,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
         let n = (num_viewports.min(4)) as usize;
         let mut arr = [0u32; 24];
         for i in 0..n {
-            let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
+            let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6).cast::<[f32; 6]>()) };
             for j in 0..6 {
                 arr[i * 6 + j] = vp[j].to_bits();
             }
@@ -793,7 +793,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
         if seen_vp((arr, num_viewports)) {
             let mut s = format!("set_viewports n={num_viewports}");
             for i in 0..n {
-                let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
+                let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6).cast::<[f32; 6]>()) };
                 s.push_str(&format!(" [{i}]={vp:?}"));
             }
             log::debug!("{s}");
@@ -1162,7 +1162,7 @@ static SC_DESC_DUMPED: AtomicBool = AtomicBool::new(false);
 /// Record a freshly created swapchain and make sure its Present slot is wrapped.
 unsafe fn adopt_swapchain(sc: *mut c_void) {
     SWAPCHAIN.store(sc, Ordering::Relaxed);
-    let vtable = *(sc as *mut *mut c_void);
+    let vtable = *sc.cast::<*mut c_void>();
     if !vtable.is_null() && SC_VTABLE.load(Ordering::Relaxed) != vtable {
         // Record the vtable only once the slot is verified hooked; otherwise a
         // failed patch would mark this vtable done and never retry it.
@@ -1200,7 +1200,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     // covers either and stays inside both. Lets the layout above be checked
     // against real bytes instead of inferred.
     if !SC_DESC_DUMPED.swap(true, Ordering::Relaxed) {
-        let bytes = unsafe { std::slice::from_raw_parts(p_desc as *const u8, 48) };
+        let bytes = unsafe { std::slice::from_raw_parts(p_desc.cast::<u8>(), 48) };
         let mut s = String::with_capacity(48 * 3);
         for (i, b) in bytes.iter().enumerate() {
             s.push_str(&format!("{b:02x} "));
@@ -1232,7 +1232,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         );
     }
     let legacy: LegacySwapChainDesc =
-        unsafe { std::ptr::read(p_desc as *const LegacySwapChainDesc) };
+        unsafe { std::ptr::read(p_desc.cast::<LegacySwapChainDesc>()) };
     let desc1 = Desc1 {
         width: legacy.buffer.width,
         height: legacy.buffer.height,
@@ -1348,7 +1348,7 @@ type ReleaseFn = unsafe extern "system" fn(*mut c_void);
 /// the freed-object shape this trace hunts for — degrades to the pointer instead
 /// of faulting here.
 unsafe fn tex_identity(p: *mut c_void) -> String {
-    let vt = *(p as *mut *mut *mut c_void);
+    let vt = *p.cast::<*mut *mut c_void>();
     if vt.is_null() {
         return "desc=<null vtable>".to_string();
     }
@@ -1429,7 +1429,7 @@ pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx
         let ctx = *pp_ctx;
         let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 20 {
-            let vt = if ctx.is_null() { std::ptr::null_mut() } else { *(ctx as *mut *mut c_void) };
+            let vt = if ctx.is_null() { std::ptr::null_mut() } else { *ctx.cast::<*mut c_void>() };
             log::info!("getimmctx#{k} dev={this:p} ctx={ctx:p} vt={vt:p}");
         }
         ensure_obs_hooks(ctx);
@@ -1878,7 +1878,7 @@ fn wrap_orig(this: *mut c_void, slot: usize) -> *mut c_void {
 
 /// Hook a wrapper object's vtable for the given interface family.
 unsafe fn hook_wrapper(out: *mut c_void, is_ctx: bool) {
-    let vt = *(out as *mut *mut c_void);
+    let vt = *out.cast::<*mut c_void>();
     if vt.is_null() {
         return;
     }

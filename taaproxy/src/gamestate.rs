@@ -54,7 +54,7 @@ fn game_base() -> usize {
     }
     INIT.call_once(|| {
         let name = b"FC3_d3d11.dll\0";
-        let h = unsafe { GetModuleHandleA(name.as_ptr() as *const c_char) };
+        let h = unsafe { GetModuleHandleA(name.as_ptr().cast::<c_char>()) };
         if !h.is_null() {
             BASE.store(h as usize as u32, Ordering::Relaxed);
         }

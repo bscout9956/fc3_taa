@@ -324,7 +324,7 @@ pub unsafe fn note_hwnd(p_desc: *const c_void) {
     if p_desc.is_null() {
         return;
     }
-    let desc = unsafe { std::ptr::read(p_desc as *const ScDesc) };
+    let desc = unsafe { std::ptr::read(p_desc.cast::<ScDesc>()) };
     let hwnd = desc.output_window;
     if hwnd.is_null() || !HUD_HWND.load(Ordering::Relaxed).is_null() {
         return;
@@ -797,14 +797,14 @@ unsafe fn create_texture(
         misc_flags: 0,
     };
     let init = SubresourceData {
-        p_sys_mem: pixels.as_ptr() as *const c_void,
+        p_sys_mem: pixels.as_ptr().cast::<c_void>(),
         sys_mem_pitch: tight as u32,
         sys_mem_slice_pitch: 0,
     };
     let create_tex: taa::CreateTexture2DFn =
         std::mem::transmute(*taa::vt(dev).add(taa::DEV_CREATE_TEXTURE2D));
     let mut tex: *mut c_void = std::ptr::null_mut();
-    let hr = create_tex(dev, &raw const desc, &raw const init as *const c_void, &raw mut tex);
+    let hr = create_tex(dev, &raw const desc, (&raw const init).cast::<c_void>(), &raw mut tex);
     if hr != 0 || tex.is_null() {
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(

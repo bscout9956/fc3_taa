@@ -84,11 +84,11 @@ fn main() {
         let wc = WNDCLASSA {
             style: 0, lpfnWndProc: wnd_proc as *const () as usize, cbClsExtra: 0, cbWndExtra: 0,
             hInstance: hinst, hIcon: ptr::null_mut(), hCursor: ptr::null_mut(), hbrBackground: ptr::null_mut(),
-            lpszMenuName: ptr::null(), lpszClassName: cls.as_ptr() as *const u8,
+            lpszMenuName: ptr::null(), lpszClassName: cls.as_ptr().cast::<u8>(),
         };
         if RegisterClassA(&raw const wc) == 0 { println!("RegisterClassA failed"); return; }
         let wname = CString::new("scmatrix").unwrap();
-        let hwnd = CreateWindowExA(0, cls.as_ptr() as *const u8, wname.as_ptr() as *const u8,
+        let hwnd = CreateWindowExA(0, cls.as_ptr().cast::<u8>(), wname.as_ptr().cast::<u8>(),
             0x00CF0000, 0, 0, 640, 480, ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
         if hwnd.is_null() { println!("CreateWindowExA failed"); return; }
 
@@ -110,7 +110,7 @@ fn main() {
         if hr != 0 { return; }
 
         type CreateScV = unsafe extern "system" fn(*mut c_void, *mut c_void, *const SwapChainDesc, *mut *mut c_void) -> i32;
-        let fvt: *mut *mut c_void = *(factory as *mut *mut *mut c_void);
+        let fvt: *mut *mut c_void = *factory.cast::<*mut *mut c_void>();
         let p_create_sc: CreateScV = std::mem::transmute_copy(&(*fvt.add(10)));
 
         let mut shown = 0;
@@ -135,7 +135,7 @@ fn main() {
                                 if hr == 0 {
                                     shown += 1;
                                     println!("OK  visible={visible} refresh={rnum}/{rden} bc={bc} eff={eff} fmt={fmt} usage={usage:#x} sc={sc:?}");
-                                    let pvt: *mut *mut c_void = *(sc as *mut *mut *mut c_void);
+                                    let pvt: *mut *mut c_void = *sc.cast::<*mut *mut c_void>();
                                     let rel: unsafe extern "system" fn(*mut c_void) -> u32 =
                                         std::mem::transmute_copy(&(*pvt.add(2)));
                                     rel(sc);

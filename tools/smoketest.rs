@@ -186,7 +186,7 @@ fn main() {
             h_instance: hinst,
             h_icon: ptr::null_mut(), h_cursor: ptr::null_mut(), hbr_background: ptr::null_mut(),
             lpsz_menu_name: ptr::null(),
-            lpsz_class_name: cls.as_ptr() as *const u8,
+            lpsz_class_name: cls.as_ptr().cast::<u8>(),
         };
         let atom = RegisterClassA(&raw const wc);
         println!("RegisterClassA atom={atom} err={}", GetLastError());
@@ -194,7 +194,7 @@ fn main() {
             fail("RegisterClassA failed");
         }
         let wname = CString::new("smoketest").unwrap();
-        let hwnd = CreateWindowExA(0, cls.as_ptr() as *const u8, wname.as_ptr() as *const u8,
+        let hwnd = CreateWindowExA(0, cls.as_ptr().cast::<u8>(), wname.as_ptr().cast::<u8>(),
             0x00CF0000 /*WS_OVERLAPPEDWINDOW*/, 0, 0, 640, 480,
             ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
         println!("CreateWindowExA hwnd={hwnd:?} err={}", GetLastError());
@@ -205,7 +205,7 @@ fn main() {
         // --- Swapchain via factory vtable slot 10 (the FC3 path) ---
         // IDXGIFactory::CreateSwapChain is 4-arg: (this, pDevice, pDesc, ppSwapChain).
         type CreateScV = unsafe extern "system" fn(*mut c_void, *mut c_void, *const SwapChainDesc, *mut *mut c_void) -> i32;
-        let fvt: *mut *mut c_void = *(factory as *mut *mut *mut c_void);
+        let fvt: *mut *mut c_void = *factory.cast::<*mut *mut c_void>();
         let slot_cs: *mut c_void = *(fvt.add(10));
         println!("factory vtable={fvt:?} slot10(CreateSwapChain)={slot_cs:?}");
         let p_create_sc: CreateScV = std::mem::transmute_copy(&slot_cs);
@@ -262,7 +262,7 @@ fn main() {
         // Release the probe swapchain so the slot-10 call below can create its own
         // chain on this HWND instead of colliding with a live one.
         if !sc_probe.is_null() {
-            let pvt: *mut *mut c_void = *(sc_probe as *mut *mut *mut c_void);
+            let pvt: *mut *mut c_void = *sc_probe.cast::<*mut *mut c_void>();
             let rel: unsafe extern "system" fn(*mut c_void) -> u32 =
                 std::mem::transmute_copy(&(*pvt.add(2)));
             println!("release probe sc hr={:#x}", rel(sc_probe));
@@ -271,7 +271,7 @@ fn main() {
         let mut sc1: *mut c_void = ptr::null_mut();
         println!("desc size={} bytes={:02x?}", std::mem::size_of::<SwapChainDesc>(),
             std::slice::from_raw_parts(
-                &raw const desc as *const u8,
+                (&raw const desc).cast::<u8>(),
                 std::mem::size_of::<SwapChainDesc>()));
         println!("calling slot10 now (desc 640x480 fmt28 win=1 effect=SEQUENTIAL)...");
         let hr = p_create_sc(factory, device, &raw const desc, &raw mut sc1);
@@ -295,7 +295,7 @@ fn main() {
         }
         type CreateTex2DV = unsafe extern "system" fn(
             *mut c_void, *const Tex2DDesc, *const c_void, *mut *mut c_void) -> i32;
-        let dvt: *mut *mut c_void = *(device as *mut *mut *mut c_void);
+        let dvt: *mut *mut c_void = *device.cast::<*mut *mut c_void>();
         let p_create_tex: CreateTex2DV = std::mem::transmute_copy(&(*dvt.add(5)));
         let make_depth = |w: u32, h: u32| -> (*mut c_void, i32) {
             let d = Tex2DDesc {
@@ -315,7 +315,7 @@ fn main() {
 
         // --- Present twice through slot 8 (hook must log both frames) ---
         type PresentV = unsafe extern "system" fn(*mut c_void, u32, u32) -> i32;
-        let svt: *mut *mut c_void = *(sc1 as *mut *mut *mut c_void);
+        let svt: *mut *mut c_void = *sc1.cast::<*mut *mut c_void>();
         let slot_pr: *mut c_void = *(svt.add(8));
         let p_present: PresentV = std::mem::transmute_copy(&slot_pr);
         let hr1 = p_present(sc1, 0, 0);
@@ -327,9 +327,9 @@ fn main() {
         let mut sc2: *mut c_void = ptr::null_mut();
         let hr = p_create_sc(factory, device, &raw const desc, &raw mut sc2);
         println!("factory->CreateSwapChain#2 hr={hr:#x} sc2={sc2:?} vtable_same={}",
-            !sc2.is_null() && *(sc2 as *mut *mut *mut c_void) == svt);
+            !sc2.is_null() && *sc2.cast::<*mut *mut c_void>() == svt);
         if hr == 0 && !sc2.is_null() {
-            let svt2: *mut *mut c_void = *(sc2 as *mut *mut *mut c_void);
+            let svt2: *mut *mut c_void = *sc2.cast::<*mut *mut c_void>();
             let slot_pr2: *mut c_void = *(svt2.add(8));
             let p_present2: PresentV = std::mem::transmute_copy(&slot_pr2);
             println!("Present#3 hr={:#x}", p_present2(sc2, 0, 0));
@@ -342,7 +342,7 @@ fn main() {
         let (depth_bad, hr_depth2) = make_depth(320, 240);
         println!("CreateTexture2D(D24S8 320x240) hr={hr_depth2:#x} tex={depth_bad:?}");
         if hr == 0 && !sc2.is_null() {
-            let svt2: *mut *mut c_void = *(sc2 as *mut *mut *mut c_void);
+            let svt2: *mut *mut c_void = *sc2.cast::<*mut *mut c_void>();
             let slot_pr2: *mut c_void = *(svt2.add(8));
             let p_present2: PresentV = std::mem::transmute_copy(&slot_pr2);
             println!("Present#4 hr={:#x}", p_present2(sc2, 0, 0));
