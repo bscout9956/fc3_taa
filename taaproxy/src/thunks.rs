@@ -472,16 +472,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // real mapping can be smaller than w. Reading off its end is
                     // a 0xc0000005, so check the pages before any read touches
                     // them (see region_readable).
-                    if !region_readable(r.data.0 as usize, w) {
-                        let n = BADMAP_N.fetch_add(1, Ordering::Relaxed) + 1;
-                        if n <= 12 || n.is_multiple_of(500) {
-                            log::debug!(
-                                "probe: unmap res={:p} type={} skipped, {} bytes not readable \
-                                 (stale width?), bad #{}",
-                                p_resource, r.map_type, w, n
-                            );
-                        }
-                    } else {
+                    if region_readable(r.data.0 as usize, w) {
                     // The width histogram shows 896-byte shader-bound buffers mapped and
                     // unmapped in-world — the camera's own size — while the decode counter
                     // stays frozen. So they arrive and are rejected. `note()` logs a
@@ -524,6 +515,15 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                             p_resource, r.map_type
                         );
                     }
+                    } else {
+                        let n = BADMAP_N.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n <= 12 || n.is_multiple_of(500) {
+                            log::debug!(
+                                "probe: unmap res={:p} type={} skipped, {} bytes not readable \
+                                 (stale width?), bad #{}",
+                                p_resource, r.map_type, w, n
+                            );
+                        }
                     }
                 }
             }
