@@ -7,6 +7,29 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-11 update (part 7) — RESOLVED at 2560x1440: the resolve-OM re-capture was
+> the overwrite, and the RAII guard fixed it. SHOWDEPTH now shows real scene depth.**
+>
+> Fix: `ResolveOmGuard` (taa.rs) sets `RESOLVE_OM_ACTIVE` for the duration of
+> `set_resolve_om_state`, so the resolve's own `OMSetRenderTargets(proxy_rtv, NULL)`
+> no longer triggers `snapshot_dsv` on the game's post-clear depth attachment.
+> Clean build md5 `70456c804edec56eb37a37e73891645e`, deployed as the single
+> `d3d11.dll` (no stale `dxgi.dll`).
+>
+> Run s81 (`-Showdepth 2 -S58cap 1`, 2560x1440, evidence `evidence/s81_guard/`):
+> - `sd2_t0.png`: validity mask shows real scene structure (green terrain/trees,
+>   magenta sky) — no longer uniform magenta. `sd2_t1.png` after holding W 1.5 s:
+>   mask changes with camera movement.
+> - Pre-resolve readback (the `[s58cap] present` line runs inside `on_present`
+>   before the resolve draw): slot 2560x1440 distinct=230,980 → 269,348 across
+>   frames — fresh scene depth, and the resolve binds the slot (`checkpointC
+>   match=true`).
+> - Game-originated captures unaffected by the guard: `[mdsnap] ... 1280x720
+>   good=Some(true) take=true` continues throughout (the 1280x720 half-res
+>   fallback tier at 1440p; the literal 640x360 tier only exists for 720p games).
+> - Earlier s80 run was inconclusive (resolve logged `mode=off`, uniform captures)
+>   and is superseded by s81.
+>
 > **2026-12-11 update — RESOLVED: the merged build's HUD render path crashed on the
 > first font-atlas upload (bad DrawIndexed hook signature); fixed and the tabbed HUD
 > revamp is now verified live.**
@@ -114,10 +137,32 @@ only, and it supersedes older conclusions where they disagree.
 >   PoC proved harmful — so the trade was accepted: diagnostic toggle only
 >   (showdepth=0 default ⇒ normal resolves unaffected), menu/load edge case only.
 >
-> **Goal met:** live 1280x720 scene depth recovered for SHOWDEPTH via resource-
-> specific async interception at the unbind moment (inside the written window);
-> no hidden-submission-path RE required — the existing OMSetRT hook was the right
-> observer once its copy was made async and un-gated.
+> **2026-12-11 update (Approach 3, part 6) — IMAGE EVIDENCE REFUTES PARTS 4/5.
+> The capture works; the on-screen depth view does not. Do not trust the
+> distinct-count statistics in parts 4/5 as proof of the visible result.**
+>
+> Screenshots (evidence `evidence/s75_img/`, `evidence/s76_dump/`): showdepth=0
+> shows the real game frame; showdepth=1 (raw depth grayscale) is uniform white;
+> showdepth=2 (validity mask: green=geometry, magenta=cleared) is uniform
+> **magenta**; showdepth=4 (linearised) uniform white. Magenta means the shader's
+> depth sample is >=1.0 at every pixel at resolve-draw time.
+>
+> Ground-truth CPU dumps (s76, `dump_tex_bin`, fmt 44 both sides): the capture
+> **source** is the real scene depth attachment (dump image shows the gazebo
+> scene, matching the game frame) and the **slot** is byte-identical to it at
+> capture time — the CopyResource works and the slot does receive fresh depth.
+> Yet the shader samples >=1.0 everywhere at resolve time. Therefore something
+> overwrites the slot (or the shader's view of it diverges) between the capture
+> copy and the resolve draw — most plausibly a post-second-clear unbind of the
+> same attachment re-copying cleared content into the same persistent slot
+> before Present. Unresolved; the unbind sequence per frame is not yet logged.
+>
+> Consequence: parts 4/5's "verified" rested on distinct-count readbacks. Those
+> readbacks were format-valid (slot and staging both fmt 44) but they sample the
+> slot at one instant (pre-resolve), which is not what the resolve draw sees.
+> The next step is to log the unbind sequence (src pointer, frame, copy order)
+> around a frame boundary and pin what overwrites the slot before the resolve,
+> then fix the capture so the slot survives to resolve time.
 
 > **2026-12-11 update (Approach 3, part 3) — RESOLVED: the regression mechanism is
 > pinned. The merge removed the *inside-the-written-window* observation point.**
