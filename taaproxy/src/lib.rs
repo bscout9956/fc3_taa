@@ -165,7 +165,7 @@ fn our_module_dir() -> PathBuf {
         let len = unsafe { GetModuleFileNameA(handle, buf.as_mut_ptr(), buf.len() as u32) };
         if len > 0 && (len as usize) < buf.len() {
             // len excludes the NUL; buf is zero-initialised so buf[len] is 0.
-            let raw = unsafe { CStr::from_bytes_with_nul(&buf[..=(len as usize)]) };
+            let raw = CStr::from_bytes_with_nul(&buf[..=(len as usize)]);
             log::info!(
                 "our_module_dir: ok={ok} handle={:p} len={len} raw={:?}",
                 handle,

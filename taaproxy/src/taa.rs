@@ -2427,7 +2427,7 @@ struct OwnedRef(*mut c_void);
 /// `Sync`, so the depth enumeration list needs an explicit wrapper to say that
 /// this particular pointer is only ever touched under its mutex.
 #[derive(Clone, Copy)]
-struct SyncPtr(*mut c_void);
+pub(crate) struct SyncPtr(*mut c_void);
 
 unsafe impl Send for SyncPtr {}
 unsafe impl Sync for SyncPtr {}
