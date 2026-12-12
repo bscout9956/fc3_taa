@@ -1362,7 +1362,7 @@ struct SavedTargets {
 impl Drop for SavedTargets {
     fn drop(&mut self) {
         // OMGetRenderTargets hands back AddRef'd interfaces, so the save owns them.
-        for p in self.rt.iter() {
+        for p in &self.rt {
             unsafe { taa::release(*p) };
         }
         unsafe { taa::release(self.dsv) };

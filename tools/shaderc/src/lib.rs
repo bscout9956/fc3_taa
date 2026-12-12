@@ -162,7 +162,7 @@ impl Compiler {
 
         let mut produced = Vec::new();
 
-        for (macro_value, variant) in variants.iter() {
+        for (macro_value, variant) in &variants {
             let name_c = CString::new("DEPTH_REJECTION").unwrap();
             let value_c = CString::new(*macro_value).unwrap();
             let defines = [

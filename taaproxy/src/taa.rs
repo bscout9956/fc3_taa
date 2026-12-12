@@ -2781,7 +2781,7 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
         FMT_D24_UNORM_S8_UINT,
     ];
 
-    for &fmt in tried_formats.iter() {
+    for &fmt in &tried_formats {
         let mut desc = SrvDesc::default();
         desc.format = fmt;
         desc.view_dimension = SRV_DIM_TEXTURE2D;
@@ -2944,7 +2944,7 @@ unsafe fn clear_history() {
     // OMSetRenderTargets(NumViewports, ppRenderTargetViews, pDepthStencilView).
     // An earlier version passed the history RTV as the DSV, which briefly
     // bound a colour view where a depth view belongs while it was cleared.
-    for cell in HIST_RTV.iter() {
+    for cell in &HIST_RTV {
         let rtv = cell.load(Ordering::Relaxed);
         let rtvs: [*mut c_void; 1] = [rtv];
         fset_rt(ctx, 1, rtvs.as_ptr(), std::ptr::null_mut());
@@ -3725,7 +3725,7 @@ unsafe fn readback_stats(
     let dominant = hist.values().max().copied().unwrap_or(0);
     let mut reg_distinct = [0u32; 8];
     let mut reg_dom = [0u32; 8];
-    for (&key, &cnt) in reg_hist.iter() {
+    for (&key, &cnt) in &reg_hist {
         let reg = (key >> 32) as usize;
         reg_distinct[reg] += 1;
         if cnt > reg_dom[reg] {
@@ -4898,7 +4898,7 @@ unsafe fn trace_srv_bind(
         r.history_srv,
         if use_depth && !diag { "depth" } else { "unused" },
     );
-    for b in bound.iter() {
+    for b in &bound {
         release(*b);
     }
 }
