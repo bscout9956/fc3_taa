@@ -1602,8 +1602,8 @@ mod tests {
         };
         let v = build_v(&cam);
         // Rotation rows are r itself.
-        for (i, vrow) in v.iter().enumerate() {
-            for (j, cell) in vrow.iter().enumerate() {
+        for (i, vrow) in v.iter().enumerate().take(3) {
+            for (j, cell) in vrow.iter().enumerate().take(3) {
                 assert!(close(*cell, cam.r[i][j]));
             }
         }
