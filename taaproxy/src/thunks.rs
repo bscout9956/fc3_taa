@@ -1368,14 +1368,14 @@ unsafe fn tex_identity(p: *mut c_void) -> String {
 pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) {
     crashlog::line(format!("release tex={:p} {}", this, tex_identity(this)));
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_TEX.load(Ordering::Relaxed));
-    f(this)
+    f(this);
 }
 
 /// Crashlog only (installed from `thunk_create_dsv` while the trace is on).
 pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) {
     crashlog::line(format!("release dsv={this:p}"));
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_DSV.load(Ordering::Relaxed));
-    f(this)
+    f(this);
 }
 
 /// [dsv2] Log every context the device hands out via `GetImmediateContext` and
@@ -1984,7 +1984,7 @@ pub(crate) unsafe extern "system" fn w_thunk_draw_indexed(
     wrap_first_log("DrawIndexed", this, &format!("count={count} startInst={start_inst}"));
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32) =
         std::mem::transmute(wrap_orig(this, WK_DI));
-    f(this, p_idx, start, count, start_inst)
+    f(this, p_idx, start, count, start_inst);
 }
 
 pub(crate) unsafe extern "system" fn w_thunk_draw_ii(
@@ -2003,7 +2003,7 @@ pub(crate) unsafe extern "system" fn w_thunk_draw_ii(
     );
     let f: unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32) =
         std::mem::transmute(wrap_orig(this, WK_DII));
-    f(this, count_per_instance, instance_count, start_idx, base_vertex, start_inst)
+    f(this, count_per_instance, instance_count, start_idx, base_vertex, start_inst);
 }
 
 pub(crate) unsafe extern "system" fn w_thunk_omset_rt(
@@ -2016,7 +2016,7 @@ pub(crate) unsafe extern "system" fn w_thunk_omset_rt(
     wrap_first_log("OMSetRenderTargets", this, &format!("num={num_views}"));
     let f: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void) =
         std::mem::transmute(wrap_orig(this, WK_OMRT));
-    f(this, num_views, pp_rtv, p_dsv)
+    f(this, num_views, pp_rtv, p_dsv);
 }
 
 pub(crate) unsafe extern "system" fn w_thunk_ecl(
@@ -2028,7 +2028,7 @@ pub(crate) unsafe extern "system" fn w_thunk_ecl(
     wrap_first_log("ExecuteCommandList", this, "");
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, i32) =
         std::mem::transmute(wrap_orig(this, WK_ECL));
-    f(this, p_list, restore_state)
+    f(this, p_list, restore_state);
 }
 
 pub(crate) unsafe extern "system" fn w_thunk_create_deferred(

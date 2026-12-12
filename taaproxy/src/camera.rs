@@ -190,7 +190,7 @@ pub(crate) unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
 }
 
 pub(crate) unsafe fn write_u32(p: *mut u8, off: usize, v: u32) {
-    ptr::write_volatile(p.add(off).cast::<u32>(), v)
+    ptr::write_volatile(p.add(off).cast::<u32>(), v);
 }
 
 unsafe fn read_u64(p: *mut u8, off: usize) -> u64 {
@@ -198,7 +198,7 @@ unsafe fn read_u64(p: *mut u8, off: usize) -> u64 {
 }
 
 unsafe fn write_u64(p: *mut u8, off: usize, v: u64) {
-    ptr::write_volatile(p.add(off).cast::<u64>(), v)
+    ptr::write_volatile(p.add(off).cast::<u64>(), v);
 }
 
 unsafe fn read_f32(p: *mut u8, off: usize) -> f32 {
@@ -206,7 +206,7 @@ unsafe fn read_f32(p: *mut u8, off: usize) -> f32 {
 }
 
 unsafe fn write_f32(p: *mut u8, off: usize, v: f32) {
-    ptr::write_volatile(p.add(off).cast::<f32>(), v)
+    ptr::write_volatile(p.add(off).cast::<f32>(), v);
 }
 
 unsafe fn init_shared() -> Option<*mut u8> {

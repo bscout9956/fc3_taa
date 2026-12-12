@@ -371,7 +371,7 @@ unsafe fn rd(p: *mut u8, off: usize) -> u32 {
 }
 
 unsafe fn wr(p: *mut u8, off: usize, v: u32) {
-    ptr::write_volatile(p.add(off).cast::<u32>(), v)
+    ptr::write_volatile(p.add(off).cast::<u32>(), v);
 }
 
 /// Read word `off`. Falls back to the per-image copy when no section exists.
@@ -410,7 +410,7 @@ fn rd_f32(off: usize) -> f32 {
 }
 
 fn set_f32(off: usize, v: f32) {
-    set_word(off, v.to_bits())
+    set_word(off, v.to_bits());
 }
 
 fn rd_u64(off: usize) -> u64 {
