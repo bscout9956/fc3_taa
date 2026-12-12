@@ -605,7 +605,7 @@ fn uploaded(request: &TextureRequest, tid: TextureId) -> TextureFeedback {
     match request.uploaded(tid) {
         Ok(f) => f,
         Err(e) => {
-            note_tex_fail("texture feedback", &e);
+            note_tex_fail("texture feedback", e);
             request.retry()
         }
     }
@@ -643,7 +643,7 @@ unsafe fn answer_texture(
             let pixels = if let Some(p) = tight_pixels(*width, *height, *row_pitch, pixels, bpp) { p } else {
                 note_tex_fail(
                     "texture row pitch",
-                    &"smaller than one tightly packed row",
+                    "smaller than one tightly packed row",
                 );
                 return request.retry();
             };
@@ -726,7 +726,7 @@ unsafe fn answer_texture(
             match request.destroyed() {
                 Ok(f) => f,
                 Err(e) => {
-                    note_tex_fail("texture destroy", &e);
+                    note_tex_fail("texture destroy", e);
                     request.superseded()
                 }
             }
@@ -1782,7 +1782,7 @@ fn isolation_section(ui: &Ui) {
     ui.text("Readback frames");
     for i in 0..RB_SLOTS {
         let mut v = with_ui(|s| s.rb_frames[i]);
-        let edited = ui.input_int(&format!("frame {i}###rbf{i}"), &mut v);
+        let edited = ui.input_int(format!("frame {i}###rbf{i}"), &mut v);
         with_ui(|s| s.rb_frames[i] = v);
         if edited {
             commit_rb_frames();
@@ -1912,18 +1912,18 @@ fn cb_section(ui: &Ui) {
         // regardless of the value being typed.
         let _width = ui.push_item_width(90.0);
         let mut v = with_ui(|s| s.budgets[i]);
-        let edited = ui.input_int(&format!("{}###tier{}", tier.0, i), &mut v);
+        let edited = ui.input_int(format!("{}###tier{}", tier.0, i), &mut v);
         with_ui(|s| s.budgets[i] = v);
         let val = v.max(0) as u32;
         // Both options the plan asks for, side by side: a raised ceiling that only
         // applies from here on, and one that also resets the consumer counters so the
         // next capture actually samples again.
         ui.same_line();
-        if ui.button(&format!("apply###a{i}")) && edited {
+        if ui.button(format!("apply###a{i}")) && edited {
             set_tier(i, val, false);
         }
         ui.same_line();
-        if ui.button(&format!("reset+fresh###r{i}")) {
+        if ui.button(format!("reset+fresh###r{i}")) {
             set_tier(i, val, true);
         }
     }
