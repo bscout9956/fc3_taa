@@ -152,7 +152,7 @@ pub fn toggle_taa_paused() -> bool {
 /// thunks in the image that hooks the context (`[d3d11.dll]`).
 ///
 /// # Safety
-/// `dsv` must point to a live ID3D11DepthStencilView: the pointer-sized word
+/// `dsv` must point to a live `ID3D11DepthStencilView`: the pointer-sized word
 /// is later dereferenced in-process by the resolve image. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn publish_dsv(dsv: *mut c_void) {
     if let Some(p) = shared() {
@@ -177,7 +177,7 @@ pub unsafe fn read_dsv() -> *mut c_void {
 /// [dsv2] Record the last non-null DSV bind (nulls are ignored, unlike `OFF_DSV`).
 ///
 /// # Safety
-/// `dsv` must point to a live ID3D11DepthStencilView: the pointer-sized word
+/// `dsv` must point to a live `ID3D11DepthStencilView`: the pointer-sized word
 /// is later dereferenced in-process by the resolve image. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
     if dsv.is_null() {
@@ -1311,7 +1311,7 @@ unsafe fn camera_shape_hint(p: *mut u8) -> bool {
 /// # Safety
 /// `ptr` must point to a live, mapped, writable buffer region of at least
 /// `len` bytes, and `len` must be the mapping's real size: the function
-/// reads POS_IDX+4 floats and writes the first 8 back in place.
+/// reads `POS_IDX+4` floats and writes the first 8 back in place.
 pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     if !jitter_enabled() || len < MIN_LEN {
         return false;

@@ -799,7 +799,7 @@ static ALL_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// `desc` must describe `tex`. A null `tex` returns early.
 ///
 /// # Panics
-/// if the ALL_TEX mutex is poisoned (a thread panicked while holding it).
+/// if the `ALL_TEX` mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     if tex.is_null() {
         return;
@@ -830,7 +830,7 @@ pub unsafe fn note_any_texture(tex: *mut c_void, desc: &Tex2DDesc) {
 
 ///
 /// # Panics
-/// if the ALL_TEX mutex is poisoned (a thread panicked while holding it).
+/// if the `ALL_TEX` mutex is poisoned (a thread panicked while holding it).
 pub fn all_textures() -> Vec<AnyTex> {
     match ALL_TEX.get() {
         Some(m) => m.lock().unwrap().clone(),
@@ -1441,7 +1441,7 @@ pub unsafe fn bind_snapshot(ctx: *mut c_void, dsv: *mut c_void) {
 /// depth-stencil view. Null arguments are checked and return early.
 ///
 /// # Panics
-/// if the OMIC_LAST mutex is poisoned (a thread panicked while holding it).
+/// if the `OMIC_LAST` mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() || !marker_depth_mode() {
         return;
@@ -1899,7 +1899,7 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
 /// view; a null `dsv` returns early. The function dereferences `dsv`'s vtable.
 ///
 /// # Panics
-/// if the CLEAR_SEEN mutex is poisoned (a thread panicked while holding it).
+/// if the `CLEAR_SEEN` mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn note_clear_dsv(
     ctx: *mut c_void,
     dsv: *mut c_void,
@@ -2014,7 +2014,7 @@ pub unsafe fn note_clear_dsv(
 /// a null `tex` returns early.
 ///
 /// # Panics
-/// if the DEPTH_ALL mutex is poisoned (a thread panicked while holding it).
+/// if the `DEPTH_ALL` mutex is poisoned (a thread panicked while holding it).
 pub unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
     // Depth *availability* is not the same question as depth *resource validity*.
     // Returning early once DEPTH_MODE is decided used to mean three separate
