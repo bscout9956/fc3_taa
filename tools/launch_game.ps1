@@ -12,6 +12,16 @@
 #   -DumpArmMs              the unattended equivalent of the HUD's capture buttons;
 #                           injected keypresses do not register with the F10 poll, so a
 #                           run with nobody at the keyboard needs this.
+#   -Help                   show this help.
+#
+# Switch inventory (each declaration carries a longer comment):
+#   -Exe / -WorkDir         game binary and working directory
+#   -Measure                camera-decode measurement mode (env-armed, unattended)
+#   -Qiprobe                QueryInterface probe on extended-interface wrappers
+#   -S58cap                 s58-capture reproduction PoC (env-gated)
+#   -Showdepth              show-depth mode for the run (enables resolve)
+#   -Hudtest                force the diagnostics HUD open at load
+#   -Crashlog               FC3_TAA_CRASHLOG=1 crash trace (pair with a -Diagnostic build)
 #
 # Every FC3_TAA_* diagnostic variable inherited from the parent shell is cleared first,
 # so this script's run is fully described by its own arguments plus the log.
@@ -19,6 +29,7 @@
 # Env vars are set on THIS powershell process so the child inherits them;
 # Start-Process does not forward env otherwise.
 param(
+    [switch]$Help,
     [string]$Exe = 'Y:\SteamLibrary\steamapps\common\Far Cry 3\bin\farcry3_d3d11.exe',
     [string]$WorkDir = 'Y:\SteamLibrary\steamapps\common\Far Cry 3\bin',
     # Framerate bisect: load and forward the proxy but install no vtable hooks.
@@ -55,6 +66,17 @@ param(
     # to logs/crash.log. Off by default; pair with a build.ps1 -Diagnostic deploy.
     [string]$Crashlog = '0'
 )
+
+if ($Help) {
+    # The header comment block IS the usage text; print it verbatim.
+    $selfPath = $PSCommandFile
+    if (-not $selfPath) { $selfPath = $MyInvocation.MyCommand.Path }
+    $lines = Get-Content $selfPath
+    $end = 0
+    while ($end -lt $lines.Count -and ($lines[$end] -like '#*' -or $lines[$end] -notmatch '\S')) { $end++ }
+    Write-Output ($lines[0..($end - 1)] -join [Environment]::NewLine)
+    exit 0
+}
 
 # Start from a clean slate. A shell that ran an older version of this script, or an
 # interactive FC3_TAA_HW=0.9 left behind by hand, would otherwise silently configure

@@ -1,5 +1,20 @@
 # List Application Error events for the last N hours: time, app, faulting module, exception.
-param([int]$Hours = 24)
+#
+#   pwsh -NoProfile -File tools/crashlog.ps1             # last 24 hours (default)
+#   pwsh -NoProfile -File tools/crashlog.ps1 -Hours 6    # last 6 hours
+#   pwsh -NoProfile -File tools/crashlog.ps1 -Help       # show this help
+param([switch]$Help, [int]$Hours = 24)
+
+if ($Help) {
+    # The header comment block IS the usage text; print it verbatim.
+    $selfPath = $PSCommandFile
+    if (-not $selfPath) { $selfPath = $MyInvocation.MyCommand.Path }
+    $lines = Get-Content $selfPath
+    $end = 0
+    while ($end -lt $lines.Count -and ($lines[$end] -like '#*' -or $lines[$end] -notmatch '\S')) { $end++ }
+    Write-Output ($lines[0..($end - 1)] -join [Environment]::NewLine)
+    exit 0
+}
 $ev = Get-WinEvent -FilterHashtable @{
     LogName      = 'Application'
     ProviderName = 'Application Error'

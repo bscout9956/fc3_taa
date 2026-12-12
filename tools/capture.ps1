@@ -1,7 +1,25 @@
+# Capture a screenshot of the Far Cry window (or a specific process's window) to PNG.
+#
+#   pwsh -NoProfile -File tools/capture.ps1                 # first window titled *Far Cry*
+#   pwsh -NoProfile -File tools/capture.ps1 -ProcId 17416   # a specific process's window
+#   pwsh -NoProfile -File tools/capture.ps1 -OutFile evidence\capture.png
+#   pwsh -NoProfile -File tools/capture.ps1 -Help           # show this help
 param(
+    [switch]$Help,
     [string]$OutFile = "C:\vibedev\fc3_taa\evidence\capture.png",
     [int]$ProcId = 0
 )
+
+if ($Help) {
+    # The header comment block IS the usage text; print it verbatim.
+    $selfPath = $PSCommandFile
+    if (-not $selfPath) { $selfPath = $MyInvocation.MyCommand.Path }
+    $lines = Get-Content $selfPath
+    $end = 0
+    while ($end -lt $lines.Count -and ($lines[$end] -like '#*' -or $lines[$end] -notmatch '\S')) { $end++ }
+    Write-Output ($lines[0..($end - 1)] -join [Environment]::NewLine)
+    exit 0
+}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 

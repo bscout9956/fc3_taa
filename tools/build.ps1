@@ -4,6 +4,7 @@
 #   pwsh -NoProfile -File tools/build.ps1 -DeployGame   # also deploy into the Far Cry 3 bin
 #   pwsh -NoProfile -File tools/build.ps1 -NoClean      # incremental build (skips cargo clean)
 #   pwsh -NoProfile -File tools/build.ps1 -Diagnostic   # crash-investigation build (see below)
+#   pwsh -NoProfile -File tools/build.ps1 -Help         # show this help
 #
 # -Diagnostic builds the `diagnostic` cargo profile (release + debug info,
 # strip=none, lto=off) instead of release, and deploys the .pdb next to every
@@ -30,11 +31,23 @@
 #
 # Exits 0 on success, non-zero otherwise.
 param(
+    [switch]$Help,
     [switch]$NoClean,
     [switch]$DeployGame,
     [switch]$Diagnostic,
     [string]$GameDir = 'Y:\SteamLibrary\steamapps\common\Far Cry 3\bin'
 )
+
+if ($Help) {
+    # The header comment block IS the usage text; print it verbatim.
+    $selfPath = $PSCommandFile
+    if (-not $selfPath) { $selfPath = $MyInvocation.MyCommand.Path }
+    $lines = Get-Content $selfPath
+    $end = 0
+    while ($end -lt $lines.Count -and ($lines[$end] -like '#*' -or $lines[$end] -notmatch '\S')) { $end++ }
+    Write-Output ($lines[0..($end - 1)] -join [Environment]::NewLine)
+    exit 0
+}
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot          # tools/ -> repo root

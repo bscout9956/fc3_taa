@@ -5,6 +5,7 @@
 #   pwsh -NoProfile -File tools/run_tests.ps1 -Part smoke     # proxy load/forward/hook chain (GPU, no game)
 #   pwsh -NoProfile -File tools/run_tests.ps1 -Part live      # live-game tests only
 #   pwsh -NoProfile -File tools/run_tests.ps1 -Part live -Areas showdepth,depthgate
+#   pwsh -NoProfile -File tools/run_tests.ps1 -Help       # show this help
 #
 # -Part rust runs `cargo test --release --target i686-pc-windows-msvc` (the pure logic:
 # state classification, depth-gate verdict, jitter pattern, shared-section ABI,
@@ -31,10 +32,22 @@
 # Exits 0 iff every selected part passes; non-zero otherwise. Individual parts are also
 # runnable directly (cargo test in taaproxy/, or tests/live_depth.py --areas ...).
 param(
+    [switch]$Help,
     [ValidateSet("all", "rust", "smoke", "live")]
     [string]$Part = "all",
     [string]$Areas = ""
 )
+
+if ($Help) {
+    # The header comment block IS the usage text; print it verbatim.
+    $selfPath = $PSCommandFile
+    if (-not $selfPath) { $selfPath = $MyInvocation.MyCommand.Path }
+    $lines = Get-Content $selfPath
+    $end = 0
+    while ($end -lt $lines.Count -and ($lines[$end] -like '#*' -or $lines[$end] -notmatch '\S')) { $end++ }
+    Write-Output ($lines[0..($end - 1)] -join [Environment]::NewLine)
+    exit 0
+}
 
 $root = Split-Path -Parent $PSScriptRoot          # tools/ -> repo root
 $py   = Join-Path $root "harness\.venv\Scripts\python.exe"

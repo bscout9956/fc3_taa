@@ -1,4 +1,20 @@
-param([int]$X = 714, [int]$Y = 302)
+# Report the top-level window at a screen point: hwnd, pid, title, exstyle, child window.
+#
+#   pwsh -NoProfile -File tools/whatsat.ps1               # default point (714,302)
+#   pwsh -NoProfile -File tools/whatsat.ps1 -X 100 -Y 200
+#   pwsh -NoProfile -File tools/whatsat.ps1 -Help         # show this help
+param([switch]$Help, [int]$X = 714, [int]$Y = 302)
+
+if ($Help) {
+    # The header comment block IS the usage text; print it verbatim.
+    $selfPath = $PSCommandFile
+    if (-not $selfPath) { $selfPath = $MyInvocation.MyCommand.Path }
+    $lines = Get-Content $selfPath
+    $end = 0
+    while ($end -lt $lines.Count -and ($lines[$end] -like '#*' -or $lines[$end] -notmatch '\S')) { $end++ }
+    Write-Output ($lines[0..($end - 1)] -join [Environment]::NewLine)
+    exit 0
+}
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
