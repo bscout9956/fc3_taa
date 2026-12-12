@@ -3667,11 +3667,7 @@ unsafe fn readback_stats(
                     max_col = c;
                 }
                 let qi = if r < h / 2 {
-                    if c < w / 2 {
-                        0
-                    } else {
-                        1
-                    }
+                    i32::from(c >= w / 2)
                 } else if c < w / 2 {
                     2
                 } else {

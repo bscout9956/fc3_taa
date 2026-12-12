@@ -94,7 +94,7 @@ pub fn poll() -> Option<u32> {
         read_word(base, GHIDRA_ENDOFGAME),
     ];
     let st = classify(names);
-    let pause_seen = if names[3] != 0 { 1 } else { 0 };
+    let pause_seen = u32::from(names[3] != 0);
     if let Some(p) = camera::shared_mut() {
         unsafe {
             camera::write_u32(p, OFF_STATE, st);

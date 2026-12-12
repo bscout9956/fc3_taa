@@ -507,7 +507,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                     // which candidates were rejected and why.
                     log::info!(
                         "cam: camsel skip res={res:#x} len={} decodes #{n} bound={} bindf={} now={} {}",
-                        data.len(), if bound { 1 } else { 0 },
+                        data.len(), i32::from(bound),
                         bindf.map_or(String::from("-"), |f| f.to_string()), now,
                         if bound { "(ever bound, not this frame)" } else { "(never bound)" }
                     );
@@ -522,7 +522,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 || n.is_multiple_of(2048) {
                 log::info!(
                     "cam: decode #{n} res={res:#x} len={} bound={} bindf={} now={} m00={:.6} m11={:.6}                      m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
-                    data.len(), if bound { 1 } else { 0 },
+                    data.len(), i32::from(bound),
                     bindf.map_or(String::from("-"), |f| f.to_string()), now,
                     cam.m00, cam.m11, cam.m22, cam.m23,
                     cam.pos[0], cam.pos[1], cam.pos[2]
