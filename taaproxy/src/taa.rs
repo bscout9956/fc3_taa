@@ -991,7 +991,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     // Ground-truth dumps while the s58cap diagnostic is up: the source attachment
     // and the slot it was copied into, every 120th capture, so the bytes can be
     // inspected offline instead of inferred from statistics.
-    if crate::cfg::s58cap() && DUMP_TICK.fetch_add(1, Ordering::Relaxed) % 120 == 0 {
+    if crate::cfg::s58cap() && DUMP_TICK.fetch_add(1, Ordering::Relaxed).is_multiple_of(120) {
         let mut sd = Tex2DDesc::default();
         let fd: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
         fd(tex, &raw mut sd);
@@ -1035,7 +1035,7 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     // refreshes the snapshot" is observable rather than inferred.
     if marker_depth_mode() {
         let t = MDCAP_TICK.fetch_add(1, Ordering::Relaxed);
-        if t % 120 == 0 {
+        if t.is_multiple_of(120) {
             let n = RESOLVES.load(Ordering::Relaxed);
             log::info!(
                 "taa: [mdcap] frame={n} src={tex:p} dst={ctex:p} {w}x{h}"
@@ -1184,7 +1184,7 @@ unsafe fn present_depth_probe(dev: *mut c_void, ctx: *mut c_void) {
         return;
     }
     let now = RESOLVES.load(Ordering::Relaxed);
-    if now % MDPRES_SPACING != 0 {
+    if !now.is_multiple_of(MDPRES_SPACING) {
         return;
     }
     if MDPRES_USED.load(Ordering::Relaxed) >= MDPRES_CAP {
@@ -1286,7 +1286,7 @@ unsafe fn depth_verdict(
     // independent of the 64-line verdict log budget.
     if marker_depth_mode() {
         let t = MDVERDICT_TICK.fetch_add(1, Ordering::Relaxed);
-        if t % 120 == 0 {
+        if t.is_multiple_of(120) {
             log::info!(
                 "taa: [mdverdict] frame={now} {:x} {}x{} distinct={} dominant={}/{}",
                 key,
@@ -1665,7 +1665,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     // cadence: every 120 resolved frames.
     if marker_depth_mode() {
         let t = MDSNAP_TICK.fetch_add(1, Ordering::Relaxed);
-        if t % 120 == 0 {
+        if t.is_multiple_of(120) {
             let n = RESOLVES.load(Ordering::Relaxed);
             log::info!(
                 "taa: [mdsnap] frame={n} src={src} ctx={:p} tex={:p} {}x{} fmt={} good={:?} rank={} best={} take={}",
@@ -1675,7 +1675,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
         // Per-context activity summary: which contexts issue OM state changes and
         // which actually issue geometry. Answers "is the scene-rendering context
         // hooked at all" without guessing from rate-limited single-event traces.
-        if t % 600 == 0 {
+        if t.is_multiple_of(600) {
             let om = crate::thunks::om_per_ctx();
             let (seen, with_dsv, ctxs) = crate::thunks::draw_stats();
             let (w_di, w_dii, w_omrt, w_ecl, w_cdc, w_gic) = crate::thunks::wrap_stats();
@@ -3631,7 +3631,7 @@ unsafe fn readback_stats(
             // the stride made the histogram hold a single entry and read every
             // attachment as uniform, and using the total as the divisor made every
             // cleared attachment look written.
-            if idx % 5 == 0 {
+            if idx.is_multiple_of(5) {
                 let word = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
                 *hist.entry(word).or_insert(0) += 1;
                 sampled += 1;
@@ -4273,7 +4273,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     const PULSE_PERIOD: u32 = 45;
     if p.resolve[2] > 2.5 {
         let n = PULSE_N.fetch_add(1, Ordering::Relaxed);
-        p.jitter_cur[2] = if n % PULSE_PERIOD == 0 { 1.0 } else { 0.0 };
+        p.jitter_cur[2] = if n.is_multiple_of(PULSE_PERIOD) { 1.0 } else { 0.0 };
     }
     std::ptr::copy_nonoverlapping(
         &raw const p,
@@ -4289,7 +4289,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     if let Some(m) = prov.as_ref() {
         static PROV_N: AtomicU32 = AtomicU32::new(0);
         let n = PROV_N.fetch_add(1, Ordering::Relaxed);
-        if crate::camera::camprov_enabled() && n % 300 == 0 {
+        if crate::camera::camprov_enabled() && n.is_multiple_of(300) {
             // SAFETY: `data` was just mapped for size_of::<TaaParams> and fully written.
             let back = unsafe { &*data.cast::<TaaParams>() };
             let mut maxdiff = 0.0f32;
@@ -4840,7 +4840,7 @@ unsafe fn bind_resolve_srvs(ctx: *mut c_void, r: &ResolveRes, use_depth: bool, d
         // readable.
         if marker_depth_mode() {
             let n = RESOLVES.load(Ordering::Relaxed);
-            if n % 120 == 0 {
+            if n.is_multiple_of(120) {
                 let cap = CAPTURE_SRV.load(Ordering::Relaxed);
                 log::info!(
                     "taa: [mdbind] frame={n} bound={:p} origin={} cap={:p} ({}x{}) depsrv={:p} back={}x{} full_fresh={}",
@@ -5344,7 +5344,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                     f_copy_peer(ctx, own, peer);
                     CAPTURE_SRC.store(peer as usize as u64, Ordering::Relaxed);
                     let n = RESOLVES.load(Ordering::Relaxed);
-                    if n % 120 == 0 {
+                    if n.is_multiple_of(120) {
                         log::info!(
                             "taa: [peerdepth] frame={n} peer={peer:p} -> own={own:p} {pw}x{ph}"
                         );
@@ -5353,7 +5353,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             }
         }
         let n = RESOLVES.load(Ordering::Relaxed);
-        if n % 120 == 0 {
+        if n.is_multiple_of(120) {
             let cap = CAPTURE_TEX.load(Ordering::Relaxed);
             if !cap.is_null() {
                 if let Some(s) = readback_stats(
@@ -5397,7 +5397,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         let bw = BACK_W.load(Ordering::Relaxed);
         let bh = BACK_H.load(Ordering::Relaxed);
         let n = RESOLVES.load(Ordering::Relaxed);
-        if bw != 0 && n % 60 == 0 {
+        if bw != 0 && n.is_multiple_of(60) {
             let slot = {
                 let slots =
                     CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
@@ -5644,13 +5644,13 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         HIST_INDEX.store(r.idx as u32 + 1, Ordering::Relaxed);
     }
     RESOLVES.store(n + 1, Ordering::Relaxed);
-    if n < 5 || (n + 1) % 300 == 0 {
+    if n < 5 || (n + 1).is_multiple_of(300) {
         log::info!(
             "taa: resolve #{} {}x{} fmt={} mode={mode} depth={} history_w={history_weight} (hr deferred)",
             n + 1, desc.width, desc.height, desc.format, use_depth
         );
     }
-    if n < 3 || (n + 1) % 300 == 0 {
+    if n < 3 || (n + 1).is_multiple_of(300) {
         report_camera(n);
     }
 }

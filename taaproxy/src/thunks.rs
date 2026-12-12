@@ -348,7 +348,7 @@ unsafe fn ml_bind(res: usize, stage: u32, slot: u32) {
 static WIDTH_HIST: OnceLock<Mutex<std::collections::HashMap<u64, u64>>> = OnceLock::new();
 
 unsafe fn ml_summary() {
-    if ML_MAPS.load(Ordering::Relaxed) % 100_000 != 0 || ML_MAPS.load(Ordering::Relaxed) == 0 {
+    if !ML_MAPS.load(Ordering::Relaxed).is_multiple_of(100_000) || ML_MAPS.load(Ordering::Relaxed) == 0 {
         return;
     }
     let hist = WIDTH_HIST.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
@@ -426,7 +426,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
 ) {
     clt!("enter Unmap this={:p} res={:p} sub={sub_resource}", this, p_resource);
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
-    if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed) % 20000 == 0 {
+    if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed).is_multiple_of(20000) {
         unsafe { probe_persistent() };
     }
     if camera::watch_enabled() {
@@ -459,7 +459,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
             // hides every in-world skip. Report the running count instead: the rate says
             // whether this path is carrying anything once the game is up.
             let n = PROBE_NOSIZE.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 12 || n % 500 == 0 {
+            if n <= 12 || n.is_multiple_of(500) {
                 log::debug!(
                     "probe: unmap res={:p} type={} skipped, width unknown, skip #{}",
                     p_resource, r.map_type, n
@@ -474,7 +474,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // them (see region_readable).
                     if !region_readable(r.data.0 as usize, w) {
                         let n = BADMAP_N.fetch_add(1, Ordering::Relaxed) + 1;
-                        if n <= 12 || n % 500 == 0 {
+                        if n <= 12 || n.is_multiple_of(500) {
                             log::debug!(
                                 "probe: unmap res={:p} type={} skipped, {} bytes not readable \
                                  (stale width?), bad #{}",
@@ -873,7 +873,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             if n_seen == 4096 {
                 log::info!("probe: usr budget exhausted; sampling 1/64 thereafter");
             }
-            if n_seen < 4096 || n_seen % 64 == 0 {
+            if n_seen < 4096 || n_seen.is_multiple_of(64) {
                 if let Some(b) = bound {
                     let n = b.min(4096);
                     if n >= camera::MIN_LEN {
@@ -1020,7 +1020,7 @@ pub(crate) unsafe extern "system" fn thunk_present(
     let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     clt!("enter Present sc={:p} n={n} sync={sync_interval} flags={flags}", this);
-    if verbose() && (n <= 10 || n % 120 == 0) {
+    if verbose() && (n <= 10 || n.is_multiple_of(120)) {
         log::debug!(
             "present #{n} sync={sync_interval} flags={flags} | {} | {} | {}",
             crate::res_map_sizes(),
@@ -1036,7 +1036,7 @@ pub(crate) unsafe extern "system" fn thunk_present(
     // external automation harness can read it without opening the game. Throttled:
     // five volatile reads per present is needless, and the words only change a
     // handful of times per session.
-    if n % 30 == 0 {
+    if n.is_multiple_of(30) {
         gamestate::poll();
     }
     // The HUD goes after the resolve and before the original Present, so it lands

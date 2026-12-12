@@ -519,7 +519,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // Heartbeat every 2048 decodes on top of the fixed milestones: a hot
             // resource's decode timeline then has points dense enough to say WHEN
             // it stopped decoding, which the five milestones alone cannot.
-            if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 || n % 2048 == 0 {
+            if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 || n.is_multiple_of(2048) {
                 log::info!(
                     "cam: decode #{n} res={res:#x} len={} bound={} bindf={} now={} m00={:.6} m11={:.6}                      m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
                     data.len(), if bound { 1 } else { 0 },
@@ -552,7 +552,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             if reject_logged().lock().map_or(false, |mut g| {
                 crate::cap_clear_set(&mut g);
                 g.insert(res)
-            }) || rn % REJECT_LOG_EVERY == 0
+            }) || rn.is_multiple_of(REJECT_LOG_EVERY)
             {
                 let nf = data.len() / 4;
                 let g = |i: usize| if i < nf { f[i] } else { 0.0 };
