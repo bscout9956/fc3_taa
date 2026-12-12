@@ -474,6 +474,7 @@ pub fn ensure_initialised() {
     }
 }
 
+#[allow(clippy::float_cmp)]  // knob defaults are bit-exact literals; != detects user deviation from default
 fn log_defaults_line() {
     let mut parts: Vec<String> = Vec::new();
     if flag(B_TAA) { parts.push("taa=1".into()); }
@@ -961,6 +962,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn m11sign_accepts_only_the_exact_string_minus_one() {
         assert_eq!(parse_m11sign(Some("-1")), -1.0);
         assert_eq!(parse_m11sign(Some("1")), 1.0);
@@ -971,6 +973,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn history_weight_clamps_to_unit_interval() {
         assert_eq!(clamp_hw(-0.5), 0.0);
         assert_eq!(clamp_hw(1.5), 1.0);
@@ -980,6 +983,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn sign_normalization_only_strict_negatives_flip() {
         assert_eq!(norm_sign(-2.0), -1.0);
         assert_eq!(norm_sign(-0.0001), -1.0);

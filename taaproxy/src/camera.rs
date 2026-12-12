@@ -1631,6 +1631,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn build_v_is_rotation_plus_minus_rotation_times_position() {
         let cam = Camera {
             m00: 0.8,

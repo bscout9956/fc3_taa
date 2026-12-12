@@ -5728,6 +5728,7 @@ mod tests {
     static BACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn identity_is_the_multiplicative_unit() {
         let i = identity();
         for (r, row) in i.iter().enumerate() {
@@ -5738,6 +5739,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn transpose_for_hlsl_swaps_rows_and_columns_and_is_an_involution() {
         let m = [
             [1.0, 2.0, 3.0, 4.0],
@@ -5858,6 +5860,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn taa_wrappers_forward_to_the_shared_cfg() {
         // The resolve reads these three through taa.rs's private wrappers; pin
         // that they forward to the shared section instead of re-deriving
