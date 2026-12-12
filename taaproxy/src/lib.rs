@@ -49,6 +49,7 @@ pub(crate) mod proxy;
 pub(crate) mod dxgi_patch;
 pub(crate) mod d3d11_patch;
 pub(crate) mod hooks;
+pub(crate) mod reshade_depth;
 pub(crate) mod thunks;
 
 // Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
