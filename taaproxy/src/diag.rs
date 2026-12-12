@@ -488,7 +488,7 @@ unsafe fn readback_cb(
         };
         let fbuf: CreateBufferFn = std::mem::transmute(*taa::vt(dev).add(DEV_CREATE_BUFFER));
         let mut staging = std::ptr::null_mut();
-        let hr = fbuf(dev, &desc, std::ptr::null_mut(), &mut staging);
+        let hr = fbuf(dev, &raw const desc, std::ptr::null_mut(), &raw mut staging);
         log::info!(
             "taa: [cbread] CreateBuffer(staging {} bytes cpu={:#x}) hr={}",
             width, desc.cpu_access_flags, hr
@@ -518,7 +518,7 @@ unsafe fn readback_cb(
     };
     let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
     let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
-    let hr = f_map(ctx, staging, 0, MAP_READ, 0, &mut mb.data as *mut *mut c_void);
+    let hr = f_map(ctx, staging, 0, MAP_READ, 0, &raw mut mb.data);
     // Crashlog: the readback's HRESULT on every attempt, success or failure.
     cl!("cbread {label} Map hr={hr:#x} width={width}");
     if hr != 0 || mb.data.is_null() {

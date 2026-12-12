@@ -75,9 +75,9 @@ unsafe fn make_trampoline(prefix: &str, export: *mut c_void) -> *mut c_void {
     let jmp_at = (slab as usize + 5) as *mut u8;
     *jmp_at = 0xE9;
     let rel: i32 = (export as usize + 5).wrapping_sub(jmp_at as usize + 5) as i32;
-    std::ptr::copy_nonoverlapping(&rel as *const i32 as *const u8, jmp_at.offset(1), 4);
+    std::ptr::copy_nonoverlapping(&raw const rel as *const u8, jmp_at.offset(1), 4);
     let mut old = 0u32;
-    VirtualProtect(slab, 32, PAGE_EXECUTE_READ, &mut old);
+    VirtualProtect(slab, 32, PAGE_EXECUTE_READ, &raw mut old);
     slab
 }
 
@@ -86,7 +86,7 @@ unsafe fn make_trampoline(prefix: &str, export: *mut c_void) -> *mut c_void {
 /// Refuses to patch when the prologue is not the expected one.
 unsafe fn patch_export(prefix: &str, name: &str, export: *mut c_void, thunk: *mut c_void) -> *mut c_void {
     let mut old = 0u32;
-    if VirtualProtect(export, 5, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+    if VirtualProtect(export, 5, PAGE_EXECUTE_READWRITE, &raw mut old) == 0 {
         log::info!("{prefix}: {name}: VirtualProtect failed ({})", GetLastError());
         return std::ptr::null_mut();
     }
@@ -94,18 +94,18 @@ unsafe fn patch_export(prefix: &str, name: &str, export: *mut c_void, thunk: *mu
     std::ptr::copy_nonoverlapping(export as *const u8, prologue.as_mut_ptr(), 5);
     if prologue != EXPECTED_PROLOGUE {
         log::info!("{prefix}: {name}: unexpected prologue, refusing to patch");
-        VirtualProtect(export, 5, old, &mut old);
+        VirtualProtect(export, 5, old, &raw mut old);
         return std::ptr::null_mut();
     }
     let tramp = make_trampoline(prefix, export);
     if tramp.is_null() {
-        VirtualProtect(export, 5, old, &mut old);
+        VirtualProtect(export, 5, old, &raw mut old);
         return std::ptr::null_mut();
     }
     std::ptr::write(export as *mut u8, 0xE9);
     let rel: i32 = (thunk as usize).wrapping_sub(export as usize + 5) as i32;
-    std::ptr::copy_nonoverlapping(&rel as *const i32 as *const u8, (export as *mut u8).offset(1), 4);
-    VirtualProtect(export, 5, old, &mut old);
+    std::ptr::copy_nonoverlapping(&raw const rel as *const u8, (export as *mut u8).offset(1), 4);
+    VirtualProtect(export, 5, old, &raw mut old);
     log::info!("{prefix}: {name} export={export:p} -> thunk, trampoline={tramp:p}");
     tramp
 }

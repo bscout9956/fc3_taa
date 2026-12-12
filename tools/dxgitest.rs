@@ -32,7 +32,7 @@ fn main() {
             0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87];
         for (name, iid) in [("IID_IDXGIFactory", iid_factory), ("IID_IDXGIFactory1", iid_factory1)] {
             let mut factory: *mut c_void = ptr::null_mut();
-            let hr = f(iid.as_ptr(), &mut factory);
+            let hr = f(iid.as_ptr(), &raw mut factory);
             println!("CreateDXGIFactory1({name}) hr={hr:#x} factory={factory:?}");
         }
     }

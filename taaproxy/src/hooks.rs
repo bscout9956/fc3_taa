@@ -102,7 +102,7 @@ pub(crate) unsafe fn hook_slot(
     }
     let slot_addr = (vtable as *mut *mut c_void).add(slot);
     let mut old_prot: u32 = 0;
-    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &raw mut old_prot) == 0 {
         let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
         log::info!("hook {name}: VirtualProtect failed err={err}");
         return false;
@@ -112,7 +112,7 @@ pub(crate) unsafe fn hook_slot(
     if old == new_fn {
         // Already hooked (shared vtable, second object): do NOT overwrite orig,
         // which would replace the real function with our thunk and recurse.
-        let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
         log::info!(
             "hook {name} slot={slot}: already hooked on vtable={vtable:p}, skipping (prot_restored={})",
             restored != 0
@@ -123,11 +123,11 @@ pub(crate) unsafe fn hook_slot(
     *slot_addr = new_fn;
     if *slot_addr != new_fn {
         *slot_addr = old;
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
         log::info!("hook {name} slot={slot}: write did not stick, rolled back");
         return false;
     }
-    let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+    let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
     if restored == 0 {
         log::info!("hook {name} slot={slot}: could not restore page protection");
     }
@@ -265,7 +265,7 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     let slot_addr = (vtable as *mut *mut c_void).add(33);
     let new_fn = thunk_omset_rt_cap as *mut c_void;
     let mut old_prot: u32 = 0;
-    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &raw mut old_prot) == 0 {
         let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
         log::info!("chain omset_rt_cap: VirtualProtect failed err={err}");
         CHAIN_SEEN.lock().unwrap().pop();
@@ -274,7 +274,7 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     let mut p2: u32 = 0;
     let old = *slot_addr;
     if old == new_fn {
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
         log::info!(
             "chain omset_rt_cap slot=33: already chained on vtable={vtable:p}, skipping"
         );
@@ -283,12 +283,12 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     *slot_addr = new_fn;
     if *slot_addr != new_fn {
         *slot_addr = old;
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
         log::info!("chain omset_rt_cap slot=33: write did not stick, rolled back");
         CHAIN_SEEN.lock().unwrap().pop();
         return;
     }
-    if VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2) == 0 {
+    if VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2) == 0 {
         log::info!("chain omset_rt_cap slot=33: could not restore page protection");
     }
     ORIG_OMSET_RT_CAP.store(old, Ordering::Relaxed);
@@ -331,25 +331,25 @@ pub(crate) unsafe fn hook_wrap_slot(
     }
     let slot_addr = (vtable as *mut *mut c_void).add(slot);
     let mut old_prot: u32 = 0;
-    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &raw mut old_prot) == 0 {
         return false;
     }
     let old = *slot_addr;
     if old == new_fn {
         let mut p2: u32 = 0;
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
         return true;
     }
     *slot_addr = new_fn;
     if *slot_addr != new_fn {
         *slot_addr = old;
         let mut p2: u32 = 0;
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
         log::info!("hook {name} slot={slot}: write did not stick, rolled back");
         return false;
     }
     let mut p2: u32 = 0;
-    VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+    VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &raw mut p2);
     orig.lock().unwrap().insert((obj as usize, slot), old as usize);
     log::info!(
         "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",

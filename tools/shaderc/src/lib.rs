@@ -198,8 +198,8 @@ impl Compiler {
                         target.as_ptr() as *const c_char,
                         0,
                         0,
-                        &mut code,
-                        &mut errs,
+                        &raw mut code,
+                        &raw mut errs,
                     )
                 };
 

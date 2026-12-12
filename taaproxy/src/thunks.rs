@@ -1225,7 +1225,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     if !orig.is_null() {
         let f: CreateScFn = std::mem::transmute(orig);
         let mut sc: *mut c_void = std::ptr::null_mut();
-        let hr = f(this, p_device, p_desc, &mut sc);
+        let hr = f(this, p_device, p_desc, &raw mut sc);
         if hr == 0 && !sc.is_null() {
             log::info!("thunk CreateSwapChain legacy-orig hr=0x0");
             *(pp_swap_chain) = sc;
@@ -1280,7 +1280,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     }
     let f15: CreateScHwndFn = std::mem::transmute(orig15);
     let mut sc1: *mut c_void = std::ptr::null_mut();
-    let hr = f15(fac2, p_device, hwnd, &desc1, &desc_fs, std::ptr::null_mut(), &mut sc1);
+    let hr = f15(fac2, p_device, hwnd, &raw const desc1, &raw const desc_fs, std::ptr::null_mut(), &raw mut sc1);
     log::info!(
         "thunk CreateSwapChain legacy({}x{} fmt={} win={} eff={}) -> factory2.CreateSwapChainForHwnd hr={hr:#x}",
         desc1.width, desc1.height, desc1.format, desc_fs.windowed, desc1.swap_effect
@@ -1361,7 +1361,7 @@ unsafe fn tex_identity(p: *mut c_void) -> String {
     let mut d = taa::Tex2DDesc::default();
     let f: unsafe extern "system" fn(*mut c_void, *mut taa::Tex2DDesc) =
         std::mem::transmute(*vt.add(taa::TEX_GET_DESC));
-    f(p, &mut d);
+    f(p, &raw mut d);
     format!(
         "{}x{} fmt={} usage={:#x} bind={:#x}",
         d.width, d.height, d.format, d.usage, d.bind_flags

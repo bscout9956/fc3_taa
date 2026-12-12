@@ -90,7 +90,7 @@ fn module_base() -> Option<usize> {
 unsafe fn write_code(base: usize, rva: usize, patch: &[u8]) -> Option<[u8; PATCH_LEN]> {
     let addr = (base + rva) as *mut c_void;
     let mut old = 0u32;
-    if unsafe { VirtualProtect(addr, patch.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+    if unsafe { VirtualProtect(addr, patch.len(), PAGE_EXECUTE_READWRITE, &raw mut old) } == 0 {
         return None;
     }
     let mut saved = [0u8; PATCH_LEN];
@@ -98,7 +98,7 @@ unsafe fn write_code(base: usize, rva: usize, patch: &[u8]) -> Option<[u8; PATCH
     std::ptr::copy_nonoverlapping(patch.as_ptr(), addr as *mut u8, patch.len());
     let mut ignore = 0u32;
     unsafe {
-        VirtualProtect(addr, patch.len(), old, &mut ignore);
+        VirtualProtect(addr, patch.len(), old, &raw mut ignore);
     }
     Some(saved)
 }
@@ -107,13 +107,13 @@ unsafe fn write_code(base: usize, rva: usize, patch: &[u8]) -> Option<[u8; PATCH
 unsafe fn restore_code(base: usize, rva: usize, saved: &[u8; PATCH_LEN]) -> bool {
     let addr = (base + rva) as *mut c_void;
     let mut old = 0u32;
-    if unsafe { VirtualProtect(addr, saved.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+    if unsafe { VirtualProtect(addr, saved.len(), PAGE_EXECUTE_READWRITE, &raw mut old) } == 0 {
         return false;
     }
     std::ptr::copy_nonoverlapping(saved.as_ptr(), addr as *mut u8, saved.len());
     let mut ignore = 0u32;
     unsafe {
-        VirtualProtect(addr, saved.len(), old, &mut ignore);
+        VirtualProtect(addr, saved.len(), old, &raw mut ignore);
     }
     true
 }
@@ -262,7 +262,7 @@ unsafe extern "system" fn gcp_stub(pt: *mut POINT) -> i32 {
         if real != 0 {
             let f: GetCursorPosFn = unsafe { std::mem::transmute(real as *const c_void) };
             let mut p = POINT { x: 0, y: 0 };
-            if unsafe { f(&mut p) } != 0 {
+            if unsafe { f(&raw mut p) } != 0 {
                 PARK_X.store(p.x, Ordering::Relaxed);
                 PARK_Y.store(p.y, Ordering::Relaxed);
             }
@@ -300,14 +300,14 @@ pub unsafe fn apply_mouse() -> bool {
     };
     let slot = (base + GETCURSORPOS_IAT_RVA) as *mut u32;
     let mut old = 0u32;
-    if unsafe { VirtualProtect(slot as *mut c_void, 4, PAGE_READWRITE, &mut old) } == 0 {
+    if unsafe { VirtualProtect(slot as *mut c_void, 4, PAGE_READWRITE, &raw mut old) } == 0 {
         log_once("VirtualProtect failed on the GetCursorPos IAT slot");
         return false;
     }
     let saved = unsafe { *slot };
     if saved == 0 {
         unsafe {
-            VirtualProtect(slot as *mut c_void, 4, old, &mut old);
+            VirtualProtect(slot as *mut c_void, 4, old, &raw mut old);
         }
         return false;
     }
@@ -317,7 +317,7 @@ pub unsafe fn apply_mouse() -> bool {
     CURSOR_PATCHED.store(true, Ordering::Relaxed);
     unsafe {
         *slot = gcp_stub as *const c_void as u32;
-        VirtualProtect(slot as *mut c_void, 4, old, &mut old);
+        VirtualProtect(slot as *mut c_void, 4, old, &raw mut old);
     }
     log::info!(
         "taa: [patch] cursor parked (GetCursorPos IAT {slot:p} {:08x} -> stub)",
@@ -342,10 +342,10 @@ pub unsafe fn revert_mouse() {
     };
     let slot = (base + GETCURSORPOS_IAT_RVA) as *mut u32;
     let mut old = 0u32;
-    if unsafe { VirtualProtect(slot as *mut c_void, 4, PAGE_READWRITE, &mut old) } != 0 {
+    if unsafe { VirtualProtect(slot as *mut c_void, 4, PAGE_READWRITE, &raw mut old) } != 0 {
         unsafe {
             *slot = saved;
-            VirtualProtect(slot as *mut c_void, 4, old, &mut old);
+            VirtualProtect(slot as *mut c_void, 4, old, &raw mut old);
         }
     }
     REAL_GCP.store(0, Ordering::Relaxed);

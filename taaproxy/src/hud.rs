@@ -804,7 +804,7 @@ unsafe fn create_texture(
     let create_tex: taa::CreateTexture2DFn =
         std::mem::transmute(*taa::vt(dev).add(taa::DEV_CREATE_TEXTURE2D));
     let mut tex: *mut c_void = std::ptr::null_mut();
-    let hr = create_tex(dev, &desc, &init as *const SubresourceData as *const c_void, &mut tex);
+    let hr = create_tex(dev, &raw const desc, &raw const init as *const c_void, &raw mut tex);
     if hr != 0 || tex.is_null() {
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
@@ -818,7 +818,7 @@ unsafe fn create_texture(
     let create_srv: taa::CreateSrvFn =
         std::mem::transmute(*taa::vt(dev).add(taa::DEV_CREATE_SRV));
     let mut srv: *mut c_void = std::ptr::null_mut();
-    let hr = create_srv(dev, tex, std::ptr::null(), &mut srv);
+    let hr = create_srv(dev, tex, std::ptr::null(), &raw mut srv);
     if hr != 0 || srv.is_null() {
         taa::release(tex);
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
@@ -1230,7 +1230,7 @@ unsafe fn ensure_hwnd(swapchain: *mut c_void) -> *mut c_void {
     let mut desc = unsafe { std::mem::zeroed::<ScDesc>() };
     let get_desc: unsafe extern "system" fn(*mut c_void, *mut ScDesc) -> i32 =
         std::mem::transmute(*taa::vt(swapchain).add(SC_GET_DESC));
-    if get_desc(swapchain, &mut desc) != 0 || desc.output_window.is_null() {
+    if get_desc(swapchain, &raw mut desc) != 0 || desc.output_window.is_null() {
         if !NO_HWND_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!("taa: [hud] swapchain carries no window handle; HUD idle");
         }
@@ -1254,7 +1254,7 @@ unsafe fn swapchain_device(swapchain: *mut c_void) -> Option<*mut c_void> {
     let get_device: taa::GetDeviceFn =
         std::mem::transmute(*taa::vt(swapchain).add(taa::SC_GET_DEVICE));
     let mut dev: *mut c_void = std::ptr::null_mut();
-    if get_device(swapchain, &taa::IID_ID3D11_DEVICE, &mut dev) != 0 || dev.is_null() {
+    if get_device(swapchain, &taa::IID_ID3D11_DEVICE, &raw mut dev) != 0 || dev.is_null() {
         log::info!("taa: [hud] swapchain GetDevice failed; HUD disabled");
         return None;
     }
@@ -1268,7 +1268,7 @@ unsafe fn dev_immediate_context(dev: *mut c_void) -> Option<*mut c_void> {
     let f: taa::GetImmediateContextFn =
         std::mem::transmute(*taa::vt(dev).add(taa::DEV_GET_IMMEDIATE_CONTEXT));
     let mut ctx: *mut c_void = std::ptr::null_mut();
-    f(dev, &mut ctx);
+    f(dev, &raw mut ctx);
     if ctx.is_null() {
         log::info!("taa: [hud] GetImmediateContext returned null; HUD disabled");
         return None;
@@ -1283,7 +1283,7 @@ unsafe fn back_buffer(swapchain: *mut c_void) -> Option<(*mut c_void, u32, u32, 
     let get_buffer: taa::GetBufferFn =
         std::mem::transmute(*taa::vt(swapchain).add(taa::SC_GET_BUFFER));
     let mut tex: *mut c_void = std::ptr::null_mut();
-    if get_buffer(swapchain, 0, &taa::IID_ID3D11_TEXTURE2D, &mut tex) != 0 || tex.is_null() {
+    if get_buffer(swapchain, 0, &taa::IID_ID3D11_TEXTURE2D, &raw mut tex) != 0 || tex.is_null() {
         return None;
     }
     let mut desc = std::mem::zeroed::<taa::Tex2DDesc>();
@@ -1291,7 +1291,7 @@ unsafe fn back_buffer(swapchain: *mut c_void) -> Option<(*mut c_void, u32, u32, 
     // check, and a zero extent is caught by the caller.
     let get_desc: taa::TexGetDescFn =
         std::mem::transmute(*taa::vt(tex).add(taa::TEX_GET_DESC));
-    get_desc(tex, &mut desc);
+    get_desc(tex, &raw mut desc);
     Some((tex, desc.width, desc.height, desc.format))
 }
 
@@ -1336,7 +1336,7 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
         *mut *mut c_void,
     ) -> i32 = std::mem::transmute(*taa::vt(hud.dev).add(taa::DEV_CREATE_TEXTURE2D));
     let mut tex: *mut c_void = std::ptr::null_mut();
-    let hr = create_tex(hud.dev, &desc, std::ptr::null(), &mut tex);
+    let hr = create_tex(hud.dev, &raw const desc, std::ptr::null(), &raw mut tex);
     if hr != 0 || tex.is_null() {
         if !RTV_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
@@ -1349,7 +1349,7 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     let create_rtv: taa::CreateRtvFn =
         std::mem::transmute(*taa::vt(hud.dev).add(taa::DEV_CREATE_RTV));
     let mut rtv: *mut c_void = std::ptr::null_mut();
-    let hr = create_rtv(hud.dev, tex, std::ptr::null(), &mut rtv);
+    let hr = create_rtv(hud.dev, tex, std::ptr::null(), &raw mut rtv);
     if hr != 0 || rtv.is_null() {
         taa::release(tex);
         if !RTV_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
@@ -1395,13 +1395,13 @@ unsafe fn save_render_targets(dctx: *mut c_void) -> SavedTargets {
     };
     let get_rt: taa::GetOmRtFn =
         std::mem::transmute(*taa::vt(dctx).add(taa::CTX_OM_GET_RT));
-    get_rt(dctx, 8, saved.rt.as_mut_ptr(), &mut saved.dsv);
+    get_rt(dctx, 8, saved.rt.as_mut_ptr(), &raw mut saved.dsv);
     saved
 }
 
 unsafe fn bind_render_target(dctx: *mut c_void, rtv: *mut c_void) {
     let set_rt: taa::OmRtFn = std::mem::transmute(*taa::vt(dctx).add(taa::CTX_OM_RT));
-    set_rt(dctx, 1, &rtv, std::ptr::null_mut());
+    set_rt(dctx, 1, &raw const rtv, std::ptr::null_mut());
 }
 
 unsafe fn restore_render_targets(dctx: *mut c_void, saved: &SavedTargets) {

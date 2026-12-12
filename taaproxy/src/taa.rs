@@ -919,7 +919,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
         misc_flags: 0,
     };
     let mut new_tex = std::ptr::null_mut();
-    let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
     cl!("capture CreateTexture2D hr={:#x} tex={:p} {}x{} fmt={}", hr, new_tex, w, h, desc.format);
     if hr != 0 || new_tex.is_null() {
         log::info!("taa: [capture] CreateTexture2D hr={}", hr_name(hr));
@@ -933,7 +933,7 @@ unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
     sdesc.most_detailed_mip = 0;
     sdesc.mip_levels = u32::MAX;
     let mut srv = std::ptr::null_mut();
-    let hr2 = fsrv(dev, new_tex, &sdesc, &mut srv);
+    let hr2 = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
     cl!("capture CreateSRV hr={:#x} srv={:p} tex={:p}", hr2, srv, new_tex);
     if hr2 != 0 || srv.is_null() {
         log::info!("taa: [capture] CreateSRV hr={}", hr_name(hr2));
@@ -995,10 +995,10 @@ unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
     if crate::cfg::s58cap() && DUMP_TICK.fetch_add(1, Ordering::Relaxed) % 120 == 0 {
         let mut sd = Tex2DDesc::default();
         let fd: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
-        fd(tex, &mut sd);
+        fd(tex, &raw mut sd);
         let mut dd = Tex2DDesc::default();
         let fd2: TexGetDescFn = std::mem::transmute(*vt(ctex).add(TEX_GET_DESC));
-        fd2(ctex, &mut dd);
+        fd2(ctex, &raw mut dd);
         log::info!(
             "taa: [dump] src fmt={} slot fmt={} src={:p} slot={:p}",
             sd.format, dd.format, tex, ctex
@@ -1431,7 +1431,7 @@ pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
     }
     let mut d = Tex2DDesc::default();
     let f_desc: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
-    f_desc(tex, &mut d);
+    f_desc(tex, &raw mut d);
     if d.width != bw || d.height != bh || !is_depth_candidate(tex) {
         return;
     }
@@ -1520,7 +1520,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     }
     let mut d = Tex2DDesc::default();
     let f_desc: TexGetDescFn = std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
-    f_desc(tex, &mut d);
+    f_desc(tex, &raw mut d);
     if d.width == 0 || d.height == 0 {
         return;
     }
@@ -1839,7 +1839,7 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
     let mut res: *mut c_void = std::ptr::null_mut();
     let f_res: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
         std::mem::transmute(*vt(dsv).add(DSV_GET_RESOURCE));
-    f_res(dsv, &mut res);
+    f_res(dsv, &raw mut res);
     if res.is_null() {
         log::info!("taa: [dsv] frame={} GetResource null", frame);
         return;
@@ -1854,7 +1854,7 @@ unsafe fn readback_last_dsv(dev: *mut c_void, ctx: *mut c_void, frame: u32) {
     let mut desc = Tex2DDesc::default();
     let f_desc: unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc) =
         std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
-    f_desc(tex, &mut desc);
+    f_desc(tex, &raw mut desc);
     let held = DEPTH_TEX.load(Ordering::Relaxed);
     log::info!(
         "taa: [dsv] frame={} tex={:p} fmt={} {}x{} samples={} held={:?} same={} src={}",
@@ -1877,7 +1877,7 @@ pub unsafe fn note_clear_dsv(
     let mut res: *mut c_void = std::ptr::null_mut();
     let f_res: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
         std::mem::transmute(*vt(dsv).add(DSV_GET_RESOURCE));
-    f_res(dsv, &mut res);
+    f_res(dsv, &raw mut res);
     if res.is_null() {
         if CLEAR_NO_RES_LOGGED.swap(1, Ordering::Relaxed) == 0 {
             log::info!("taa: [clear] GetResource returned null");
@@ -1897,7 +1897,7 @@ pub unsafe fn note_clear_dsv(
     let mut desc = Tex2DDesc::default();
     let f_desc: unsafe extern "system" fn(*mut c_void, *mut Tex2DDesc) =
         std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
-    f_desc(tex, &mut desc);
+    f_desc(tex, &raw mut desc);
 
     // Diagnostic: the first clears this image sees, with the gate inputs, so a hook
     // that never fires and a gate that silently misses are tellable apart.
@@ -2400,7 +2400,7 @@ pub(crate) unsafe fn qi(obj: *mut c_void, iid: &Guid) -> *mut c_void {
     }
     let f: QiFn = std::mem::transmute(*vt(obj));
     let mut out: *mut c_void = std::ptr::null_mut();
-    let hr = f(obj, iid, &mut out);
+    let hr = f(obj, iid, &raw mut out);
     if hr != 0 || out.is_null() {
         std::ptr::null_mut()
     } else {
@@ -2422,7 +2422,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
     let nulls: [*mut c_void; 1] = [std::ptr::null_mut()];
 
     let mut vs = std::ptr::null_mut();
-    let hr = fvs(dev, VS_DEPTH.as_ptr(), VS_DEPTH.len(), nulls.as_ptr(), &mut vs);
+    let hr = fvs(dev, VS_DEPTH.as_ptr(), VS_DEPTH.len(), nulls.as_ptr(), &raw mut vs);
     log::info!("taa: CreateVertexShader(depth) hr={} {}", hr_name(hr), if vs.is_null() { "null" } else { "ok" });
     if hr != 0 || vs.is_null() {
         return false;
@@ -2430,7 +2430,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
     VS_DEPTH_OBJ.store(vs, Ordering::Relaxed);
 
     let mut ps = std::ptr::null_mut();
-    let hr = fps(dev, PS_DEPTH.as_ptr(), PS_DEPTH.len(), nulls.as_ptr(), &mut ps);
+    let hr = fps(dev, PS_DEPTH.as_ptr(), PS_DEPTH.len(), nulls.as_ptr(), &raw mut ps);
     log::info!("taa: CreatePixelShader(depth) hr={} {}", hr_name(hr), if ps.is_null() { "null" } else { "ok" });
     if hr != 0 || ps.is_null() {
         return false;
@@ -2438,7 +2438,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
     PS_DEPTH_OBJ.store(ps, Ordering::Relaxed);
 
     let mut vs = std::ptr::null_mut();
-    let hr = fvs(dev, VS_NODEPTH.as_ptr(), VS_NODEPTH.len(), nulls.as_ptr(), &mut vs);
+    let hr = fvs(dev, VS_NODEPTH.as_ptr(), VS_NODEPTH.len(), nulls.as_ptr(), &raw mut vs);
     if hr != 0 || vs.is_null() {
         log::info!("taa: CreateVertexShader(nodepth) hr={}", hr_name(hr));
         return false;
@@ -2446,7 +2446,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
     VS_NODEPTH_OBJ.store(vs, Ordering::Relaxed);
 
     let mut ps = std::ptr::null_mut();
-    let hr = fps(dev, PS_NODEPTH.as_ptr(), PS_NODEPTH.len(), nulls.as_ptr(), &mut ps);
+    let hr = fps(dev, PS_NODEPTH.as_ptr(), PS_NODEPTH.len(), nulls.as_ptr(), &raw mut ps);
     log::info!("taa: CreatePixelShader(nodepth) hr={}", hr_name(hr));
     if hr != 0 || ps.is_null() {
         return false;
@@ -2471,7 +2471,7 @@ unsafe fn create_diag_shaders(dev: *mut c_void) {
         ("diagvb", DIAG_VB_VS, DIAG_VB_PS, &DIAG_VB_VS_OBJ, &DIAG_VB_PS_OBJ),
     ] {
         let mut vs = std::ptr::null_mut();
-        let hr = fvs(dev, blob_vs.as_ptr(), blob_vs.len(), nulls.as_ptr(), &mut vs);
+        let hr = fvs(dev, blob_vs.as_ptr(), blob_vs.len(), nulls.as_ptr(), &raw mut vs);
         if hr != 0 || vs.is_null() {
             log::info!("taa: {} VS hr={} null={}", name, hr_name(hr), vs.is_null());
         } else {
@@ -2479,7 +2479,7 @@ unsafe fn create_diag_shaders(dev: *mut c_void) {
         }
 
         let mut ps = std::ptr::null_mut();
-        let hr = fps(dev, blob_ps.as_ptr(), blob_ps.len(), nulls.as_ptr(), &mut ps);
+        let hr = fps(dev, blob_ps.as_ptr(), blob_ps.len(), nulls.as_ptr(), &raw mut ps);
         if hr != 0 || ps.is_null() {
             log::info!("taa: {} PS hr={} null={}", name, hr_name(hr), ps.is_null());
         } else {
@@ -2526,7 +2526,7 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
     // pInitialData stays null: an earlier driver build crashed inside CreateBuffer
     // when a 24-byte initial-data blob was passed. The vertices go up through Map
     // instead, which is the path the constant buffer already proves works.
-    let hr = fbuf(dev, &bdesc, std::ptr::null(), &mut vb);
+    let hr = fbuf(dev, &raw const bdesc, std::ptr::null(), &raw mut vb);
     log::info!(
         "taa: CreateBuffer(diagvb {} bytes vertex, dynamic) hr={} obj={:p}",
         bdesc.byte_width,
@@ -2540,7 +2540,7 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
     let mut ctx = std::ptr::null_mut();
     let f_get_ctx: GetImmediateContextFn =
         std::mem::transmute(*vt(dev).add(DEV_GET_IMMEDIATE_CONTEXT));
-    f_get_ctx(dev, &mut ctx);
+    f_get_ctx(dev, &raw mut ctx);
     // Map writes a full D3D11_MAPPED_SUBRESOURCE (12 bytes on i686) into its
     // last argument; handing it a pointer to a bare 4-byte local overflows
     // into the neighbouring stack slots (this is what corrupted `ctx` and
@@ -2598,11 +2598,11 @@ unsafe fn create_diag_vb(dev: *mut c_void) {
     let mut il = std::ptr::null_mut();
     let hr = fil(
         dev,
-        &element,
+        &raw const element,
         1,
         DIAG_VB_VS.as_ptr(),
         DIAG_VB_VS.len(),
-        &mut il,
+        &raw mut il,
     );
     log::info!(
         "taa: CreateInputLayout(POS/R32G32_FLOAT stride {}) hr={} obj={:p}",
@@ -2630,7 +2630,7 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
         max_lod: f32::from_bits(0x7f7fffff),  // FLT_MAX
     };
     let mut sampler = std::ptr::null_mut();
-    let hr = fs(dev, &sdesc, &mut sampler);
+    let hr = fs(dev, &raw const sdesc, &raw mut sampler);
     log::info!("taa: CreateSamplerState hr={}", hr_name(hr));
     if hr != 0 || sampler.is_null() {
         return false;
@@ -2648,7 +2648,7 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
     ldesc.filter = FILTER_MIN_MAG_MIP_LINEAR;
     ldesc.min_lod = 0.0;
     let mut sampler_lin = std::ptr::null_mut();
-    let hr = fs(dev, &ldesc, &mut sampler_lin);
+    let hr = fs(dev, &raw const ldesc, &raw mut sampler_lin);
     log::info!("taa: CreateSamplerState(linear) hr={}", hr_name(hr));
     if hr == 0 && !sampler_lin.is_null() {
         SAMPLER_LINEAR.store(sampler_lin, Ordering::Relaxed);
@@ -2670,7 +2670,7 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
         ..Default::default()
     };
     let mut rs = std::ptr::null_mut();
-    let hr = frs(dev, &rdesc, &mut rs);
+    let hr = frs(dev, &raw const rdesc, &raw mut rs);
     log::info!("taa: CreateRasterizerState(cull=none) hr={}", hr_name(hr));
     if hr != 0 || rs.is_null() {
         return false;
@@ -2688,7 +2688,7 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
         structure_byte_stride: 0,
     };
     let mut cb = std::ptr::null_mut();
-    let hr = fbuf(dev, &bdesc, std::ptr::null_mut(), &mut cb);
+    let hr = fbuf(dev, &raw const bdesc, std::ptr::null_mut(), &raw mut cb);
     log::info!(
         "taa: CreateBuffer(cb {} bytes) hr={}",
         bdesc.byte_width,
@@ -2793,7 +2793,7 @@ unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
         desc.most_detailed_mip = 0;
         desc.mip_levels = u32::MAX;
         let mut srv = std::ptr::null_mut();
-        let hr = fsrv(dev, tex, &desc, &mut srv);
+        let hr = fsrv(dev, tex, &raw const desc, &raw mut srv);
         log::info!("taa: depth SRV probe fmt={fmt} hr={}", hr_name(hr));
         if hr == 0 && !srv.is_null() {
             DEPTH_SRV.store(srv, Ordering::Relaxed);
@@ -2891,7 +2891,7 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
 
     for i in 0..2 {
         let mut tex = std::ptr::null_mut();
-        let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut tex);
+        let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut tex);
         if hr != 0 || tex.is_null() {
             log::info!("taa: CreateTexture2D(history {i}) hr={}", hr_name(hr));
             return false;
@@ -2902,7 +2902,7 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         let mut rdesc = RtvDesc::default();
         rdesc.format = FMT_UNKNOWN;
         rdesc.view_dimension = RTV_DIM_TEXTURE2D;
-        let hr = frtv(dev, tex, &rdesc, &mut rtv);
+        let hr = frtv(dev, tex, &raw const rdesc, &raw mut rtv);
         if hr != 0 || rtv.is_null() {
             log::info!("taa: CreateRenderTargetView(history {i}) hr={}", hr_name(hr));
             return false;
@@ -2915,7 +2915,7 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         sdesc.view_dimension = SRV_DIM_TEXTURE2D;
         sdesc.most_detailed_mip = 0;
         sdesc.mip_levels = u32::MAX;
-        let hr = fsrv(dev, tex, &sdesc, &mut srv);
+        let hr = fsrv(dev, tex, &raw const sdesc, &raw mut srv);
         if hr != 0 || srv.is_null() {
             log::info!("taa: CreateSRV(history {i}) hr={}", hr_name(hr));
             return false;
@@ -3028,7 +3028,7 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         misc_flags: 0,
     };
     let mut new_tex = std::ptr::null_mut();
-    let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
     if hr != 0 || new_tex.is_null() {
         log::info!("taa: CreateTexture2D(source) hr={}", hr_name(hr));
         return false;
@@ -3041,7 +3041,7 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     sdesc.most_detailed_mip = 0;
     sdesc.mip_levels = u32::MAX;
     let mut srv = std::ptr::null_mut();
-    let hr = fsrv(dev, new_tex, &sdesc, &mut srv);
+    let hr = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
     if hr != 0 || srv.is_null() {
         log::info!("taa: CreateSRV(source) hr={}", hr_name(hr));
         return false;
@@ -3084,14 +3084,14 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     sdesc.mip_levels = u32::MAX;
     for i in 0..3 {
         let mut t = std::ptr::null_mut();
-        let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut t);
+        let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut t);
         if hr != 0 || t.is_null() {
             log::info!("taa: CreateTexture2D(ring{i}) hr={}", hr_name(hr));
             return false;
         }
         RING_TEX[i].store(t, Ordering::Relaxed);
         let mut s = std::ptr::null_mut();
-        let hr = fsrv(dev, t, &sdesc, &mut s);
+        let hr = fsrv(dev, t, &raw const sdesc, &raw mut s);
         if hr != 0 || s.is_null() {
             log::info!("taa: CreateSRV(ring{i}) hr={}", hr_name(hr));
             return false;
@@ -3156,7 +3156,7 @@ unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         misc_flags: 0,
     };
     let mut new_tex = std::ptr::null_mut();
-    let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
     if hr != 0 || new_tex.is_null() {
         log::info!("taa: CreateTexture2D(histcopy) hr={}", hr_name(hr));
         return false;
@@ -3169,7 +3169,7 @@ unsafe fn ensure_hist_copy(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     sdesc.most_detailed_mip = 0;
     sdesc.mip_levels = u32::MAX;
     let mut srv = std::ptr::null_mut();
-    let hr = fsrv(dev, new_tex, &sdesc, &mut srv);
+    let hr = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
     if hr != 0 || srv.is_null() {
         log::info!("taa: CreateSRV(histcopy) hr={}", hr_name(hr));
         return false;
@@ -3205,7 +3205,7 @@ unsafe fn map_selftest(dev: *mut c_void) {
     let mut ctx = std::ptr::null_mut();
     let f_get_ctx: GetImmediateContextFn =
         std::mem::transmute(*vt(dev).add(DEV_GET_IMMEDIATE_CONTEXT));
-    f_get_ctx(dev, &mut ctx);
+    f_get_ctx(dev, &raw mut ctx);
     if ctx.is_null() {
         log::info!("taa: [maptest] no immediate context");
         return;
@@ -3235,7 +3235,7 @@ unsafe fn map_selftest(dev: *mut c_void) {
             misc_flags: 0,
         };
         let mut tex = std::ptr::null_mut();
-        let chr = ftex(dev, &desc, std::ptr::null_mut(), &mut tex);
+        let chr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut tex);
         if chr != 0 || tex.is_null() {
             log::info!(
                 "taa: [maptest] {name} CreateTexture2D hr={}",
@@ -3254,7 +3254,7 @@ unsafe fn map_selftest(dev: *mut c_void) {
             0,
             MAP_READ,
             0,
-            &mut msr as *mut MappedSubresource as *mut c_void,
+            &raw mut msr as *mut c_void,
         );
         log::info!(
             "taa: [maptest] {name} create=0x0 Map(READ) hr={} data={} pitch={}",
@@ -3313,7 +3313,7 @@ unsafe fn dump_tex_bin(
         0,
         MAP_READ,
         0,
-        &mut msr as *mut MappedSubresource as *mut c_void,
+        &raw mut msr as *mut c_void,
     );
     if hr != 0 || msr.data.is_null() {
         log::info!("taa: [dump] {name} map hr={}", hr_name(hr));
@@ -3375,7 +3375,7 @@ unsafe fn small_stage(dev: *mut c_void, idx: usize) -> *mut c_void {
         misc_flags: 0,
     };
     let mut new_tex = std::ptr::null_mut();
-    let hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
     if hr != 0 || new_tex.is_null() {
         log::info!("taa: [capseq] small stage {idx} create hr={}", hr_name(hr));
         return std::ptr::null_mut();
@@ -3423,7 +3423,7 @@ unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         misc_flags: 0,
     };
     let mut new_tex = std::ptr::null_mut();
-    let mut hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+    let mut hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
     if hr != 0 || new_tex.is_null() {
         // Whether a USAGE_STAGING texture may carry CPU_ACCESS_READ is not settled
         // by the docs we have locally, so ask the device: retry without it and log
@@ -3434,7 +3434,7 @@ unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         );
         desc.cpu_access_flags = 0;
         new_tex = std::ptr::null_mut();
-        hr = ftex(dev, &desc, std::ptr::null_mut(), &mut new_tex);
+        hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
     }
     if hr != 0 || new_tex.is_null() {
         log::info!(
@@ -3532,7 +3532,7 @@ unsafe fn readback_stats(
     // way to tell a bad descriptor from a bad map type.
     let mut sdesc = Tex2DDesc::default();
     let f_tex_desc: TexGetDescFn = std::mem::transmute(*vt(staging).add(TEX_GET_DESC));
-    f_tex_desc(staging, &mut sdesc);
+    f_tex_desc(staging, &raw mut sdesc);
     log::info!(
         "taa: [rb] staging desc {}x{} fmt={} usage={} bind={:#x} cpu={:#x} misc={:#x}",
         sdesc.width,
@@ -3550,7 +3550,7 @@ unsafe fn readback_stats(
         0,
         MAP_READ,
         0,
-        &mut msr as *mut MappedSubresource as *mut c_void,
+        &raw mut msr as *mut c_void,
     );
     if hr != 0 || msr.data.is_null() {
         let hr_read = hr;
@@ -3565,7 +3565,7 @@ unsafe fn readback_stats(
             0,
             MAP_READ_WRITE,
             0,
-            &mut msr as *mut MappedSubresource as *mut c_void,
+            &raw mut msr as *mut c_void,
         );
         log::info!(
             "taa: [rb] {label} Map(READ) hr={} Map(READ_WRITE) hr={}",
@@ -3814,7 +3814,7 @@ unsafe fn readback_reason_hist(
         0,
         MAP_READ,
         0,
-        &mut msr as *mut MappedSubresource as *mut c_void,
+        &raw mut msr as *mut c_void,
     );
     if hr != 0 || msr.data.is_null() {
         log::info!("taa: [hist] frame={frame} Map(READ) hr={} — no histogram", hr_name(hr));
@@ -3981,7 +3981,7 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     // shorter array would clear whatever occupied the rest.
     let mut r: [*mut c_void; RT_SLOTS as usize] = [std::ptr::null_mut(); RT_SLOTS as usize];
     let mut d: *mut c_void = std::ptr::null_mut();
-    f_get_rt(ctx, RT_SLOTS, r.as_mut_ptr(), &mut d);
+    f_get_rt(ctx, RT_SLOTS, r.as_mut_ptr(), &raw mut d);
     s.rtvs = r;
     s.dsv = d;
 
@@ -3989,32 +3989,32 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     let f_get_blend: GetOmBlendFn = std::mem::transmute(*v.add(CTX_OM_GET_BLEND));
     let mut b: *mut c_void = std::ptr::null_mut();
     let mut mask: u32 = 0;
-    f_get_blend(ctx, &mut b, s.blend_factor.as_mut_ptr(), &mut mask);
+    f_get_blend(ctx, &raw mut b, s.blend_factor.as_mut_ptr(), &raw mut mask);
     s.blend = b;
     s.sample_mask = mask;
 
     step(trace, "om_get_ds");
     let f_get_ds: GetOmDsFn = std::mem::transmute(*v.add(CTX_OM_GET_DS));
     let mut dss: *mut c_void = std::ptr::null_mut();
-    f_get_ds(ctx, &mut dss, &mut s.stencil_ref);
+    f_get_ds(ctx, &raw mut dss, &raw mut s.stencil_ref);
     s.ds_state = dss;
 
     step(trace, "rs_get_state");
     let f_get_rs: GetRsFn = std::mem::transmute(*v.add(CTX_RS_GET_STATE));
     let mut rs: *mut c_void = std::ptr::null_mut();
-    f_get_rs(ctx, &mut rs);
+    f_get_rs(ctx, &raw mut rs);
     s.rs_state = rs;
 
     step(trace, "rs_get_viewports");
     let f_get_vp: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
     let mut n: u32 = RS_SLOTS;
-    f_get_vp(ctx, &mut n, s.viewports.as_mut_ptr());
+    f_get_vp(ctx, &raw mut n, s.viewports.as_mut_ptr());
     s.num_viewports = n.min(RS_SLOTS);
 
     step(trace, "rs_get_scissors");
     let f_get_sc: GetScissorsFn = std::mem::transmute(*v.add(CTX_RS_GET_SCISSORS));
     let mut sn: u32 = RS_SLOTS;
-    f_get_sc(ctx, &mut sn, s.scissors.as_mut_ptr());
+    f_get_sc(ctx, &raw mut sn, s.scissors.as_mut_ptr());
     s.num_scissors = sn.min(RS_SLOTS);
 
     step(trace, "ia_get_vb0");
@@ -4023,7 +4023,7 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     let mut vb: *mut c_void = std::ptr::null_mut();
     let mut vb_stride = 0u32;
     let mut vb_off = 0u32;
-    f_get_vb(ctx, 0, 1, &mut vb, &mut vb_stride, &mut vb_off);
+    f_get_vb(ctx, 0, 1, &raw mut vb, &raw mut vb_stride, &raw mut vb_off);
     s.vb = vb;
     s.vb_stride = vb_stride;
     s.vb_offset = vb_off;
@@ -4031,25 +4031,25 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     step(trace, "ia_get_topology");
     let f_get_topo: GetTopologyFn = std::mem::transmute(*v.add(CTX_IA_GET_TOPOLOGY));
     let mut t: u32 = 0;
-    f_get_topo(ctx, &mut t);
+    f_get_topo(ctx, &raw mut t);
     s.topology = t;
 
     step(trace, "ia_get_il");
     let f_get_il: GetIlFn = std::mem::transmute(*v.add(CTX_IA_GET_IL));
     let mut il: *mut c_void = std::ptr::null_mut();
-    f_get_il(ctx, &mut il);
+    f_get_il(ctx, &raw mut il);
     s.il = il;
 
     step(trace, "vs_get_shader");
     let f_get_vs: GetShaderFn = std::mem::transmute(*v.add(CTX_VS_GET_SHADER));
     let mut vs: *mut c_void = std::ptr::null_mut();
-    f_get_vs(ctx, &mut vs, std::ptr::null_mut(), std::ptr::null_mut());
+    f_get_vs(ctx, &raw mut vs, std::ptr::null_mut(), std::ptr::null_mut());
     s.vs = vs;
 
     step(trace, "ps_get_shader");
     let f_get_ps: GetShaderFn = std::mem::transmute(*v.add(CTX_PS_GET_SHADER));
     let mut ps: *mut c_void = std::ptr::null_mut();
-    f_get_ps(ctx, &mut ps, std::ptr::null_mut(), std::ptr::null_mut());
+    f_get_ps(ctx, &raw mut ps, std::ptr::null_mut(), std::ptr::null_mut());
     s.ps = ps;
 
     // The resolve binds only VS and PS. Any of these the game had bound would
@@ -4059,19 +4059,19 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     step(trace, "gs_get_shader");
     let f_get_gs: GetShaderFn = std::mem::transmute(*v.add(CTX_GS_GET_SHADER));
     let mut gs: *mut c_void = std::ptr::null_mut();
-    f_get_gs(ctx, &mut gs, std::ptr::null_mut(), std::ptr::null_mut());
+    f_get_gs(ctx, &raw mut gs, std::ptr::null_mut(), std::ptr::null_mut());
     s.gs = gs;
 
     step(trace, "hs_get_shader");
     let f_get_hs: GetShaderFn = std::mem::transmute(*v.add(CTX_HS_GET_SHADER));
     let mut hs: *mut c_void = std::ptr::null_mut();
-    f_get_hs(ctx, &mut hs, std::ptr::null_mut(), std::ptr::null_mut());
+    f_get_hs(ctx, &raw mut hs, std::ptr::null_mut(), std::ptr::null_mut());
     s.hs = hs;
 
     step(trace, "ds_get_shader");
     let f_get_dsh: GetShaderFn = std::mem::transmute(*v.add(CTX_DS_GET_SHADER));
     let mut dsh: *mut c_void = std::ptr::null_mut();
-    f_get_dsh(ctx, &mut dsh, std::ptr::null_mut(), std::ptr::null_mut());
+    f_get_dsh(ctx, &raw mut dsh, std::ptr::null_mut(), std::ptr::null_mut());
     s.ds_shader = dsh;
 
     step(trace, "ps_get_srv");
@@ -4282,7 +4282,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         p.jitter_cur[2] = if n % PULSE_PERIOD == 0 { 1.0 } else { 0.0 };
     }
     std::ptr::copy_nonoverlapping(
-        &p as *const TaaParams,
+        &raw const p,
         data as *mut TaaParams,
         std::mem::size_of::<TaaParams>(),
     );
@@ -4351,7 +4351,7 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         let f_get_device: GetDeviceFn =
             std::mem::transmute(*vt(swapchain).add(SC_GET_DEVICE));
         let mut out: *mut c_void = std::ptr::null_mut();
-        let hr = f_get_device(swapchain, &IID_ID3D11_DEVICE, &mut out);
+        let hr = f_get_device(swapchain, &IID_ID3D11_DEVICE, &raw mut out);
         if hr != 0 || out.is_null() {
             DEV_CTX_LOGGED.fetch_add(1, Ordering::Relaxed);
             if DEV_CTX_LOGGED.load(Ordering::Relaxed) <= 3 {
@@ -4374,7 +4374,7 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         let f_get_ctx: GetImmediateContextFn =
             std::mem::transmute(*vt(dev).add(DEV_GET_IMMEDIATE_CONTEXT));
         let mut out: *mut c_void = std::ptr::null_mut();
-        f_get_ctx(dev, &mut out);
+        f_get_ctx(dev, &raw mut out);
         ctx = out;
         if ctx.is_null() {
             log::info!("taa: GetImmediateContext returned null — resolve skipped");
@@ -4573,7 +4573,7 @@ unsafe fn trace_vp_before(ctx: *mut c_void) {
     let f_get_vp0: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
     let mut vp0_n = 2u32;
     let mut vp0 = [Viewport::default(), Viewport::default()];
-    f_get_vp0(ctx, &mut vp0_n, vp0.as_mut_ptr());
+    f_get_vp0(ctx, &raw mut vp0_n, vp0.as_mut_ptr());
     let cnt = (vp0_n as usize).min(2);
     let mut s = String::from("taa: [trace] vp_before n=");
     s.push_str(&vp0_n.to_string());
@@ -4965,7 +4965,7 @@ unsafe fn bind_vb_il(ctx: *mut c_void, vb: *mut c_void, il: *mut c_void) -> bool
 /// exactly the "clear paints, draw does not" symptom being chased here.
 unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
     let v = vt(ctx);
-    let mut vp = Viewport {
+    let vp = Viewport {
         x: 0.0,
         y: 0.0,
         width: w as f32,
@@ -4974,7 +4974,7 @@ unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
         max_depth: 1.0,
     };
     let f_vp: ViewportsFn = std::mem::transmute(*v.add(CTX_RS_VIEWPORTS));
-    f_vp(ctx, 1, &mut vp);
+    f_vp(ctx, 1, &raw const vp);
 
     let f_sc: ScissorsFn = std::mem::transmute(*v.add(CTX_RS_SCISSORS));
     let full = ScissorRect {
@@ -5004,22 +5004,22 @@ unsafe fn trace_state_readback(
     let v = vt(ctx);
     let f_get_topo: GetTopologyFn = std::mem::transmute(*v.add(CTX_IA_GET_TOPOLOGY));
     let mut topo = 0u32;
-    f_get_topo(ctx, &mut topo);
+    f_get_topo(ctx, &raw mut topo);
 
     let f_get_vp: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
     let mut vp_n = 2u32;
     let mut vp_back = [Viewport::default(), Viewport::default()];
-    f_get_vp(ctx, &mut vp_n, vp_back.as_mut_ptr());
+    f_get_vp(ctx, &raw mut vp_n, vp_back.as_mut_ptr());
     let vp_cnt = (vp_n as usize).min(2);
 
     let f_get_rt: GetOmRtFn = std::mem::transmute(*v.add(CTX_OM_GET_RT));
     let mut rt0: *mut c_void = std::ptr::null_mut();
     let mut ds0: *mut c_void = std::ptr::null_mut();
-    f_get_rt(ctx, 1, &mut rt0, &mut ds0);
+    f_get_rt(ctx, 1, &raw mut rt0, &raw mut ds0);
 
     let f_get_rs: GetRsFn = std::mem::transmute(*v.add(CTX_RS_GET_STATE));
     let mut rs_back: *mut c_void = std::ptr::null_mut();
-    f_get_rs(ctx, &mut rs_back);
+    f_get_rs(ctx, &raw mut rs_back);
 
     let rs_wanted = RS_CULL_NONE.load(Ordering::Relaxed);
     let mut vp_desc = String::new();
@@ -5058,8 +5058,8 @@ unsafe fn trace_state_readback(
     let mut ps_back: *mut c_void = std::ptr::null_mut();
     let mut cls: *mut c_void = std::ptr::null_mut();
     let mut ncls = 0u32;
-    f_get_vs(ctx, &mut vs_back, &mut cls, &mut ncls);
-    f_get_ps(ctx, &mut ps_back, &mut cls, &mut ncls);
+    f_get_vs(ctx, &raw mut vs_back, &raw mut cls, &raw mut ncls);
+    f_get_ps(ctx, &raw mut ps_back, &raw mut cls, &raw mut ncls);
     log::debug!(
         "taa: [trace] shaders vs=({} want {}) ps=({} want {})",
         if vs_back.is_null() {
@@ -5083,13 +5083,13 @@ unsafe fn trace_state_readback(
     // and IL actually stuck on the context, not merely that we asked for them.
     let f_get_il: GetIlFn = std::mem::transmute(*v.add(CTX_IA_GET_IL));
     let mut il_back: *mut c_void = std::ptr::null_mut();
-    f_get_il(ctx, &mut il_back);
+    f_get_il(ctx, &raw mut il_back);
 
     let f_get_vb: GetVbFn = std::mem::transmute(*v.add(CTX_IA_GET_VB));
     let mut vb_back: *mut c_void = std::ptr::null_mut();
     let mut vb_stride = 0u32;
     let mut vb_off = 0u32;
-    f_get_vb(ctx, 0, 1, &mut vb_back, &mut vb_stride, &mut vb_off);
+    f_get_vb(ctx, 0, 1, &raw mut vb_back, &raw mut vb_stride, &raw mut vb_off);
 
     log::debug!(
         "taa: [trace] ia mode={} il=({} want {}) vb=({} stride={} off={} want {})",
@@ -5118,7 +5118,7 @@ unsafe fn trace_state_readback(
     let f_get_sc: GetScissorsFn = std::mem::transmute(*v.add(CTX_RS_GET_SCISSORS));
     let mut sc_n = 2u32;
     let mut sc_back = [ScissorRect::default(), ScissorRect::default()];
-    f_get_sc(ctx, &mut sc_n, sc_back.as_mut_ptr());
+    f_get_sc(ctx, &raw mut sc_n, sc_back.as_mut_ptr());
     let sc_cnt = (sc_n as usize).min(2);
     let mut sc_desc = String::new();
     for i in 0..sc_cnt {
@@ -5286,7 +5286,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // Back buffer as a texture, straight out of the swapchain.
     let f_get_buffer: GetBufferFn = std::mem::transmute(*vt(swapchain).add(SC_GET_BUFFER));
     let mut surface: *mut c_void = std::ptr::null_mut();
-    let hr = f_get_buffer(swapchain, 0, &IID_ID3D11_TEXTURE2D, &mut surface);
+    let hr = f_get_buffer(swapchain, 0, &IID_ID3D11_TEXTURE2D, &raw mut surface);
     if hr != 0 || surface.is_null() {
         if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
             SKIP_LOGGED.store(SKIP_LOGGED.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
@@ -5301,7 +5301,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
 
     let mut desc = Tex2DDesc::default();
     let f_tex_desc: TexGetDescFn = std::mem::transmute(*vt(surface).add(TEX_GET_DESC));
-    f_tex_desc(surface, &mut desc);
+    f_tex_desc(surface, &raw mut desc);
 
     if desc.sample_count > 1 {
         if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
@@ -5466,7 +5466,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
                         0,
                         MAP_READ,
                         0,
-                        &mut msr as *mut MappedSubresource as *mut c_void,
+                        &raw mut msr as *mut c_void,
                     );
                     if hr != 0 || msr.data.is_null() {
                         parts.push_str(&format!(" {}=map{}", i, hr_name(hr)));

@@ -107,7 +107,7 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     while p < end {
         let got = VirtualQuery(
             p as *const c_void,
-            &mut mbi,
+            &raw mut mbi,
             std::mem::size_of::<MEMORY_BASIC_INFORMATION>() as u32,
         );
         if got == 0 || mbi.state != MEM_COMMIT || mbi.region_size == 0 {
@@ -150,7 +150,7 @@ fn our_module_dir() -> PathBuf {
         GetModuleHandleExA(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             std::ptr::addr_of!(OUR_MARKER).cast(),
-            &mut handle,
+            &raw mut handle,
         )
     };
     let mut buf = [0u8; 512];
@@ -583,7 +583,7 @@ pub(crate) unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
         0
     } else {
         let f: BufGetDescFn = std::mem::transmute(*taa::vt(buf).add(OBJ_BUF_GET_DESC));
-        f(buf, &mut d);
+        f(buf, &raw mut d);
         taa::release(buf);
         d.byte_width
     };

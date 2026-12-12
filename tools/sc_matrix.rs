@@ -75,7 +75,7 @@ fn main() {
         let iid: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d,
             0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87];
         let mut factory: *mut c_void = ptr::null_mut();
-        let hr = p_factory1(iid.as_ptr(), &mut factory);
+        let hr = p_factory1(iid.as_ptr(), &raw mut factory);
         println!("CreateDXGIFactory1 hr={hr:#x} factory={factory:?}");
         if hr != 0 { return; }
 
@@ -86,7 +86,7 @@ fn main() {
             hInstance: hinst, hIcon: ptr::null_mut(), hCursor: ptr::null_mut(), hbrBackground: ptr::null_mut(),
             lpszMenuName: ptr::null(), lpszClassName: cls.as_ptr() as *const u8,
         };
-        if RegisterClassA(&wc) == 0 { println!("RegisterClassA failed"); return; }
+        if RegisterClassA(&raw const wc) == 0 { println!("RegisterClassA failed"); return; }
         let wname = CString::new("scmatrix").unwrap();
         let hwnd = CreateWindowExA(0, cls.as_ptr() as *const u8, wname.as_ptr() as *const u8,
             0x00CF0000, 0, 0, 640, 480, ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
@@ -105,7 +105,7 @@ fn main() {
         let mut device: *mut c_void = ptr::null_mut();
         let mut fl: u32 = 0;
         let hr = p_create(ptr::null_mut(), 1, ptr::null_mut(), 0, levels.as_ptr(), 1, 7,
-            &mut device, &mut fl, ptr::null_mut());
+            &raw mut device, &raw mut fl, ptr::null_mut());
         println!("D3D11CreateDevice hr={hr:#x} fl={fl:#x}");
         if hr != 0 { return; }
 
@@ -131,7 +131,7 @@ fn main() {
                                     effect: eff, flags: 0,
                                 };
                                 let mut sc: *mut c_void = ptr::null_mut();
-                                let hr = p_create_sc(factory, device, &desc, &mut sc);
+                                let hr = p_create_sc(factory, device, &raw const desc, &raw mut sc);
                                 if hr == 0 {
                                     shown += 1;
                                     println!("OK  visible={visible} refresh={rnum}/{rden} bc={bc} eff={eff} fmt={fmt} usage={usage:#x} sc={sc:?}");

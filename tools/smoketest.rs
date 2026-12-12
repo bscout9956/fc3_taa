@@ -152,7 +152,7 @@ fn main() {
         let mut feature_level: u32 = 0;
         let hr = p_create(ptr::null_mut(), 1 /*D3D_DRIVER_TYPE_HARDWARE*/, ptr::null_mut(), 0,
             levels.as_ptr(), 3, 7 /*D3D11_SDK_VERSION*/,
-            &mut device, &mut feature_level, &mut ctx);
+            &raw mut device, &raw mut feature_level, &raw mut ctx);
         println!("D3D11CreateDevice hr={hr:#x} device={device:?} ctx={ctx:?} fl={feature_level:#x}");
         if hr != 0 || device.is_null() {
             fail(format!("device creation hr={hr:#x}"));
@@ -170,7 +170,7 @@ fn main() {
         let iid_dxgi_factory1: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d,
             0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87];
         let mut factory: *mut c_void = ptr::null_mut();
-        let hr = p_factory1(iid_dxgi_factory1.as_ptr(), &mut factory);
+        let hr = p_factory1(iid_dxgi_factory1.as_ptr(), &raw mut factory);
         println!("CreateDXGIFactory1 hr={hr:#x} factory={factory:?}");
         if hr != 0 || factory.is_null() {
             fail(format!("CreateDXGIFactory1 hr={hr:#x}"));
@@ -188,7 +188,7 @@ fn main() {
             lpsz_menu_name: ptr::null(),
             lpsz_class_name: cls.as_ptr() as *const u8,
         };
-        let atom = RegisterClassA(&wc);
+        let atom = RegisterClassA(&raw const wc);
         println!("RegisterClassA atom={atom} err={}", GetLastError());
         if atom == 0 {
             fail("RegisterClassA failed");
@@ -255,8 +255,8 @@ fn main() {
         };
         let desc_fs = DescFs { refresh_num: 60, refresh_den: 1, scanline: 0, scaling: 0, windowed: 1 };
         let mut sc_probe: *mut c_void = ptr::null_mut();
-        let hr15 = p_create_hwnd(factory, device, hwnd, &desc1, &desc_fs,
-            ptr::null_mut(), &mut sc_probe);
+        let hr15 = p_create_hwnd(factory, device, hwnd, &raw const desc1, &raw const desc_fs,
+            ptr::null_mut(), &raw mut sc_probe);
         println!("slot15 CreateSwapChainForHwnd hr={hr15:#x} sc={sc_probe:?}");
 
         // Release the probe swapchain so the slot-10 call below can create its own
@@ -271,10 +271,10 @@ fn main() {
         let mut sc1: *mut c_void = ptr::null_mut();
         println!("desc size={} bytes={:02x?}", std::mem::size_of::<SwapChainDesc>(),
             std::slice::from_raw_parts(
-                &desc as *const SwapChainDesc as *const u8,
+                &raw const desc as *const u8,
                 std::mem::size_of::<SwapChainDesc>()));
         println!("calling slot10 now (desc 640x480 fmt28 win=1 effect=SEQUENTIAL)...");
-        let hr = p_create_sc(factory, device, &desc, &mut sc1);
+        let hr = p_create_sc(factory, device, &raw const desc, &raw mut sc1);
         println!("factory->CreateSwapChain hr={hr:#x} sc1={sc1:?}");
         if hr != 0 || sc1.is_null() {
             fail(format!("factory->CreateSwapChain hr={hr:#x}"));
@@ -307,7 +307,7 @@ fn main() {
                 cpu_access_flags: 0, misc_flags: 0,
             };
             let mut t: *mut c_void = ptr::null_mut();
-            let hr = p_create_tex(device, &d, ptr::null_mut(), &mut t);
+            let hr = p_create_tex(device, &raw const d, ptr::null_mut(), &raw mut t);
             (t, hr)
         };
         let (depth_ok, hr_depth) = make_depth(640, 480);
@@ -325,7 +325,7 @@ fn main() {
 
         // --- Second swapchain from the same factory: re-hook must be skipped ---
         let mut sc2: *mut c_void = ptr::null_mut();
-        let hr = p_create_sc(factory, device, &desc, &mut sc2);
+        let hr = p_create_sc(factory, device, &raw const desc, &raw mut sc2);
         println!("factory->CreateSwapChain#2 hr={hr:#x} sc2={sc2:?} vtable_same={}",
             !sc2.is_null() && *(sc2 as *mut *mut *mut c_void) == svt);
         if hr == 0 && !sc2.is_null() {
