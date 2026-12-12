@@ -1450,10 +1450,10 @@ mod tests {
     #[test]
     fn decode_round_trips_a_rotated_camera() {
         // 90-degree rotation about z, with the in-world projection scalars the
-        // audit observed (m00=0.804380, m11=1.430009) at a realistic position.
+        // audit observed (m00=0.804_380, m11=1.430_009) at a realistic position.
         let cam = Camera {
-            m00: 0.804380,
-            m11: 1.430009,
+            m00: 0.804_380,
+            m11: 1.430_009,
             m22: -0.25,
             m23: -0.1,
             r: [
@@ -1616,8 +1616,8 @@ mod tests {
     #[test]
     fn inv_view_inverts_build_v() {
         let cam = Camera {
-            m00: 0.804380,
-            m11: 1.430009,
+            m00: 0.804_380,
+            m11: 1.430_009,
             m22: -0.25,
             m23: -0.1,
             r: [

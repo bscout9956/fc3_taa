@@ -411,11 +411,11 @@ fn cb_static_run() -> &'static Mutex<std::collections::HashMap<usize, (u64, u32)
 }
 
 pub(crate) unsafe fn fnv1a(ptr: *const u8, n: usize) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut i = 0;
     while i < n {
         h ^= *ptr.add(i) as u64;
-        h = h.wrapping_mul(0x100000001b3);
+        h = h.wrapping_mul(0x0100_0000_01b3);
         i += 1;
     }
     h
@@ -531,7 +531,7 @@ pub(crate) fn hexn(p: *const u8, n: usize) -> String {
 
 // um/d3d11.h:15169 DEFINE_GUID(IID_ID3D11Buffer, ...)
 const IID_ID3D11_BUFFER: taa::Guid = taa::Guid {
-    data1: 0x48570b85,
+    data1: 0x4857_0b85,
     data2: 0xd1ee,
     data3: 0x4fcd,
     data4: [0xa2, 0x50, 0xeb, 0x35, 0x07, 0x22, 0xb0, 0x37],

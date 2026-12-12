@@ -298,7 +298,7 @@ static PS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
 /// The Present-side pass still exists and is kept as a cross-check, but it reads
 /// whatever was bound last, which is UI buffers.
 const CBSLOTS_PATH: &str = "C:/vibedev/fc3_taa/logs/cbslots.bin";
-const CBSLOTS_MAGIC: usize = 0x43425331; // "CBS1"
+const CBSLOTS_MAGIC: usize = 0x4342_5331; // "CBS1"
 /// magic, dev, ctx, then 16 VS pointers and 16 PS pointers.
 // Trailing 4 bytes hold the PID of the process that wrote the table. The file outlives
 // the process, and a reader that trusted it would hand CopyResource and Map pointers

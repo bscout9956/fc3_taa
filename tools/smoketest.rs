@@ -195,7 +195,7 @@ fn main() {
         }
         let wname = CString::new("smoketest").unwrap();
         let hwnd = CreateWindowExA(0, cls.as_ptr().cast::<u8>(), wname.as_ptr().cast::<u8>(),
-            0x00CF0000 /*WS_OVERLAPPEDWINDOW*/, 0, 0, 640, 480,
+            0x00CF_0000 /*WS_OVERLAPPEDWINDOW*/, 0, 0, 640, 480,
             ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
         println!("CreateWindowExA hwnd={hwnd:?} err={}", GetLastError());
         if hwnd.is_null() {

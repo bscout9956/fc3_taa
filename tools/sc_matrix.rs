@@ -89,7 +89,7 @@ fn main() {
         if RegisterClassA(&raw const wc) == 0 { println!("RegisterClassA failed"); return; }
         let wname = CString::new("scmatrix").unwrap();
         let hwnd = CreateWindowExA(0, cls.as_ptr().cast::<u8>(), wname.as_ptr().cast::<u8>(),
-            0x00CF0000, 0, 0, 640, 480, ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
+            0x00CF_0000, 0, 0, 640, 480, ptr::null_mut(), ptr::null_mut(), hinst, ptr::null_mut());
         if hwnd.is_null() { println!("CreateWindowExA failed"); return; }
 
         // Native D3D11 device for the swapchain (also by full path).

@@ -61,8 +61,8 @@ const RET4: [u8; 3] = [0xC2, 0x04, 0x00];
 /// File RVAs. Ghidra addresses carry the 0x10000000 image base, so the file RVA is
 /// the Ghidra address minus that base; using the Ghidra address directly would land
 /// outside the image and fault on the first write.
-const KB_FUNC_RVA: usize = 0x0160e140;
-const MOUSE_FUNC_RVA: usize = 0x016094c0;
+const KB_FUNC_RVA: usize = 0x0160_e140;
+const MOUSE_FUNC_RVA: usize = 0x0160_94c0;
 const PATCH_LEN: usize = RET4.len();
 
 static KB_PATCHED: AtomicBool = AtomicBool::new(false);
@@ -237,7 +237,7 @@ pub unsafe fn revert_mouse_reader() {
 // keeps the block running every frame — just always reporting the same point.
 // ---------------------------------------------------------------------------
 
-const GETCURSORPOS_IAT_RVA: usize = 0x01BE17A8;
+const GETCURSORPOS_IAT_RVA: usize = 0x01BE_17A8;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

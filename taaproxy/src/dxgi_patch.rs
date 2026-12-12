@@ -155,7 +155,7 @@ unsafe extern "system" fn thunk_dxgi_create_factory(
 ) -> HRESULT {
     let t = TRAMP_FACTORY.load(Ordering::Relaxed);
     if t.is_null() {
-        return 0x80004005u32 as HRESULT;
+        return 0x8000_4005_u32 as HRESULT;
     }
     let f: CreateFactoryFn = std::mem::transmute(t);
     let hr = f(riid, pp_factory);
@@ -172,7 +172,7 @@ unsafe extern "system" fn thunk_dxgi_create_factory1(
 ) -> HRESULT {
     let t = TRAMP_FACTORY1.load(Ordering::Relaxed);
     if t.is_null() {
-        return 0x80004005u32 as HRESULT;
+        return 0x8000_4005_u32 as HRESULT;
     }
     let f: CreateFactoryFn = std::mem::transmute(t);
     let hr = f(riid, pp_factory);
@@ -190,7 +190,7 @@ unsafe extern "system" fn thunk_dxgi_create_factory2(
 ) -> HRESULT {
     let t = TRAMP_FACTORY2.load(Ordering::Relaxed);
     if t.is_null() {
-        return 0x80004005u32 as HRESULT;
+        return 0x8000_4005_u32 as HRESULT;
     }
     let f: CreateFactory2Fn = std::mem::transmute(t);
     let hr = f(flags, riid, pp_factory);

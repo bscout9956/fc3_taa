@@ -22,12 +22,12 @@ use std::sync::Once;
 use crate::camera;
 
 /// Ghidra addresses of the state-class name objects (image base 0x10000000).
-const GHIDRA_MAINMENU: usize = 0x1287EE5C; // CGRQueryIsGameInMainMenu
-const GHIDRA_INPROGRESS: usize = 0x1287EF58; // CGRQueryIsGameInProgress
-const GHIDRA_GAMELOAD: usize = 0x12887768; // CFCXGRStateGameLoad
-const GHIDRA_PAUSE: usize = 0x1288BED0; // CFCXGRStatePause
-const GHIDRA_ENDOFGAME: usize = 0x12889034; // CFCXGRStateEndOfGame
-const IMAGE_BASE: usize = 0x10000000;
+const GHIDRA_MAINMENU: usize = 0x1287_EE5C; // CGRQueryIsGameInMainMenu
+const GHIDRA_INPROGRESS: usize = 0x1287_EF58; // CGRQueryIsGameInProgress
+const GHIDRA_GAMELOAD: usize = 0x1288_7768; // CFCXGRStateGameLoad
+const GHIDRA_PAUSE: usize = 0x1288_BED0; // CFCXGRStatePause
+const GHIDRA_ENDOFGAME: usize = 0x1288_9034; // CFCXGRStateEndOfGame
+const IMAGE_BASE: usize = 0x1000_0000;
 
 /// Words written into the section. 132..140 sits in the free gap between
 /// OFF_TAA_OFF (128) and OFF_DSV (200), so nothing existing moves.

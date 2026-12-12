@@ -101,7 +101,7 @@ pub unsafe extern "system" fn D3D11CreateDevice(
     init("D3D11CreateDevice");
     let p = forward("D3D11CreateDevice", "d3d11.dll");
     if p.is_null() {
-        return 0x80004005u32 as i32;
+        return 0x8000_4005_u32 as i32;
     }
     type CreateFn = unsafe extern "system" fn(
         *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT,
@@ -144,7 +144,7 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     unsafe { hud::note_hwnd(p_swap_chain_desc) };
     let p = forward("D3D11CreateDeviceAndSwapChain", "d3d11.dll");
     if p.is_null() {
-        return 0x80004005u32 as i32;
+        return 0x8000_4005_u32 as i32;
     }
     type CreateScFn = unsafe extern "system" fn(
         *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT, *const c_void,

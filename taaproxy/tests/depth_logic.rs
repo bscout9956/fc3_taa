@@ -29,8 +29,8 @@ fn verdict(sampled: u64, dominant: u32, distinct: usize) -> ProbeVerdict {
 #[test]
 fn cleared_buffer_is_rejected() {
     // A cleared depth-stencil reads one repeated value (observed: distinct 1 or 2).
-    assert!(!verdict(184320, 184320, 1).writes_depth());
-    assert!(!verdict(184320, 184320, 2).writes_depth());
+    assert!(!verdict(184_320, 184_320, 1).writes_depth());
+    assert!(!verdict(184_320, 184_320, 2).writes_depth());
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn high_distinct_but_mostly_mode_is_rejected() {
 #[test]
 fn written_depth_field_is_accepted() {
     // The measured in-world scene depth: 73066 distinct, 46% off-mode.
-    assert!(verdict(184320, 99414, 73066).writes_depth());
+    assert!(verdict(184_320, 99414, 73066).writes_depth());
     // Boundary: exactly 32 distinct and exactly 2% off-mode is accepted.
     assert!(verdict(1000, 980, 32).writes_depth());
 }

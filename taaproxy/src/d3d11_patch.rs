@@ -53,7 +53,7 @@ unsafe extern "system" fn thunk_d3d11_create_device(
 ) -> HRESULT {
     let t = TRAMP_CREATE_DEVICE.load(Ordering::Relaxed);
     if t.is_null() {
-        return 0x80004005u32 as HRESULT;
+        return 0x8000_4005_u32 as HRESULT;
     }
     let f: CreateDeviceFn = std::mem::transmute(t);
     let hr = f(
@@ -85,7 +85,7 @@ unsafe extern "system" fn thunk_d3d11_create_device_and_swap_chain(
 ) -> HRESULT {
     let t = TRAMP_CREATE_DEVICE_SC.load(Ordering::Relaxed);
     if t.is_null() {
-        return 0x80004005u32 as HRESULT;
+        return 0x8000_4005_u32 as HRESULT;
     }
     let f: CreateDeviceScFn = std::mem::transmute(t);
     let hr = f(

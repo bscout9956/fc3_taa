@@ -226,7 +226,7 @@ const _: () = {
 };
 
 const IID_ID3D11_RESOURCE: Guid = Guid {
-    data1: 0xdc8e63f3,
+    data1: 0xdc8e_63f3,
     data2: 0xd12b,
     data3: 0x4952,
     data4: [0xb4, 0x7b, 0x5e, 0x45, 0x02, 0x6a, 0x86, 0x2d],
@@ -234,14 +234,14 @@ const IID_ID3D11_RESOURCE: Guid = Guid {
 
 // um/d3d11.h:15204 DEFINE_GUID(IID_ID3D11Device, ...)
 pub(crate) const IID_ID3D11_DEVICE: Guid = Guid {
-    data1: 0xdb6f6ddb,
+    data1: 0xdb6f_6ddb,
     data2: 0xac77,
     data3: 0x4e88,
     data4: [0x82, 0x53, 0x81, 0x9d, 0xf9, 0xbb, 0xf1, 0x40],
 };
 
 pub(crate) const IID_ID3D11_TEXTURE2D: Guid = Guid {
-    data1: 0x6f15aaf2,
+    data1: 0x6f15_aaf2,
     data2: 0xd208,
     data3: 0x4e89,
     data4: [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c],
@@ -2625,8 +2625,8 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
         max_anisotropy: 1,
         comparison_func: 0,
         border_color: [0.0; 4],
-        min_lod: -f32::from_bits(0x7f7fffff), // -FLT_MAX
-        max_lod: f32::from_bits(0x7f7fffff),  // FLT_MAX
+        min_lod: -f32::from_bits(0x7f7f_ffff), // -FLT_MAX
+        max_lod: f32::from_bits(0x7f7f_ffff),  // FLT_MAX
     };
     let mut sampler = std::ptr::null_mut();
     let hr = fs(dev, &raw const sdesc, &raw mut sampler);
@@ -4618,7 +4618,7 @@ unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void, mode: 
     let f_blend: OmBlendFn = std::mem::transmute(*v.add(CTX_OM_BLEND));
     let disabled_blend: *mut c_void = std::ptr::null_mut();
     let factor = [0.0f32; 4];
-    f_blend(ctx, disabled_blend, factor.as_ptr(), 0xffffffff);
+    f_blend(ctx, disabled_blend, factor.as_ptr(), 0xffff_ffff);
 
     // Depth test off: we are writing colour into our own texture.
     let f_ds: OmDsFn = std::mem::transmute(*v.add(CTX_OM_DS));
@@ -5729,11 +5729,11 @@ mod tests {
         // The table pins the codes as the loader/DXGI reports them.
         assert_eq!(hr_name(0), "0x00000000"); // S_OK
         assert_eq!(hr_name(1), "0x00000001"); // S_FALSE
-        assert_eq!(hr_name(0x80004005u32 as i32), "0x80004005"); // E_FAIL
-        assert_eq!(hr_name(0x80000005u32 as i32), "0x80000005"); // E_UNEXPECTED
-        assert_eq!(hr_name(0x80070057u32 as i32), "0x80070057"); // E_INVALIDARG
-        assert_eq!(hr_name(0x8007000Eu32 as i32), "0x8007000e"); // E_OUTOFMEMORY
-        assert_eq!(hr_name(0x887A0001u32 as i32), "0x887a0001"); // DXGI_ERROR_INVALID_CALL
+        assert_eq!(hr_name(0x8000_4005_u32 as i32), "0x80004005"); // E_FAIL
+        assert_eq!(hr_name(0x8000_0005_u32 as i32), "0x80000005"); // E_UNEXPECTED
+        assert_eq!(hr_name(0x8007_0057_u32 as i32), "0x80070057"); // E_INVALIDARG
+        assert_eq!(hr_name(0x8007_000E_u32 as i32), "0x8007000e"); // E_OUTOFMEMORY
+        assert_eq!(hr_name(0x887A_0001_u32 as i32), "0x887a0001"); // DXGI_ERROR_INVALID_CALL
         assert_eq!(hr_name(i32::MIN), "0x80000000");
     }
 
