@@ -119,7 +119,7 @@ unsafe fn restore_code(base: usize, rva: usize, saved: &[u8; PATCH_LEN]) -> bool
 }
 
 fn pack(saved: [u8; PATCH_LEN]) -> u32 {
-    (saved[0] as u32) | ((saved[1] as u32) << 8) | ((saved[2] as u32) << 16)
+    (u32::from(saved[0])) | ((u32::from(saved[1])) << 8) | ((u32::from(saved[2])) << 16)
 }
 
 fn unpack(packed: u32) -> [u8; PATCH_LEN] {

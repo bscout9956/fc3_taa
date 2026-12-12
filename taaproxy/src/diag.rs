@@ -205,7 +205,7 @@ pub(crate) fn spawn_marker_thread() {
         // TEMPORARY verification hook — remove with hud::test_force_open.
         crate::hud::test_force_open();
         if let Some(ms) = cfg::dump_arm_ms() {
-            unsafe { Sleep(ms.min(u32::MAX as u64) as u32) };
+            unsafe { Sleep(ms.min(u64::from(u32::MAX)) as u32) };
             arm_dump_burst("timed");
         }
         let mut was_down = false;

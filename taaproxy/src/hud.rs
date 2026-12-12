@@ -532,7 +532,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
             } else {
                 format!("({mx:.0},{my:.0})")
             };
-            (io.MouseDrawCursor as i32, name, mtxt)
+            (i32::from(io.MouseDrawCursor), name, mtxt)
         };
         log::info!(
             "taa: [hud] frame #{} draw valid={} lists={} vtx={} idx={} display={:.0}x{:.0} \

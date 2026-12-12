@@ -415,7 +415,7 @@ pub(crate) unsafe fn fnv1a(ptr: *const u8, n: usize) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut i = 0;
     while i < n {
-        h ^= *ptr.add(i) as u64;
+        h ^= u64::from(*ptr.add(i));
         h = h.wrapping_mul(0x0100_0000_01b3);
         i += 1;
     }

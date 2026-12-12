@@ -1609,7 +1609,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed(
 ) {
     let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
     clt!("enter DrawIndexed this={:p} index_count={index_count} start={start} base={base}", this);
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), index_count as u64);
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(index_count));
     f(this, index_count, start, base);
     clt!("exit DrawIndexed");
 }
@@ -1617,7 +1617,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed(
 pub(crate) unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, start: u32) {
     let f: DrawFn = std::mem::transmute(ORIG_DRAW.load(Ordering::Relaxed));
     clt!("enter Draw this={:p} count={count} start={start}", this);
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count));
     f(this, count, start);
     clt!("exit Draw");
 }
@@ -1633,7 +1633,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
     let f: DrawIndexedInstancedFn =
         std::mem::transmute(ORIG_DRAW_INDEXED_INSTANCED.load(Ordering::Relaxed));
     clt!("enter DrawIndexedInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count_per_instance) * u64::from(instance_count));
     f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance);
     clt!("exit DrawIndexedInstanced");
 }
@@ -1647,7 +1647,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
 ) {
     let f: DrawInstancedFn = std::mem::transmute(ORIG_DRAW_INSTANCED.load(Ordering::Relaxed));
     clt!("enter DrawInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count_per_instance) * u64::from(instance_count));
     f(this, count_per_instance, instance_count, start_vertex, start_instance);
     clt!("exit DrawInstanced");
 }

@@ -140,8 +140,8 @@ pub fn taa_paused() -> bool {
 pub fn toggle_taa_paused() -> bool {
     let now = !taa_paused();
     match shared() {
-        Some(p) => unsafe { write_u32(p, OFF_TAA_OFF, now as u32) },
-        None => LOCAL_PAUSED.store(now as u32, Ordering::Relaxed),
+        Some(p) => unsafe { write_u32(p, OFF_TAA_OFF, u32::from(now)) },
+        None => LOCAL_PAUSED.store(u32::from(now), Ordering::Relaxed),
     }
     now
 }

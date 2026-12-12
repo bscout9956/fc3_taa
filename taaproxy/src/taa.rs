@@ -1258,7 +1258,7 @@ static CAPTURE_GOOD_RANK: AtomicU64 = AtomicU64::new(0);
 /// 512x512 shadow map cannot displace a 640x360 screen depth; within a shape class
 /// the larger buffer wins. Zero means nothing proven has been captured yet.
 fn capture_rank(w: u32, h: u32) -> u64 {
-    let px = (w as u64) * (h as u64);
+    let px = u64::from(w) * u64::from(h);
     if screen_shaped(w, h) {
         1 << 40 | px
     } else {
@@ -1349,8 +1349,8 @@ fn shaped_like_back(w: u32, h: u32, bw: u32, bh: u32) -> bool {
     if bw == 0 || bh == 0 {
         return false;
     }
-    let a = (w as f64) / (h as f64);
-    let b = (bw as f64) / (bh as f64);
+    let a = f64::from(w) / f64::from(h);
+    let b = f64::from(bw) / f64::from(bh);
     (a - b).abs() / b < 0.02
 }
 
@@ -3441,7 +3441,7 @@ fn small_distinct(bytes: &[u8], pitch: usize, w: usize, h: usize) -> usize {
     let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
     for row in bytes.chunks(pitch).take(h) {
         for px in row[..w * 4].chunks_exact(4) {
-            seen.insert((px[0] as u32) | ((px[1] as u32) << 8) | ((px[2] as u32) << 16));
+            seen.insert((u32::from(px[0])) | ((u32::from(px[1])) << 8) | ((u32::from(px[2])) << 16));
         }
     }
     seen.len()
@@ -3541,7 +3541,7 @@ impl ProbeVerdict {
         if self.sampled == 0 || self.distinct < DEPTH_MIN_DISTINCT {
             return false;
         }
-        let off = (self.sampled - self.dominant as u64) as f64 / self.sampled as f64;
+        let off = (self.sampled - u64::from(self.dominant)) as f64 / self.sampled as f64;
         off >= 0.02
     }
 }
@@ -3710,7 +3710,7 @@ unsafe fn readback_stats(
             }
             idx += 1;
             for (lane, &b) in px.iter().enumerate() {
-                sum[lane] += b as u64;
+                sum[lane] += u64::from(b);
                 if b > max[lane] {
                     max[lane] = b;
                 }
@@ -3749,7 +3749,7 @@ unsafe fn readback_stats(
     // pixel count. It used to be w*h*4 (bytes across all four lanes), which made
     // every mean read as exactly max/4 and looked like only a quarter of the
     // pixels were painted. The pixel geometry below is the ground truth.
-    let count = ((w as u64) * (h as u64)).max(1);
+    let count = (u64::from(w) * u64::from(h)).max(1);
     let mean = [
         (sum[0] / count) as u32,
         (sum[1] / count) as u32,
@@ -3767,7 +3767,7 @@ unsafe fn readback_stats(
         mean[0], mean[1], mean[2], mean[3],
         max[0], max[1], max[2], max[3]
     );
-    let total = (w as u64) * (h as u64).max(1);
+    let total = u64::from(w) * u64::from(h).max(1);
     let bbox = if nz == 0 {
         "none".to_string()
     } else {
@@ -3797,7 +3797,7 @@ unsafe fn readback_stats(
         let off = if s == 0 {
             0.0
         } else {
-            (s - reg_dom[reg] as u64) as f64 * 100.0 / s as f64
+            (s - u64::from(reg_dom[reg])) as f64 * 100.0 / s as f64
         };
         let _ = write!(
             spat,
@@ -3935,7 +3935,7 @@ unsafe fn readback_reason_hist(
     }
     f_unmap(ctx, staging, 0);
 
-    let total = ((w as u64) * (h as u64)).max(1);
+    let total = (u64::from(w) * u64::from(h)).max(1);
     let parts: Vec<String> = NAMES
         .iter()
         .zip(counts.iter())
@@ -4535,7 +4535,7 @@ unsafe fn gather_resolve_resources() -> Option<ResolveRes> {
 unsafe fn arm_readback_window(n: u32) {
     let rb_on = diag_readback();
     if rb_on != (RB_ARM_WAS.load(Ordering::Relaxed) != 0) {
-        RB_ARM_WAS.store(rb_on as u32, Ordering::Relaxed);
+        RB_ARM_WAS.store(u32::from(rb_on), Ordering::Relaxed);
         if rb_on {
             RB_ARM_AT.store(n.wrapping_add(1), Ordering::Relaxed);
             log::info!(

@@ -410,8 +410,8 @@ fn set_f32(off: usize, v: f32) {
 }
 
 fn rd_u64(off: usize) -> u64 {
-    let lo = word(off) as u64;
-    let hi = word(off + 4) as u64;
+    let lo = u64::from(word(off));
+    let hi = u64::from(word(off + 4));
     lo | (hi << 32)
 }
 
