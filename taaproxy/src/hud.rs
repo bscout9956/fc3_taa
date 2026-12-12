@@ -1922,12 +1922,12 @@ fn cb_section(ui: &Ui) {
 
     ui.separator();
     ui.text("Per-tier dump budgets");
-    for i in 0..TIERS.len() {
+    for (i, tier) in TIERS.iter().enumerate() {
         // Fixed width so the field, the two buttons and the label stay on one row
         // regardless of the value being typed.
         let _width = ui.push_item_width(90.0);
         let mut v = with_ui(|s| s.budgets[i]);
-        let edited = ui.input_int(&format!("{}###tier{}", TIERS[i].0, i), &mut v);
+        let edited = ui.input_int(&format!("{}###tier{}", tier.0, i), &mut v);
         with_ui(|s| s.budgets[i] = v);
         let val = v.max(0) as u32;
         // Both options the plan asks for, side by side: a raised ceiling that only

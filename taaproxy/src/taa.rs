@@ -472,8 +472,8 @@ impl TaaParams {
 
 fn identity() -> [[f32; 4]; 4] {
     let mut m = [[0.0f32; 4]; 4];
-    for i in 0..4 {
-        m[i][i] = 1.0;
+    for (i, row) in m.iter_mut().enumerate() {
+        row[i] = 1.0;
     }
     m
 }
@@ -2947,8 +2947,8 @@ unsafe fn clear_history() {
     // OMSetRenderTargets(NumViewports, ppRenderTargetViews, pDepthStencilView).
     // An earlier version passed the history RTV as the DSV, which briefly
     // bound a colour view where a depth view belongs while it was cleared.
-    for i in 0..2 {
-        let rtv = HIST_RTV[i].load(Ordering::Relaxed);
+    for cell in HIST_RTV.iter() {
+        let rtv = cell.load(Ordering::Relaxed);
         let rtvs: [*mut c_void; 1] = [rtv];
         fset_rt(ctx, 1, rtvs.as_ptr(), std::ptr::null_mut());
         fclear(ctx, rtv, zero.as_ptr());
@@ -4571,16 +4571,16 @@ unsafe fn trace_vp_before(ctx: *mut c_void) {
     let cnt = (vp0_n as usize).min(2);
     let mut s = String::from("taa: [trace] vp_before n=");
     s.push_str(&vp0_n.to_string());
-    for i in 0..cnt {
+    for (i, vp) in vp0.iter().enumerate().take(cnt) {
         s.push_str(&format!(
             " [{}]=({},{}) {}x{} d{}..{}",
             i,
-            vp0[i].x,
-            vp0[i].y,
-            vp0[i].width,
-            vp0[i].height,
-            vp0[i].min_depth,
-            vp0[i].max_depth
+            vp.x,
+            vp.y,
+            vp.width,
+            vp.height,
+            vp.min_depth,
+            vp.max_depth
         ));
     }
     log::debug!("{s}");
@@ -4892,11 +4892,11 @@ unsafe fn trace_srv_bind(
     // Report only the slots this mode actually declares, so a "0" always
     // means "the binding did not survive" rather than "we never asked".
     let mut flags = String::new();
-    for i in 0..n_srvs {
+    for (i, b) in bound.iter().enumerate().take(n_srvs) {
         if i > 0 {
             flags.push(',');
         }
-        flags.push(if bound[i].is_null() { '0' } else { '1' });
+        flags.push(if b.is_null() { '0' } else { '1' });
     }
     log::debug!(
         "taa: [trace] PS slots after bind: mode={mode} n_srvs={n_srvs} wanted=({:p},{:p},{}) bound=({flags})",
@@ -5016,16 +5016,16 @@ unsafe fn trace_state_readback(
 
     let rs_wanted = RS_CULL_NONE.load(Ordering::Relaxed);
     let mut vp_desc = String::new();
-    for i in 0..vp_cnt {
+    for (i, vp) in vp_back.iter().enumerate().take(vp_cnt) {
         vp_desc.push_str(&format!(
             "[{}]=({},{}) {}x{} d{}..{} ",
             i,
-            vp_back[i].x,
-            vp_back[i].y,
-            vp_back[i].width,
-            vp_back[i].height,
-            vp_back[i].min_depth,
-            vp_back[i].max_depth
+            vp.x,
+            vp.y,
+            vp.width,
+            vp.height,
+            vp.min_depth,
+            vp.max_depth
         ));
     }
     log::debug!(
@@ -5114,14 +5114,14 @@ unsafe fn trace_state_readback(
     f_get_sc(ctx, &raw mut sc_n, sc_back.as_mut_ptr());
     let sc_cnt = (sc_n as usize).min(2);
     let mut sc_desc = String::new();
-    for i in 0..sc_cnt {
+    for (i, sc) in sc_back.iter().enumerate().take(sc_cnt) {
         sc_desc.push_str(&format!(
             "[{}]=({},{})-({},{}) ",
             i,
-            sc_back[i].left,
-            sc_back[i].top,
-            sc_back[i].right,
-            sc_back[i].bottom
+            sc.left,
+            sc.top,
+            sc.right,
+            sc.bottom
         ));
     }
     log::debug!(
@@ -5439,8 +5439,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
             };
             if let Some(ring) = SMALL_TEX.get() {
                 let mut parts = String::new();
-                for i in 0..SMALL_RING {
-                    let t = ring[i].load(Ordering::Relaxed);
+                for (i, cell) in ring.iter().enumerate() {
+                    let t = cell.load(Ordering::Relaxed);
                     if t.is_null() {
                         continue;
                     }
@@ -5670,9 +5670,9 @@ mod tests {
     #[test]
     fn identity_is_the_multiplicative_unit() {
         let i = identity();
-        for r in 0..4 {
-            for c in 0..4 {
-                assert_eq!(i[r][c], if r == c { 1.0 } else { 0.0 });
+        for (r, row) in i.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                assert_eq!(*v, if r == c { 1.0 } else { 0.0 });
             }
         }
     }

@@ -783,8 +783,8 @@ pub fn request_cbcan_scan() {
 
 pub fn set_rb_frames(frames: &[u32]) {
     let n = frames.len().min(RBFRAMES_MAX);
-    for i in 0..n {
-        set_word(OFF_RBFRAMES + i * 4, frames[i]);
+    for (i, f) in frames.iter().enumerate().take(n) {
+        set_word(OFF_RBFRAMES + i * 4, *f);
     }
     set_word(OFF_RBFRAMES_N, n as u32);
     log::info!(

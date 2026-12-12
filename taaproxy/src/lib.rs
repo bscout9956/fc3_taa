@@ -454,14 +454,14 @@ pub(crate) unsafe fn looks_like_matrix(ptr: *const u8, n: usize) -> bool {
     let mut f = [0f32; 16];
     let mut off = 0usize;
     while off + 64 <= n {
-        for i in 0..16 {
-            f[i] = *ptr.add(off + i * 4).cast::<f32>();
+        for (i, slot) in f.iter_mut().enumerate() {
+            *slot = *ptr.add(off + i * 4).cast::<f32>();
         }
         if f.iter().all(|v| v.is_finite() && v.abs() <= 1e6) {
             let rows = [[f[0], f[1], f[2]], [f[4], f[5], f[6]], [f[8], f[9], f[10]]];
             let mut ortho = true;
-            for r in 0..3 {
-                let s = rows[r][0] * rows[r][0] + rows[r][1] * rows[r][1] + rows[r][2] * rows[r][2];
+            for row in rows.iter() {
+                let s = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
                 if (s - 1.0).abs() > 0.02 {
                     ortho = false;
                     break;

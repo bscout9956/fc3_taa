@@ -374,9 +374,9 @@ unsafe fn subscribe() -> Option<Camera> {
             m22: read_f32(p, OFF_CAM + 8),
             m23: read_f32(p, OFF_CAM + 12),
             r: {
-                for i in 0..3 {
-                    for j in 0..3 {
-                        r[i][j] = read_f32(p, OFF_CAM + 16 + (i * 3 + j) * 4);
+                for (i, row) in r.iter_mut().enumerate() {
+                    for (j, cell) in row.iter_mut().enumerate() {
+                        *cell = read_f32(p, OFF_CAM + 16 + (i * 3 + j) * 4);
                     }
                 }
                 r
@@ -874,9 +874,9 @@ fn build_vp(cam: &Camera, jitter: Option<(f32, f32)>) -> M4 {
 /// product against a numeric inverse.
 fn inv_view(cam: &Camera) -> M4 {
     let mut out = [[0f32; 4]; 4];
-    for i in 0..4 {
-        for j in 0..4 {
-            out[i][j] = match (i, j) {
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = match (i, j) {
                 (3, 3) => 1.0,
                 (3, _) => 0.0,
                 (_, 3) => cam.pos[i],
@@ -979,6 +979,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     // or transpose slip in either would show up as a residual and not as a crash.
     let v = build_v(&cam);
     let mut inv_residual = 0.0f32;
+    #[allow(clippy::needless_range_loop)] // reads matrix columns (inv[t][j]); iterator form would restructure the product
     for i in 0..4 {
         for j in 0..4 {
             let prod: f32 = (0..4).map(|t| v[i][t] * inv[t][j]).sum();
@@ -1295,8 +1296,8 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
         return false;
     }
     let mut f = [0f32; POS_IDX + 4];
-    for i in 0..f.len() {
-        f[i] = read_f32(p, i * 4);
+    for (i, slot) in f.iter_mut().enumerate() {
+        *slot = read_f32(p, i * 4);
     }
     let Ok(cam) = decode(&f) else {
         bump_patch(true);
@@ -1324,9 +1325,9 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     // tools/jitter_check.py measures both: -jx reprojects to 3.6e-15, +jx to 2.3e-3,
     // which is roughly three pixels of smear at 1280 wide -- enough to turn TAA into
     // the smear it exists to remove.
-    for j in 0..3 {
-        write_f32(p, (0 * 4 + j) * 4, get(0 * 4 + j) - jx * r2[j]);
-        write_f32(p, (1 * 4 + j) * 4, get(1 * 4 + j) - jy * r2[j]);
+    for (j, r) in r2.iter().enumerate() {
+        write_f32(p, (0 * 4 + j) * 4, get(0 * 4 + j) - jx * r);
+        write_f32(p, (1 * 4 + j) * 4, get(1 * 4 + j) - jy * r);
     }
     true
 }
@@ -1601,9 +1602,9 @@ mod tests {
         };
         let v = build_v(&cam);
         // Rotation rows are r itself.
-        for i in 0..3 {
-            for j in 0..3 {
-                assert!(close(v[i][j], cam.r[i][j]));
+        for (i, vrow) in v.iter().enumerate() {
+            for (j, cell) in vrow.iter().enumerate() {
+                assert!(close(*cell, cam.r[i][j]));
             }
         }
         // Translation is -R*pos: R*pos = (2.5, 1.5, 4) -> (-2.5, -1.5, -4).
@@ -1630,13 +1631,13 @@ mod tests {
         // V*inv(V) = I: the rotation is orthonormal by the decode's own guard,
         // and the translations cancel (R*pos - R*pos = 0).
         let p = mat_mul(&build_v(&cam), &inv_view(&cam));
-        for i in 0..4 {
-            for j in 0..4 {
+        for (i, prow) in p.iter().enumerate() {
+            for (j, cell) in prow.iter().enumerate() {
                 let expect = if i == j { 1.0 } else { 0.0 };
                 assert!(
-                    (p[i][j] - expect).abs() < 1e-4,
+                    (cell - expect).abs() < 1e-4,
                     "V*inv(V)[{i}][{j}] = {}",
-                    p[i][j]
+                    cell
                 );
             }
         }

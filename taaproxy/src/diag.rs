@@ -328,11 +328,11 @@ fn cbslots_write(
     w(0, CBSLOTS_MAGIC as u32);
     w(4, dev as usize as u32);
     w(8, ctx as usize as u32);
-    for i in 0..16 {
-        w(12 + i * 4, vs[i].load(Ordering::Relaxed) as usize as u32);
+    for (i, cell) in vs.iter().enumerate() {
+        w(12 + i * 4, cell.load(Ordering::Relaxed) as usize as u32);
     }
-    for i in 0..16 {
-        w(12 + 64 + i * 4, ps[i].load(Ordering::Relaxed) as usize as u32);
+    for (i, cell) in ps.iter().enumerate() {
+        w(12 + 64 + i * 4, cell.load(Ordering::Relaxed) as usize as u32);
     }
     w(CBSLOTS_PID_OFF, std::process::id());
     let _ = std::fs::write(CBSLOTS_PATH, b);
@@ -357,11 +357,11 @@ fn cbslots_read() -> Option<(*mut c_void, *mut c_void, [*mut c_void; 16], [*mut 
     }
     let mut vs = [std::ptr::null_mut(); 16];
     let mut ps = [std::ptr::null_mut(); 16];
-    for i in 0..16 {
-        vs[i] = g(12 + i * 4) as *mut c_void;
+    for (i, slot) in vs.iter_mut().enumerate() {
+        *slot = g(12 + i * 4) as *mut c_void;
     }
-    for i in 0..16 {
-        ps[i] = g(12 + 64 + i * 4) as *mut c_void;
+    for (i, slot) in ps.iter_mut().enumerate() {
+        *slot = g(12 + 64 + i * 4) as *mut c_void;
     }
     Some((g(4) as *mut c_void, g(8) as *mut c_void, vs, ps))
 }
