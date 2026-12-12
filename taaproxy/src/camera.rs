@@ -805,7 +805,7 @@ fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
     let m23 = f[11];
     // m23 is a projection term (about -zn); anything larger is not this buffer.
     // Negated form on purpose: a NaN comparison must fail the guard, which `>=` would pass.
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]  // negated form deliberate: NaN must fail the guard
     if !(m23.abs() < 1.0) || !(m22.abs() > 1e-4) {
         return Err("m22m23");
     }
@@ -1192,7 +1192,7 @@ pub unsafe fn jitter_ndc(k: u32) -> Option<(f32, f32)> {
     let w = if let Some(p) = shared() { read_f32(p, OFF_WH) } else { 0.0 };
     let h = if let Some(p) = shared() { read_f32(p, OFF_WH + 4) } else { 0.0 };
     // Negated form on purpose: a NaN comparison must fail the guard, which `<=` would pass.
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]  // negated form deliberate: NaN must fail the guard
     if !(w > 0.0) || !(h > 0.0) {
         return None;
     }
