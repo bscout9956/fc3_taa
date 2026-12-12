@@ -1493,6 +1493,7 @@ thread_local! {
 }
 
 /// Run `f` against the UI's editable state, seeding it from cfg the first time.
+#[allow(clippy::cast_sign_loss)]  // showdepth is a small non-negative config float, bounded by clamp(0, 5)
 fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
     UI_STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -1788,6 +1789,7 @@ fn isolation_section(ui: &Ui) {
     }
 }
 
+#[allow(clippy::cast_sign_loss)]  // rb_frames guarded by > 0 before the cast; non-negative frame counts
 fn commit_rb_frames() {
     let frames = with_ui(|s| {
         let mut v = Vec::with_capacity(RB_SLOTS);
@@ -1808,6 +1810,7 @@ fn commit_rb_frames() {
 // Logging and readbacks
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded budget value
 fn logging_section(ui: &Ui) {
     let mut verbose = cfg::verbose();
     if ui.checkbox("Verbose hook logging", &mut verbose) {
@@ -1870,6 +1873,7 @@ fn set_tier(i: usize, v: u32, reset: bool) {
     }
 }
 
+#[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded config values
 fn cb_section(ui: &Ui) {
     let mut cbread = cfg::cbread();
     if ui.checkbox("CB readback (GPU sync)", &mut cbread) {

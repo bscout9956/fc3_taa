@@ -199,6 +199,7 @@ pub(crate) fn cbcan_status() -> (bool, u32, u32, u64) {
     )
 }
 
+#[allow(clippy::cast_sign_loss)]  // i16->u16 is a deliberate bit reinterpretation of the Win32 pressed bit (0x8000)
 pub(crate) fn spawn_marker_thread() {
     std::thread::spawn(|| {
         // TEMPORARY verification hook — remove with hud::test_force_open.

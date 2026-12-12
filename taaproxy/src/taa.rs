@@ -3549,6 +3549,7 @@ impl ProbeVerdict {
 const DEPTH_MIN_DISTINCT: usize = 32;
 
 #[allow(clippy::many_single_char_names)]  // w/h are conventional width/height; short names in the dense readback loop
+#[allow(clippy::cast_sign_loss)]  // qi is a literal quad index in 0..=3
 unsafe fn readback_stats(
     dev: *mut c_void,
     ctx: *mut c_void,
