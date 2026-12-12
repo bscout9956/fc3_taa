@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[lints]
+workspace = true
+
 # Standalone probe programs, kept in place at tools/ root. They are 32-bit by
 # design (they exercise the loader behavior of the 32-bit game process); build
 # them from THIS directory so .cargo/config.toml applies

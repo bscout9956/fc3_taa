@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[lints]
+workspace = true
+
 # Offline HLSL -> DXBC compiler (replaces tools/compile_hlsl.rs). The lib is
 # also #[path]-included by taaproxy/build.rs so the proxy build compiles
 # tools/*.hlsl into OUT_DIR/shaders/ itself -- invoking cargo inside a build
