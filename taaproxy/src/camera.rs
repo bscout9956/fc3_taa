@@ -1326,8 +1326,8 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     // which is roughly three pixels of smear at 1280 wide -- enough to turn TAA into
     // the smear it exists to remove.
     for (j, r) in r2.iter().enumerate() {
-        write_f32(p, (0 * 4 + j) * 4, get(0 * 4 + j) - jx * r);
-        write_f32(p, (1 * 4 + j) * 4, get(1 * 4 + j) - jy * r);
+        write_f32(p, j * 4, get(j) - jx * r);
+        write_f32(p, (4 + j) * 4, get(4 + j) - jy * r);
     }
     true
 }
