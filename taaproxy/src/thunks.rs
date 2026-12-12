@@ -6,6 +6,7 @@
 //! lifecycle counters, dump budgets, draw-workload tables.
 
 use std::ffi::c_void;
+use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -30,7 +31,7 @@ use crate::{
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
 /// Unmaps skipped because the recorded width exceeds the readable mapping (stale
-/// res_byte_width cache after resource-address reuse).
+/// `res_byte_width` cache after resource-address reuse).
 static BADMAP_N: AtomicU32 = AtomicU32::new(0);
 
 static DSVCREATE_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -62,6 +63,7 @@ fn map_info() -> &'static Mutex<std::collections::HashMap<usize, MapRec>> {
 // fired thousands of times a second and produced a 1 GB log that buried the CB
 // dumps. Logging each distinct config once instead keeps every transition that
 // matters and drops the repeats.
+#[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
 static SEEN_VP: OnceLock<Mutex<std::collections::HashSet<([u32; 24], u32)>>> = OnceLock::new();
 static SEEN_DSV: OnceLock<Mutex<std::collections::HashSet<(usize, u32)>>> = OnceLock::new();
 const SEEN_MAX: usize = 8192;
@@ -101,8 +103,8 @@ type UpdateSubresFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *
 type PscbFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
 type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT;
 
-/// d3d11.h:1283 D3D11_MAP_FLAG_DO_NOT_WAIT. A flag OR'd into the map type, not a type
-/// of its own, so it has to be masked off before comparing against D3D11_MAP values.
+/// d3d11.h:1283 `D3D11_MAP_FLAG_DO_NOT_WAIT`. A flag OR'd into the map type, not a type
+/// of its own, so it has to be masked off before comparing against `D3D11_MAP` values.
 const D3D11_MAP_DO_NOT_WAIT: u32 = 0x0010_0000;
 /// One-shot log for a camera-shaped buffer that arrived through a read-only mapping.
 static READMAP_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -123,21 +125,21 @@ struct D3D11Box {
 // this keeps that visible in the log without repeating a line per frame.
 static NO_SIZE_LOGGED: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
 
-/// Byte count the caller's source array must hold for an UpdateSubresource,
-/// derived from the box extents and row pitch (d3d11.h UpdateSubresource layout:
-/// `depth` slices of `rows` rows, row_pitch bytes each). None when the box is
+/// Byte count the caller's source array must hold for an `UpdateSubresource`,
+/// derived from the box extents and row pitch (d3d11.h `UpdateSubresource` layout:
+/// `depth` slices of `rows` rows, `row_pitch` bytes each). None when the box is
 /// null (whole subresource, extents unknown), the row pitch is zero (tightly
 /// packed, pixel size unknown), or the extents are empty.
 ///
 /// A null box is recoverable for buffers: the whole subresource is copied
-/// tightly packed, so the source array is exactly ByteWidth long. That case is
-/// handled by the caller via res_byte_width, not here — the box alone cannot
+/// tightly packed, so the source array is exactly `ByteWidth` long. That case is
+/// handled by the caller via `res_byte_width`, not here — the box alone cannot
 /// tell us the element size.
 fn subresource_byte_bound(p_dst_box: *const c_void, row_pitch: u32) -> Option<usize> {
     if p_dst_box.is_null() || row_pitch == 0 {
         return None;
     }
-    let b = unsafe { *(p_dst_box as *const D3D11Box) };
+    let b = unsafe { *p_dst_box.cast::<D3D11Box>() };
     // D3D11_BOX right/bottom/back are EXCLUSIVE, not inclusive: MSDN states "the values
     // for right, bottom, and back are each one pixel past the end of the pixels that are
     // included in the box region". The +1 here therefore overestimated by a row and a
@@ -216,8 +218,7 @@ pub(crate) unsafe extern "system" fn thunk_map(
         if mb > 0 && verbose() {
             MAP_LOG_BUDGET.store(mb - 1, Ordering::Relaxed);
             log::debug!(
-                "map res={:p} sub={sub_resource} type={map_type} flags={map_flags} data={:p}",
-                p_resource, data
+                "map res={p_resource:p} sub={sub_resource} type={map_type} flags={map_flags} data={data:p}"
             );
         }
     }
@@ -272,12 +273,11 @@ static ML_DETAIL: AtomicU64 = AtomicU64::new(0);
 /// `present #N` lines from the resolve image, so any lifecycle line can be placed against
 /// the present count at the moment it was written.
 unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
-    if !cb_seen().lock().map_or(false, |s| s.contains(&res)) {
+    if !cb_seen().lock().is_ok_and(|s| s.contains(&res)) {
         return;
     }
-    let mut g = match maplife().lock() {
-        Ok(g) => g,
-        Err(_) => return,
+    let Ok(mut g) = maplife().lock() else {
+        return;
     };
     let e = g.entry(res).or_insert_with(MapLife::default);
     e.maps += 1;
@@ -303,12 +303,11 @@ unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
 }
 
 unsafe fn ml_unmap(res: usize) {
-    if !cb_seen().lock().map_or(false, |s| s.contains(&res)) {
+    if !cb_seen().lock().is_ok_and(|s| s.contains(&res)) {
         return;
     }
-    let mut g = match maplife().lock() {
-        Ok(g) => g,
-        Err(_) => return,
+    let Ok(mut g) = maplife().lock() else {
+        return;
     };
     if let Some(e) = g.get_mut(&res) {
         e.unmaps += 1;
@@ -331,9 +330,8 @@ unsafe fn ml_unmap(res: usize) {
 
 /// Record a shader-stage binding. Separate from the mapping lifecycle on purpose.
 unsafe fn ml_bind(res: usize, stage: u32, slot: u32) {
-    let mut g = match maplife().lock() {
-        Ok(g) => g,
-        Err(_) => return,
+    let Ok(mut g) = maplife().lock() else {
+        return;
     };
     if let Some(e) = g.get_mut(&res) {
         if e.stage == 0 {
@@ -349,7 +347,7 @@ unsafe fn ml_bind(res: usize, stage: u32, slot: u32) {
 static WIDTH_HIST: OnceLock<Mutex<std::collections::HashMap<u64, u64>>> = OnceLock::new();
 
 unsafe fn ml_summary() {
-    if ML_MAPS.load(Ordering::Relaxed) % 100_000 != 0 || ML_MAPS.load(Ordering::Relaxed) == 0 {
+    if !ML_MAPS.load(Ordering::Relaxed).is_multiple_of(100_000) || ML_MAPS.load(Ordering::Relaxed) == 0 {
         return;
     }
     let hist = WIDTH_HIST.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
@@ -361,7 +359,7 @@ unsafe fn ml_summary() {
         }
         Err(_) => return,
     };
-    top.sort_by(|a, b| b.1.cmp(&a.1));
+    top.sort_by_key(|b| std::cmp::Reverse(b.1));
     top.truncate(10);
     let parts: Vec<String> = top
         .iter()
@@ -377,13 +375,13 @@ unsafe fn ml_summary() {
     );
 }
 
-/// Budget for the "mapped buffer we could not size" probe in thunk_unmap.
+/// Budget for the "mapped buffer we could not size" probe in `thunk_unmap`.
 static PROBE_NOSIZE: AtomicU64 = AtomicU64::new(0);
-/// Budget for the UpdateSubresource camera probe in thunk_update_subresource.
+/// Budget for the `UpdateSubresource` camera probe in `thunk_update_subresource`.
 static PROBE_USR: AtomicU64 = AtomicU64::new(0);
-/// Proof the UpdateSubresource probe's filter is actually reached.
+/// Proof the `UpdateSubresource` probe's filter is actually reached.
 static PROBE_USR_SEEN: AtomicU64 = AtomicU64::new(0);
-/// Budget for the "why was this 896-byte buffer rejected" explanation in thunk_unmap.
+/// Budget for the "why was this 896-byte buffer rejected" explanation in `thunk_unmap`.
 static EXPLAIN_N: AtomicU64 = AtomicU64::new(0);
 /// Unmap calls since the last persistent-mapping scan.
 static PROBE_SCAN: AtomicU64 = AtomicU64::new(0);
@@ -399,7 +397,7 @@ unsafe fn probe_persistent() {
             continue;
         }
         let w = res_byte_width(res as *mut c_void).unwrap_or(0) as usize;
-        if w < camera::MIN_LEN || w > 4096 {
+        if !(camera::MIN_LEN..=4096).contains(&w) {
             continue;
         }
         // Same stale-width hazard as thunk_unmap: the record can outlive the
@@ -420,6 +418,7 @@ unsafe fn probe_persistent() {
     }
 }
 
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 pub(crate) unsafe extern "system" fn thunk_unmap(
     this: *mut c_void,
     p_resource: *mut c_void,
@@ -427,7 +426,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
 ) {
     clt!("enter Unmap this={:p} res={:p} sub={sub_resource}", this, p_resource);
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
-    if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed) % 20000 == 0 {
+    if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed).is_multiple_of(20000) {
         unsafe { probe_persistent() };
     }
     if camera::watch_enabled() {
@@ -460,12 +459,14 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
             // hides every in-world skip. Report the running count instead: the rate says
             // whether this path is carrying anything once the game is up.
             let n = PROBE_NOSIZE.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 12 || n % 500 == 0 {
+            if n <= 12 || n.is_multiple_of(500) {
                 log::debug!(
                     "probe: unmap res={:p} type={} skipped, width unknown, skip #{}",
                     p_resource, r.map_type, n
                 );
             }
+            // Collapsing would reindent a 60-line diagnostic block; kept split for readability.
+            #[allow(clippy::collapsible_if)]
             if !r.data.0.is_null() {
                 if w >= camera::MIN_LEN {
                     // The width can be stale: res_byte_width caches per resource
@@ -473,16 +474,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // real mapping can be smaller than w. Reading off its end is
                     // a 0xc0000005, so check the pages before any read touches
                     // them (see region_readable).
-                    if !region_readable(r.data.0 as usize, w) {
-                        let n = BADMAP_N.fetch_add(1, Ordering::Relaxed) + 1;
-                        if n <= 12 || n % 500 == 0 {
-                            log::debug!(
-                                "probe: unmap res={:p} type={} skipped, {} bytes not readable \
-                                 (stale width?), bad #{}",
-                                p_resource, r.map_type, w, n
-                            );
-                        }
-                    } else {
+                    if region_readable(r.data.0 as usize, w) {
                     // The width histogram shows 896-byte shader-bound buffers mapped and
                     // unmapped in-world — the camera's own size — while the decode counter
                     // stays frozen. So they arrive and are rejected. `note()` logs a
@@ -513,7 +505,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // off before the comparison — a WRITE_DISCARD|DO_NOT_WAIT mapping is
                     // writable and must not be mistaken for a read-only one.
                     let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
-                    if matches!(map_kind, 2 | 3 | 4 | 5) {
+                    if matches!(map_kind, 2..=5) {
                         camera::patch_jitter(p_resource as usize, r.data.0 as usize, w);
                     } else if !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
                         // A camera arriving through a read-only map would be silently
@@ -525,6 +517,15 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                             p_resource, r.map_type
                         );
                     }
+                    } else {
+                        let n = BADMAP_N.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n <= 12 || n.is_multiple_of(500) {
+                            log::debug!(
+                                "probe: unmap res={:p} type={} skipped, {} bytes not readable \
+                                 (stale width?), bad #{}",
+                                p_resource, r.map_type, w, n
+                            );
+                        }
                     }
                 }
             }
@@ -568,16 +569,13 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
         // stage-agnostic, so also accept any CB-shaped buffer — the only channel
         // that can see every upload. Non-CB-sized buffers are skipped so staging
         // and vertex data cannot crowd the dump budget out.
-        let cb_sized = width.map_or(false, |w| w >= 64 && w <= 4096);
+        let cb_sized = width.is_some_and(|w| (64..=4096).contains(&w));
         let in_cb = cb_seen().lock().unwrap().contains(&(p_resource as usize));
-        let w = match width {
-            Some(w) => w,
-            None => {
-                if cb_upload && !r.data.0.is_null() {
-                    log_no_size_once(p_resource as usize, "mapped resource is not an ID3D11Buffer");
-                }
-                0
+        let w = if let Some(w) = width { w } else {
+            if cb_upload && !r.data.0.is_null() {
+                log_no_size_once(p_resource as usize, "mapped resource is not an ID3D11Buffer");
             }
+            0
         };
         // A resource is "hot" once any dump of it has been seen carrying view or
         // projection structure. Blanket dumping spread ~9500 dumps over 1509 resources
@@ -651,7 +649,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                         let mut promoted = matrix_res().lock().unwrap();
                         cap_clear_set(&mut promoted);
                         promoted.insert(p_resource as usize);
-                        log::info!("diag: res={:p} promoted to hot (matrix structure seen)", p_resource);
+                        log::info!("diag: res={p_resource:p} promoted to hot (matrix structure seen)");
                     }
                     log::info!(
                         "unmap {tag} res={:p} sub={sub_resource} type={} data={:p} bytes={n}/{w} hex={hex}",
@@ -697,7 +695,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     if p_dsv.is_null() {
         let k = OMSET_NULL_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 10 {
-            log::info!("omset_rt-null#{k} this={:p} num={} prev={:p}", this, num_views, last);
+            log::info!("omset_rt-null#{k} this={this:p} num={num_views} prev={last:p}");
         }
     } else {
         crate::camera::publish_dsv_nonnull(p_dsv);
@@ -706,21 +704,20 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
         // attachment the scene draws into, and a 40-line budget was exhausted at
         // world load before any in-world bind was ever logged.
         if k < 4000 {
-            log::info!("omset_rt#{k} this={:p} num={} dsv={:p} prev={:p}", this, num_views, p_dsv, last);
+            log::info!("omset_rt#{k} this={this:p} num={num_views} dsv={p_dsv:p} prev={last:p}");
         }
     }
     if verbose() && seen_dsv((p_dsv as usize, num_views)) {
         log::debug!(
-            "omset_rt num={num_views} dsv={:p} prev={:p}",
-            p_dsv, last
+            "omset_rt num={num_views} dsv={p_dsv:p} prev={last:p}"
         );
     }
     f(this, num_views, pp_rtvs, p_dsv);
     clt!("exit OMSetRenderTargets");
 }
 
-/// Inner capture-observer callback of the chained OMSetRenderTargets pair
-/// (see hooks::chain_capture_observer). Runs AFTER the outer `thunk_omset_rt`
+/// Inner capture-observer callback of the chained `OMSetRenderTargets` pair
+/// (see `hooks::chain_capture_observer`). Runs AFTER the outer `thunk_omset_rt`
 /// has queued its snapshot/probe GPU work, so this probe lands at the shifted
 /// GPU-timeline phase the two-image build observed by accident — the phase that
 /// read written scene depth (`[omic]` evidence, Phase-2 topology reproduction).
@@ -769,8 +766,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     }
     if p_dsv != last && !p_dsv.is_null() {
         log::info!(
-            "omset_rt_uav numRTV={num_rtvs} dsv={:p} uavStart={uav_start} numUAV={num_uavs} prev={:p}",
-            p_dsv, last
+            "omset_rt_uav numRTV={num_rtvs} dsv={p_dsv:p} uavStart={uav_start} numUAV={num_uavs} prev={last:p}"
         );
     }
     f(this, num_rtvs, pp_rtvs, p_dsv, uav_start, num_uavs, pp_uavs, p_uav_initial_counts);
@@ -788,7 +784,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
         let n = (num_viewports.min(4)) as usize;
         let mut arr = [0u32; 24];
         for i in 0..n {
-            let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
+            let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6).cast::<[f32; 6]>()) };
             for j in 0..6 {
                 arr[i * 6 + j] = vp[j].to_bits();
             }
@@ -796,8 +792,8 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
         if seen_vp((arr, num_viewports)) {
             let mut s = format!("set_viewports n={num_viewports}");
             for i in 0..n {
-                let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6) as *const [f32; 6]) };
-                s.push_str(&format!(" [{i}]={vp:?}"));
+                let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6).cast::<[f32; 6]>()) };
+                let _ = write!(s, " [{i}]={vp:?}");
             }
             log::debug!("{s}");
         }
@@ -856,18 +852,17 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
         // CB-sized sources that are actually bound to a shader stage, which keeps this a
         // narrow scan instead of a decode of every upload in the frame.
         if camera::watch_enabled()
-            && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
+            && cb_seen().lock().is_ok_and(|s| s.contains(&(p_dst_resource as usize)))
         {
             // A probe that never fires proves nothing, so record that it ran.
             if PROBE_USR_SEEN.fetch_add(1, Ordering::Relaxed) < 6 {
                 log::info!(
-                    "probe: usr candidate res={:p} bound={:?} row={}",
-                    p_dst_resource, bound, src_row_pitch
+                    "probe: usr candidate res={p_dst_resource:p} bound={bound:?} row={src_row_pitch}"
                 );
             }
         }
         if camera::watch_enabled()
-            && cb_seen().lock().map_or(false, |s| s.contains(&(p_dst_resource as usize)))
+            && cb_seen().lock().is_ok_and(|s| s.contains(&(p_dst_resource as usize)))
         {
             // Full rate for the first 4096, then 1-in-64 sampling instead of silence.
             // The old hard budget died during scene init, so an in-world switch to
@@ -877,7 +872,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             if n_seen == 4096 {
                 log::info!("probe: usr budget exhausted; sampling 1/64 thereafter");
             }
-            if n_seen < 4096 || n_seen % 64 == 0 {
+            if n_seen < 4096 || n_seen.is_multiple_of(64) {
                 if let Some(b) = bound {
                     let n = b.min(4096);
                     if n >= camera::MIN_LEN {
@@ -917,6 +912,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
     clt!("exit UpdateSubresource");
 }
 
+#[allow(clippy::cast_possible_truncation)]  // cb fits usize on i686; slot is a small index
 pub(crate) unsafe extern "system" fn thunk_pscb(
     this: *mut c_void,
     start_slot: u32,
@@ -957,8 +953,7 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
             drop(last);
             PSCB_BUDGET.store(budget - 1, Ordering::Relaxed);
             log::info!(
-                "pscbs slot={start_slot} n={num_buffers} cb={:p}",
-                cb
+                "pscbs slot={start_slot} n={num_buffers} cb={cb:p}"
             );
         }
     }
@@ -969,6 +964,7 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
 // VSSetConstantBuffers (slot 7, verified from d3d11.h ID3D11DeviceContextVtbl).
 // View/projection matrices are typically bound here, not to the PS — this hook
 // was missing in v3, which is why the menu-only run captured no FOV matrix.
+#[allow(clippy::cast_possible_truncation)]  // cb fits usize on i686; slot is a small index
 pub(crate) unsafe extern "system" fn thunk_vscb(
     this: *mut c_void,
     start_slot: u32,
@@ -1009,8 +1005,7 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
             drop(last);
             VSCB_BUDGET.store(budget - 1, Ordering::Relaxed);
             log::info!(
-                "vscbs slot={start_slot} n={num_buffers} cb={:p}",
-                cb
+                "vscbs slot={start_slot} n={num_buffers} cb={cb:p}"
             );
         }
     }
@@ -1026,7 +1021,7 @@ pub(crate) unsafe extern "system" fn thunk_present(
     let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     clt!("enter Present sc={:p} n={n} sync={sync_interval} flags={flags}", this);
-    if verbose() && (n <= 10 || n % 120 == 0) {
+    if verbose() && (n <= 10 || n.is_multiple_of(120)) {
         log::debug!(
             "present #{n} sync={sync_interval} flags={flags} | {} | {} | {}",
             crate::res_map_sizes(),
@@ -1042,7 +1037,7 @@ pub(crate) unsafe extern "system" fn thunk_present(
     // external automation harness can read it without opening the game. Throttled:
     // five volatile reads per present is needless, and the words only change a
     // handful of times per session.
-    if n % 30 == 0 {
+    if n.is_multiple_of(30) {
         gamestate::poll();
     }
     // The HUD goes after the resolve and before the original Present, so it lands
@@ -1151,7 +1146,7 @@ type CreateScHwndFn = unsafe extern "system" fn(
 // IID_IDXGIFactory2 — dxgi1_2.h: DEFINE_GUID(IID_IDXGIFactory2, 0x50c83a1c, 0xe072,
 // 0x4c48, 0x87,0xb0,0x36,0x30,0xfa,0x36,0xa6,0xd0).
 const IID_IDXGIFACTORY2: taa::Guid = taa::Guid {
-    data1: 0x50c83a1c,
+    data1: 0x50c8_3a1c,
     data2: 0xe072,
     data3: 0x4c48,
     data4: [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
@@ -1168,7 +1163,7 @@ static SC_DESC_DUMPED: AtomicBool = AtomicBool::new(false);
 /// Record a freshly created swapchain and make sure its Present slot is wrapped.
 unsafe fn adopt_swapchain(sc: *mut c_void) {
     SWAPCHAIN.store(sc, Ordering::Relaxed);
-    let vtable = *(sc as *mut *mut c_void);
+    let vtable = *sc.cast::<*mut c_void>();
     if !vtable.is_null() && SC_VTABLE.load(Ordering::Relaxed) != vtable {
         // Record the vtable only once the slot is verified hooked; otherwise a
         // failed patch would mark this vtable done and never retry it.
@@ -1176,9 +1171,10 @@ unsafe fn adopt_swapchain(sc: *mut c_void) {
             SC_VTABLE.store(vtable, Ordering::Relaxed);
         }
     }
-    log::info!("factory CreateSwapChain -> sc={:p}", sc);
+    log::info!("factory CreateSwapChain -> sc={sc:p}");
 }
 
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     this: *mut c_void,
     p_device: *mut c_void,
@@ -1188,7 +1184,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     clt!("enter CreateSwapChain this={:p} dev={:p}", this, p_device);
     if p_desc.is_null() || pp_swap_chain.is_null() {
         clt!("exit CreateSwapChain hr=E_INVALIDARG");
-        return 0x80070057u32 as i32; // E_INVALIDARG
+        return 0x8007_0057_u32 as i32; // E_INVALIDARG
     }
     // The creation description is the only place the game window is guaranteed to
     // appear: IDXGISwapChain has no GetWindow. The HUD needs it to subclass.
@@ -1206,10 +1202,10 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     // covers either and stays inside both. Lets the layout above be checked
     // against real bytes instead of inferred.
     if !SC_DESC_DUMPED.swap(true, Ordering::Relaxed) {
-        let bytes = unsafe { std::slice::from_raw_parts(p_desc as *const u8, 48) };
+        let bytes = unsafe { std::slice::from_raw_parts(p_desc.cast::<u8>(), 48) };
         let mut s = String::with_capacity(48 * 3);
         for (i, b) in bytes.iter().enumerate() {
-            s.push_str(&format!("{:02x} ", b));
+            let _ = write!(s, "{b:02x} ");
             if i % 16 == 15 {
                 s.push('\n');
             }
@@ -1225,7 +1221,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     if !orig.is_null() {
         let f: CreateScFn = std::mem::transmute(orig);
         let mut sc: *mut c_void = std::ptr::null_mut();
-        let hr = f(this, p_device, p_desc, &mut sc);
+        let hr = f(this, p_device, p_desc, &raw mut sc);
         if hr == 0 && !sc.is_null() {
             log::info!("thunk CreateSwapChain legacy-orig hr=0x0");
             *(pp_swap_chain) = sc;
@@ -1238,7 +1234,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         );
     }
     let legacy: LegacySwapChainDesc =
-        unsafe { std::ptr::read(p_desc as *const LegacySwapChainDesc) };
+        unsafe { std::ptr::read(p_desc.cast::<LegacySwapChainDesc>()) };
     let desc1 = Desc1 {
         width: legacy.buffer.width,
         height: legacy.buffer.height,
@@ -1269,18 +1265,18 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     if fac2.is_null() {
         log::info!("thunk CreateSwapChain: factory does not QI to IDXGIFactory2; cannot convert");
         clt!("exit CreateSwapChain hr=E_NOINTERFACE");
-        return 0x80004002u32 as i32; // E_NOINTERFACE
+        return 0x8000_4002_u32 as i32; // E_NOINTERFACE
     }
     let orig15 = *taa::vt(fac2).add(FAC_CREATE_SWAP_CHAIN_FOR_HWND);
     if orig15.is_null() {
         log::info!("thunk CreateSwapChain: IDXGIFactory2 slot15 null; cannot convert");
         taa::release(fac2);
         clt!("exit CreateSwapChain hr=E_INVALIDARG");
-        return 0x80070057u32 as i32; // E_INVALIDARG
+        return 0x8007_0057_u32 as i32; // E_INVALIDARG
     }
     let f15: CreateScHwndFn = std::mem::transmute(orig15);
     let mut sc1: *mut c_void = std::ptr::null_mut();
-    let hr = f15(fac2, p_device, hwnd, &desc1, &desc_fs, std::ptr::null_mut(), &mut sc1);
+    let hr = f15(fac2, p_device, hwnd, &raw const desc1, &raw const desc_fs, std::ptr::null_mut(), &raw mut sc1);
     log::info!(
         "thunk CreateSwapChain legacy({}x{} fmt={} win={} eff={}) -> factory2.CreateSwapChainForHwnd hr={hr:#x}",
         desc1.width, desc1.height, desc1.format, desc_fs.windowed, desc1.swap_effect
@@ -1342,49 +1338,49 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     let k = DSVCREATE_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 24 {
         let dsv = if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv };
-        log::info!("dsvcreate#{k} res={:p} hr={hr:#x} dsv={:p}", p_resource, dsv);
+        log::info!("dsvcreate#{k} res={p_resource:p} hr={hr:#x} dsv={dsv:p}");
     }
     hr
 }
 
 type ReleaseFn = unsafe extern "system" fn(*mut c_void);
 
-/// Crashlog identity for a texture being released. GetDesc is read-only and safe
+/// Crashlog identity for a texture being released. `GetDesc` is read-only and safe
 /// while the object is still alive inside its own Release call; a null vtable —
 /// the freed-object shape this trace hunts for — degrades to the pointer instead
 /// of faulting here.
 unsafe fn tex_identity(p: *mut c_void) -> String {
-    let vt = *(p as *mut *mut *mut c_void);
+    let vt = *p.cast::<*mut *mut c_void>();
     if vt.is_null() {
         return "desc=<null vtable>".to_string();
     }
     let mut d = taa::Tex2DDesc::default();
     let f: unsafe extern "system" fn(*mut c_void, *mut taa::Tex2DDesc) =
         std::mem::transmute(*vt.add(taa::TEX_GET_DESC));
-    f(p, &mut d);
+    f(p, &raw mut d);
     format!(
         "{}x{} fmt={} usage={:#x} bind={:#x}",
         d.width, d.height, d.format, d.usage, d.bind_flags
     )
 }
 
-/// Crashlog only (installed from thunk_create_texture2d while the trace is on):
-/// logs every ID3D11Texture2D destruction with its identity and thread, then
+/// Crashlog only (installed from `thunk_create_texture2d` while the trace is on):
+/// logs every `ID3D11Texture2D` destruction with its identity and thread, then
 /// forwards to the native Release.
 pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) {
     crashlog::line(format!("release tex={:p} {}", this, tex_identity(this)));
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_TEX.load(Ordering::Relaxed));
-    f(this)
+    f(this);
 }
 
-/// Crashlog only (installed from thunk_create_dsv while the trace is on).
+/// Crashlog only (installed from `thunk_create_dsv` while the trace is on).
 pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) {
-    crashlog::line(format!("release dsv={:p}", this));
+    crashlog::line(format!("release dsv={this:p}"));
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_DSV.load(Ordering::Relaxed));
-    f(this)
+    f(this);
 }
 
-/// [dsv2] Log every context the device hands out via GetImmediateContext and
+/// [dsv2] Log every context the device hands out via `GetImmediateContext` and
 /// observation-hook it. The returned context may carry a heap vtable (the first
 /// one does), so the vtable is logged with it.
 // SRV creation and binding: the engine sampling its own depth is the moment the
@@ -1435,15 +1431,15 @@ pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx
         let ctx = *pp_ctx;
         let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 20 {
-            let vt = if ctx.is_null() { std::ptr::null_mut() } else { *(ctx as *mut *mut c_void) };
-            log::info!("getimmctx#{k} dev={:p} ctx={:p} vt={:p}", this, ctx, vt);
+            let vt = if ctx.is_null() { std::ptr::null_mut() } else { *ctx.cast::<*mut c_void>() };
+            log::info!("getimmctx#{k} dev={this:p} ctx={ctx:p} vt={vt:p}");
         }
         ensure_obs_hooks(ctx);
     }
 }
 
 /// [dsv2] Same for deferred contexts: the renderer may bind on a deferred context
-/// and execute via ExecuteCommandList, which no existing hook observes.
+/// and execute via `ExecuteCommandList`, which no existing hook observes.
 pub(crate) unsafe extern "system" fn thunk_create_deferred(
     this: *mut c_void,
     flags: u32,
@@ -1457,7 +1453,7 @@ pub(crate) unsafe extern "system" fn thunk_create_deferred(
     let k = DEFERRED_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 20 {
         let ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
-        log::info!("deferred#{k} dev={:p} flags={flags} hr={hr:#x} ctx={:p}", this, ctx);
+        log::info!("deferred#{k} dev={this:p} flags={flags} hr={hr:#x} ctx={ctx:p}");
     }
     if hr == 0 && !pp_ctx.is_null() {
         ensure_obs_hooks(*pp_ctx);
@@ -1617,7 +1613,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed(
 ) {
     let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
     clt!("enter DrawIndexed this={:p} index_count={index_count} start={start} base={base}", this);
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), index_count as u64);
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(index_count));
     f(this, index_count, start, base);
     clt!("exit DrawIndexed");
 }
@@ -1625,7 +1621,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed(
 pub(crate) unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, start: u32) {
     let f: DrawFn = std::mem::transmute(ORIG_DRAW.load(Ordering::Relaxed));
     clt!("enter Draw this={:p} count={count} start={start}", this);
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), count as u64);
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count));
     f(this, count, start);
     clt!("exit Draw");
 }
@@ -1641,7 +1637,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
     let f: DrawIndexedInstancedFn =
         std::mem::transmute(ORIG_DRAW_INDEXED_INSTANCED.load(Ordering::Relaxed));
     clt!("enter DrawIndexedInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count_per_instance) * u64::from(instance_count));
     f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance);
     clt!("exit DrawIndexedInstanced");
 }
@@ -1655,7 +1651,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
 ) {
     let f: DrawInstancedFn = std::mem::transmute(ORIG_DRAW_INSTANCED.load(Ordering::Relaxed));
     clt!("enter DrawInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
-    note_draw(this, LAST_DSV.load(Ordering::Relaxed), (count_per_instance as u64) * (instance_count as u64));
+    note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count_per_instance) * u64::from(instance_count));
     f(this, count_per_instance, instance_count, start_vertex, start_instance);
     clt!("exit DrawInstanced");
 }
@@ -1709,7 +1705,7 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
     let n = ECL_SEEN.fetch_add(1, Ordering::Relaxed);
     let k = ECL_LOGGED.fetch_add(1, Ordering::Relaxed);
     if k < 5 {
-        log::info!("ecl#{} ctx={:p} list={:p}", n, this, p_command_list);
+        log::info!("ecl#{n} ctx={this:p} list={p_command_list:p}");
     }
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
         std::mem::transmute(ORIG_EXECUTE_COMMAND_LIST.load(Ordering::Relaxed));
@@ -1731,7 +1727,7 @@ pub(crate) unsafe extern "system" fn thunk_om_set_dss(this: *mut c_void, dss: *m
     if dss != prev {
         let k = DSS_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 40 {
-            log::info!("omset_dss#{k} dss={:p} prev={:p} stencil_ref={}", dss, prev, stencil_ref);
+            log::info!("omset_dss#{k} dss={dss:p} prev={prev:p} stencil_ref={stencil_ref}");
         }
     }
     f(this, dss, stencil_ref);
@@ -1780,6 +1776,7 @@ use crate::hooks::{hook_wrap_slot, ORIG_QI_CTX, ORIG_QI_DEV};
 
 static WRAP_ORIG: OnceLock<Mutex<std::collections::HashMap<(usize, usize), usize>>> =
     OnceLock::new();
+#[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
 static QI_LOG_SEEN: OnceLock<Mutex<std::collections::HashSet<(usize, [u8; 16])>>> =
     OnceLock::new();
 static WRAP_VTS: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
@@ -1823,27 +1820,27 @@ const fn guid_bytes(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> [u8; 16] {
 }
 
 const IID_CTX: [u8; 16] =
-    guid_bytes(0xc0bfa96c, 0xe089, 0x44fb, [0x8e, 0xaf, 0x26, 0xf8, 0x79, 0x61, 0x90, 0xda]);
+    guid_bytes(0xc0bf_a96c, 0xe089, 0x44fb, [0x8e, 0xaf, 0x26, 0xf8, 0x79, 0x61, 0x90, 0xda]);
 const IID_CTX1: [u8; 16] =
-    guid_bytes(0xbb2c6faa, 0xb5fb, 0x4082, [0x8e, 0x6b, 0x38, 0x8b, 0x8c, 0xfa, 0x90, 0xe1]);
+    guid_bytes(0xbb2c_6faa, 0xb5fb, 0x4082, [0x8e, 0x6b, 0x38, 0x8b, 0x8c, 0xfa, 0x90, 0xe1]);
 const IID_CTX2: [u8; 16] =
-    guid_bytes(0x420d5b32, 0xb90c, 0x4da4, [0xbe, 0xf0, 0x35, 0x9f, 0x6a, 0x24, 0xa8, 0x3a]);
+    guid_bytes(0x420d_5b32, 0xb90c, 0x4da4, [0xbe, 0xf0, 0x35, 0x9f, 0x6a, 0x24, 0xa8, 0x3a]);
 const IID_CTX3: [u8; 16] =
-    guid_bytes(0xb4e3c01d, 0xe79e, 0x4637, [0x91, 0xb2, 0x51, 0x0e, 0x9f, 0x4c, 0x9b, 0x8f]);
+    guid_bytes(0xb4e3_c01d, 0xe79e, 0x4637, [0x91, 0xb2, 0x51, 0x0e, 0x9f, 0x4c, 0x9b, 0x8f]);
 const IID_CTX4: [u8; 16] =
-    guid_bytes(0x917600da, 0xf58c, 0x4c33, [0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24]);
+    guid_bytes(0x9176_00da, 0xf58c, 0x4c33, [0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24]);
 const IID_DEV: [u8; 16] =
-    guid_bytes(0xdb6f6ddb, 0xac77, 0x4e88, [0x82, 0x53, 0x81, 0x9d, 0xf9, 0xbb, 0xf1, 0x40]);
+    guid_bytes(0xdb6f_6ddb, 0xac77, 0x4e88, [0x82, 0x53, 0x81, 0x9d, 0xf9, 0xbb, 0xf1, 0x40]);
 const IID_DEV1: [u8; 16] =
-    guid_bytes(0xa04bfb29, 0x08ef, 0x43d6, [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86]);
+    guid_bytes(0xa04b_fb29, 0x08ef, 0x43d6, [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86]);
 const IID_DEV2: [u8; 16] =
-    guid_bytes(0x9d06dffa, 0xd1e5, 0x4d07, [0x83, 0xa8, 0x1b, 0xb1, 0x23, 0xf2, 0xf8, 0x41]);
+    guid_bytes(0x9d06_dffa, 0xd1e5, 0x4d07, [0x83, 0xa8, 0x1b, 0xb1, 0x23, 0xf2, 0xf8, 0x41]);
 const IID_DEV3: [u8; 16] =
-    guid_bytes(0xa05c8c37, 0xd2c6, 0x4732, [0xb3, 0xa0, 0x9c, 0xe0, 0xb0, 0xdc, 0x9a, 0xe6]);
+    guid_bytes(0xa05c_8c37, 0xd2c6, 0x4732, [0xb3, 0xa0, 0x9c, 0xe0, 0xb0, 0xdc, 0x9a, 0xe6]);
 const IID_DEV4: [u8; 16] =
-    guid_bytes(0x8992ab71, 0x02e6, 0x4b8d, [0xba, 0x48, 0xb0, 0x56, 0xdc, 0xda, 0x42, 0xc4]);
+    guid_bytes(0x8992_ab71, 0x02e6, 0x4b8d, [0xba, 0x48, 0xb0, 0x56, 0xdc, 0xda, 0x42, 0xc4]);
 const IID_MT: [u8; 16] =
-    guid_bytes(0x9b7e4e00, 0x342c, 0x4106, [0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0]);
+    guid_bytes(0x9b7e_4e00, 0x342c, 0x4106, [0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0]);
 
 fn iid_name(b: &[u8; 16]) -> &'static str {
     if *b == IID_CTX { return "ID3D11DeviceContext"; }
@@ -1861,7 +1858,11 @@ fn iid_name(b: &[u8; 16]) -> &'static str {
 }
 
 fn iid_hex(b: &[u8; 16]) -> String {
-    b.iter().map(|x| format!("{:02x}", x)).collect()
+    let mut s = String::with_capacity(32);
+    for x in b {
+        let _ = write!(s, "{x:02x}");
+    }
+    s
 }
 
 unsafe fn read_iid(riid: *const u8) -> [u8; 16] {
@@ -1884,12 +1885,12 @@ fn wrap_orig(this: *mut c_void, slot: usize) -> *mut c_void {
 
 /// Hook a wrapper object's vtable for the given interface family.
 unsafe fn hook_wrapper(out: *mut c_void, is_ctx: bool) {
-    let vt = *(out as *mut *mut c_void);
+    let vt = *out.cast::<*mut c_void>();
     if vt.is_null() {
         return;
     }
     {
-        let mut seen = WRAP_VTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        let seen = WRAP_VTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
         if !seen.lock().unwrap().insert(vt as usize) {
             return;
         }
@@ -1926,7 +1927,7 @@ unsafe fn qi_probe_impl(
     let out = *ppv;
     let iid = read_iid(riid);
     let fresh = {
-        let mut seen = QI_LOG_SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        let seen = QI_LOG_SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
         seen.lock().unwrap().insert((this as usize, iid))
     };
     if fresh {
@@ -1940,11 +1941,10 @@ unsafe fn qi_probe_impl(
             );
         } else if out != this {
             log::info!(
-                "qi: this={:p} riid={} out={:p} hr=0 (WRAPPER)",
-                this, name, out
+                "qi: this={this:p} riid={name} out={out:p} hr=0 (WRAPPER)"
             );
         } else {
-            log::info!("qi: this={:p} riid={} out=same hr=0", this, name);
+            log::info!("qi: this={this:p} riid={name} out=same hr=0");
         }
     }
     // Extended-interface wrappers are separate objects; patch their vtables.
@@ -1976,7 +1976,7 @@ pub(crate) unsafe extern "system" fn thunk_qi_probe_dev(
 
 unsafe fn wrap_first_log(tag: &str, this: *mut c_void, detail: &str) {
     if WRAP_FIRST_LOG.fetch_add(1, Ordering::Relaxed) < 40 {
-        log::info!("wrap: {} this={:p} {}", tag, this, detail);
+        log::info!("wrap: {tag} this={this:p} {detail}");
     }
 }
 
@@ -1988,10 +1988,10 @@ pub(crate) unsafe extern "system" fn w_thunk_draw_indexed(
     start_inst: u32,
 ) {
     WRAP_DI.fetch_add(1, Ordering::Relaxed);
-    wrap_first_log("DrawIndexed", this, &format!("count={} startInst={}", count, start_inst));
+    wrap_first_log("DrawIndexed", this, &format!("count={count} startInst={start_inst}"));
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32) =
         std::mem::transmute(wrap_orig(this, WK_DI));
-    f(this, p_idx, start, count, start_inst)
+    f(this, p_idx, start, count, start_inst);
 }
 
 pub(crate) unsafe extern "system" fn w_thunk_draw_ii(
@@ -2006,11 +2006,11 @@ pub(crate) unsafe extern "system" fn w_thunk_draw_ii(
     wrap_first_log(
         "DrawIndexedInstanced",
         this,
-        &format!("cpi={} inst={}", count_per_instance, instance_count),
+        &format!("cpi={count_per_instance} inst={instance_count}"),
     );
     let f: unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32) =
         std::mem::transmute(wrap_orig(this, WK_DII));
-    f(this, count_per_instance, instance_count, start_idx, base_vertex, start_inst)
+    f(this, count_per_instance, instance_count, start_idx, base_vertex, start_inst);
 }
 
 pub(crate) unsafe extern "system" fn w_thunk_omset_rt(
@@ -2020,10 +2020,10 @@ pub(crate) unsafe extern "system" fn w_thunk_omset_rt(
     p_dsv: *mut c_void,
 ) {
     WRAP_OMRT.fetch_add(1, Ordering::Relaxed);
-    wrap_first_log("OMSetRenderTargets", this, &format!("num={}", num_views));
+    wrap_first_log("OMSetRenderTargets", this, &format!("num={num_views}"));
     let f: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void) =
         std::mem::transmute(wrap_orig(this, WK_OMRT));
-    f(this, num_views, pp_rtv, p_dsv)
+    f(this, num_views, pp_rtv, p_dsv);
 }
 
 pub(crate) unsafe extern "system" fn w_thunk_ecl(
@@ -2035,7 +2035,7 @@ pub(crate) unsafe extern "system" fn w_thunk_ecl(
     wrap_first_log("ExecuteCommandList", this, "");
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, i32) =
         std::mem::transmute(wrap_orig(this, WK_ECL));
-    f(this, p_list, restore_state)
+    f(this, p_list, restore_state);
 }
 
 pub(crate) unsafe extern "system" fn w_thunk_create_deferred(
@@ -2049,7 +2049,7 @@ pub(crate) unsafe extern "system" fn w_thunk_create_deferred(
     let hr = f(this, flags, pp_deferred);
     if hr == 0 && !pp_deferred.is_null() && !(*pp_deferred).is_null() {
         let ctx = *pp_deferred;
-        wrap_first_log("CreateDeferredContext", this, &format!("ctx={:p} flags={}", ctx, flags));
+        wrap_first_log("CreateDeferredContext", this, &format!("ctx={ctx:p} flags={flags}"));
         // Make the new context's workload visible to the normal observers.
         ensure_obs_hooks(ctx);
     }
@@ -2066,13 +2066,13 @@ pub(crate) unsafe extern "system" fn w_thunk_get_imm_ctx(
     let hr = f(this, pp_ctx);
     if hr == 0 && !pp_ctx.is_null() && !(*pp_ctx).is_null() {
         let ctx = *pp_ctx;
-        wrap_first_log("GetImmediateContext(wrapper)", this, &format!("ctx={:p}", ctx));
+        wrap_first_log("GetImmediateContext(wrapper)", this, &format!("ctx={ctx:p}"));
         ensure_obs_hooks(ctx);
     }
     hr
 }
 
-/// (DrawIndexed, DrawIndexedInstanced, OMSetRT, ECL, CreateDeferred, GetImmCtx)
+/// (`DrawIndexed`, `DrawIndexedInstanced`, `OMSetRT`, ECL, `CreateDeferred`, `GetImmCtx`)
 /// seen on extended-interface wrappers.
 pub(crate) fn wrap_stats() -> (u64, u64, u64, u64, u64, u64) {
     (

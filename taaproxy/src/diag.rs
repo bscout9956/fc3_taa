@@ -1,5 +1,5 @@
 //! Dump-gate, marker-thread and constant-buffer-readback machinery, extracted
-//! from lib.rs so the hot path (Present, Map/Unmap, SetConstantBuffers) carries
+//! from lib.rs so the hot path (Present, Map/Unmap, `SetConstantBuffers`) carries
 //! thin call sites instead of interleaved instrumentation.
 //!
 //! Gate, do not delete: these were hard-won debugging tools and
@@ -32,6 +32,8 @@ extern "system" {
     fn MessageBeep(u_type: u32);
 }
 
+// Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
+#[allow(clippy::upper_case_acronyms)]
 type HRESULT = i32;
 type MapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut *mut c_void) -> HRESULT;
 type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
@@ -80,7 +82,7 @@ const TOGGLE_VK: i32 = 0x78; // VK_F9
 /// consumed an entire dump budget before the world loaded, so the in-game
 /// window — the only region where the camera actually moves — was sampled zero
 /// times. Gating on the marker spends the budget on gameplay instead. Set
-/// FC3_TAA_DUMPGATE=0 to sample from startup regardless.
+/// `FC3_TAA_DUMPGATE=0` to sample from startup regardless.
 static DUMP_OPEN: AtomicBool = AtomicBool::new(false);
 
 fn dump_gate_enabled() -> bool {
@@ -95,8 +97,7 @@ fn marker(why: &str) {
         "### MARKER {why} ts_ms={}",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
+            .map_or(0, |d| d.as_millis())
     );
 }
 
@@ -181,8 +182,7 @@ fn start_cbcan_scan() {
         "### MARKER cbcan-scan armed ts_ms={} binds={} ms={} (GPU-synchronising)",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0),
+            .map_or(0, |d| d.as_millis()),
         cbcan_binds(),
         cbcan_window_ms()
     );
@@ -199,12 +199,14 @@ pub(crate) fn cbcan_status() -> (bool, u32, u32, u64) {
     )
 }
 
+#[allow(clippy::cast_sign_loss)]  // i16->u16 is a deliberate bit reinterpretation of the Win32 pressed bit (0x8000)
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 pub(crate) fn spawn_marker_thread() {
     std::thread::spawn(|| {
         // TEMPORARY verification hook — remove with hud::test_force_open.
         crate::hud::test_force_open();
         if let Some(ms) = cfg::dump_arm_ms() {
-            unsafe { Sleep(ms.min(u32::MAX as u64) as u32) };
+            unsafe { Sleep(ms.min(u64::from(u32::MAX)) as u32) };
             arm_dump_burst("timed");
         }
         let mut was_down = false;
@@ -269,7 +271,7 @@ pub(crate) fn spawn_marker_thread() {
     });
 }
 
-/// Last CB bound to each VS and PS slot. Written by the two SetConstantBuffers
+/// Last CB bound to each VS and PS slot. Written by the two `SetConstantBuffers`
 /// thunks and read back once per frame at Present.
 static VS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
     [const { AtomicPtr::new(std::ptr::null_mut()) }; 16];
@@ -279,26 +281,26 @@ static PS_CB_SLOTS: [AtomicPtr<c_void>; 16] =
 /// Handing the constant-buffer slot table from the d3d11 copy of this crate to
 /// the dxgi copy, which is the one that sees Present.
 ///
-/// They are separate loaded images with separate statics. SetConstantBuffers
+/// They are separate loaded images with separate statics. `SetConstantBuffers`
 /// runs in the d3d11 copy, so only it ever has CB pointers; Present runs in the
 /// dxgi copy, which found an empty table and skipped every CB — hence zero
 /// readback lines ever, despite the burst arming correctly.
 ///
 /// A named file mapping was tried first and does not work here: both copies ask
-/// for the byte-identical name inside the same process and OpenFileMappingW
-/// still returns ERROR_FILE_NOT_FOUND. A small binary file sidesteps the name
+/// for the byte-identical name inside the same process and `OpenFileMappingW`
+/// still returns `ERROR_FILE_NOT_FOUND`. A small binary file sidesteps the name
 /// lookup entirely, and because both sides only touch it while the F10 burst is
 /// armed, the I/O stays bounded to the burst rather than every frame.
 ///
-/// Bind-time readback is live, not deferred to Present: the two SetConstantBuffers
-/// thunks call `readback_cb` directly (thunk_vscb / thunk_pscb). This paragraph used to
+/// Bind-time readback is live, not deferred to Present: the two `SetConstantBuffers`
+/// thunks call `readback_cb` directly (`thunk_vscb` / `thunk_pscb`). This paragraph used to
 /// claim the readback stays at Present because copying from inside the hook re-entered
 /// the context and faulted; that is no longer true and the logs disprove it — several
 /// runs carry thousands of successful `hook vsslot`/`hook psslot` reads with no fault.
 /// The Present-side pass still exists and is kept as a cross-check, but it reads
 /// whatever was bound last, which is UI buffers.
 const CBSLOTS_PATH: &str = "C:/vibedev/fc3_taa/logs/cbslots.bin";
-const CBSLOTS_MAGIC: usize = 0x43425331; // "CBS1"
+const CBSLOTS_MAGIC: usize = 0x4342_5331; // "CBS1"
 /// magic, dev, ctx, then 16 VS pointers and 16 PS pointers.
 // Trailing 4 bytes hold the PID of the process that wrote the table. The file outlives
 // the process, and a reader that trusted it would hand CopyResource and Map pointers
@@ -314,6 +316,7 @@ const CBSLOTS_SIZE: usize = CBSLOTS_PID_OFF + 4;
 /// compile time rather than debugging it as garbage pointers at runtime.
 const _: () = assert!(std::mem::size_of::<usize>() == 4);
 
+#[allow(clippy::cast_possible_truncation)]  // pointer words and compile-time constants fit u32 on the i686 target
 fn cbslots_write(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -328,11 +331,11 @@ fn cbslots_write(
     w(0, CBSLOTS_MAGIC as u32);
     w(4, dev as usize as u32);
     w(8, ctx as usize as u32);
-    for i in 0..16 {
-        w(12 + i * 4, vs[i].load(Ordering::Relaxed) as usize as u32);
+    for (i, cell) in vs.iter().enumerate() {
+        w(12 + i * 4, cell.load(Ordering::Relaxed) as usize as u32);
     }
-    for i in 0..16 {
-        w(12 + 64 + i * 4, ps[i].load(Ordering::Relaxed) as usize as u32);
+    for (i, cell) in ps.iter().enumerate() {
+        w(12 + 64 + i * 4, cell.load(Ordering::Relaxed) as usize as u32);
     }
     w(CBSLOTS_PID_OFF, std::process::id());
     let _ = std::fs::write(CBSLOTS_PATH, b);
@@ -357,16 +360,16 @@ fn cbslots_read() -> Option<(*mut c_void, *mut c_void, [*mut c_void; 16], [*mut 
     }
     let mut vs = [std::ptr::null_mut(); 16];
     let mut ps = [std::ptr::null_mut(); 16];
-    for i in 0..16 {
-        vs[i] = g(12 + i * 4) as *mut c_void;
+    for (i, slot) in vs.iter_mut().enumerate() {
+        *slot = g(12 + i * 4) as *mut c_void;
     }
-    for i in 0..16 {
-        ps[i] = g(12 + 64 + i * 4) as *mut c_void;
+    for (i, slot) in ps.iter_mut().enumerate() {
+        *slot = g(12 + 64 + i * 4) as *mut c_void;
     }
     Some((g(4) as *mut c_void, g(8) as *mut c_void, vs, ps))
 }
 
-/// Reads taken from inside a SetConstantBuffers hook during the current burst.
+/// Reads taken from inside a `SetConstantBuffers` hook during the current burst.
 /// Bind time is the only moment the world's own CBs are known to be bound, and
 /// at Present the game has already moved on to UI buffers — every one of which
 /// read back as all zeros.
@@ -449,8 +452,9 @@ fn cbread_enabled() -> bool {
 }
 
 /// Copy `cb` into the staging buffer and log its bytes. Returns false if any
-/// step failed; the caller has already checked that CopyResource returns void
+/// step failed; the caller has already checked that `CopyResource` returns void
 /// and therefore proves nothing on its own, so the mapped bytes are the evidence.
+#[allow(clippy::many_single_char_names)]  // short scratch bindings in the readback path
 unsafe fn readback_cb(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -458,15 +462,15 @@ unsafe fn readback_cb(
     label: &str,
     dedup_key: Option<usize>,
 ) -> bool {
-    let Some(width) = crate::res_byte_width(cb) else {
-        log::info!("taa: [cbread] {label} res_byte_width unknown — skipped");
-        return false;
-    };
     // CopyResource copies the resource's whole ByteWidth, so the staging buffer
     // must be at least that large. Clamping the width without clamping the copy
     // would write past the end of an undersized buffer, so anything bigger than
     // the readback cap is refused instead.
     const CBREAD_MAX_BYTES: u32 = 4096;
+    let Some(width) = crate::res_byte_width(cb) else {
+        log::info!("taa: [cbread] {label} res_byte_width unknown — skipped");
+        return false;
+    };
     if width > CBREAD_MAX_BYTES {
         log::info!(
             "taa: [cbread] {label} res_byte_width={width} exceeds {CBREAD_MAX_BYTES} — skipped"
@@ -488,7 +492,7 @@ unsafe fn readback_cb(
         };
         let fbuf: CreateBufferFn = std::mem::transmute(*taa::vt(dev).add(DEV_CREATE_BUFFER));
         let mut staging = std::ptr::null_mut();
-        let hr = fbuf(dev, &desc, std::ptr::null_mut(), &mut staging);
+        let hr = fbuf(dev, &raw const desc, std::ptr::null_mut(), &raw mut staging);
         log::info!(
             "taa: [cbread] CreateBuffer(staging {} bytes cpu={:#x}) hr={}",
             width, desc.cpu_access_flags, hr
@@ -518,7 +522,7 @@ unsafe fn readback_cb(
     };
     let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
     let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
-    let hr = f_map(ctx, staging, 0, MAP_READ, 0, &mut mb.data as *mut *mut c_void);
+    let hr = f_map(ctx, staging, 0, MAP_READ, 0, &raw mut mb.data);
     // Crashlog: the readback's HRESULT on every attempt, success or failure.
     cl!("cbread {label} Map hr={hr:#x} width={width}");
     if hr != 0 || mb.data.is_null() {
@@ -533,9 +537,8 @@ unsafe fn readback_cb(
     let h = unsafe { crate::fnv1a(mb.data as *const u8, n) };
     let changed = match dedup_key {
         Some(k) => {
-            let mut m = match cbread_last().lock() {
-                Ok(g) => g,
-                Err(_) => return true,
+            let Ok(mut m) = cbread_last().lock() else {
+                return true;
             };
             let e = m.entry(k).or_insert(0);
             let old = *e;
@@ -562,7 +565,7 @@ unsafe fn readback_cb(
 /// Dense per-frame constant-buffer scan.
 ///
 /// The throttled CBREAD path allows roughly one read per fourteen frames at 120 FPS
-/// (CBREAD_MIN_GAP_MS=120 against an 8.3 ms frame), which is far too sparse to answer
+/// (`CBREAD_MIN_GAP_MS=120` against an 8.3 ms frame), which is far too sparse to answer
 /// "does any bound buffer decode as a camera, every frame". This mode drops the
 /// throttle for a bounded window so every bind is read and logged, and
 /// tools/camdecode.py decodes the payloads offline. Every read is still a forced GPU
@@ -638,12 +641,12 @@ fn cbcan_gate() -> bool {
 // ---------------------------------------------------------------------------
 
 /// True when CB dumps are allowed to run: either the gate is not enabled at all
-/// (FC3_TAA_DUMPGATE=0), or the operator has opened it.
+/// (`FC3_TAA_DUMPGATE=0`), or the operator has opened it.
 pub(crate) fn dump_gate_open() -> bool {
     !dump_gate_enabled() || DUMP_OPEN.load(Ordering::Relaxed)
 }
 
-/// One SetConstantBuffers bind, from either hook. `ps` selects the stage; the slot
+/// One `SetConstantBuffers` bind, from either hook. `ps` selects the stage; the slot
 /// table is tracked regardless of the log budget, and the readback sampling below
 /// is the diagnostic.
 ///
@@ -683,7 +686,7 @@ pub(crate) fn hook_bind(ps: bool, slot: usize, cb: *mut c_void) {
                     hd,
                     hc,
                     cb,
-                    &format!("b{hb} hook {stage}slot{slot} cb={:p}", cb),
+                    &format!("b{hb} hook {stage}slot{slot} cb={cb:p}"),
                     // The dense scan needs per-frame coverage, so it skips dedup:
                     // a buffer that never changes still has to be seen each frame.
                     if scan { None } else { Some(key) },
@@ -693,12 +696,12 @@ pub(crate) fn hook_bind(ps: bool, slot: usize, cb: *mut c_void) {
     }
 }
 
-/// Publish the slot table for the other DLL image (see CBSLOTS_PATH above).
+/// Publish the slot table for the other DLL image (see `CBSLOTS_PATH` above).
 ///
-/// Gated on the dump gate, not merely on CBREAD being enabled. cbslots_write does a
+/// Gated on the dump gate, not merely on CBREAD being enabled. `cbslots_write` does a
 /// full file create-and-write, and this runs once per bind: with CBREAD on and the
 /// gate closed it was dozens of disk writes per frame, which alone held the game at
-/// about 1 FPS. The comment on CBSLOTS_PATH has always claimed the I/O stays bounded
+/// about 1 FPS. The comment on `CBSLOTS_PATH` has always claimed the I/O stays bounded
 /// to the burst; until now nothing enforced it.
 pub(crate) fn publish_slots() {
     if cbread_enabled() && DUMP_OPEN.load(Ordering::Relaxed) {
@@ -716,7 +719,7 @@ pub(crate) fn publish_slots() {
 }
 
 /// Diagnostic: read the constant buffers the shader was actually bound to at
-/// the end of the frame (called from thunk_present). This sees GPU-side contents,
+/// the end of the frame (called from `thunk_present`). This sees GPU-side contents,
 /// so it answers the one question Map/Unmap dumps cannot: whether any bound CB
 /// carries a per-frame camera matrix regardless of how the game got the bytes in
 /// there. Kept as a cross-check to the bind-time reads in `hook_bind`; at Present
@@ -761,7 +764,7 @@ pub(crate) fn present_crosscheck(frame: u32) {
                             dev,
                             ctx,
                             cb,
-                            &format!("b{burst} frame={frame} {name}slot{i} cb={:p}", cb),
+                            &format!("b{burst} frame={frame} {name}slot{i} cb={cb:p}"),
                             Some(base + i),
                         );
                     }

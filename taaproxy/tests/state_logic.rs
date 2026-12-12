@@ -20,11 +20,11 @@ fn names(mainmenu: u32, inprogress: u32, gameload: u32, pause: u32, endofgame: u
 }
 
 // Observed registration addresses (image base 0x10000000).
-const OBS_MAINMENU: u32 = 0x68dcc030;
-const OBS_INPROGRESS: u32 = 0x68dcce54;
-const OBS_GAMELOAD: u32 = 0x68e35dbc;
-const OBS_ENDOFGAME: u32 = 0x68e54c0c;
-const OBS_PAUSE: u32 = 0x68bed000; // any non-zero = "pause menu opened once"
+const OBS_MAINMENU: u32 = 0x68dc_c030;
+const OBS_INPROGRESS: u32 = 0x68dc_ce54;
+const OBS_GAMELOAD: u32 = 0x68e3_5dbc;
+const OBS_ENDOFGAME: u32 = 0x68e5_4c0c;
+const OBS_PAUSE: u32 = 0x68be_d000; // any non-zero = "pause menu opened once"
 
 #[test]
 fn endofgame_registered_is_in_game() {

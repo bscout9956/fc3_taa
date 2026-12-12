@@ -122,21 +122,21 @@ pub const B_DUMPGATE: u32 = 1 << 16;
 /// Motion-correct cyclic accumulation (box over the jitter cycle, each ring slot
 /// reprojected). Off by default so the EMA resolve is untouched until verified.
 pub const B_CYCLIC: u32 = 1 << 17;
-/// QueryInterface probe (diagnostic): hooks slot 0 on every hooked context and
+/// `QueryInterface` probe (diagnostic): hooks slot 0 on every hooked context and
 /// device to catch extended-interface wrappers (ID3D11DeviceContext1..4 /
 /// ID3D11Device1..4) through which the engine might submit geometry past the
-/// base vtable hooks. Off by default; FC3_TAA_QIPROBE=1 enables it.
+/// base vtable hooks. Off by default; `FC3_TAA_QIPROBE=1` enables it.
 pub const B_QIPROBE: u32 = 1 << 18;
-/// s58-capture reproduction PoC (diagnostic): copies the back-buffer-sized depth
-/// candidate at every OMSetRenderTargets unbind with no verdict probe and no
+/// s58-capture reproduction `PoC` (diagnostic): copies the back-buffer-sized depth
+/// candidate at every `OMSetRenderTargets` unbind with no verdict probe and no
 /// readback sync, reproducing the two-DLL build's inside-the-window capture. Off by
-/// default; FC3_TAA_S58CAP=1 enables it.
+/// default; `FC3_TAA_S58CAP=1` enables it.
 pub const B_S58CAP: u32 = 1 << 19;
 /// Crash-investigation trace (diagnostic): entry/exit of every hooked D3D11
 /// method, DSV in/out transitions, capture src/dst pointers, readback HRESULTs,
 /// resolve begin/end and resource-destruction events, each stamped with the
 /// calling thread id, written to logs/crash.log outside the proxy.log budget.
-/// Off by default; FC3_TAA_CRASHLOG=1 enables it. Intended for the
+/// Off by default; `FC3_TAA_CRASHLOG=1` enables it. Intended for the
 /// `diagnostic` cargo profile (release + debug info), see Cargo.toml.
 pub const B_CRASHLOG: u32 = 1 << 20;
 
@@ -154,6 +154,7 @@ unsafe impl Sync for CfgPtr {}
 static LOCAL_WORDS: OnceLock<std::sync::Mutex<[u32; SHM_SIZE / 4]>> = OnceLock::new();
 static LOCAL_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 fn init_words() -> [u32; SHM_SIZE / 4] {
     let mut w = [0u32; SHM_SIZE / 4];
     let mut flags = 0u32;
@@ -193,7 +194,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     // over jittered FXAA'd frames (gradient energy 4.52 / 3.38 / 2.34 at
     // hw 0 / 0.5 / 0.9 — TAA_AUDIT.md §3). 0.5 halves that at the cost of some
     // convergence; it is the audit's recommended starting point, not a cure.
-    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map(clamp_hw).unwrap_or(0.5).to_bits();
+    w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map_or(0.5, clamp_hw).to_bits();
     w[OFF_DT / 4] = env_f32("FC3_TAA_DT").unwrap_or(0.2).to_bits();
     // 0.2, not 0.0: the per-sample field at float 155 sits near 1.086, so the
     // exact ==1.0 test rejected the real camera 6.3M times and left the resolve
@@ -279,8 +280,8 @@ fn norm_sign(sign: f32) -> f32 {
 }
 
 /// Comma-separated frame list: each element trimmed, unparseable elements
-/// dropped, list capped at RBFRAMES_MAX. An empty or garbage string yields an
-/// empty list, which rb_frames() then reads as "use the defaults".
+/// dropped, list capped at `RBFRAMES_MAX`. An empty or garbage string yields an
+/// empty list, which `rb_frames()` then reads as "use the defaults".
 fn parse_frames(s: &str) -> Vec<u32> {
     s.split(',')
         .filter_map(|e| e.trim().parse::<u32>().ok())
@@ -289,11 +290,11 @@ fn parse_frames(s: &str) -> Vec<u32> {
 }
 
 fn env_eq1(name: &str) -> bool {
-    std::env::var(name).map(|v| parse_eq1(&v)).unwrap_or(false)
+    std::env::var(name).is_ok_and(|v| parse_eq1(&v))
 }
 
 fn env_ne0(name: &str, default: bool) -> bool {
-    std::env::var(name).map(|v| parse_ne0(&v)).unwrap_or(default)
+    std::env::var(name).map_or(default, |v| parse_ne0(&v))
 }
 
 fn env_f32(name: &str) -> Option<f32> {
@@ -317,6 +318,7 @@ fn diag_code(s: Option<&str>) -> u32 {
     }
 }
 
+#[must_use]
 pub fn diag_name(code: u32) -> &'static str {
     match code {
         1 => "const",
@@ -326,6 +328,7 @@ pub fn diag_name(code: u32) -> &'static str {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 unsafe fn init_shared() -> Option<*mut u8> {
     let name: Vec<u16> = SHM_NAME.encode_utf16().chain(std::iter::once(0)).collect();
     let h = CreateFileMappingW(ptr::null_mut(), ptr::null(), PAGE_READWRITE, 0, SHM_SIZE as u32, name.as_ptr());
@@ -336,7 +339,7 @@ unsafe fn init_shared() -> Option<*mut u8> {
     if v.is_null() {
         None
     } else {
-        Some(v as *mut u8)
+        Some(v.cast::<u8>())
     }
 }
 
@@ -365,42 +368,38 @@ fn shared() -> Option<*mut u8> {
     .map(|s| s.0)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn rd(p: *mut u8, off: usize) -> u32 {
     ptr::read_volatile(p.add(off) as *const u32)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn wr(p: *mut u8, off: usize, v: u32) {
-    ptr::write_volatile(p.add(off) as *mut u32, v)
+    ptr::write_volatile(p.add(off).cast::<u32>(), v);
 }
 
 /// Read word `off`. Falls back to the per-image copy when no section exists.
 fn word(off: usize) -> u32 {
-    match shared() {
-        Some(p) => unsafe { rd(p, off) },
-        None => {
-            if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("cfg: WARNING shared settings section unavailable; settings are per-image only");
-            }
-            LOCAL_WORDS
-                .get_or_init(|| std::sync::Mutex::new(init_words()))
-                .lock()
-                .unwrap()[off / 4]
+    if let Some(p) = shared() { unsafe { rd(p, off) } } else {
+        if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::warn!("cfg: WARNING shared settings section unavailable; settings are per-image only");
         }
+        LOCAL_WORDS
+            .get_or_init(|| std::sync::Mutex::new(init_words()))
+            .lock()
+            .unwrap()[off / 4]
     }
 }
 
 fn set_word(off: usize, v: u32) {
-    match shared() {
-        Some(p) => unsafe { wr(p, off, v) },
-        None => {
-            if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("cfg: WARNING shared settings section unavailable; settings are per-image only");
-            }
-            LOCAL_WORDS
-                .get_or_init(|| std::sync::Mutex::new(init_words()))
-                .lock()
-                .unwrap()[off / 4] = v;
+    if let Some(p) = shared() { unsafe { wr(p, off, v) } } else {
+        if !LOCAL_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::warn!("cfg: WARNING shared settings section unavailable; settings are per-image only");
         }
+        LOCAL_WORDS
+            .get_or_init(|| std::sync::Mutex::new(init_words()))
+            .lock()
+            .unwrap()[off / 4] = v;
     }
 }
 
@@ -409,12 +408,12 @@ fn rd_f32(off: usize) -> f32 {
 }
 
 fn set_f32(off: usize, v: f32) {
-    set_word(off, v.to_bits())
+    set_word(off, v.to_bits());
 }
 
 fn rd_u64(off: usize) -> u64 {
-    let lo = word(off) as u64;
-    let hi = word(off + 4) as u64;
+    let lo = u64::from(word(off));
+    let hi = u64::from(word(off + 4));
     lo | (hi << 32)
 }
 
@@ -435,6 +434,7 @@ pub fn peer_capture_set(tex: *mut c_void, w: u32, h: u32) {
 
 /// The peer image's published capture, when it was written by this process. None
 /// otherwise: no section, no publish yet, or a pointer left by a previous run.
+#[must_use]
 pub fn peer_capture_get() -> Option<(*mut c_void, u32, u32)> {
     if word(OFF_PEER_PID) != proc_id() {
         return None;
@@ -446,6 +446,7 @@ pub fn peer_capture_get() -> Option<(*mut c_void, u32, u32)> {
     Some((tex as *mut c_void, word(OFF_PEER_CAPW), word(OFF_PEER_CAPH)))
 }
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 fn set_u64(off: usize, v: u64) {
     set_word(off, v as u32);
     set_word(off + 4, (v >> 32) as u32);
@@ -460,27 +461,26 @@ fn set_flag(bit: u32, on: bool) {
     set_word(OFF_FLAGS_A, if on { cur | bit } else { cur & !bit });
 }
 
-/// Called once from lib.rs init(): the section is already initialised
-/// (shared() guarantees that on first map); this only logs what the run's
+/// Called once from lib.rs `init()`: the section is already initialised
+/// (`shared()` guarantees that on first map); this only logs what the run's
 /// settings are, so a captured log stays reproducible (plan §7).
 pub fn ensure_initialised() {
     static LOGGED: OnceLock<()> = OnceLock::new();
     if LOGGED.set(()).is_err() {
         return;
     }
-    match shared() {
-        Some(_) => {
-            log::info!("cfg: initialised from environment");
-            log_defaults_line();
-        }
-        None => {
-            let _ = LOCAL_WORDS.get_or_init(|| std::sync::Mutex::new(init_words()));
-            log::info!("cfg: initialised per-image (no shared section)");
-            log_defaults_line();
-        }
+    if shared().is_some() {
+        log::info!("cfg: initialised from environment");
+        log_defaults_line();
+    } else {
+        let _ = LOCAL_WORDS.get_or_init(|| std::sync::Mutex::new(init_words()));
+        log::info!("cfg: initialised per-image (no shared section)");
+        log_defaults_line();
     }
 }
 
+#[allow(clippy::float_cmp)]  // knob defaults are bit-exact literals; != detects user deviation from default
+#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 fn log_defaults_line() {
     let mut parts: Vec<String> = Vec::new();
     if flag(B_TAA) { parts.push("taa=1".into()); }
@@ -503,24 +503,24 @@ fn log_defaults_line() {
     if flag(B_CRASHLOG) { parts.push("crashlog=1".into()); }
     if !flag(B_DUMPGATE) { parts.push("dumpgate=0".into()); }
     let sd = rd_f32(OFF_SHOWDEPTH);
-    if sd != 0.0 { parts.push(format!("showdepth={}", sd)); }
+    if sd != 0.0 { parts.push(format!("showdepth={sd}")); }
     let dm = word(OFF_DIAG);
     if dm != 0 { parts.push(format!("diag={}", diag_name(dm))); }
     let hw = rd_f32(OFF_HW);
-    if hw != 0.5 { parts.push(format!("hw={}", hw)); }
+    if hw != 0.5 { parts.push(format!("hw={hw}")); }
     let dt = rd_f32(OFF_DT);
-    if dt != 0.2 { parts.push(format!("dt={}", dt)); }
+    if dt != 0.2 { parts.push(format!("dt={dt}")); }
     let posw = rd_f32(OFF_POSW);
-    if posw != 0.2 { parts.push(format!("posw={}", posw)); }
+    if posw != 0.2 { parts.push(format!("posw={posw}")); }
     if rd_f32(OFF_M11SIGN) != 1.0 { parts.push("m11sign=-1".into()); }
     let cbmax = word(OFF_CBREAD_MAX);
-    if cbmax != 4000 { parts.push(format!("cbread_max={}", cbmax)); }
+    if cbmax != 4000 { parts.push(format!("cbread_max={cbmax}")); }
     let binds = word(OFF_CBCAN_BINDS);
-    if binds != 4000 { parts.push(format!("cbcan_binds={}", binds)); }
+    if binds != 4000 { parts.push(format!("cbcan_binds={binds}")); }
     let ms = rd_u64(OFF_CBCAN_MS);
-    if ms != 2000 { parts.push(format!("cbcan_ms={}", ms)); }
+    if ms != 2000 { parts.push(format!("cbcan_ms={ms}")); }
     let lb = word(OFF_LOGBUDGET);
-    if lb != 200_000 { parts.push(format!("logbudget={}", lb)); }
+    if lb != 200_000 { parts.push(format!("logbudget={lb}")); }
     for (name, off, def) in [
         ("cb_budget", OFF_CB_BUDGET, 8000u32),
         ("cand_budget", OFF_CAND_BUDGET, 6000),
@@ -529,11 +529,11 @@ fn log_defaults_line() {
         ("usr_budget", OFF_USR_BUDGET, 8),
     ] {
         let v = word(off);
-        if v != def { parts.push(format!("{}={}", name, v)); }
+        if v != def { parts.push(format!("{name}={v}")); }
     }
     let n = word(OFF_RBFRAMES_N);
     if n != RB_FRAMES_DEFAULT.len() as u32 || rb_frames() != RB_FRAMES_DEFAULT.to_vec() {
-        parts.push(format!("rbframes={}", rb_frames().iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")));
+        parts.push(format!("rbframes={}", rb_frames().iter().map(std::string::ToString::to_string).collect::<Vec<_>>().join(",")));
     }
     if parts.is_empty() {
         log::info!("cfg: all settings at defaults");
@@ -546,50 +546,89 @@ fn log_defaults_line() {
 // Getters (same names as the OnceLock readers they replace)
 // ---------------------------------------------------------------------------
 
+#[must_use]
 pub fn taa_enabled() -> bool { flag(B_TAA) }
+#[must_use]
 pub fn diag_pass() -> bool { flag(B_PASS) }
+#[must_use]
 pub fn diag_blit() -> bool { flag(B_BLIT) }
+#[must_use]
 pub fn diag_readback() -> bool { flag(B_RB) }
+#[must_use]
 pub fn diag_rawdepth() -> bool { flag(B_RAWDEPTH) }
+#[must_use]
 pub fn diag_clear() -> bool { flag(B_CLEARDEPTH) }
+#[must_use]
 pub fn histcopy() -> bool { flag(B_HISTCOPY) }
-/// Motion-correct cyclic accumulation on/off (B_CYCLIC).
+/// Motion-correct cyclic accumulation on/off (`B_CYCLIC`).
+#[must_use]
 pub fn cyclic() -> bool { flag(B_CYCLIC) }
-/// QueryInterface probe on/off (B_QIPROBE, diagnostic).
+/// `QueryInterface` probe on/off (`B_QIPROBE`, diagnostic).
+#[must_use]
 pub fn qiprobe() -> bool { flag(B_QIPROBE) }
-/// s58-capture reproduction PoC on/off (B_S58CAP, diagnostic).
+/// s58-capture reproduction `PoC` on/off (`B_S58CAP`, diagnostic).
+#[must_use]
 pub fn s58cap() -> bool { flag(B_S58CAP) }
-/// Crash-investigation trace on/off (B_CRASHLOG, diagnostic).
+/// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
+#[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
+#[must_use]
 pub fn nostate() -> bool { flag(B_NOSTATE) }
+#[must_use]
 pub fn cam_watch() -> bool { flag(B_CAM) }
+#[must_use]
 pub fn cam_select() -> bool { flag(B_CAMSEL) }
+#[must_use]
 pub fn jitter() -> bool { flag(B_JITTER) }
+#[must_use]
 pub fn camprov() -> bool { flag(B_CAMPROV) }
+#[must_use]
 pub fn verbose() -> bool { flag(B_VERBOSE) }
+#[must_use]
 pub fn dump_trace() -> bool { flag(B_DUMP) }
+#[must_use]
 pub fn cbread() -> bool { flag(B_CBREAD) }
+#[must_use]
 pub fn cbcan() -> bool { flag(B_CBCAN) }
+#[must_use]
 pub fn dump_gate() -> bool { flag(B_DUMPGATE) }
 
+#[must_use]
 pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
+#[must_use]
 pub fn diag_mode_code() -> u32 { word(OFF_DIAG) }
+#[must_use]
 pub fn diag_mode() -> &'static str { diag_name(word(OFF_DIAG)) }
+#[must_use]
 pub fn history_weight() -> f32 { rd_f32(OFF_HW) }
+#[must_use]
 pub fn depth_threshold() -> f32 { rd_f32(OFF_DT) }
+#[must_use]
 pub fn pos_w_tol() -> f32 { rd_f32(OFF_POSW) }
+#[must_use]
 pub fn m11_sign() -> f32 { rd_f32(OFF_M11SIGN) }
+#[must_use]
 pub fn cbread_max() -> u32 { word(OFF_CBREAD_MAX) }
+#[must_use]
 pub fn cbcan_binds() -> u32 { word(OFF_CBCAN_BINDS) }
+#[must_use]
 pub fn cbcan_ms() -> u64 { rd_u64(OFF_CBCAN_MS) }
+#[must_use]
 pub fn log_budget() -> u32 { word(OFF_LOGBUDGET) }
+#[must_use]
 pub fn cb_budget() -> u32 { word(OFF_CB_BUDGET) }
+#[must_use]
 pub fn cand_budget() -> u32 { word(OFF_CAND_BUDGET) }
+#[must_use]
 pub fn early_budget() -> u32 { word(OFF_EARLY_BUDGET) }
+#[must_use]
 pub fn hot_budget() -> u32 { word(OFF_HOT_BUDGET) }
+#[must_use]
 pub fn usr_budget() -> u32 { word(OFF_USR_BUDGET) }
+#[must_use]
 pub fn budget_gen() -> u32 { word(OFF_BUDGET_GEN) }
 
+#[must_use]
 pub fn rb_frames() -> Vec<u32> {
     let n = (word(OFF_RBFRAMES_N) as usize).min(RBFRAMES_MAX);
     if n == 0 {
@@ -619,26 +658,26 @@ pub fn set_taa_enabled(v: bool) {
             log::info!("cfg: camera decode enabled with resolve (required for reprojection)");
         }
     }
-    log::info!("cfg: taa = {}", v);
+    log::info!("cfg: taa = {v}");
 }
-pub fn set_diag_pass(v: bool) { set_flag(B_PASS, v); log::info!("cfg: pass = {}", v); }
-pub fn set_diag_blit(v: bool) { set_flag(B_BLIT, v); log::info!("cfg: blit = {}", v); }
-pub fn set_diag_readback(v: bool) { set_flag(B_RB, v); log::info!("cfg: rb = {}", v); }
-pub fn set_diag_rawdepth(v: bool) { set_flag(B_RAWDEPTH, v); log::info!("cfg: rawdepth = {}", v); }
-pub fn set_diag_clear(v: bool) { set_flag(B_CLEARDEPTH, v); log::info!("cfg: cleardepth = {}", v); }
-pub fn set_histcopy(v: bool) { set_flag(B_HISTCOPY, v); log::info!("cfg: histcopy = {}", v); }
-pub fn set_nostate(v: bool) { set_flag(B_NOSTATE, v); log::info!("cfg: nostate = {}", v); }
-pub fn set_cam_watch(v: bool) { set_flag(B_CAM, v); log::info!("cfg: cam = {}", v); }
-pub fn set_cam_select(v: bool) { set_flag(B_CAMSEL, v); log::info!("cfg: camsel = {}", v); }
-pub fn set_jitter(v: bool) { set_flag(B_JITTER, v); log::info!("cfg: jitter = {}", v); }
-pub fn set_camprov(v: bool) { set_flag(B_CAMPROV, v); log::info!("cfg: camprov = {}", v); }
-pub fn set_verbose(v: bool) { set_flag(B_VERBOSE, v); log::info!("cfg: verbose = {}", v); }
-pub fn set_dump_trace(v: bool) { set_flag(B_DUMP, v); log::info!("cfg: dump = {}", v); }
-pub fn set_cbread(v: bool) { set_flag(B_CBREAD, v); log::info!("cfg: cbread = {}", v); }
-pub fn set_cbcan(v: bool) { set_flag(B_CBCAN, v); log::info!("cfg: cbcan = {}", v); }
-pub fn set_dump_gate(v: bool) { set_flag(B_DUMPGATE, v); log::info!("cfg: dumpgate = {}", v); }
+pub fn set_diag_pass(v: bool) { set_flag(B_PASS, v); log::info!("cfg: pass = {v}"); }
+pub fn set_diag_blit(v: bool) { set_flag(B_BLIT, v); log::info!("cfg: blit = {v}"); }
+pub fn set_diag_readback(v: bool) { set_flag(B_RB, v); log::info!("cfg: rb = {v}"); }
+pub fn set_diag_rawdepth(v: bool) { set_flag(B_RAWDEPTH, v); log::info!("cfg: rawdepth = {v}"); }
+pub fn set_diag_clear(v: bool) { set_flag(B_CLEARDEPTH, v); log::info!("cfg: cleardepth = {v}"); }
+pub fn set_histcopy(v: bool) { set_flag(B_HISTCOPY, v); log::info!("cfg: histcopy = {v}"); }
+pub fn set_nostate(v: bool) { set_flag(B_NOSTATE, v); log::info!("cfg: nostate = {v}"); }
+pub fn set_cam_watch(v: bool) { set_flag(B_CAM, v); log::info!("cfg: cam = {v}"); }
+pub fn set_cam_select(v: bool) { set_flag(B_CAMSEL, v); log::info!("cfg: camsel = {v}"); }
+pub fn set_jitter(v: bool) { set_flag(B_JITTER, v); log::info!("cfg: jitter = {v}"); }
+pub fn set_camprov(v: bool) { set_flag(B_CAMPROV, v); log::info!("cfg: camprov = {v}"); }
+pub fn set_verbose(v: bool) { set_flag(B_VERBOSE, v); log::info!("cfg: verbose = {v}"); }
+pub fn set_dump_trace(v: bool) { set_flag(B_DUMP, v); log::info!("cfg: dump = {v}"); }
+pub fn set_cbread(v: bool) { set_flag(B_CBREAD, v); log::info!("cfg: cbread = {v}"); }
+pub fn set_cbcan(v: bool) { set_flag(B_CBCAN, v); log::info!("cfg: cbcan = {v}"); }
+pub fn set_dump_gate(v: bool) { set_flag(B_DUMPGATE, v); log::info!("cfg: dumpgate = {v}"); }
 
-pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log::info!("cfg: showdepth = {}", v); }
+pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log::info!("cfg: showdepth = {v}"); }
 
 pub fn set_diag_mode(code: u32) {
     set_word(OFF_DIAG, code);
@@ -648,25 +687,25 @@ pub fn set_diag_mode(code: u32) {
 pub fn set_history_weight(v: f32) {
     let v = clamp_hw(v);
     set_f32(OFF_HW, v);
-    log::info!("cfg: hw = {}", v);
+    log::info!("cfg: hw = {v}");
 }
 
-pub fn set_depth_threshold(v: f32) { set_f32(OFF_DT, v); log::info!("cfg: dt = {}", v); }
-pub fn set_pos_w_tol(v: f32) { set_f32(OFF_POSW, v); log::info!("cfg: posw = {}", v); }
+pub fn set_depth_threshold(v: f32) { set_f32(OFF_DT, v); log::info!("cfg: dt = {v}"); }
+pub fn set_pos_w_tol(v: f32) { set_f32(OFF_POSW, v); log::info!("cfg: posw = {v}"); }
 
 pub fn set_m11_sign(sign: f32) {
     let v = norm_sign(sign);
     set_f32(OFF_M11SIGN, v);
-    log::info!("cfg: m11sign = {}", v);
+    log::info!("cfg: m11sign = {v}");
 }
 
-pub fn set_cbread_max(v: u32) { set_word(OFF_CBREAD_MAX, v); log::info!("cfg: cbread_max = {}", v); }
-pub fn set_cbcan_binds(v: u32) { set_word(OFF_CBCAN_BINDS, v); log::info!("cfg: cbcan_binds = {}", v); }
-pub fn set_cbcan_ms(v: u64) { set_u64(OFF_CBCAN_MS, v); log::info!("cfg: cbcan_ms = {}", v); }
+pub fn set_cbread_max(v: u32) { set_word(OFF_CBREAD_MAX, v); log::info!("cfg: cbread_max = {v}"); }
+pub fn set_cbcan_binds(v: u32) { set_word(OFF_CBCAN_BINDS, v); log::info!("cfg: cbcan_binds = {v}"); }
+pub fn set_cbcan_ms(v: u64) { set_u64(OFF_CBCAN_MS, v); log::info!("cfg: cbcan_ms = {v}"); }
 
 pub fn set_log_budget(v: u32) {
     set_word(OFF_LOGBUDGET, v);
-    log::info!("cfg: logbudget = {}", v);
+    log::info!("cfg: logbudget = {v}");
 }
 
 /// Set one dump-tier budget. `reset` bumps the generation so consumers re-arm
@@ -683,7 +722,7 @@ pub fn set_tier_budget(name: &str, off: usize, v: u32, reset: bool) {
 pub fn bump_budget_gen() {
     let g = word(OFF_BUDGET_GEN).wrapping_add(1);
     set_word(OFF_BUDGET_GEN, g);
-    log::info!("cfg: budget gen -> {} (dump counters re-arm)", g);
+    log::info!("cfg: budget gen -> {g} (dump counters re-arm)");
 }
 
 /// Named wrappers so hud.rs never has to know a word offset. `reset` is the plan's
@@ -699,9 +738,13 @@ pub fn set_usr_budget(v: u32, reset: bool) { set_tier_budget("usr_budget", OFF_U
 // Action requests. See the offset comments above for why these are generations.
 // ---------------------------------------------------------------------------
 
+#[must_use]
 pub fn arm_gen() -> u32 { word(OFF_ARM_GEN) }
+#[must_use]
 pub fn cbread_arm_gen() -> u32 { word(OFF_CBREAD_ARM_GEN) }
+#[must_use]
 pub fn cbcan_gen() -> u32 { word(OFF_CBSCAN_GEN) }
+#[must_use]
 pub fn preclear_arm_gen() -> u32 { word(OFF_PRECLEAR_ARM_GEN) }
 
 /// Request the marker line and the dump gate — nothing else. The HUD keeps the three
@@ -711,21 +754,21 @@ pub fn preclear_arm_gen() -> u32 { word(OFF_PRECLEAR_ARM_GEN) }
 pub fn request_arm() {
     let g = word(OFF_ARM_GEN).wrapping_add(1);
     set_word(OFF_ARM_GEN, g);
-    log::info!("cfg: marker/dump-gate arm requested (gen {})", g);
+    log::info!("cfg: marker/dump-gate arm requested (gen {g})");
 }
 
 /// Request the pre-clear depth burst on its own.
 pub fn request_preclear_arm() {
     let g = word(OFF_PRECLEAR_ARM_GEN).wrapping_add(1);
     set_word(OFF_PRECLEAR_ARM_GEN, g);
-    log::info!("cfg: pre-clear arm requested (gen {})", g);
+    log::info!("cfg: pre-clear arm requested (gen {g})");
 }
 
 /// Request the CB readback burst on its own.
 pub fn request_cbread_arm() {
     let g = word(OFF_CBREAD_ARM_GEN).wrapping_add(1);
     set_word(OFF_CBREAD_ARM_GEN, g);
-    log::info!("cfg: cbread arm requested (gen {})", g);
+    log::info!("cfg: cbread arm requested (gen {g})");
 }
 
 /// Request a fresh dense CB scan. Consumers reset their closed/count/deadline state
@@ -733,18 +776,19 @@ pub fn request_cbread_arm() {
 pub fn request_cbcan_scan() {
     let g = word(OFF_CBSCAN_GEN).wrapping_add(1);
     set_word(OFF_CBSCAN_GEN, g);
-    log::info!("cfg: dense scan requested (gen {})", g);
+    log::info!("cfg: dense scan requested (gen {g})");
 }
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 pub fn set_rb_frames(frames: &[u32]) {
     let n = frames.len().min(RBFRAMES_MAX);
-    for i in 0..n {
-        set_word(OFF_RBFRAMES + i * 4, frames[i]);
+    for (i, f) in frames.iter().enumerate().take(n) {
+        set_word(OFF_RBFRAMES + i * 4, *f);
     }
     set_word(OFF_RBFRAMES_N, n as u32);
     log::info!(
         "cfg: rbframes = {}",
-        frames.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
+        frames.iter().map(std::string::ToString::to_string).collect::<Vec<_>>().join(",")
     );
 }
 
@@ -785,8 +829,7 @@ impl Startup {
     fn from_env() -> Self {
         Startup {
             nohooks: std::env::var("FC3_TAA_NOHOOKS")
-                .map(|v| parse_nohooks(&v))
-                .unwrap_or(false),
+                .is_ok_and(|v| parse_nohooks(&v)),
             skip_hooks: parse_skip_hooks(&std::env::var("FC3_TAA_SKIP_HOOKS").unwrap_or_default()),
             dump_arm_ms: std::env::var("FC3_TAA_DUMPARM_MS")
                 .ok()
@@ -806,17 +849,20 @@ fn startup() -> &'static Startup {
 /// Bisect switch for the framerate regression: separates "a hooked call is
 /// expensive" from "the proxy's mere presence is expensive", which reading the
 /// code could not.
+#[must_use]
 pub fn nohooks() -> bool {
     startup().nohooks
 }
 
 /// Exact match against the parsed skip list, not substring: `Map` must not
 /// also skip `Unmap`, or a bisect that names one silently drops both.
+#[must_use]
 pub fn hook_skipped(name: &str) -> bool {
     startup().skip_hooks.iter().any(|n| n == name.trim())
 }
 
 /// The skip list as a comma-separated string, for the read-only HUD section.
+#[must_use]
 pub fn skip_hooks_list() -> String {
     startup().skip_hooks.join(",")
 }
@@ -825,13 +871,15 @@ pub fn skip_hooks_list() -> String {
 /// Injected keypresses do not register with the F10 poll (verified: an injected
 /// 0x79 produced no MARKER line), so a run driven without a person at the
 /// keyboard would otherwise be impossible to instrument at all.
+#[must_use]
 pub fn dump_arm_ms() -> Option<u64> {
     startup().dump_arm_ms
 }
 
-/// FC3_TAA_HUDTEST: open the HUD at load. Temporary verification hook — the
+/// `FC3_TAA_HUDTEST`: open the HUD at load. Temporary verification hook — the
 /// render path cannot be exercised from a script because F10 needs a real
-/// keypress (GetAsyncKeyState ignores injected keys).
+/// keypress (`GetAsyncKeyState` ignores injected keys).
+#[must_use]
 pub fn hudtest() -> bool {
     startup().hudtest
 }
@@ -921,6 +969,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn m11sign_accepts_only_the_exact_string_minus_one() {
         assert_eq!(parse_m11sign(Some("-1")), -1.0);
         assert_eq!(parse_m11sign(Some("1")), 1.0);
@@ -931,6 +980,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn history_weight_clamps_to_unit_interval() {
         assert_eq!(clamp_hw(-0.5), 0.0);
         assert_eq!(clamp_hw(1.5), 1.0);
@@ -940,6 +990,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn sign_normalization_only_strict_negatives_flip() {
         assert_eq!(norm_sign(-2.0), -1.0);
         assert_eq!(norm_sign(-0.0001), -1.0);

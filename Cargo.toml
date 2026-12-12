@@ -6,6 +6,12 @@
 resolver = "2"
 members = ["taaproxy", "tools", "tools/shaderc"]
 
+# Workspace-wide lint config, inherited by every member via
+# `lints.workspace = true` in their Cargo.toml.
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
 # Workspace-root-only sections; moved here from taaproxy/Cargo.toml.
 [profile.release]
 opt-level = 2

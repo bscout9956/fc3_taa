@@ -4,7 +4,7 @@
 //! input is polled below the message layer. §9l then located both readers precisely:
 //!
 //!   * **Keyboard** — `FUN_1160e140` (file RVA `0x160e140`), reached only through a
-//!     vtable, reads a buffered `GetDeviceData` off the DirectInput device at
+//!     vtable, reads a buffered `GetDeviceData` off the `DirectInput` device at
 //!     `param_1 + 0x2e28` and walks a 256-slot key table at `param_1 + 8`.
 //!   * **Mouse** — `FUN_116094c0` (file RVA `0x16094c0`), vtable slot +7 of the mouse
 //!     driver's vtable at file RVA `0x1f60c18` (stored into the input manager at
@@ -61,15 +61,15 @@ const RET4: [u8; 3] = [0xC2, 0x04, 0x00];
 /// File RVAs. Ghidra addresses carry the 0x10000000 image base, so the file RVA is
 /// the Ghidra address minus that base; using the Ghidra address directly would land
 /// outside the image and fault on the first write.
-const KB_FUNC_RVA: usize = 0x0160e140;
-const MOUSE_FUNC_RVA: usize = 0x016094c0;
+const KB_FUNC_RVA: usize = 0x0160_e140;
+const MOUSE_FUNC_RVA: usize = 0x0160_94c0;
 const PATCH_LEN: usize = RET4.len();
 
 static KB_PATCHED: AtomicBool = AtomicBool::new(false);
 static KB_SAVED: AtomicU32 = AtomicU32::new(0);
 static MOUSE_PATCHED: AtomicBool = AtomicBool::new(false);
 static MOUSE_SAVED: AtomicU32 = AtomicU32::new(0);
-/// Separate from MOUSE_PATCHED: cursor parking and the mouse code patch are
+/// Separate from `MOUSE_PATCHED`: cursor parking and the mouse code patch are
 /// independent, reversible operations and must not share one flag.
 static CURSOR_PATCHED: AtomicBool = AtomicBool::new(false);
 static FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -90,15 +90,15 @@ fn module_base() -> Option<usize> {
 unsafe fn write_code(base: usize, rva: usize, patch: &[u8]) -> Option<[u8; PATCH_LEN]> {
     let addr = (base + rva) as *mut c_void;
     let mut old = 0u32;
-    if unsafe { VirtualProtect(addr, patch.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+    if unsafe { VirtualProtect(addr, patch.len(), PAGE_EXECUTE_READWRITE, &raw mut old) } == 0 {
         return None;
     }
     let mut saved = [0u8; PATCH_LEN];
     std::ptr::copy_nonoverlapping(addr as *const u8, saved.as_mut_ptr(), patch.len());
-    std::ptr::copy_nonoverlapping(patch.as_ptr(), addr as *mut u8, patch.len());
+    std::ptr::copy_nonoverlapping(patch.as_ptr(), addr.cast::<u8>(), patch.len());
     let mut ignore = 0u32;
     unsafe {
-        VirtualProtect(addr, patch.len(), old, &mut ignore);
+        VirtualProtect(addr, patch.len(), old, &raw mut ignore);
     }
     Some(saved)
 }
@@ -107,19 +107,19 @@ unsafe fn write_code(base: usize, rva: usize, patch: &[u8]) -> Option<[u8; PATCH
 unsafe fn restore_code(base: usize, rva: usize, saved: &[u8; PATCH_LEN]) -> bool {
     let addr = (base + rva) as *mut c_void;
     let mut old = 0u32;
-    if unsafe { VirtualProtect(addr, saved.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+    if unsafe { VirtualProtect(addr, saved.len(), PAGE_EXECUTE_READWRITE, &raw mut old) } == 0 {
         return false;
     }
-    std::ptr::copy_nonoverlapping(saved.as_ptr(), addr as *mut u8, saved.len());
+    std::ptr::copy_nonoverlapping(saved.as_ptr(), addr.cast::<u8>(), saved.len());
     let mut ignore = 0u32;
     unsafe {
-        VirtualProtect(addr, saved.len(), old, &mut ignore);
+        VirtualProtect(addr, saved.len(), old, &raw mut ignore);
     }
     true
 }
 
-fn pack(saved: &[u8; PATCH_LEN]) -> u32 {
-    (saved[0] as u32) | ((saved[1] as u32) << 8) | ((saved[2] as u32) << 16)
+fn pack(saved: [u8; PATCH_LEN]) -> u32 {
+    (u32::from(saved[0])) | ((u32::from(saved[1])) << 8) | ((u32::from(saved[2])) << 16)
 }
 
 fn unpack(packed: u32) -> [u8; PATCH_LEN] {
@@ -145,20 +145,17 @@ pub unsafe fn apply() -> bool {
         log_once("FC3_d3d11.dll not found; keyboard patch not applied");
         return false;
     };
-    match unsafe { write_code(base, KB_FUNC_RVA, &RET4) } {
-        Some(saved) => {
-            KB_SAVED.store(pack(&saved), Ordering::Relaxed);
-            KB_PATCHED.store(true, Ordering::Relaxed);
-            log::info!(
-                "taa: [patch] keyboard reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
-                (base + KB_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-            );
-            true
-        }
-        None => {
-            log_once("VirtualProtect failed on keyboard reader");
-            false
-        }
+    if let Some(saved) = unsafe { write_code(base, KB_FUNC_RVA, &RET4) } {
+        KB_SAVED.store(pack(saved), Ordering::Relaxed);
+        KB_PATCHED.store(true, Ordering::Relaxed);
+        log::info!(
+            "taa: [patch] keyboard reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
+            (base + KB_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
+        );
+        true
+    } else {
+        log_once("VirtualProtect failed on keyboard reader");
+        false
     }
 }
 
@@ -190,20 +187,17 @@ pub unsafe fn apply_mouse_reader() -> bool {
     let Some(base) = module_base() else {
         return false;
     };
-    match unsafe { write_code(base, MOUSE_FUNC_RVA, &RET4) } {
-        Some(saved) => {
-            MOUSE_SAVED.store(pack(&saved), Ordering::Relaxed);
-            MOUSE_PATCHED.store(true, Ordering::Relaxed);
-            log::info!(
-                "taa: [patch] mouse reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
-                (base + MOUSE_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-            );
-            true
-        }
-        None => {
-            log_once("VirtualProtect failed on mouse reader");
-            false
-        }
+    if let Some(saved) = unsafe { write_code(base, MOUSE_FUNC_RVA, &RET4) } {
+        MOUSE_SAVED.store(pack(saved), Ordering::Relaxed);
+        MOUSE_PATCHED.store(true, Ordering::Relaxed);
+        log::info!(
+            "taa: [patch] mouse reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
+            (base + MOUSE_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
+        );
+        true
+    } else {
+        log_once("VirtualProtect failed on mouse reader");
+        false
     }
 }
 
@@ -237,10 +231,12 @@ pub unsafe fn revert_mouse_reader() {
 // keeps the block running every frame — just always reporting the same point.
 // ---------------------------------------------------------------------------
 
-const GETCURSORPOS_IAT_RVA: usize = 0x01BE17A8;
+const GETCURSORPOS_IAT_RVA: usize = 0x01BE_17A8;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+// Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
+#[allow(clippy::upper_case_acronyms)]
 struct POINT {
     x: i32,
     y: i32,
@@ -248,7 +244,7 @@ struct POINT {
 
 type GetCursorPosFn = unsafe extern "system" fn(*mut POINT) -> i32;
 
-/// The real GetCursorPos, kept so the stub can learn the position once and freeze it.
+/// The real `GetCursorPos`, kept so the stub can learn the position once and freeze it.
 static REAL_GCP: AtomicU32 = AtomicU32::new(0);
 static PARK_X: AtomicI32 = AtomicI32::new(i32::MIN);
 static PARK_Y: AtomicI32 = AtomicI32::new(0);
@@ -262,7 +258,7 @@ unsafe extern "system" fn gcp_stub(pt: *mut POINT) -> i32 {
         if real != 0 {
             let f: GetCursorPosFn = unsafe { std::mem::transmute(real as *const c_void) };
             let mut p = POINT { x: 0, y: 0 };
-            if unsafe { f(&mut p) } != 0 {
+            if unsafe { f(&raw mut p) } != 0 {
                 PARK_X.store(p.x, Ordering::Relaxed);
                 PARK_Y.store(p.y, Ordering::Relaxed);
             }
@@ -300,14 +296,14 @@ pub unsafe fn apply_mouse() -> bool {
     };
     let slot = (base + GETCURSORPOS_IAT_RVA) as *mut u32;
     let mut old = 0u32;
-    if unsafe { VirtualProtect(slot as *mut c_void, 4, PAGE_READWRITE, &mut old) } == 0 {
+    if unsafe { VirtualProtect(slot.cast::<c_void>(), 4, PAGE_READWRITE, &raw mut old) } == 0 {
         log_once("VirtualProtect failed on the GetCursorPos IAT slot");
         return false;
     }
     let saved = unsafe { *slot };
     if saved == 0 {
         unsafe {
-            VirtualProtect(slot as *mut c_void, 4, old, &mut old);
+            VirtualProtect(slot.cast::<c_void>(), 4, old, &raw mut old);
         }
         return false;
     }
@@ -317,16 +313,15 @@ pub unsafe fn apply_mouse() -> bool {
     CURSOR_PATCHED.store(true, Ordering::Relaxed);
     unsafe {
         *slot = gcp_stub as *const c_void as u32;
-        VirtualProtect(slot as *mut c_void, 4, old, &mut old);
+        VirtualProtect(slot.cast::<c_void>(), 4, old, &raw mut old);
     }
     log::info!(
-        "taa: [patch] cursor parked (GetCursorPos IAT {slot:p} {:08x} -> stub)",
-        saved
+        "taa: [patch] cursor parked (GetCursorPos IAT {slot:p} {saved:08x} -> stub)"
     );
     true
 }
 
-/// Restore the original GetCursorPos pointer.
+/// Restore the original `GetCursorPos` pointer.
 pub unsafe fn revert_mouse() {
     if !CURSOR_PATCHED.load(Ordering::Relaxed) {
         return;
@@ -342,10 +337,10 @@ pub unsafe fn revert_mouse() {
     };
     let slot = (base + GETCURSORPOS_IAT_RVA) as *mut u32;
     let mut old = 0u32;
-    if unsafe { VirtualProtect(slot as *mut c_void, 4, PAGE_READWRITE, &mut old) } != 0 {
+    if unsafe { VirtualProtect(slot.cast::<c_void>(), 4, PAGE_READWRITE, &raw mut old) } != 0 {
         unsafe {
             *slot = saved;
-            VirtualProtect(slot as *mut c_void, 4, old, &mut old);
+            VirtualProtect(slot.cast::<c_void>(), 4, old, &raw mut old);
         }
     }
     REAL_GCP.store(0, Ordering::Relaxed);
@@ -367,7 +362,7 @@ mod tests {
             [0xFF, 0xFF, 0xFF],
             [0x90, 0x12, 0x34],
         ] {
-            assert_eq!(unpack(pack(&bytes)), bytes);
+            assert_eq!(unpack(pack(bytes)), bytes);
         }
     }
 
@@ -375,7 +370,7 @@ mod tests {
     fn pack_is_little_endian_and_covers_every_patch_byte() {
         // Byte 0 lands in the low byte, so the word reads in memory order —
         // the same order write_code stores and restore_code restores.
-        assert_eq!(pack(&RET4), 0x4C2);
+        assert_eq!(pack(RET4), 0x4C2);
         assert_eq!(unpack(0x4C2), RET4);
         // PATCH_LEN is exactly 3: pack reads every byte, unpack writes every byte.
         assert_eq!(PATCH_LEN, 3);

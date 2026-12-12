@@ -13,7 +13,7 @@
 //! `8B FF 55 8B EC` (verified against the local SysWOW64\d3d11.dll), so the
 //! trampoline machinery from `dxgi_patch` applies unchanged.
 //!
-//! Gated on the QIPROBE flag (FC3_TAA_QIPROBE=1): one probe run carries both
+//! Gated on the QIPROBE flag (`FC3_TAA_QIPROBE=1)`: one probe run carries both
 //! diagnostics, so there is a single knob to enable.
 
 use std::ffi::c_void;
@@ -28,7 +28,7 @@ static PATCHED: AtomicBool = AtomicBool::new(false);
 static TRAMP_CREATE_DEVICE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TRAMP_CREATE_DEVICE_SC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-/// D3D11CreateDevice / D3D11CreateDeviceAndSwapChain with the out-params kept
+/// `D3D11CreateDevice` / `D3D11CreateDeviceAndSwapChain` with the out-params kept
 /// opaque; the thunk only needs `pp_device` and `pp_immediate_context`.
 type CreateDeviceFn = unsafe extern "system" fn(
     *mut c_void, i32, *mut c_void, u32, *const u32, u32, u32,
@@ -39,6 +39,7 @@ type CreateDeviceScFn = unsafe extern "system" fn(
     *mut *mut c_void, *mut *mut c_void, *mut u32, *mut *mut c_void,
 ) -> HRESULT;
 
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 unsafe extern "system" fn thunk_d3d11_create_device(
     p_adapter: *mut c_void,
     driver_type: i32,
@@ -53,7 +54,7 @@ unsafe extern "system" fn thunk_d3d11_create_device(
 ) -> HRESULT {
     let t = TRAMP_CREATE_DEVICE.load(Ordering::Relaxed);
     if t.is_null() {
-        return 0x80004005u32 as HRESULT;
+        return 0x8000_4005_u32 as HRESULT;
     }
     let f: CreateDeviceFn = std::mem::transmute(t);
     let hr = f(
@@ -69,6 +70,7 @@ unsafe extern "system" fn thunk_d3d11_create_device(
     hr
 }
 
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 unsafe extern "system" fn thunk_d3d11_create_device_and_swap_chain(
     p_adapter: *mut c_void,
     driver_type: i32,
@@ -85,7 +87,7 @@ unsafe extern "system" fn thunk_d3d11_create_device_and_swap_chain(
 ) -> HRESULT {
     let t = TRAMP_CREATE_DEVICE_SC.load(Ordering::Relaxed);
     if t.is_null() {
-        return 0x80004005u32 as HRESULT;
+        return 0x8000_4005_u32 as HRESULT;
     }
     let f: CreateDeviceScFn = std::mem::transmute(t);
     let hr = f(
@@ -113,11 +115,10 @@ pub(crate) unsafe fn patch_d3d11_exports() {
         return;
     }
     let path = system_dll_path("d3d11.dll");
-    let h = match load_system_dll(&path) {
-        Some(h) => h,
-        None => return,
+    let Some(h) = load_system_dll(&path) else {
+        return;
     };
-    log::info!("d3d11 patch: real d3d11.dll module={:p}", h);
+    log::info!("d3d11 patch: real d3d11.dll module={h:p}");
     patch_one(
         "d3d11 patch", "D3D11CreateDevice", h,
         thunk_d3d11_create_device as *mut c_void, &TRAMP_CREATE_DEVICE,

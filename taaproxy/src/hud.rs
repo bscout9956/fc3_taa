@@ -1,19 +1,19 @@
-//! Dear ImGui diagnostics HUD.
+//! Dear `ImGui` diagnostics HUD.
 //!
 //! Renders over the resolved back buffer inside `thunk_present`. The single proxy
 //! image owns Present and the TAA resolve, so that is the only place the HUD can
 //! draw and the only place the F10 hotkey is polled.
 //!
-//! Threading. Everything Dear ImGui owns lives on the Present thread, in a
+//! Threading. Everything Dear `ImGui` owns lives on the Present thread, in a
 //! `thread_local`. The game's window procedure is *not* known to run there, so the
-//! subclassed WndProc never calls into ImGui: it queues the message and the Present
-//! thread feeds the queue. The WndProc decides whether to swallow a message from
+//! subclassed `WndProc` never calls into `ImGui`: it queues the message and the Present
+//! thread feeds the queue. The `WndProc` decides whether to swallow a message from
 //! three atomics the Present thread publishes after draining, which costs one frame
-//! of input latency and removes any chance of two threads touching ImGui state.
+//! of input latency and removes any chance of two threads touching `ImGui` state.
 //!
 //! Lifecycle, all of it on the Present thread:
 //!   * `toggle()` flips `HUD_VISIBLE` from the marker thread. That thread touches no
-//!     ImGui state, only an atomic.
+//!     `ImGui` state, only an atomic.
 //!   * The first visible Present builds the Context, initialises both backends and
 //!     subclasses the game window.
 //!   * The first hidden Present tears everything down in reverse order.
@@ -87,8 +87,8 @@ struct ScDesc {
 
 const _: () = assert!(std::mem::offset_of!(ScDesc, output_window) == 44);
 
-/// IDXGISwapChain::GetDesc — dxgi.h member order, IUnknown 0-2, IDXGIObject 3-6,
-/// then GetDesc at 12. Verified with tools/vtslot.py.
+/// `IDXGISwapChain::GetDesc` — dxgi.h member order, `IUnknown` 0-2, `IDXGIObject` 3-6,
+/// then `GetDesc` at 12. Verified with tools/vtslot.py.
 const SC_GET_DESC: usize = 12;
 
 // ---------------------------------------------------------------------------
@@ -104,21 +104,21 @@ static SUBCLASS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// True from the moment a backend is initialised until teardown takes it back down.
 ///
-/// The two ImGui backends are process-global, not owned by the `Hud`, so a build that
+/// The two `ImGui` backends are process-global, not owned by the `Hud`, so a build that
 /// fails or panics part-way leaves them up with nothing holding a reference to them.
-/// ImGui then asserts "Forgot to shutdown Platform backend?" on the way out, and on
+/// `ImGui` then asserts "Forgot to shutdown Platform backend?" on the way out, and on
 /// Windows that assert is a modal dialog — the game hangs instead of exiting.
 static BACKENDS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// What ImGui asked for last frame, published by the Present thread after draining
-/// the queue and read by the WndProc to decide what to swallow. One frame stale by
+/// What `ImGui` asked for last frame, published by the Present thread after draining
+/// the queue and read by the `WndProc` to decide what to swallow. One frame stale by
 /// construction; that is the normal arrangement for deferred input.
 static WANT_MOUSE: AtomicBool = AtomicBool::new(false);
 static WANT_KEYBOARD: AtomicBool = AtomicBool::new(false);
 static WANT_TEXT: AtomicBool = AtomicBool::new(false);
 
 /// FC3 hides the hardware cursor and draws its own reticle, so asking the OS for a
-/// pointer gets nothing: the overlay cannot un-hide a cursor the game owns. ImGui draws
+/// pointer gets nothing: the overlay cannot un-hide a cursor the game owns. `ImGui` draws
 /// its own arrow into the draw data instead, which lands in our private surface and is
 /// copied over the back buffer like any other geometry. On by default; a checkbox turns
 /// it off if the arrow ever gets in the way.
@@ -160,7 +160,7 @@ static MSG_QUEUE: Mutex<VecDeque<QueuedMsg>> = Mutex::new(VecDeque::new());
 static MSG_DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// What the subclass actually saw while the HUD was open, so the close log can say
-/// whether the game's PeekMessage loop is consuming input before dispatch.
+/// whether the game's `PeekMessage` loop is consuming input before dispatch.
 static MSG_SEEN_MOUSE: AtomicU64 = AtomicU64::new(0);
 static MSG_SEEN_KEY: AtomicU64 = AtomicU64::new(0);
 static MSG_SEEN_SWALLOWED: AtomicU64 = AtomicU64::new(0);
@@ -180,7 +180,7 @@ static MSG_SEEN_SWALLOWED: AtomicU64 = AtomicU64::new(0);
 // the whole set is released by teardown().
 // ---------------------------------------------------------------------------
 
-/// D3D11_SUBRESOURCE_DATA, 32-bit layout (um/d3d11.h). Only the initial-data form is
+/// `D3D11_SUBRESOURCE_DATA`, 32-bit layout (um/d3d11.h). Only the initial-data form is
 /// used here: every upload recreates the texture, so no staging or Map is involved.
 #[repr(C)]
 struct SubresourceData {
@@ -191,7 +191,7 @@ struct SubresourceData {
 
 const _: () = assert!(std::mem::size_of::<SubresourceData>() == 12);
 
-/// One managed texture Dear ImGui asked for, and the D3D11 objects standing in for it.
+/// One managed texture Dear `ImGui` asked for, and the D3D11 objects standing in for it.
 ///
 /// `tid` is not an index into anything. It is handed to `TextureRequest::uploaded`, which
 /// the reconciler writes into `ImTextureData::TexID` — and `ImGui_ImplDX11_RenderDrawData`
@@ -241,7 +241,7 @@ struct Hud {
     /// recreated its chain (resize, alt-tab, device reset) and every cached view
     /// below belongs to the old one.
     swapchain: *mut c_void,
-    /// Private surface ImGui draws into, plus its view.
+    /// Private surface `ImGui` draws into, plus its view.
     ///
     /// Not the swapchain back buffer: the HUD draws into a texture of its own, shaped
     /// to match the back buffer exactly, and `CopyResource`s it over the top
@@ -279,10 +279,10 @@ thread_local! {
 
 /// F10 handler, called from the marker thread. Flips the flag and logs; the actual
 /// build and teardown happen on the Present thread, which is the only thread that
-/// may touch ImGui or the window procedure.
+/// may touch `ImGui` or the window procedure.
 /// TEMPORARY verification hook — delete before shipping. F10 needs a real
-/// keypress (GetAsyncKeyState ignores injected keys), so the render path cannot be
-/// exercised from a script. This opens the HUD at load when FC3_TAA_HUDTEST is set,
+/// keypress (`GetAsyncKeyState` ignores injected keys), so the render path cannot be
+/// exercised from a script. This opens the HUD at load when `FC3_TAA_HUDTEST` is set,
 /// which is the only way to learn whether the ImGui/DX11 sequence survives the
 /// native chain.
 pub fn test_force_open() {
@@ -319,12 +319,12 @@ pub fn toggle() {
 
 /// Record the game window from a swapchain creation description. Both creation
 /// paths call this; the swapchain desc is the only place the HWND is guaranteed
-/// present, since IDXGISwapChain itself has no GetWindow (18 slots, none of them it).
+/// present, since `IDXGISwapChain` itself has no `GetWindow` (18 slots, none of them it).
 pub unsafe fn note_hwnd(p_desc: *const c_void) {
     if p_desc.is_null() {
         return;
     }
-    let desc = unsafe { std::ptr::read(p_desc as *const ScDesc) };
+    let desc = unsafe { std::ptr::read(p_desc.cast::<ScDesc>()) };
     let hwnd = desc.output_window;
     if hwnd.is_null() || !HUD_HWND.load(Ordering::Relaxed).is_null() {
         return;
@@ -333,7 +333,7 @@ pub unsafe fn note_hwnd(p_desc: *const c_void) {
     log::info!("taa: [hud] window handle captured {hwnd:p}");
 }
 
-/// Called from thunk_present after the TAA resolve and before the original Present.
+/// Called from `thunk_present` after the TAA resolve and before the original Present.
 pub unsafe fn render_frame(swapchain: *mut c_void) {
     if !HUD_VISIBLE.load(Ordering::Relaxed) {
         if SUBCLASS_ACTIVE.load(Ordering::Relaxed) {
@@ -348,11 +348,11 @@ pub unsafe fn render_frame(swapchain: *mut c_void) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         unsafe { render_frame_inner(swapchain) }
     }));
-    if result.is_err() {
+    if let Err(panic_payload) = result {
         if !PANIC_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
                 "taa: [hud] panic while drawing ({}); HUD disabled until F10 again",
-                panic_text(result.unwrap_err())
+                panic_text(&panic_payload)
             );
         }
         HUD_VISIBLE.store(false, Ordering::Relaxed);
@@ -374,7 +374,7 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
     let stale = HUD.with(|h| {
         h.borrow()
             .as_ref()
-            .map_or(false, |hud| hud.swapchain != swapchain)
+            .is_some_and(|hud| hud.swapchain != swapchain)
     });
     if stale {
         log::info!("taa: [hud] swapchain changed; rebuilding");
@@ -382,38 +382,34 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
     }
 
     if HUD.with(|h| h.borrow().is_none()) {
-        match build(hwnd, swapchain) {
-            Some(hud) => HUD.with(|h| *h.borrow_mut() = Some(ManuallyDrop::new(hud))),
-            None => {
-                // Backend init failed. Stop retrying until the operator asks again;
-                // a HUD that fails to initialise must not burn a frame per attempt.
-                HUD_VISIBLE.store(false, Ordering::Relaxed);
-                return;
-            }
+        if let Some(hud) = build(hwnd, swapchain) { HUD.with(|h| *h.borrow_mut() = Some(ManuallyDrop::new(hud))) } else {
+            // Backend init failed. Stop retrying until the operator asks again;
+            // a HUD that fails to initialise must not burn a frame per attempt.
+            HUD_VISIBLE.store(false, Ordering::Relaxed);
+            return;
         }
     }
 
     HUD.with(|h| {
         if let Some(hud) = h.borrow_mut().as_mut() {
-            frame(&mut **hud, swapchain);
+            frame(hud, swapchain);
         }
     });
 }
 
+#[allow(clippy::cast_precision_loss)]  // frame times and display sizes are bounded, exact in f32
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     drain_messages();
 
     // The back buffer texture is kept alive across the copy below, so this returns
     // the texture rather than just its shape. GetBuffer hands back a reference the
     // caller owns; it is released on every path out of this function.
-    let (back, bw, bh, bfmt) = match back_buffer(swapchain) {
-        Some(b) => b,
-        None => {
-            if !BACKBUF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
-                log::info!("taa: [hud] back buffer unavailable; HUD idle");
-            }
-            return;
+    let Some((back, bw, bh, bfmt)) = back_buffer(swapchain) else {
+        if !BACKBUF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
+            log::info!("taa: [hud] back buffer unavailable; HUD idle");
         }
+        return;
     };
     if bw == 0 || bh == 0 {
         taa::release(back);
@@ -503,7 +499,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     };
     let raw: *mut sys::ImDrawData = {
         let dd = reconciled.draw_data();
-        unsafe { dd.raw() as *const sys::ImDrawData as *mut sys::ImDrawData }
+        unsafe { std::ptr::from_ref::<sys::ImDrawData>(dd.raw()).cast_mut() }
     };
     dx11::dear_imgui_backend_dx11_render_draw_data(raw);
 
@@ -535,9 +531,9 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
             let mtxt = if mx.abs() > 1.0e6 || my.abs() > 1.0e6 {
                 "off-window".to_string()
             } else {
-                format!("({:.0},{:.0})", mx, my)
+                format!("({mx:.0},{my:.0})")
             };
-            (io.MouseDrawCursor as i32, name, mtxt)
+            (i32::from(io.MouseDrawCursor), name, mtxt)
         };
         log::info!(
             "taa: [hud] frame #{} draw valid={} lists={} vtx={} idx={} display={:.0}x{:.0} \
@@ -590,8 +586,8 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
 // re-issues it on a later frame instead of drawing against a view that never existed.
 // ---------------------------------------------------------------------------
 
-/// DXGI formats for Dear ImGui's two managed pixel formats. Only those two exist, so
-/// the mapping is total. 28 is R8G8B8A8_UNORM, 41 is R8_UNORM.
+/// DXGI formats for Dear `ImGui`'s two managed pixel formats. Only those two exist, so
+/// the mapping is total. 28 is `R8G8B8A8_UNORM`, 41 is `R8_UNORM`.
 fn dxgi_format(format: TextureFormat) -> u32 {
     match format {
         TextureFormat::RGBA32 => 28,
@@ -611,7 +607,7 @@ fn uploaded(request: &TextureRequest, tid: TextureId) -> TextureFeedback {
     match request.uploaded(tid) {
         Ok(f) => f,
         Err(e) => {
-            note_tex_fail("texture feedback", &e);
+            note_tex_fail("texture feedback", e);
             request.retry()
         }
     }
@@ -620,6 +616,7 @@ fn uploaded(request: &TextureRequest, tid: TextureId) -> TextureFeedback {
 /// Answer one request. Takes the texture map and the device as separate arguments rather
 /// than `&mut Hud`: the caller holds a mutable borrow of `hud.ctx` through the pending
 /// frame, and only field-level borrows of `hud` are allowed alongside it.
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 unsafe fn answer_texture(
     request: &TextureRequest,
     textures: &mut HashMap<SnapshotTextureId, HudTexture>,
@@ -634,9 +631,8 @@ unsafe fn answer_texture(
             row_pitch,
             pixels,
         } => {
-            let upload = match request.upload_identity() {
-                Some(u) => u,
-                None => return request.retry(),
+            let Some(upload) = request.upload_identity() else {
+                return request.retry();
             };
             // Identical content asked for again: keep the object already on the GPU.
             if let Some(t) = textures.get(&id) {
@@ -646,15 +642,12 @@ unsafe fn answer_texture(
             }
             let bpp = get_format_bytes_per_pixel(*format) as usize;
             let fmt = dxgi_format(*format);
-            let pixels = match tight_pixels(*width, *height, *row_pitch, pixels, bpp) {
-                Some(p) => p,
-                None => {
-                    note_tex_fail(
-                        "texture row pitch",
-                        &"smaller than one tightly packed row",
-                    );
-                    return request.retry();
-                }
+            let Some(pixels) = tight_pixels(*width, *height, *row_pitch, pixels, bpp) else {
+                note_tex_fail(
+                    "texture row pitch",
+                    "smaller than one tightly packed row",
+                );
+                return request.retry();
             };
             if let Some(mut old) = textures.remove(&id) {
                 old.release();
@@ -679,13 +672,12 @@ unsafe fn answer_texture(
             height,
             rects,
         } => {
-            let upload = match request.upload_identity() {
-                Some(u) => u,
-                None => return request.retry(),
+            let Some(upload) = request.upload_identity() else {
+                return request.retry();
             };
             let bpp = get_format_bytes_per_pixel(*format) as usize;
             // Nothing to update. Leave the request pending; ImGui re-issues the create.
-            if !textures.get(&id).is_some_and(|t| !t.srv.is_null()) {
+            if textures.get(&id).is_none_or(|t| t.srv.is_null()) {
                 return request.retry();
             }
             if let Some(t) = textures.get(&id) {
@@ -735,7 +727,7 @@ unsafe fn answer_texture(
             match request.destroyed() {
                 Ok(f) => f,
                 Err(e) => {
-                    note_tex_fail("texture destroy", &e);
+                    note_tex_fail("texture destroy", e);
                     request.superseded()
                 }
             }
@@ -745,6 +737,7 @@ unsafe fn answer_texture(
 
 /// Build the texture and view pair for one managed texture and record it. The old entry,
 /// if any, has already been removed and released by the caller.
+#[allow(clippy::too_many_arguments)]  // argument list mirrors the D3D11/companion call it forwards to; regrouping would be a restructure
 unsafe fn recreate(
     textures: &mut HashMap<SnapshotTextureId, HudTexture>,
     id: SnapshotTextureId,
@@ -774,6 +767,7 @@ unsafe fn recreate(
     Some(tid)
 }
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 unsafe fn create_texture(
     dev: *mut c_void,
     w: u32,
@@ -797,19 +791,18 @@ unsafe fn create_texture(
         misc_flags: 0,
     };
     let init = SubresourceData {
-        p_sys_mem: pixels.as_ptr() as *const c_void,
+        p_sys_mem: pixels.as_ptr().cast::<c_void>(),
         sys_mem_pitch: tight as u32,
         sys_mem_slice_pitch: 0,
     };
     let create_tex: taa::CreateTexture2DFn =
         std::mem::transmute(*taa::vt(dev).add(taa::DEV_CREATE_TEXTURE2D));
     let mut tex: *mut c_void = std::ptr::null_mut();
-    let hr = create_tex(dev, &desc, &init as *const SubresourceData as *const c_void, &mut tex);
+    let hr = create_tex(dev, &raw const desc, (&raw const init).cast::<c_void>(), &raw mut tex);
     if hr != 0 || tex.is_null() {
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
-                "taa: [hud] CreateTexture2D failed hr={hr:#x} for {}x{} fmt={fmt}",
-                w, h
+                "taa: [hud] CreateTexture2D failed hr={hr:#x} for {w}x{h} fmt={fmt}"
             );
         }
         return None;
@@ -818,13 +811,12 @@ unsafe fn create_texture(
     let create_srv: taa::CreateSrvFn =
         std::mem::transmute(*taa::vt(dev).add(taa::DEV_CREATE_SRV));
     let mut srv: *mut c_void = std::ptr::null_mut();
-    let hr = create_srv(dev, tex, std::ptr::null(), &mut srv);
+    let hr = create_srv(dev, tex, std::ptr::null(), &raw mut srv);
     if hr != 0 || srv.is_null() {
         taa::release(tex);
         if !TEX_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
-                "taa: [hud] CreateShaderResourceView failed hr={hr:#x} on {}x{}",
-                w, h
+                "taa: [hud] CreateShaderResourceView failed hr={hr:#x} on {w}x{h}"
             );
         }
         return None;
@@ -901,16 +893,10 @@ fn apply_rect(t: &mut HudTexture, r: &TextureUploadRect) {
 /// everything it took — if the device, the context or either backend refuses, so
 /// the caller can disable the HUD instead of drawing into a half-built one.
 unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
-    let dev = match swapchain_device(swapchain) {
-        Some(d) => d,
-        None => return None,
-    };
-    let dctx = match dev_immediate_context(dev) {
-        Some(c) => c,
-        None => {
-            taa::release(dev);
-            return None;
-        }
+    let dev = swapchain_device(swapchain)?;
+    let Some(dctx) = dev_immediate_context(dev) else {
+        taa::release(dev);
+        return None;
     };
 
     let mut ctx = Context::create();
@@ -1061,18 +1047,18 @@ fn teardown() {
 // Window procedure
 // ---------------------------------------------------------------------------
 
-/// ImGui's handler only feeds io, so it cannot be used as the decision about who
+/// `ImGui`'s handler only feeds io, so it cannot be used as the decision about who
 /// consumes a message; the thunk asks the published capture flags and swallows the
 /// message itself.
 ///
 /// The handler is *not* called here. The game's window procedure may run on a
-/// different thread than Present, and Dear ImGui's context is thread-local, so
+/// different thread than Present, and Dear `ImGui`'s context is thread-local, so
 /// calling it from here would race the Present thread's frame. The message is
 /// queued instead and fed on the Present thread.
 ///
-/// Best effort on keyboard: Far Cry 3 reads keys through DirectInput, which polls
-/// the device rather than the window queue, so a swallowed WM_KEYDOWN may not stop
-/// the game from also seeing the press. Mouse capture is the reliable half — ImGui
+/// Best effort on keyboard: Far Cry 3 reads keys through `DirectInput`, which polls
+/// the device rather than the window queue, so a swallowed `WM_KEYDOWN` may not stop
+/// the game from also seeing the press. Mouse capture is the reliable half — `ImGui`
 /// windows are draggable and clickable only if the game does not also get them.
 unsafe extern "system" fn hud_wndproc(
     hwnd: *mut c_void,
@@ -1139,7 +1125,7 @@ fn imgui_takes(msg: u32) -> bool {
 }
 
 /// Feed every queued message to the Win32 backend on the Present thread, then
-/// publish what ImGui wants for the next frame's swallow decision.
+/// publish what `ImGui` wants for the next frame's swallow decision.
 unsafe fn drain_messages() {
     let hwnd = HUD_HWND.load(Ordering::Relaxed);
     let mut count = 0usize;
@@ -1153,8 +1139,7 @@ unsafe fn drain_messages() {
         let dropped = MSG_DROPPED.swap(0, Ordering::Relaxed);
         if dropped > 0 {
             log::info!(
-                "taa: [hud] {} queued message(s) dropped (queue full)",
-                dropped
+                "taa: [hud] {dropped} queued message(s) dropped (queue full)"
             );
         }
     }
@@ -1181,7 +1166,7 @@ unsafe fn install_wndproc(hwnd: *mut c_void) {
         unsafe { SetWindowLongW(hwnd, GWL_WNDPROC, hud_wndproc as *mut c_void as i32) };
     if prev as *mut c_void == cur {
         SUBCLASS_ACTIVE.store(true, Ordering::Relaxed);
-        log::info!("taa: [hud] subclassed {hwnd:p}, orig={:p}", cur);
+        log::info!("taa: [hud] subclassed {hwnd:p}, orig={cur:p}");
     } else {
         ORIG_WNDPROC.store(std::ptr::null_mut(), Ordering::Relaxed);
         log::info!(
@@ -1230,7 +1215,7 @@ unsafe fn ensure_hwnd(swapchain: *mut c_void) -> *mut c_void {
     let mut desc = unsafe { std::mem::zeroed::<ScDesc>() };
     let get_desc: unsafe extern "system" fn(*mut c_void, *mut ScDesc) -> i32 =
         std::mem::transmute(*taa::vt(swapchain).add(SC_GET_DESC));
-    if get_desc(swapchain, &mut desc) != 0 || desc.output_window.is_null() {
+    if get_desc(swapchain, &raw mut desc) != 0 || desc.output_window.is_null() {
         if !NO_HWND_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!("taa: [hud] swapchain carries no window handle; HUD idle");
         }
@@ -1244,7 +1229,7 @@ unsafe fn ensure_hwnd(swapchain: *mut c_void) -> *mut c_void {
     desc.output_window
 }
 
-/// IDXGISwapChain::GetDevice, QueryInterface'd to ID3D11Device. The returned
+/// `IDXGISwapChain::GetDevice`, `QueryInterface`'d to `ID3D11Device`. The returned
 /// reference is handed to the Hud, which owns it until teardown. Called only when
 /// building, never per frame.
 unsafe fn swapchain_device(swapchain: *mut c_void) -> Option<*mut c_void> {
@@ -1254,21 +1239,21 @@ unsafe fn swapchain_device(swapchain: *mut c_void) -> Option<*mut c_void> {
     let get_device: taa::GetDeviceFn =
         std::mem::transmute(*taa::vt(swapchain).add(taa::SC_GET_DEVICE));
     let mut dev: *mut c_void = std::ptr::null_mut();
-    if get_device(swapchain, &taa::IID_ID3D11_DEVICE, &mut dev) != 0 || dev.is_null() {
+    if get_device(swapchain, &taa::IID_ID3D11_DEVICE, &raw mut dev) != 0 || dev.is_null() {
         log::info!("taa: [hud] swapchain GetDevice failed; HUD disabled");
         return None;
     }
     Some(dev)
 }
 
-/// ID3D11Device::GetImmediateContext returns **void**, so the only usable failure
+/// `ID3D11Device::GetImmediateContext` returns **void**, so the only usable failure
 /// signal is a null out-parameter. Declaring it as HRESULT reads whatever the
 /// callee left in EAX — taa.rs:553 records a session lost to exactly that.
 unsafe fn dev_immediate_context(dev: *mut c_void) -> Option<*mut c_void> {
     let f: taa::GetImmediateContextFn =
         std::mem::transmute(*taa::vt(dev).add(taa::DEV_GET_IMMEDIATE_CONTEXT));
     let mut ctx: *mut c_void = std::ptr::null_mut();
-    f(dev, &mut ctx);
+    f(dev, &raw mut ctx);
     if ctx.is_null() {
         log::info!("taa: [hud] GetImmediateContext returned null; HUD disabled");
         return None;
@@ -1283,7 +1268,7 @@ unsafe fn back_buffer(swapchain: *mut c_void) -> Option<(*mut c_void, u32, u32, 
     let get_buffer: taa::GetBufferFn =
         std::mem::transmute(*taa::vt(swapchain).add(taa::SC_GET_BUFFER));
     let mut tex: *mut c_void = std::ptr::null_mut();
-    if get_buffer(swapchain, 0, &taa::IID_ID3D11_TEXTURE2D, &mut tex) != 0 || tex.is_null() {
+    if get_buffer(swapchain, 0, &taa::IID_ID3D11_TEXTURE2D, &raw mut tex) != 0 || tex.is_null() {
         return None;
     }
     let mut desc = std::mem::zeroed::<taa::Tex2DDesc>();
@@ -1291,13 +1276,13 @@ unsafe fn back_buffer(swapchain: *mut c_void) -> Option<(*mut c_void, u32, u32, 
     // check, and a zero extent is caught by the caller.
     let get_desc: taa::TexGetDescFn =
         std::mem::transmute(*taa::vt(tex).add(taa::TEX_GET_DESC));
-    get_desc(tex, &mut desc);
+    get_desc(tex, &raw mut desc);
     Some((tex, desc.width, desc.height, desc.format))
 }
 
 /// Create the private HUD surface and its view, or keep the existing pair when the
 /// back buffer has not changed shape. A resize or a format change invalidates both,
-/// because CopyResource requires the two textures to match exactly.
+/// because `CopyResource` requires the two textures to match exactly.
 unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     if !hud.rtv.is_null() && hud.tex_w == w && hud.tex_h == h && hud.tex_fmt == fmt {
         return true;
@@ -1336,12 +1321,11 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
         *mut *mut c_void,
     ) -> i32 = std::mem::transmute(*taa::vt(hud.dev).add(taa::DEV_CREATE_TEXTURE2D));
     let mut tex: *mut c_void = std::ptr::null_mut();
-    let hr = create_tex(hud.dev, &desc, std::ptr::null(), &mut tex);
+    let hr = create_tex(hud.dev, &raw const desc, std::ptr::null(), &raw mut tex);
     if hr != 0 || tex.is_null() {
         if !RTV_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
-                "taa: [hud] CreateTexture2D failed hr={hr:#x} for {}x{} fmt={fmt}; HUD will stay dark",
-                w, h
+                "taa: [hud] CreateTexture2D failed hr={hr:#x} for {w}x{h} fmt={fmt}; HUD will stay dark"
             );
         }
         return false;
@@ -1349,7 +1333,7 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     let create_rtv: taa::CreateRtvFn =
         std::mem::transmute(*taa::vt(hud.dev).add(taa::DEV_CREATE_RTV));
     let mut rtv: *mut c_void = std::ptr::null_mut();
-    let hr = create_rtv(hud.dev, tex, std::ptr::null(), &mut rtv);
+    let hr = create_rtv(hud.dev, tex, std::ptr::null(), &raw mut rtv);
     if hr != 0 || rtv.is_null() {
         taa::release(tex);
         if !RTV_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
@@ -1365,8 +1349,7 @@ unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     hud.tex_h = h;
     hud.tex_fmt = fmt;
     log::info!(
-        "taa: [hud] private surface {}x{} fmt={fmt} tex={:p} rtv={:p}",
-        w, h, tex, rtv
+        "taa: [hud] private surface {w}x{h} fmt={fmt} tex={tex:p} rtv={rtv:p}"
     );
     true
 }
@@ -1379,14 +1362,14 @@ struct SavedTargets {
 impl Drop for SavedTargets {
     fn drop(&mut self) {
         // OMGetRenderTargets hands back AddRef'd interfaces, so the save owns them.
-        for p in self.rt.iter() {
+        for p in &self.rt {
             unsafe { taa::release(*p) };
         }
         unsafe { taa::release(self.dsv) };
     }
 }
 
-/// OMGetRenderTargets returns **void** as well, so there is no status to check;
+/// `OMGetRenderTargets` returns **void** as well, so there is no status to check;
 /// the eight saved slots are whatever the context held, null where it held nothing.
 unsafe fn save_render_targets(dctx: *mut c_void) -> SavedTargets {
     let mut saved = SavedTargets {
@@ -1395,13 +1378,13 @@ unsafe fn save_render_targets(dctx: *mut c_void) -> SavedTargets {
     };
     let get_rt: taa::GetOmRtFn =
         std::mem::transmute(*taa::vt(dctx).add(taa::CTX_OM_GET_RT));
-    get_rt(dctx, 8, saved.rt.as_mut_ptr(), &mut saved.dsv);
+    get_rt(dctx, 8, saved.rt.as_mut_ptr(), &raw mut saved.dsv);
     saved
 }
 
 unsafe fn bind_render_target(dctx: *mut c_void, rtv: *mut c_void) {
     let set_rt: taa::OmRtFn = std::mem::transmute(*taa::vt(dctx).add(taa::CTX_OM_RT));
-    set_rt(dctx, 1, &rtv, std::ptr::null_mut());
+    set_rt(dctx, 1, &raw const rtv, std::ptr::null_mut());
 }
 
 unsafe fn restore_render_targets(dctx: *mut c_void, saved: &SavedTargets) {
@@ -1409,7 +1392,7 @@ unsafe fn restore_render_targets(dctx: *mut c_void, saved: &SavedTargets) {
     set_rt(dctx, 8, saved.rt.as_ptr(), saved.dsv);
 }
 
-fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {
+fn panic_text(e: &Box<dyn std::any::Any + Send>) -> String {
     if let Some(s) = e.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = e.downcast_ref::<String>() {
@@ -1515,6 +1498,9 @@ thread_local! {
 }
 
 /// Run `f` against the UI's editable state, seeding it from cfg the first time.
+#[allow(clippy::cast_sign_loss)]  // showdepth is a small non-negative config float, bounded by clamp(0, 5)
+#[allow(clippy::cast_possible_wrap)]  // bounded config values fit comfortably in i32
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
     UI_STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -1572,7 +1558,7 @@ fn draw_panel(ui: &Ui) {
 }
 
 /// Readouts that belong to no single tab: resolve progress, back-buffer shape, camera
-/// and patch health, and where ImGui thinks the pointer is. Drawn above the tab bar
+/// and patch health, and where `ImGui` thinks the pointer is. Drawn above the tab bar
 /// so they stay on screen while the operator switches tabs.
 fn status_strip(ui: &Ui) {
     let (bw, bh) = taa::back_size();
@@ -1680,7 +1666,7 @@ fn status_lines(ui: &Ui) {
 // ---------------------------------------------------------------------------
 
 /// The registry mapping, pure: combo index -> the cfg effect it applies
-/// (diag_blit, diag_pass, diag mode code). Index order is the RESOLVE_MODES
+/// (`diag_blit`, `diag_pass`, diag mode code). Index order is the `RESOLVE_MODES`
 /// combo order. Mutually exclusive by construction: blit and pass are never
 /// both set (normal mode clears both), and the mode code is zero unless the
 /// mode is a diagnostic code itself. Out-of-range indices fall to the plain
@@ -1697,7 +1683,7 @@ fn resolve_mode_effect(idx: usize) -> (bool, bool, u32) {
 }
 
 /// The inverse, pure: cfg flags -> combo index. Precedence is blit over pass
-/// over code, mirroring the exclusive branches of apply_resolve_mode.
+/// over code, mirroring the exclusive branches of `apply_resolve_mode`.
 fn resolve_index_from_flags(blit: bool, pass: bool, code: u32) -> usize {
     if blit {
         1
@@ -1724,6 +1710,7 @@ fn apply_resolve_mode(idx: usize) {
     cfg::set_diag_mode(code);
 }
 
+#[allow(clippy::cast_precision_loss)]  // showdepth is a small bounded config float
 fn isolation_section(ui: &Ui) {
     // Sits here because it is about what reaches the screen, like the SHOWDEPTH
     // selector below — not because it has anything to do with TAA isolation.
@@ -1802,7 +1789,7 @@ fn isolation_section(ui: &Ui) {
     ui.text("Readback frames");
     for i in 0..RB_SLOTS {
         let mut v = with_ui(|s| s.rb_frames[i]);
-        let edited = ui.input_int(&format!("frame {}###rbf{}", i, i), &mut v);
+        let edited = ui.input_int(format!("frame {i}###rbf{i}"), &mut v);
         with_ui(|s| s.rb_frames[i] = v);
         if edited {
             commit_rb_frames();
@@ -1810,6 +1797,7 @@ fn isolation_section(ui: &Ui) {
     }
 }
 
+#[allow(clippy::cast_sign_loss)]  // rb_frames guarded by > 0 before the cast; non-negative frame counts
 fn commit_rb_frames() {
     let frames = with_ui(|s| {
         let mut v = Vec::with_capacity(RB_SLOTS);
@@ -1830,6 +1818,7 @@ fn commit_rb_frames() {
 // Logging and readbacks
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded budget value
 fn logging_section(ui: &Ui) {
     let mut verbose = cfg::verbose();
     if ui.checkbox("Verbose hook logging", &mut verbose) {
@@ -1892,6 +1881,7 @@ fn set_tier(i: usize, v: u32, reset: bool) {
     }
 }
 
+#[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded config values
 fn cb_section(ui: &Ui) {
     let mut cbread = cfg::cbread();
     if ui.checkbox("CB readback (GPU sync)", &mut cbread) {
@@ -1927,23 +1917,23 @@ fn cb_section(ui: &Ui) {
 
     ui.separator();
     ui.text("Per-tier dump budgets");
-    for i in 0..TIERS.len() {
+    for (i, tier) in TIERS.iter().enumerate() {
         // Fixed width so the field, the two buttons and the label stay on one row
         // regardless of the value being typed.
         let _width = ui.push_item_width(90.0);
         let mut v = with_ui(|s| s.budgets[i]);
-        let edited = ui.input_int(&format!("{}###tier{}", TIERS[i].0, i), &mut v);
+        let edited = ui.input_int(format!("{}###tier{}", tier.0, i), &mut v);
         with_ui(|s| s.budgets[i] = v);
         let val = v.max(0) as u32;
         // Both options the plan asks for, side by side: a raised ceiling that only
         // applies from here on, and one that also resets the consumer counters so the
         // next capture actually samples again.
         ui.same_line();
-        if ui.button(&format!("apply###a{}", i)) && edited {
+        if ui.button(format!("apply###a{i}")) && edited {
             set_tier(i, val, false);
         }
         ui.same_line();
-        if ui.button(&format!("reset+fresh###r{}", i)) {
+        if ui.button(format!("reset+fresh###r{i}")) {
             set_tier(i, val, true);
         }
     }
@@ -2027,9 +2017,9 @@ mod tests {
             let (blit, pass, code) = resolve_mode_effect(idx);
             // Never both set (idx 0 clears both), and the mode code is zero
             // unless the mode is a diagnostic code itself (indices 3..5).
-            assert!(!(blit && pass), "idx {}: blit/pass not exclusive", idx);
+            assert!(!(blit && pass), "idx {idx}: blit/pass not exclusive");
             if idx < 3 {
-                assert_eq!(code, 0, "idx {}: unexpected diag code", idx);
+                assert_eq!(code, 0, "idx {idx}: unexpected diag code");
             }
         }
     }

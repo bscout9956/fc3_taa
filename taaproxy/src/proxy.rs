@@ -33,7 +33,8 @@ extern "system" {
 /// recurse, so the load is always by full path.
 pub(crate) fn system_dll_path(dll: &str) -> PathBuf {
     let mut root = [0u8; 512];
-    let n = unsafe { GetEnvironmentVariableA(b"SystemRoot\0".as_ptr(), root.as_mut_ptr(), 512) };
+    let n =
+        unsafe { GetEnvironmentVariableA(c"SystemRoot".as_ptr().cast::<u8>(), root.as_mut_ptr(), 512) };
     let root = if n > 0 && (n as usize) < root.len() {
         String::from_utf8_lossy(&root[..n as usize]).into_owned()
     } else {
@@ -76,7 +77,7 @@ fn forward(name: &str, dll: &str) -> *mut c_void {
     let cname2 = std::ffi::CString::new(name).unwrap();
     let p = unsafe { GetProcAddress(h, cname2.as_bytes().as_ptr()) };
     if p.is_null() {
-        log::info!("FATAL: GetProcAddress({} from {}) failed", name, dll);
+        log::info!("FATAL: GetProcAddress({name} from {dll}) failed");
     }
     log::info!("resolved {name} from {} [{}]", dll, module_path(h));
     guard.push((Box::leak(Box::new(name.to_owned())) as &'static str, Ptr(p)));
@@ -86,6 +87,7 @@ fn forward(name: &str, dll: &str) -> *mut c_void {
 // HRESULT D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
 //   const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**)
 #[no_mangle]
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 pub unsafe extern "system" fn D3D11CreateDevice(
     p_adapter: *mut c_void,
     driver_type: i32,
@@ -98,15 +100,15 @@ pub unsafe extern "system" fn D3D11CreateDevice(
     p_feature_level: *mut u32,
     pp_immediate_context: *mut *mut c_void,
 ) -> HRESULT {
-    init("D3D11CreateDevice");
-    let p = forward("D3D11CreateDevice", "d3d11.dll");
-    if p.is_null() {
-        return 0x80004005u32 as i32;
-    }
     type CreateFn = unsafe extern "system" fn(
         *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT,
         *mut *mut c_void, *mut u32, *mut *mut c_void,
     ) -> HRESULT;
+    init("D3D11CreateDevice");
+    let p = forward("D3D11CreateDevice", "d3d11.dll");
+    if p.is_null() {
+        return 0x8000_4005_u32 as i32;
+    }
     let f: CreateFn = std::mem::transmute(p);
     let hr = f(
         p_adapter, driver_type, software, flags, feature_levels,
@@ -124,6 +126,7 @@ pub unsafe extern "system" fn D3D11CreateDevice(
 // HRESULT D3D11CreateDeviceAndSwapChain(..., DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
 //   ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**)
 #[no_mangle]
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     p_adapter: *mut c_void,
     driver_type: i32,
@@ -138,18 +141,18 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     p_feature_level: *mut u32,
     pp_immediate_context: *mut *mut c_void,
 ) -> HRESULT {
+    type CreateScFn = unsafe extern "system" fn(
+        *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT, *const c_void,
+        *mut *mut c_void, *mut *mut c_void, *mut u32, *mut *mut c_void,
+    ) -> HRESULT;
     init("D3D11CreateDeviceAndSwapChain");
     // Same reason as thunk_create_swapchain: this is the other path the game can
     // take to build its swapchain, and it carries the window handle too.
     unsafe { hud::note_hwnd(p_swap_chain_desc) };
     let p = forward("D3D11CreateDeviceAndSwapChain", "d3d11.dll");
     if p.is_null() {
-        return 0x80004005u32 as i32;
+        return 0x8000_4005_u32 as i32;
     }
-    type CreateScFn = unsafe extern "system" fn(
-        *mut c_void, i32, *mut c_void, UINT, *const u32, UINT, UINT, *const c_void,
-        *mut *mut c_void, *mut *mut c_void, *mut u32, *mut *mut c_void,
-    ) -> HRESULT;
     let f: CreateScFn = std::mem::transmute(p);
     let hr = f(
         p_adapter, driver_type, software, flags, feature_levels, feature_levels_count,
@@ -166,7 +169,7 @@ pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
         if !pp_swap_chain.is_null() {
             let sc = *(pp_swap_chain);
             SWAPCHAIN.store(sc, Ordering::Relaxed);
-            log::info!("swapchain={:p}", sc);
+            log::info!("swapchain={sc:p}");
             if SC_HOOKED.load(Ordering::Relaxed) == 0 && install_swapchain_hooks(sc) {
                 SC_HOOKED.store(1, Ordering::Relaxed);
             }

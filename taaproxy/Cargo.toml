@@ -3,6 +3,9 @@ name = "taaproxy"
 version = "0.1.0"
 edition = "2021"
 
+[lints]
+workspace = true
+
 [lib]
 name = "taaproxy"
 # cdylib is the shipped artifact (deployed as d3d11.dll / dxgi.dll). rlib is added

@@ -77,7 +77,7 @@ static OBS_SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Patch one vtable slot to `new_fn`, keeping the previous pointer in `orig`.
 ///
 /// Returns true only when the slot is confirmed to hold `new_fn` afterwards, so a
-/// failed VirtualProtect or a write that did not stick can never leave a caller's
+/// failed `VirtualProtect` or a write that did not stick can never leave a caller's
 /// "already hooked" guard set — which would permanently block a retry. The page
 /// protection is restored on every exit path.
 pub(crate) unsafe fn hook_slot(
@@ -95,14 +95,14 @@ pub(crate) unsafe fn hook_slot(
         log::info!("hook {name}: null object");
         return false;
     }
-    let vtable = *(obj as *mut *mut c_void);
+    let vtable = *obj.cast::<*mut c_void>();
     if vtable.is_null() {
         log::info!("hook {name}: null vtable");
         return false;
     }
-    let slot_addr = (vtable as *mut *mut c_void).add(slot);
+    let slot_addr = vtable.cast::<*mut c_void>().add(slot);
     let mut old_prot: u32 = 0;
-    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+    if VirtualProtect(slot_addr.cast::<c_void>(), 4, PAGE_EXECUTE_READWRITE, &raw mut old_prot) == 0 {
         let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
         log::info!("hook {name}: VirtualProtect failed err={err}");
         return false;
@@ -112,7 +112,7 @@ pub(crate) unsafe fn hook_slot(
     if old == new_fn {
         // Already hooked (shared vtable, second object): do NOT overwrite orig,
         // which would replace the real function with our thunk and recurse.
-        let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        let restored = VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
         log::info!(
             "hook {name} slot={slot}: already hooked on vtable={vtable:p}, skipping (prot_restored={})",
             restored != 0
@@ -123,18 +123,17 @@ pub(crate) unsafe fn hook_slot(
     *slot_addr = new_fn;
     if *slot_addr != new_fn {
         *slot_addr = old;
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
         log::info!("hook {name} slot={slot}: write did not stick, rolled back");
         return false;
     }
-    let restored = VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+    let restored = VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
     if restored == 0 {
         log::info!("hook {name} slot={slot}: could not restore page protection");
     }
     orig.store(old, Ordering::Relaxed);
     log::info!(
-        "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
-        obj, vtable, old
+        "hook {name} slot={slot} obj={obj:p} vtable={vtable:p} old={old:p}"
     );
     true
 }
@@ -160,13 +159,13 @@ pub(crate) unsafe fn hook_factory(factory: *mut c_void) {
 pub(crate) static ORIG_CLEAR_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static CLEAR_HOOKED: AtomicU32 = AtomicU32::new(0);
 
-/// Install the ClearDepthStencilView hook on `ctx`.
+/// Install the `ClearDepthStencilView` hook on `ctx`.
 ///
-/// The resolve runs wherever Present was hooked, and that is where BACK_W gets
+/// The resolve runs wherever Present was hooked, and that is where `BACK_W` gets
 /// set; a capture taken without the back-buffer size cannot be validated against
 /// it, and its capture texture would be invisible to the resolve regardless.
 ///
-/// Kept out of install_context_hooks on purpose: that function is all-or-nothing and
+/// Kept out of `install_context_hooks` on purpose: that function is all-or-nothing and
 /// leaves its guard unset when any slot fails, which would make the next device
 /// creation retry and double-hook the slots that already succeeded.
 pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
@@ -184,11 +183,11 @@ pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
     }
 }
 
-/// [dsv2] Observation hooks on a context: OMSetRT (33), OMSetRTUAV (34),
-/// ClearDepthStencilView (53). The immediate context returned by
-/// D3D11CreateDevice never sees OMSetRenderTargets in the native run, so every
+/// [dsv2] Observation hooks on a context: `OMSetRT` (33), `OMSetRTUAV` (34),
+/// `ClearDepthStencilView` (53). The immediate context returned by
+/// `D3D11CreateDevice` never sees `OMSetRenderTargets` in the native run, so every
 /// context the game obtains — from any device, immediate or deferred — gets the
-/// same observation set. Deduped per context; hook_slot's already-hooked guard
+/// same observation set. Deduped per context; `hook_slot`'s already-hooked guard
 /// keeps shared vtables from being patched twice.
 pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     if ctx.is_null() {
@@ -205,7 +204,7 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     log::info!(
         "obs: hooking context {:p} vtable={:p}",
         ctx,
-        *(ctx as *mut *mut c_void)
+        *ctx.cast::<*mut c_void>()
     );
     // Chain the capture observer first so the slot order ends up rt -> cap -> native.
     chain_capture_observer(ctx);
@@ -234,7 +233,7 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     }
 }
 
-/// Chain the capture-observer thunk onto OMSetRenderTargets (slot 33) of `ctx`'s
+/// Chain the capture-observer thunk onto `OMSetRenderTargets` (slot 33) of `ctx`'s
 /// vtable, preserving whatever the slot held into `ORIG_OMSET_RT_CAP`.
 ///
 /// This restores the two-image architecture's chained observation pair inside the
@@ -244,13 +243,13 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
 /// the GPU-timeline phase shift the two-image build had by accident (two DLL images
 /// chaining the same slot). Must run BEFORE `hook_slot(..., 33, thunk_omset_rt, ...)`
 /// on each vtable so the chain order ends up slot -> rt -> cap -> native.
-/// Deduped per vtable (mirrors hook_slot's already-hooked guard); the global orig
+/// Deduped per vtable (mirrors `hook_slot`'s already-hooked guard); the global orig
 /// is last-wins across vtables, mirroring `ORIG_OMSET_RT`'s existing semantics.
 pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     if ctx.is_null() || cfg::nohooks() {
         return;
     }
-    let vtable = *(ctx as *mut *mut c_void);
+    let vtable = *ctx.cast::<*mut c_void>();
     if vtable.is_null() {
         log::info!("chain omset_rt_cap: null vtable");
         return;
@@ -262,10 +261,10 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
         }
         seen.push(vtable as usize);
     }
-    let slot_addr = (vtable as *mut *mut c_void).add(33);
+    let slot_addr = vtable.cast::<*mut c_void>().add(33);
     let new_fn = thunk_omset_rt_cap as *mut c_void;
     let mut old_prot: u32 = 0;
-    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+    if VirtualProtect(slot_addr.cast::<c_void>(), 4, PAGE_EXECUTE_READWRITE, &raw mut old_prot) == 0 {
         let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
         log::info!("chain omset_rt_cap: VirtualProtect failed err={err}");
         CHAIN_SEEN.lock().unwrap().pop();
@@ -274,7 +273,7 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     let mut p2: u32 = 0;
     let old = *slot_addr;
     if old == new_fn {
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
         log::info!(
             "chain omset_rt_cap slot=33: already chained on vtable={vtable:p}, skipping"
         );
@@ -283,18 +282,17 @@ pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     *slot_addr = new_fn;
     if *slot_addr != new_fn {
         *slot_addr = old;
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
         log::info!("chain omset_rt_cap slot=33: write did not stick, rolled back");
         CHAIN_SEEN.lock().unwrap().pop();
         return;
     }
-    if VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2) == 0 {
+    if VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2) == 0 {
         log::info!("chain omset_rt_cap slot=33: could not restore page protection");
     }
     ORIG_OMSET_RT_CAP.store(old, Ordering::Relaxed);
     log::info!(
-        "chain omset_rt_cap slot=33 obj={:p} vtable={:p} old={:p}",
-        ctx, vtable, old
+        "chain omset_rt_cap slot=33 obj={ctx:p} vtable={vtable:p} old={old:p}"
     );
 }
 
@@ -325,35 +323,34 @@ pub(crate) unsafe fn hook_wrap_slot(
     if cfg::nohooks() || obj.is_null() {
         return false;
     }
-    let vtable = *(obj as *mut *mut c_void);
+    let vtable = *obj.cast::<*mut c_void>();
     if vtable.is_null() {
         return false;
     }
-    let slot_addr = (vtable as *mut *mut c_void).add(slot);
+    let slot_addr = vtable.cast::<*mut c_void>().add(slot);
     let mut old_prot: u32 = 0;
-    if VirtualProtect(slot_addr as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+    if VirtualProtect(slot_addr.cast::<c_void>(), 4, PAGE_EXECUTE_READWRITE, &raw mut old_prot) == 0 {
         return false;
     }
     let old = *slot_addr;
     if old == new_fn {
         let mut p2: u32 = 0;
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
         return true;
     }
     *slot_addr = new_fn;
     if *slot_addr != new_fn {
         *slot_addr = old;
         let mut p2: u32 = 0;
-        VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+        VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
         log::info!("hook {name} slot={slot}: write did not stick, rolled back");
         return false;
     }
     let mut p2: u32 = 0;
-    VirtualProtect(slot_addr as *mut c_void, 4, old_prot, &mut p2);
+    VirtualProtect(slot_addr.cast::<c_void>(), 4, old_prot, &raw mut p2);
     orig.lock().unwrap().insert((obj as usize, slot), old as usize);
     log::info!(
-        "hook {name} slot={slot} obj={:p} vtable={:p} old={:p}",
-        obj, vtable, old
+        "hook {name} slot={slot} obj={obj:p} vtable={vtable:p} old={old:p}"
     );
     true
 }
@@ -364,7 +361,6 @@ pub(crate) static ORIG_DRAW_I_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::
 /// Patch the context slots we observe. Returns true only if every slot is hooked,
 /// so the caller's guard is left unset when any patch failed and a later attempt
 /// can retry them.
-
 unsafe fn install_context_hooks(ctx: *mut c_void) -> bool {
     if ctx.is_null() {
         return false;
@@ -392,7 +388,7 @@ pub(crate) unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
 
 pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     if !dev.is_null() {
-        log::info!("device={:p}", dev);
+        log::info!("device={dev:p}");
     }
     // Store the device only alongside the context that gets hooked. Far Cry 3
     // creates several devices, and overwriting DEVICE on each one left it
@@ -402,10 +398,10 @@ pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     if !ctx.is_null() && CTX_HOOKED.load(Ordering::Relaxed) == 0 {
         if !dev.is_null() {
             DEVICE.store(dev, Ordering::Relaxed);
-            log::info!("paired device for hooked context={:p}", dev);
+            log::info!("paired device for hooked context={dev:p}");
         }
         CTX.store(ctx, Ordering::Relaxed);
-        log::info!("immediate context={:p}", ctx);
+        log::info!("immediate context={ctx:p}");
         if install_context_hooks(ctx) {
             CTX_HOOKED.store(1, Ordering::Relaxed);
         }
@@ -418,12 +414,12 @@ pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     ensure_device_hooks(dev);
 }
 
-/// Hook ID3D11Device::CreateTexture2D so the game's depth-stencil texture can be
+/// Hook `ID3D11Device::CreateTexture2D` so the game's depth-stencil texture can be
 /// found. Idempotent.
 ///
 /// This is called from two places on purpose: FC3 reaches the device through
 /// D3D11CreateDevice/D3D11CreateDeviceAndSwapChain, and the factory path reaches
-/// it again through CreateSwapChain (see taa::device_and_context). Hooking twice
+/// it again through `CreateSwapChain` (see `taa::device_and_context`). Hooking twice
 /// is harmless: the second caller captures the first caller's thunk as its
 /// "original" and the calls chain through to the native DLL exactly once each.
 pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
@@ -482,7 +478,7 @@ pub(crate) static ORIG_RELEASE_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr:
 static RELEASE_TEX_HOOKED: AtomicU32 = AtomicU32::new(0);
 static RELEASE_DSV_HOOKED: AtomicU32 = AtomicU32::new(0);
 
-/// Observe destruction of every ID3D11Texture2D instance (crashlog only).
+/// Observe destruction of every `ID3D11Texture2D` instance (crashlog only).
 pub(crate) unsafe fn ensure_release_hook_tex(obj: *mut c_void) {
     if obj.is_null() || RELEASE_TEX_HOOKED.load(Ordering::Relaxed) != 0 {
         return;
@@ -498,7 +494,7 @@ pub(crate) unsafe fn ensure_release_hook_tex(obj: *mut c_void) {
     }
 }
 
-/// Observe destruction of every ID3D11DepthStencilView instance (crashlog only).
+/// Observe destruction of every `ID3D11DepthStencilView` instance (crashlog only).
 pub(crate) unsafe fn ensure_release_hook_dsv(obj: *mut c_void) {
     if obj.is_null() || RELEASE_DSV_HOOKED.load(Ordering::Relaxed) != 0 {
         return;

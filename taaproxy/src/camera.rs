@@ -11,10 +11,10 @@
 //! Because floats 0..15 are `P * R`, the projection's own entries are readable off the
 //! data rather than hardcoded:
 //!
-//!   row0.head = m00 * R_row0          ->  m00 = |row0.head|
-//!   row1.head = m11 * R_row1          ->  |m11| = |row1.head|
-//!   row2.head = m22 * R_row2          ->  m22 = -(row2.head . row3.head)/|row3.head|^2
-//!   row3.head = -R_row2               ->  R_row2 = -row3.head
+//!   row0.head = m00 * `R_row0`          ->  m00 = |row0.head|
+//!   row1.head = m11 * `R_row1`          ->  |m11| = |row1.head|
+//!   row2.head = m22 * `R_row2`          ->  m22 = -(row2.head . row3.head)/|row3.head|^2
+//!   row3.head = -`R_row2`               ->  `R_row2` = -row3.head
 //!   float 11   = m23                  ( = zn*zf/(zn-zf), about -zn for a distant far plane )
 //!
 //! `m22` and `m23` together pin the far plane: with zn = 0.1, zf = m22*zn/(m22+1), which
@@ -33,7 +33,7 @@
 //! `FC3_TAA_M11SIGN=-1` and one with the default, produced byte-identical frames, exactly
 //! as this predicts. `FC3_TAA_M11SIGN` is kept only so the claim stays checkable.
 //!
-//! Gated on FC3_TAA_CAM=1 so the shipping configuration pays nothing.
+//! Gated on `FC3_TAA_CAM=1` so the shipping configuration pays nothing.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -66,7 +66,7 @@ const FILE_MAP_WRITE: u32 = 0x0002;
 
 /// The camera is decoded in the Map/Unmap hooks and read by the resolve at the
 /// Present hook — different hook paths, and the section between them is also what
-/// external tools (fc3_state.py, tools/live_depth.py) read. The proxy used to
+/// external tools (`fc3_state.py`, `tools/live_depth.py`) read. The proxy used to
 /// ship as two DLL images (`d3d11.dll`, `dxgi.dll`) with private statics, which
 /// is why a plain `static` hands the resolve nothing: the decode ran, and the
 /// log showed no camera line at all. A named section is shared by every part of
@@ -91,14 +91,14 @@ const OFF_NXT: usize = 96;
 /// frame the resolve consumed the camera *for*; this reports the frame it was captured
 /// *during*. A frozen value here under a running `OFF_NXT` is a stale camera, and nothing
 /// else in the log could tell that apart from a correctly advancing one. Occupies the
-/// padding between OFF_NXT (96..100) and OFF_WH (104), so the layout is unchanged.
+/// padding between `OFF_NXT` (96..100) and `OFF_WH` (104), so the layout is unchanged.
 const OFF_PUBFRAME: usize = 100;
 /// Render size as two f32, written by whichever side knows the swapchain description.
 const OFF_WH: usize = 104;
 /// Jitter patch outcomes. These live in the section rather than in a `static`
 /// because the jitter patcher and the `cam #N` line that reports them sit on
 /// different hook paths, and the section keeps one source of truth that external
-/// readers see too — the same trap as BACK_W.
+/// readers see too — the same trap as `BACK_W`.
 const OFF_PATCH_OK: usize = 112;
 const OFF_PATCH_SKIP: usize = 120;
 /// Runtime TAA pause.
@@ -118,9 +118,9 @@ pub const OFF_TAA_OFF: usize = 128;
 /// Published by the path that hooks `OMSetRenderTargets` so the resolve/readback
 /// path can read back the buffer the renderer actually used. The DSV is a
 /// process-wide COM pointer, so the raw address is enough; the reader
-/// QueryInterfaces it in-process.
+/// `QueryInterfaces` it in-process.
 const OFF_DSV: usize = 200;
-/// [dsv2] Last NON-NULL DSV bound. The plain OFF_DSV word also records null
+/// [dsv2] Last NON-NULL DSV bound. The plain `OFF_DSV` word also records null
 /// unbinds, so at readback time it can be 0 even though the scene pass bound a
 /// real DSV moments earlier; this word keeps the last real bind for diagnosis.
 const OFF_DSV_NONNULL: usize = 204;
@@ -140,16 +140,21 @@ pub fn taa_paused() -> bool {
 pub fn toggle_taa_paused() -> bool {
     let now = !taa_paused();
     match shared() {
-        Some(p) => unsafe { write_u32(p, OFF_TAA_OFF, now as u32) },
-        None => LOCAL_PAUSED.store(now as u32, Ordering::Relaxed),
+        Some(p) => unsafe { write_u32(p, OFF_TAA_OFF, u32::from(now)) },
+        None => LOCAL_PAUSED.store(u32::from(now), Ordering::Relaxed),
     }
     now
 }
 
 /// Publish the depth-stencil view the rendering image just bound. The address is
-/// written as a pointer-sized word; the resolve image QueryInterfaces it in-process.
+/// written as a pointer-sized word; the resolve image `QueryInterfaces` it in-process.
 /// Called from the `OMSetRenderTargets` / `OMSetRenderTargetsAndUnorderedAccessViews`
 /// thunks in the image that hooks the context (`[d3d11.dll]`).
+///
+/// # Safety
+/// `dsv` must point to a live `ID3D11DepthStencilView`: the pointer-sized word
+/// is later dereferenced in-process by the resolve image. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
+#[allow(clippy::cast_possible_truncation)]  // i686 target: pointer values fit u32; shared-memory word format
 pub unsafe fn publish_dsv(dsv: *mut c_void) {
     if let Some(p) = shared() {
         write_u32(p, OFF_DSV, dsv as usize as u32);
@@ -158,6 +163,11 @@ pub unsafe fn publish_dsv(dsv: *mut c_void) {
 
 /// The depth-stencil view published via the shared section, or null if none has been
 /// published yet (or the section is unavailable).
+#[must_use]
+///
+/// # Safety
+/// a non-null result was published by the hooked image; the caller must ensure
+/// the object is still alive before dereferencing it. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn read_dsv() -> *mut c_void {
     match shared() {
         Some(p) => (read_u32(p, OFF_DSV) as usize) as *mut c_void,
@@ -165,7 +175,12 @@ pub unsafe fn read_dsv() -> *mut c_void {
     }
 }
 
-/// [dsv2] Record the last non-null DSV bind (nulls are ignored, unlike OFF_DSV).
+/// [dsv2] Record the last non-null DSV bind (nulls are ignored, unlike `OFF_DSV`).
+///
+/// # Safety
+/// `dsv` must point to a live `ID3D11DepthStencilView`: the pointer-sized word
+/// is later dereferenced in-process by the resolve image. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
+#[allow(clippy::cast_possible_truncation)]  // i686 target: pointer values fit u32; shared-memory word format
 pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
     if dsv.is_null() {
         return;
@@ -176,6 +191,11 @@ pub unsafe fn publish_dsv_nonnull(dsv: *mut c_void) {
 }
 
 /// [dsv2] The last non-null DSV published via the shared section, or null.
+#[must_use]
+///
+/// # Safety
+/// a non-null result was published by the hooked image; the caller must ensure
+/// the object is still alive before dereferencing it. the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn read_dsv_nonnull() -> *mut c_void {
     match shared() {
         Some(p) => (read_u32(p, OFF_DSV_NONNULL) as usize) as *mut c_void,
@@ -183,28 +203,34 @@ pub unsafe fn read_dsv_nonnull() -> *mut c_void {
     }
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 pub(crate) unsafe fn read_u32(p: *mut u8, off: usize) -> u32 {
     ptr::read_volatile(p.add(off) as *const u32)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 pub(crate) unsafe fn write_u32(p: *mut u8, off: usize, v: u32) {
-    ptr::write_volatile(p.add(off) as *mut u32, v)
+    ptr::write_volatile(p.add(off).cast::<u32>(), v);
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn read_u64(p: *mut u8, off: usize) -> u64 {
     ptr::read_volatile(p.add(off) as *const u64)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn write_u64(p: *mut u8, off: usize, v: u64) {
-    ptr::write_volatile(p.add(off) as *mut u64, v)
+    ptr::write_volatile(p.add(off).cast::<u64>(), v);
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn read_f32(p: *mut u8, off: usize) -> f32 {
     ptr::read_volatile(p.add(off) as *const f32)
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
 unsafe fn write_f32(p: *mut u8, off: usize, v: f32) {
-    ptr::write_volatile(p.add(off) as *mut f32, v)
+    ptr::write_volatile(p.add(off).cast::<f32>(), v);
 }
 
 unsafe fn init_shared() -> Option<*mut u8> {
@@ -217,7 +243,7 @@ unsafe fn init_shared() -> Option<*mut u8> {
     if v.is_null() {
         None
     } else {
-        Some(v as *mut u8)
+        Some(v.cast::<u8>())
     }
 }
 
@@ -229,10 +255,7 @@ unsafe impl Sync for SharedPtr {}
 
 fn shared() -> Option<*mut u8> {
     static P: OnceLock<Option<SharedPtr>> = OnceLock::new();
-    P.get_or_init(|| match unsafe { init_shared() } {
-        Some(p) => Some(SharedPtr(p)),
-        None => None,
-    })
+    P.get_or_init(|| unsafe { init_shared() }.map(SharedPtr))
     .as_ref()
     .map(|s| s.0)
 }
@@ -266,6 +289,7 @@ pub struct Camera {
 
 type M4 = [[f32; 4]; 4];
 
+#[must_use]
 pub fn watch_enabled() -> bool {
     crate::cfg::cam_watch()
 }
@@ -274,6 +298,7 @@ pub fn watch_enabled() -> bool {
 /// shader stage, instead of letting the last Unmap of the frame win. Off by default:
 /// nothing yet proves the scene camera is among the bound candidates, so the bound
 /// filter is an experiment rather than a fix.
+#[must_use]
 pub fn cam_select_enabled() -> bool {
     crate::cfg::cam_select()
 }
@@ -309,11 +334,15 @@ static CAM_PREV: Mutex<Option<PrevFrame>> = Mutex::new(None);
 
 /// Publication count at the previous Present. Compared against the current count to
 /// tell "a new camera arrived" from "the same camera is being re-labelled every frame".
-/// u64::MAX so the first Present is never reported as stale.
+/// `u64::MAX` so the first Present is never reported as stale.
 static LAST_PUB_STAMP: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Monotonic count of camera publications. `publish()` increments it, so two consecutive
 /// Presents reading the same value had no new camera upload between them.
+#[must_use]
+///
+/// # Safety
+/// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn cam_pub_stamp() -> u64 {
     match shared() {
         Some(p) => read_u64(p, OFF_DECODES),
@@ -369,9 +398,9 @@ unsafe fn subscribe() -> Option<Camera> {
             m22: read_f32(p, OFF_CAM + 8),
             m23: read_f32(p, OFF_CAM + 12),
             r: {
-                for i in 0..3 {
-                    for j in 0..3 {
-                        r[i][j] = read_f32(p, OFF_CAM + 16 + (i * 3 + j) * 4);
+                for (i, row) in r.iter_mut().enumerate() {
+                    for (j, cell) in row.iter_mut().enumerate() {
+                        *cell = read_f32(p, OFF_CAM + 16 + (i * 3 + j) * 4);
                     }
                 }
                 r
@@ -399,9 +428,16 @@ unsafe fn subscribe() -> Option<Camera> {
 /// `note()` only logs a rejection once per resource, so a resource that already has a
 /// reject on file reports nothing on later attempts — which is exactly the case the
 /// persistent-mapping probe runs into.
+#[must_use]
+///
+/// # Safety
+/// `data` is reinterpreted as 32-bit floats, so it must be 4-byte aligned;
+/// callers pass slices of page-aligned mapped buffers. The slice must be
+/// valid for its whole length.
+#[allow(clippy::cast_ptr_alignment)]  // documented precondition: callers pass slices of page-aligned mapped buffers
 pub unsafe fn explain(data: &[u8]) -> String {
     let nf = data.len() / 4;
-    let f = std::slice::from_raw_parts(data.as_ptr() as *const f32, nf);
+    let f = std::slice::from_raw_parts(data.as_ptr().cast::<f32>(), nf);
     let head: Vec<String> = (0..8.min(nf))
         .map(|i| format!("{:08x}", f[i].to_bits()))
         .collect();
@@ -414,6 +450,8 @@ pub unsafe fn explain(data: &[u8]) -> String {
     }
 }
 
+#[allow(clippy::cast_ptr_alignment)]  // documented precondition: callers pass slices of page-aligned mapped buffers
+#[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     if !watch_enabled() {
         return;
@@ -423,7 +461,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
     }
     let nf = data.len() / 4;
     // SAFETY: `data` is a live mapped buffer of at least nf*4 bytes; f32 is Pod.
-    let f = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const f32, nf) };
+    let f = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<f32>(), nf) };
 
     // Constant-buffer-shaped buffers only. The question this answers is whether such a
     // buffer is ever written at all: the first Unmap of several 896-byte buffers reads
@@ -440,7 +478,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             let head: Vec<String> = (0..8usize)
                 .map(|i| {
                     let v = if i < nf { f[i].to_bits() } else { 0 };
-                    format!("{:08x}", v)
+                    format!("{v:08x}")
                 })
                 .collect();
             log::info!(
@@ -484,7 +522,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // resolve sides advance the shared frame counter on their own sides.
             let bindf = crate::res_bound_frame(res);
             let now = unsafe { frame_index() };
-            let bound_now = bindf.map_or(false, |f| now.wrapping_sub(f) <= 1);
+            let bound_now = bindf.is_some_and(|f| now.wrapping_sub(f) <= 1);
             let n = decode_counts().lock().map_or(0, |mut g| {
                 crate::cap_clear(&mut g);
                 *g.entry(res).or_insert(0u64) += 1;
@@ -493,7 +531,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             if cam_select_enabled() {
                 if bound_now {
                     unsafe { publish(res, &cam) };
-                } else if camsel_skip_logged().lock().map_or(false, |mut g| {
+                } else if camsel_skip_logged().lock().is_ok_and(|mut g| {
                     crate::cap_clear_set(&mut g);
                     g.insert(res)
                 }) {
@@ -501,7 +539,7 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                     // which candidates were rejected and why.
                     log::info!(
                         "cam: camsel skip res={res:#x} len={} decodes #{n} bound={} bindf={} now={} {}",
-                        data.len(), if bound { 1 } else { 0 },
+                        data.len(), i32::from(bound),
                         bindf.map_or(String::from("-"), |f| f.to_string()), now,
                         if bound { "(ever bound, not this frame)" } else { "(never bound)" }
                     );
@@ -513,10 +551,10 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
             // Heartbeat every 2048 decodes on top of the fixed milestones: a hot
             // resource's decode timeline then has points dense enough to say WHEN
             // it stopped decoding, which the five milestones alone cannot.
-            if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 || n % 2048 == 0 {
+            if n == 1 || n == 2 || n == 60 || n == 600 || n == 6000 || n.is_multiple_of(2048) {
                 log::info!(
                     "cam: decode #{n} res={res:#x} len={} bound={} bindf={} now={} m00={:.6} m11={:.6}                      m22={:.6} m23={:.6} pos=({:.1},{:.1},{:.1})",
-                    data.len(), if bound { 1 } else { 0 },
+                    data.len(), i32::from(bound),
                     bindf.map_or(String::from("-"), |f| f.to_string()), now,
                     cam.m00, cam.m11, cam.m22, cam.m23,
                     cam.pos[0], cam.pos[1], cam.pos[2]
@@ -543,10 +581,10 @@ pub fn note(res: usize, map_type: u32, ptr: usize, data: &[u8]) {
                 *g.entry(res).or_insert(0u64) += 1;
                 g[&res]
             });
-            if reject_logged().lock().map_or(false, |mut g| {
+            if reject_logged().lock().is_ok_and(|mut g| {
                 crate::cap_clear_set(&mut g);
                 g.insert(res)
-            }) || rn % REJECT_LOG_EVERY == 0
+            }) || rn.is_multiple_of(REJECT_LOG_EVERY)
             {
                 let nf = data.len() / 4;
                 let g = |i: usize| if i < nf { f[i] } else { 0.0 };
@@ -708,6 +746,7 @@ static WATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Why the resolve sees no camera. Reported by the reading image, which otherwise has
 /// no way to tell "nothing decoded" from "the section is not shared" from "the watch
 /// never turned on in this process".
+#[must_use]
 pub fn diagnose() -> String {
     let p = shared();
     let (valid, d, r) = match p {
@@ -765,6 +804,8 @@ fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
     let m22 = -dot3(&head[2], &head[3]) / n3;
     let m23 = f[11];
     // m23 is a projection term (about -zn); anything larger is not this buffer.
+    // Negated form on purpose: a NaN comparison must fail the guard, which `>=` would pass.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]  // negated form deliberate: NaN must fail the guard
     if !(m23.abs() < 1.0) || !(m22.abs() > 1e-4) {
         return Err("m22m23");
     }
@@ -813,9 +854,9 @@ fn decode_with(f: &[f32], m11_sign: f32) -> Result<Camera, &'static str> {
 /// V = [R | -R*p], then VP = P*V. Row-major, matching the shader's layout.
 ///
 /// `jitter` is the NDC offset the frame was rendered with. In view-space P the offset
-/// belongs in column 2: clip.x = m00*x_view + P[0][2]*z_view, and w = -z_view, so
+/// belongs in column 2: clip.x = m00*`x_view` + P[0][2]*`z_view`, and w = -`z_view`, so
 /// P[0][2] = -jx contributes exactly +jx*w and nothing depth-dependent. Baking it into
-/// the matrix that becomes the *next* frame's vp_prev is what keeps the history chain
+/// the matrix that becomes the *next* frame's `vp_prev` is what keeps the history chain
 /// consistent — each stored matrix already carries the offset its own frame used.
 /// World -> view, built from the decoded camera. Exposed separately so the provenance
 /// diagnostic can check inv(V) against the V it claims to invert, rather than trusting
@@ -863,13 +904,13 @@ fn build_vp(cam: &Camera, jitter: Option<(f32, f32)>) -> M4 {
 /// because zn=0.1 against zf~=7993 spans world units of thousands against clip units of
 /// ~1; in float32 the composed inverse leaves a residual of 0.26 even for numpy's own.
 /// `inv(V)` alone has unit rotation and a translation of ~1254, so handing it to the
-/// shader separately keeps every intermediate bounded. tools/check_vp_inv.py checks the
+/// shader separately keeps every intermediate bounded. `tools/check_vp_inv.py` checks the
 /// product against a numeric inverse.
 fn inv_view(cam: &Camera) -> M4 {
     let mut out = [[0f32; 4]; 4];
-    for i in 0..4 {
-        for j in 0..4 {
-            out[i][j] = match (i, j) {
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = match (i, j) {
                 (3, 3) => 1.0,
                 (3, _) => 0.0,
                 (_, 3) => cam.pos[i],
@@ -882,7 +923,7 @@ fn inv_view(cam: &Camera) -> M4 {
 
 /// What the resolve needs for one present.
 pub struct PresentMatrices {
-    /// World space <- view space, current frame. Bounded intermediates; see inv_view.
+    /// World space <- view space, current frame. Bounded intermediates; see `inv_view`.
     pub inv_view_cur: M4,
     /// World space -> clip space of the frame history was drawn with.
     pub vp_prev: M4,
@@ -890,15 +931,15 @@ pub struct PresentMatrices {
     /// to recover `w` from the depth buffer: `z_view = -m23 / (z_ndc + m22)`, and
     /// `w = -z_view`. Without them an unprojection has no way to scale the clip vector.
     pub proj_cur: [f32; 4],
-    /// The offset the current frame was rendered with, in pixels. ReconstructView has to
+    /// The offset the current frame was rendered with, in pixels. `ReconstructView` has to
     /// remove it from the NDC it recovers from depth, or every reprojected pixel lands
     /// off by the jitter. gJitterPrev stays zero: the previous frame's offset is already
-    /// baked into vp_prev, so the shader has nothing to undo there.
+    /// baked into `vp_prev`, so the shader has nothing to undo there.
     pub jitter_cur: [f32; 4],
     /// The frame index `inv_view_cur` was built from, and the one `vp_prev` came from.
     /// Reported so a run can rule out pairing the current frame's depth with a stale
     /// camera: if these are equal, or if prev lags cur by more than one, the two frames
-    /// being reprojected against each other are not adjacent. u32::MAX means "none yet".
+    /// being reprojected against each other are not adjacent. `u32::MAX` means "none yet".
     pub cam_frame: u32,
     pub prev_frame: u32,
     /// True when no new camera was published between this Present and the previous one.
@@ -920,8 +961,8 @@ pub struct PresentMatrices {
     /// to their source in one log line.
     pub cam_m: [f32; 4],
     pub cam_pos: [f32; 3],
-    /// max |V * inv(V) - I|. Near zero means inv_view really inverts the V these rows
-    /// describe; it is not tautological, because inv_view builds from r/pos while V is
+    /// max |V * inv(V) - I|. Near zero means `inv_view` really inverts the V these rows
+    /// describe; it is not tautological, because `inv_view` builds from r/pos while V is
     /// composed separately.
     pub inv_residual: f32,
     /// VP * (pos, 1). Must be (0, 0, m23, 0): the camera origin sits at the principal
@@ -972,6 +1013,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     // or transpose slip in either would show up as a residual and not as a crash.
     let v = build_v(&cam);
     let mut inv_residual = 0.0f32;
+    #[allow(clippy::needless_range_loop)] // reads matrix columns (inv[t][j]); iterator form would restructure the product
     for i in 0..4 {
         for j in 0..4 {
             let prod: f32 = (0..4).map(|t| v[i][t] * inv[t][j]).sum();
@@ -1034,6 +1076,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     })
 }
 
+#[must_use]
 pub fn stats() -> (u64, u64) {
     match shared() {
         Some(p) => unsafe { (read_u64(p, OFF_DECODES), read_u64(p, OFF_REJECTS)) },
@@ -1065,6 +1108,7 @@ pub fn stats() -> (u64, u64) {
 
 /// A 2x2 grid at +-0.25 px. Four distinct sub-pixel positions, so four frames
 /// together sample the area of one pixel rather than stacking on one point.
+#[must_use]
 pub fn jitter_px(k: u32) -> (f32, f32) {
     match k % 4 {
         0 => (-0.25, -0.25),
@@ -1074,6 +1118,7 @@ pub fn jitter_px(k: u32) -> (f32, f32) {
     }
 }
 
+#[must_use]
 pub fn jitter_enabled() -> bool {
     // Jitter follows the TAA pause. An "off" segment has to be the plain game image:
     // leave the offset in and the raw frames stay sub-pixel shifted with nothing to
@@ -1093,12 +1138,17 @@ pub fn jitter_enabled() -> bool {
 ///
 /// Rate-limited to the `taa: cam` cadence: at 120 FPS a per-frame line would bury the run
 /// in log and trip the line budget before it said anything useful.
+#[must_use]
 pub fn camprov_enabled() -> bool {
     crate::cfg::camprov()
 }
 
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while
 /// patching, the resolve before advancing, so they agree on which frame is which.
+#[must_use]
+///
+/// # Safety
+/// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn frame_index() -> u32 {
     match shared() {
         Some(p) => read_u32(p, OFF_NXT),
@@ -1106,6 +1156,11 @@ pub unsafe fn frame_index() -> u32 {
     }
 }
 
+/// Advance the shared frame counter by one.
+///
+/// # Safety
+/// read-modify-write of one word in the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it. Both images advance the same counter; the wrapping arithmetic
+/// tolerates interleaving.
 pub unsafe fn advance_frame() {
     if let Some(p) = shared() {
         let i = read_u32(p, OFF_NXT);
@@ -1115,6 +1170,10 @@ pub unsafe fn advance_frame() {
 
 /// Publish the render size via the shared section. Named for what crosses the boundary:
 /// the patcher reads it to convert a pixel offset into NDC.
+///
+/// # Safety
+/// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
+#[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
 pub unsafe fn set_size_shared(w: u32, h: u32) {
     if let Some(p) = shared() {
         write_f32(p, OFF_WH, w as f32);
@@ -1125,9 +1184,15 @@ pub unsafe fn set_size_shared(w: u32, h: u32) {
 /// Frame `k`'s jitter in NDC units, or None until the render size is known.
 /// The resolve needs pixels for the shader's own bookkeeping; the buffer patch
 /// needs NDC, because that is the unit the projection matrix works in.
+#[must_use]
+///
+/// # Safety
+/// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
 pub unsafe fn jitter_ndc(k: u32) -> Option<(f32, f32)> {
     let w = if let Some(p) = shared() { read_f32(p, OFF_WH) } else { 0.0 };
     let h = if let Some(p) = shared() { read_f32(p, OFF_WH + 4) } else { 0.0 };
+    // Negated form on purpose: a NaN comparison must fail the guard, which `<=` would pass.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]  // negated form deliberate: NaN must fail the guard
     if !(w > 0.0) || !(h > 0.0) {
         return None;
     }
@@ -1161,6 +1226,7 @@ unsafe fn bump_patch(skip: bool) {
 
 /// (patched, skipped) so far. Read by the resolve image, which cannot see the local
 /// state of the image that hooks Unmap.
+#[must_use]
 pub fn patch_stats() -> (u64, u64) {
     match shared() {
         Some(p) => unsafe { (read_u64(p, OFF_PATCH_OK), read_u64(p, OFF_PATCH_SKIP)) },
@@ -1185,6 +1251,7 @@ pub fn patch_stats() -> (u64, u64) {
 /// `m00`/`m11` are row *norms*, so they identify the projection's scale and are unchanged
 /// by rotation. `pos` disambiguates cameras that differ only in where they sit.
 fn log_patch_signature(cam: &Camera, res: usize) {
+    #[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
     static SEEN: OnceLock<Mutex<std::collections::HashMap<(u32, u32), (u64, std::collections::HashSet<usize>)>>> =
         OnceLock::new();
     let key = (cam.m00.to_bits(), cam.m11.to_bits());
@@ -1214,7 +1281,7 @@ fn log_patch_signature(cam: &Camera, res: usize) {
     }
 }
 
-/// The cheapest of decode()'s guards, tested before reading the whole buffer.
+/// The cheapest of `decode()`'s guards, tested before reading the whole buffer.
 ///
 /// Four volatile reads reject nearly every buffer on this path: the matrix's w column must
 /// be empty, and `m23` must sit within a projection's range (about -zn). Only a buffer that
@@ -1234,16 +1301,21 @@ unsafe fn camera_shape_hint(p: *mut u8) -> bool {
 /// offset was applied.
 ///
 /// The buffer must pass the camera decode, not merely look matrix-shaped. Every mapped
-/// buffer of at least MIN_LEN bytes reaches this hook, and the previous guard -- floats
+/// buffer of at least `MIN_LEN` bytes reaches this hook, and the previous guard -- floats
 /// 12..14 merely non-zero -- admitted shadow matrices and other uploads that share this
 /// path. Because the dedup below is keyed per resource per frame, a *different* buffer
 /// took the offset on different frames, which is what made shadows spazz and geometry
 /// stretch into slivers across the viewport. Confirmed by A/B on one build: the only
-/// difference was FC3_TAA_JITTER, and the artifacts disappeared.
+/// difference was `FC3_TAA_JITTER`, and the artifacts disappeared.
 ///
-/// decode()'s own guards are what exclude those: an empty w column, m23 within a
+/// `decode()`'s own guards are what exclude those: an empty w column, m23 within a
 /// projection's range, a non-origin position, and orthonormal rows. Arbitrary buffers
 /// fail them.
+///
+/// # Safety
+/// `ptr` must point to a live, mapped, writable buffer region of at least
+/// `len` bytes, and `len` must be the mapping's real size: the function
+/// reads `POS_IDX+4` floats and writes the first 8 back in place.
 pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     if !jitter_enabled() || len < MIN_LEN {
         return false;
@@ -1256,7 +1328,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     // 15.6 FPS measured on the same build and scene).
     if patched_frames()
         .lock()
-        .map_or(false, |mut g| {
+        .is_ok_and(|mut g| {
             crate::cap_clear(&mut g);
             if g.get(&res) == Some(&k) {
                 true // already examined this frame
@@ -1281,8 +1353,8 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
         return false;
     }
     let mut f = [0f32; POS_IDX + 4];
-    for i in 0..f.len() {
-        f[i] = read_f32(p, i * 4);
+    for (i, slot) in f.iter_mut().enumerate() {
+        *slot = read_f32(p, i * 4);
     }
     let Ok(cam) = decode(&f) else {
         bump_patch(true);
@@ -1310,9 +1382,9 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
     // tools/jitter_check.py measures both: -jx reprojects to 3.6e-15, +jx to 2.3e-3,
     // which is roughly three pixels of smear at 1280 wide -- enough to turn TAA into
     // the smear it exists to remove.
-    for j in 0..3 {
-        write_f32(p, (0 * 4 + j) * 4, get(0 * 4 + j) - jx * r2[j]);
-        write_f32(p, (1 * 4 + j) * 4, get(1 * 4 + j) - jy * r2[j]);
+    for (j, r) in r2.iter().enumerate() {
+        write_f32(p, j * 4, get(j) - jx * r);
+        write_f32(p, (4 + j) * 4, get(4 + j) - jy * r);
     }
     true
 }
@@ -1322,7 +1394,8 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
 /// `VP * (pos, 1)` must land on `(0, 0, m23, 0)`: the camera's own origin sits at the
 /// principal point, one near-plane unit down the axis, so `w = -z_view = 0` and
 /// `z = m22*0 + m23`. If the live decode disagrees with the offline one in
-/// tools/check_vp.py, the plumbing — not the math — is what broke.
+/// `tools/check_vp.py`, the plumbing — not the math — is what broke.
+#[must_use]
 pub fn report() -> Option<String> {
     let cam = unsafe { subscribe() }?;
     let vp = build_vp(&cam, None);
@@ -1382,7 +1455,7 @@ mod tests {
 
     /// Build the float layout `decode` consumes from a camera: matrix rows
     /// [m00*r0 | 0], [m11*r1 | 0], [-m22*r3head | m23], [-r2 | 0], then the
-    /// position at POS_IDX. Inverse of the decode's own extraction, so the
+    /// position at `POS_IDX`. Inverse of the decode's own extraction, so the
     /// round-trip tests exercise the real field recovery, not a mirror of it.
     fn encode(cam: &Camera, pos_w: f32) -> Vec<f32> {
         let mut f = vec![0.0f32; POS_IDX + 4];
@@ -1435,10 +1508,10 @@ mod tests {
     #[test]
     fn decode_round_trips_a_rotated_camera() {
         // 90-degree rotation about z, with the in-world projection scalars the
-        // audit observed (m00=0.804380, m11=1.430009) at a realistic position.
+        // audit observed (m00=0.804_380, m11=1.430_009) at a realistic position.
         let cam = Camera {
-            m00: 0.804380,
-            m11: 1.430009,
+            m00: 0.804_380,
+            m11: 1.430_009,
             m22: -0.25,
             m23: -0.1,
             r: [
@@ -1571,6 +1644,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn build_v_is_rotation_plus_minus_rotation_times_position() {
         let cam = Camera {
             m00: 0.8,
@@ -1586,9 +1660,9 @@ mod tests {
         };
         let v = build_v(&cam);
         // Rotation rows are r itself.
-        for i in 0..3 {
-            for j in 0..3 {
-                assert!(close(v[i][j], cam.r[i][j]));
+        for (i, vrow) in v.iter().enumerate().take(3) {
+            for (j, cell) in vrow.iter().enumerate().take(3) {
+                assert!(close(*cell, cam.r[i][j]));
             }
         }
         // Translation is -R*pos: R*pos = (2.5, 1.5, 4) -> (-2.5, -1.5, -4).
@@ -1601,8 +1675,8 @@ mod tests {
     #[test]
     fn inv_view_inverts_build_v() {
         let cam = Camera {
-            m00: 0.804380,
-            m11: 1.430009,
+            m00: 0.804_380,
+            m11: 1.430_009,
             m22: -0.25,
             m23: -0.1,
             r: [
@@ -1615,14 +1689,10 @@ mod tests {
         // V*inv(V) = I: the rotation is orthonormal by the decode's own guard,
         // and the translations cancel (R*pos - R*pos = 0).
         let p = mat_mul(&build_v(&cam), &inv_view(&cam));
-        for i in 0..4 {
-            for j in 0..4 {
+        for (i, prow) in p.iter().enumerate() {
+            for (j, cell) in prow.iter().enumerate() {
                 let expect = if i == j { 1.0 } else { 0.0 };
-                assert!(
-                    (p[i][j] - expect).abs() < 1e-4,
-                    "V*inv(V)[{i}][{j}] = {}",
-                    p[i][j]
-                );
+                assert!((cell - expect).abs() < 1e-4, "V*inv(V)[{i}][{j}] = {cell}");
             }
         }
         // inv_view carries +pos (world-from-view), not -R^T*pos: the wrong sign

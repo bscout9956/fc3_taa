@@ -5,26 +5,26 @@
 //!
 //! - `proxy`      — native DLL resolution and the `#[no_mangle]` exports;
 //! - `dxgi_patch` — in-process detour of the real `dxgi.dll`'s
-//!                  `CreateDXGIFactory*` exports, the single-DLL replacement
-//!                  for the old two-image deployment;
+//!   `CreateDXGIFactory*` exports, the single-DLL replacement
+//!   for the old two-image deployment;
 //! - `d3d11_patch` — in-process detour of the real `d3d11.dll`'s
-//!                  `D3D11CreateDevice*` exports (QIPROBE-gated diagnostic):
-//!                  catches devices created bypassing the proxy's exports;
+//!   `D3D11CreateDevice*` exports (QIPROBE-gated diagnostic):
+//!   catches devices created bypassing the proxy's exports;
 //! - `hooks`      — vtable hook installation and the `ORIG_*` statics;
 //! - `thunks`     — the hooked methods themselves and their per-hook state;
 //! - this file    — the shared device/context pointers, and the
-//!                  constant-buffer diagnostic state; `logger` carries the
-//!                  leveled log facade and its async file backend;
+//!   constant-buffer diagnostic state; `logger` carries the
+//!   leveled log facade and its async file backend;
 //!
 //! Stage history: pure forwarding first (stage 1), in-place vtable hooks for
 //! discovery logging (stage 2a), and the temporal resolve in `taa` (stage 3b),
-//! gated on FC3_TAA=1 and driven from thunk_present. FC3 creates its device
+//! gated on `FC3_TAA=1` and driven from `thunk_present`. FC3 creates its device
 //! through D3D11CreateDevice/D3D11CreateDeviceAndSwapChain but builds its
-//! render swapchain through the DXGI factory's CreateSwapChain slot 10 —
+//! render swapchain through the DXGI factory's `CreateSwapChain` slot 10 —
 //! reached via the `dxgi_patch` detour — and both paths funnel into
-//! thunk_present. Slot numbers verified from the local Windows SDK
-//! 10.0.26100.0 headers with tools/vtslot.py. Note: ID3D11DeviceContext has NO
-//! OMSetDepthStencilView — the DSV arrives via OMSetRenderTargets (slot 33).
+//! `thunk_present`. Slot numbers verified from the local Windows SDK
+//! 10.0.26100.0 headers with tools/vtslot.py. Note: `ID3D11DeviceContext` has NO
+//! `OMSetDepthStencilView` — the DSV arrives via `OMSetRenderTargets` (slot 33).
 
 use std::ffi::{c_void, CStr};
 use std::path::PathBuf;
@@ -51,7 +51,10 @@ pub(crate) mod d3d11_patch;
 pub(crate) mod hooks;
 pub(crate) mod thunks;
 
+// Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
+#[allow(clippy::upper_case_acronyms)]
 pub(crate) type HRESULT = i32;
+#[allow(clippy::upper_case_acronyms)]
 pub(crate) type UINT = u32;
 
 #[link(name = "kernel32")]
@@ -89,14 +92,15 @@ const PAGE_GUARD: u32 = 0x100;
 
 /// True when every page of [ptr, ptr+len) is committed and readable.
 ///
-/// A mapped pointer can outlive its backing: `res_byte_width` caches ByteWidth per
+/// A mapped pointer can outlive its backing: `res_byte_width` caches `ByteWidth` per
 /// resource address and the cache is never invalidated, so when the streaming system
 /// frees a buffer and a new resource lands on the same address, the cached width can
 /// exceed the real mapping. The `len >= MIN_LEN` guard then passes on the stale width
 /// and the 156-float camera read walks off the end — `0xc0000005` at ptr+0x200, first
-/// 512 bytes committed (dump farcry3_d3d11.exe.13164.dmp, cached width 6276). The
+/// 512 bytes committed (dump `farcry3_d3d11.exe.13164.dmp`, cached width 6276). The
 /// check is page-granular, which is exactly the granularity faults happen at, and it
-/// costs one VirtualQuery per region before any read touches it.
+/// costs one `VirtualQuery` per region before any read touches it.
+#[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     if ptr == 0 || len == 0 {
         return false;
@@ -107,7 +111,7 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     while p < end {
         let got = VirtualQuery(
             p as *const c_void,
-            &mut mbi,
+            &raw mut mbi,
             std::mem::size_of::<MEMORY_BASIC_INFORMATION>() as u32,
         );
         if got == 0 || mbi.state != MEM_COMMIT || mbi.region_size == 0 {
@@ -124,10 +128,12 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     true
 }
 
+#[must_use]
 pub fn log_lines() -> u32 {
     logger::log_lines()
 }
 
+#[must_use]
 pub fn log_exhausted() -> bool {
     logger::log_exhausted()
 }
@@ -140,6 +146,7 @@ static OUR_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static INIT: Once = Once::new();
 static OUR_MARKER: u8 = 0;
 
+#[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 fn our_module_dir() -> PathBuf {
     let mut cached = OUR_DIR.lock().unwrap();
     if let Some(d) = cached.as_ref() {
@@ -150,7 +157,7 @@ fn our_module_dir() -> PathBuf {
         GetModuleHandleExA(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             std::ptr::addr_of!(OUR_MARKER).cast(),
-            &mut handle,
+            &raw mut handle,
         )
     };
     let mut buf = [0u8; 512];
@@ -158,7 +165,7 @@ fn our_module_dir() -> PathBuf {
         let len = unsafe { GetModuleFileNameA(handle, buf.as_mut_ptr(), buf.len() as u32) };
         if len > 0 && (len as usize) < buf.len() {
             // len excludes the NUL; buf is zero-initialised so buf[len] is 0.
-            let raw = unsafe { CStr::from_bytes_with_nul(&buf[..len as usize + 1]) };
+            let raw = CStr::from_bytes_with_nul(&buf[..=(len as usize)]);
             log::info!(
                 "our_module_dir: ok={ok} handle={:p} len={len} raw={:?}",
                 handle,
@@ -168,9 +175,7 @@ fn our_module_dir() -> PathBuf {
                 .map(|c| c.to_string_lossy().into_owned())
                 .unwrap_or_default();
             PathBuf::from(path)
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("."))
+                .parent().map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf)
         } else {
             log::warn!("WARNING: GetModuleFileNameA failed; assuming cwd");
             PathBuf::from(".")
@@ -193,20 +198,20 @@ fn our_module_dir() -> PathBuf {
 // generation watch lives in logger.rs.
 static DUMP_GEN_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
-/// Call tracing (map / omset_rt / vscbs / pscbs / present). Off by default: in a
+/// Call tracing (map / `omset_rt` / vscbs / pscbs / present). Off by default: in a
 /// 60 s run these outnumbered the constant-buffer dumps about 9:1 and spent the
 /// whole line budget in the menu, leaving the in-game window empty. Set
-/// FC3_TAA_VERBOSE=1 to trace them; the hex dumps are unaffected.
+/// `FC3_TAA_VERBOSE=1` to trace them; the hex dumps are unaffected.
 pub(crate) fn verbose() -> bool {
     cfg::verbose()
 }
 
 /// Whether Map/Unmap byte tracing is on. Off by default: Far Cry 3 Unmaps
 /// textures constantly while streaming, and each such Unmap used to cost a
-/// mutex pair plus a COM QueryInterface that always failed (a texture is not an
-/// ID3D11Buffer), and the failure was never cached. Measured on the native
+/// mutex pair plus a COM `QueryInterface` that always failed (a texture is not an
+/// `ID3D11Buffer`), and the failure was never cached. Measured on the native
 /// chain: hooks on = 7.7 FPS mean, Map/Unmap skipped = 127.1, no-proxy
-/// baseline = 126.3. Set FC3_TAA_DUMP=1 to restore the dumps used to hunt
+/// baseline = 126.3. Set `FC3_TAA_DUMP=1` to restore the dumps used to hunt
 /// camera matrices.
 pub(crate) fn dump_trace() -> bool {
     cfg::dump_trace()
@@ -264,7 +269,7 @@ pub(crate) static LAST_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mu
 /// correctness.
 pub(crate) const RES_MAP_CAP: usize = 8192;
 
-/// Cap-and-clear a pointer-keyed map before mutating (see RES_MAP_CAP).
+/// Cap-and-clear a pointer-keyed map before mutating (see `RES_MAP_CAP`).
 pub(crate) fn cap_clear<V>(g: &mut std::collections::HashMap<usize, V>) {
     if g.len() >= RES_MAP_CAP {
         g.clear();
@@ -305,11 +310,12 @@ pub(crate) fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
 ///
 /// The camera decode finds roughly twenty buffers per frame carrying camera-shaped data,
 /// and they are not all the same camera — probes, and more than one projection at the
-/// camera's own position. A resource that was bound at VSSetConstantBuffers or
-/// PSSetConstantBuffers is one the driver actually consumed for a draw, which separates
+/// camera's own position. A resource that was bound at `VSSetConstantBuffers` or
+/// `PSSetConstantBuffers` is one the driver actually consumed for a draw, which separates
 /// the camera the game rendered with from ones it merely uploaded.
+#[must_use]
 pub fn res_bound_at_stage(res: usize) -> bool {
-    cb_seen().lock().map_or(false, |g| g.contains(&res))
+    cb_seen().lock().is_ok_and(|g| g.contains(&res))
 }
 
 // Frame each resource was last bound at a hooked shader stage. `CB_SEEN` answers "ever
@@ -330,6 +336,7 @@ pub(crate) fn cb_note_bind(res: usize) {
 }
 
 /// The frame this resource was last bound at a hooked stage, if ever.
+#[must_use]
 pub fn res_bound_frame(res: usize) -> Option<u32> {
     cb_bind_frame().lock().map_or(None, |g| g.get(&res).copied())
 }
@@ -343,7 +350,7 @@ pub(crate) fn cb_dump_count() -> &'static Mutex<std::collections::HashMap<usize,
 // a gameplay frame's geometry passes were covered.
 pub(crate) static CB_DUMP_TOTAL: AtomicU32 = AtomicU32::new(8000);
 /// Separate reserve for the widened set — buffers CB-sized but never seen bound at a
-/// hooked stage. Kept apart from CB_DUMP_TOTAL so the known CBs cannot starve it.
+/// hooked stage. Kept apart from `CB_DUMP_TOTAL` so the known CBs cannot starve it.
 pub(crate) static CAND_DUMP_TOTAL: AtomicU32 = AtomicU32::new(6000);
 /// Dumps permitted before the operator presses F10, so startup and resize constant
 /// buffers — where the projection matrix is written — are not skipped by the gate.
@@ -353,7 +360,7 @@ pub(crate) static EARLY_DUMP_TOTAL: AtomicU32 = AtomicU32::new(4000);
 pub(crate) static MAP_TYPE_SEEN: AtomicU32 = AtomicU32::new(0);
 /// Reserve for promoted ("hot") buffers — those already seen carrying matrix structure.
 pub(crate) static HOT_DUMP_TOTAL: AtomicU32 = AtomicU32::new(20000);
-/// UpdateSubresource dumps per destination resource. At 8 the per-frame camera
+/// `UpdateSubresource` dumps per destination resource. At 8 the per-frame camera
 /// update of a long-lived CB is visible only for its first eight uploads, which all
 /// land during load; a gameplay capture then sees no CB uploads whatsoever.
 pub(crate) static USR_DUMP_PER_RES: AtomicU32 = AtomicU32::new(8);
@@ -407,17 +414,17 @@ fn cb_static_run() -> &'static Mutex<std::collections::HashMap<usize, (u64, u32)
 }
 
 pub(crate) unsafe fn fnv1a(ptr: *const u8, n: usize) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut i = 0;
     while i < n {
-        h ^= *ptr.add(i) as u64;
-        h = h.wrapping_mul(0x100000001b3);
+        h ^= u64::from(*ptr.add(i));
+        h = h.wrapping_mul(0x0100_0000_01b3);
         i += 1;
     }
     h
 }
 
-/// True when this resource has now repeated the same bytes STATIC_REPEAT_LIMIT times
+/// True when this resource has now repeated the same bytes `STATIC_REPEAT_LIMIT` times
 /// in a row. Any change resets the run, so a buffer that alternates keeps dumping.
 pub(crate) fn repeat_static(res: usize, sig: u64) -> bool {
     let mut run = cb_static_run().lock().unwrap();
@@ -437,8 +444,7 @@ pub(crate) fn log_once_static_suppressed(res: usize) {
     cap_clear_set(&mut seen);
     if seen.insert(res) {
         log::info!(
-            "diag: res=0x{:x} suppressed after {} identical payloads",
-            res, STATIC_REPEAT_LIMIT
+            "diag: res=0x{res:x} suppressed after {STATIC_REPEAT_LIMIT} identical payloads"
         );
     }
 }
@@ -447,18 +453,20 @@ pub(crate) fn log_once_static_suppressed(res: usize) {
 /// Deliberately permissive: this decides only whether to keep *sampling* a buffer, not
 /// whether a candidate is genuine, so a false positive costs budget instead of hiding
 /// a matrix — the failure mode that made earlier runs unreadable.
+#[allow(clippy::float_cmp)]  // exact zero/one translation-row check is part of the classifier heuristic
+#[allow(clippy::cast_ptr_alignment)]  // diagnostic scanner over arbitrary memory; x86 tolerates unaligned f32 reads
 pub(crate) unsafe fn looks_like_matrix(ptr: *const u8, n: usize) -> bool {
     let mut f = [0f32; 16];
     let mut off = 0usize;
     while off + 64 <= n {
-        for i in 0..16 {
-            f[i] = *(ptr.add(off + i * 4) as *const f32);
+        for (i, slot) in f.iter_mut().enumerate() {
+            *slot = *ptr.add(off + i * 4).cast::<f32>();
         }
         if f.iter().all(|v| v.is_finite() && v.abs() <= 1e6) {
             let rows = [[f[0], f[1], f[2]], [f[4], f[5], f[6]], [f[8], f[9], f[10]]];
             let mut ortho = true;
-            for r in 0..3 {
-                let s = rows[r][0] * rows[r][0] + rows[r][1] * rows[r][1] + rows[r][2] * rows[r][2];
+            for row in &rows {
+                let s = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
                 if (s - 1.0).abs() > 0.02 {
                     ortho = false;
                     break;
@@ -473,10 +481,10 @@ pub(crate) unsafe fn looks_like_matrix(ptr: *const u8, n: usize) -> bool {
                     }
                 }
             }
-            if ortho && f[12] == 0.0 && f[13] == 0.0 && f[14] == 0.0 && f[15] == 1.0 {
-                if (0..12).any(|k| f[k].abs() > 1e-3) {
-                    return true;
-                }
+            if ortho && f[12] == 0.0 && f[13] == 0.0 && f[14] == 0.0 && f[15] == 1.0
+                && (0..12).any(|k| f[k].abs() > 1e-3)
+            {
+                return true;
             }
             // projection: the w-producing vector is [0,0,±1,0] in the last row or last
             // column, with plausible x/y scales and a non-degenerate depth row.
@@ -510,11 +518,16 @@ pub(crate) fn usr_budget() -> &'static Mutex<std::collections::HashMap<usize, u3
 }
 
 pub(crate) fn hexn(p: *const u8, n: usize) -> String {
+    use std::fmt::Write;
     if p.is_null() {
         return "<null>".to_string();
     }
     let bytes = unsafe { std::slice::from_raw_parts(p, n) };
-    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("")
+    let mut s = String::with_capacity(n * 2);
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
 }
 
 // ---------------------------------------------------------------------------
@@ -528,7 +541,7 @@ pub(crate) fn hexn(p: *const u8, n: usize) -> String {
 
 // um/d3d11.h:15169 DEFINE_GUID(IID_ID3D11Buffer, ...)
 const IID_ID3D11_BUFFER: taa::Guid = taa::Guid {
-    data1: 0x48570b85,
+    data1: 0x4857_0b85,
     data2: 0xd1ee,
     data3: 0x4fcd,
     data4: [0xa2, 0x50, 0xeb, 0x35, 0x07, 0x22, 0xb0, 0x37],
@@ -553,18 +566,18 @@ type BufGetDescFn = unsafe extern "system" fn(*mut c_void, *mut BufferDesc);
 // GetDesc=10.
 const OBJ_BUF_GET_DESC: usize = 10;
 
+#[allow(clippy::cast_possible_truncation)]  // elapsed milliseconds are bounded far below u64::MAX
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 // ByteWidth per resource, so repeated dumps of the same buffer do not re-QI.
 static RES_SIZE: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 
 /// Exact readable byte count for a mapped D3D11 buffer. None when the resource is
-/// not a buffer (textures carry no ByteWidth) or the QI/GetDesc fails — callers
+/// not a buffer (textures carry no `ByteWidth`) or the QI/GetDesc fails — callers
 /// must then skip the dump rather than guess a length.
 pub(crate) unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
     if res.is_null() {
@@ -583,7 +596,7 @@ pub(crate) unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
         0
     } else {
         let f: BufGetDescFn = std::mem::transmute(*taa::vt(buf).add(OBJ_BUF_GET_DESC));
-        f(buf, &mut d);
+        f(buf, &raw mut d);
         taa::release(buf);
         d.byte_width
     };

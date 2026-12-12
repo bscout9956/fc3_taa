@@ -104,16 +104,26 @@ pub struct Compiler {
 
 impl Compiler {
     /// Must be called inside an `unsafe` block (loads a DLL by path).
+    ///
+    /// # Safety
+    /// Loads `d3dcompiler_47.dll` by absolute path and transmutes its exports
+    /// into function pointers: the DLL must be present and expose
+    /// `D3DCompile` and `D3DWriteBlobToFile` with the signatures declared here.
+    ///
+    /// # Panics
+    /// Panics if the DLL path literal contained a NUL byte (it does not).
+    ///
+    /// # Errors
+    /// Returns `Err` if the DLL or either export cannot be resolved.
     pub unsafe fn load() -> Result<Compiler, String> {
         let dll = r"C:\Windows\System32\d3dcompiler_47.dll";
         let dll_c = CString::new(dll).unwrap();
         let handle = LoadLibraryA(dll_c.as_ptr());
         if handle.is_null() {
-            return Err(format!("LoadLibraryA({}) failed", dll));
+            return Err(format!("LoadLibraryA({dll}) failed"));
         }
-        let p_compile = GetProcAddress(handle, b"D3DCompile\0".as_ptr() as *const c_char);
-        let p_write =
-            GetProcAddress(handle, b"D3DWriteBlobToFile\0".as_ptr() as *const c_char);
+        let p_compile = GetProcAddress(handle, c"D3DCompile".as_ptr());
+        let p_write = GetProcAddress(handle, c"D3DWriteBlobToFile".as_ptr());
         if p_compile.is_null() {
             return Err("GetProcAddress(D3DCompile) failed".to_string());
         }
@@ -127,11 +137,20 @@ impl Compiler {
         })
     }
 
-    /// Compile one .hlsl source for both stages and both DEPTH_REJECTION
+    /// Compile one .hlsl source for both stages and both `DEPTH_REJECTION`
     /// variants, writing `{stem}_{vs|ps}_{depth|nodepth}.cso` into `out_dir`
     /// (created if missing). Every written blob is re-read and magic-checked.
     /// Returns the 4 blobs, or Err with the compiler's message (an
     /// `_errmsg.txt` is dropped next to the outputs on a compile failure).
+    ///
+    /// # Panics
+    /// Panics if `src_path` has no file name, or if any fixed C-string literal
+    /// contained a NUL byte (none do).
+    ///
+    /// # Errors
+    /// Returns `Err` if the source cannot be read, the output directory cannot
+    /// be created, compilation fails, or a written blob fails its re-read
+    /// magic check.
     pub fn compile_source(
         &self,
         src_path: &Path,
@@ -162,7 +181,7 @@ impl Compiler {
 
         let mut produced = Vec::new();
 
-        for (macro_value, variant) in variants.iter() {
+        for (macro_value, variant) in &variants {
             let name_c = CString::new("DEPTH_REJECTION").unwrap();
             let value_c = CString::new(*macro_value).unwrap();
             let defines = [
@@ -178,28 +197,28 @@ impl Compiler {
 
             for (i, entry) in entries.iter().enumerate() {
                 let target = targets[i];
-                let (stage, target_s) = if i == 0 {
+                let (stage, profile) = if i == 0 {
                     ("vs", "vs_5_0")
                 } else {
                     ("ps", "ps_5_0")
                 };
-                let out_path = out_dir.join(format!("{}_{}_{}.cso", stem, stage, variant));
+                let out_path = out_dir.join(format!("{stem}_{stage}_{variant}.cso"));
 
                 let mut code: *mut c_void = ptr::null_mut();
                 let mut errs: *mut c_void = ptr::null_mut();
                 let hr = unsafe {
                     (self.compile)(
-                        src.as_ptr() as *const c_char,
+                        src.as_ptr().cast::<c_char>(),
                         src.len(),
                         src_name.as_ptr(),
                         defines.as_ptr(),
                         ptr::null_mut(),
-                        entry.as_ptr() as *const c_char,
-                        target.as_ptr() as *const c_char,
+                        entry.as_ptr().cast::<c_char>(),
+                        target.as_ptr().cast::<c_char>(),
                         0,
                         0,
-                        &mut code,
-                        &mut errs,
+                        &raw mut code,
+                        &raw mut errs,
                     )
                 };
 
@@ -214,7 +233,7 @@ impl Compiler {
                     // Dump the compiler's error blob so the message is visible.
                     if !errs.is_null() {
                         let err_path =
-                            out_dir.join(format!("{}_{}_{}_errmsg.txt", stem, stage, variant));
+                            out_dir.join(format!("{stem}_{stage}_{variant}_errmsg.txt"));
                         let ew = wide(&err_path);
                         if unsafe { (self.write_blob)(errs, ew.as_ptr(), 1) } == S_OK {
                             if let Ok(b) = fs::read(&err_path) {
@@ -228,8 +247,7 @@ impl Compiler {
                 let whr = unsafe { (self.write_blob)(code, wide(&out_path).as_ptr(), 1) };
                 if whr != S_OK {
                     return Err(format!(
-                        "D3DWriteBlobToFile {} {} [{}] hr=0x{:08x}",
-                        stage, target_s, variant, whr
+                        "D3DWriteBlobToFile {stage} {profile} [{variant}] hr=0x{whr:08x}"
                     ));
                 }
 
@@ -245,7 +263,7 @@ impl Compiler {
 
                 produced.push(BlobInfo {
                     stage,
-                    target: target_s,
+                    target: profile,
                     variant,
                     bytes: bytes.len(),
                     path: out_path,
