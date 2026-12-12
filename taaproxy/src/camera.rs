@@ -1170,6 +1170,7 @@ pub unsafe fn advance_frame() {
 ///
 /// # Safety
 /// the shared section. `shared()` maps it on first call and it outlives every reader; the function only touches fixed-offset words in it.
+#[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
 pub unsafe fn set_size_shared(w: u32, h: u32) {
     if let Some(p) = shared() {
         write_f32(p, OFF_WH, w as f32);

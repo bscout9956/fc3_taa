@@ -397,6 +397,7 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
     });
 }
 
+#[allow(clippy::cast_precision_loss)]  // frame times and display sizes are bounded, exact in f32
 unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     drain_messages();
 
@@ -1704,6 +1705,7 @@ fn apply_resolve_mode(idx: usize) {
     cfg::set_diag_mode(code);
 }
 
+#[allow(clippy::cast_precision_loss)]  // showdepth is a small bounded config float
 fn isolation_section(ui: &Ui) {
     // Sits here because it is about what reaches the screen, like the SHOWDEPTH
     // selector below — not because it has anything to do with TAA isolation.

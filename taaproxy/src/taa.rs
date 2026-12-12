@@ -453,6 +453,7 @@ struct TaaParams {
 }
 
 impl TaaParams {
+    #[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
     fn new(w: u32, h: u32) -> TaaParams {
         TaaParams {
             // Identity until stage 2b feeds the game's real matrices. The shader
@@ -3535,6 +3536,7 @@ impl ProbeVerdict {
     /// real 1280x720 scene depth read 70648 distinct values with 46% off-mode,
     /// while cleared attachments read 1 or 2 distinct values.
     #[must_use]
+    #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
     pub fn writes_depth(&self) -> bool {
         if self.sampled == 0 || self.distinct < DEPTH_MIN_DISTINCT {
             return false;
@@ -3550,6 +3552,7 @@ const DEPTH_MIN_DISTINCT: usize = 32;
 
 #[allow(clippy::many_single_char_names)]  // w/h are conventional width/height; short names in the dense readback loop
 #[allow(clippy::cast_sign_loss)]  // qi is a literal quad index in 0..=3
+#[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
 unsafe fn readback_stats(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -3833,6 +3836,7 @@ unsafe fn readback_stats(
 /// through a same-format staging copy. Same bounded, delayed, mapped-once readback the
 /// other diagnostics use -- no synchronous per-pixel work in the render path.
 #[allow(clippy::many_single_char_names)]  // w/h conventional dimensions; r/g/b are conventional color components
+#[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
 unsafe fn readback_reason_hist(
     dev: *mut c_void,
     ctx: *mut c_void,
@@ -5010,6 +5014,7 @@ unsafe fn bind_vb_il(ctx: *mut c_void, vb: *mut c_void, il: *mut c_void) -> bool
 /// pixel of a Draw while leaving `ClearRenderTargetView` untouched, which is
 /// exactly the "clear paints, draw does not" symptom being chased here.
 #[allow(clippy::cast_possible_wrap)]  // viewport dimensions are screen-bounded, far below i32::MAX
+#[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
 unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
     let v = vt(ctx);
     let vp = Viewport {
