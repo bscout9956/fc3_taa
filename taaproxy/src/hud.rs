@@ -1494,6 +1494,7 @@ thread_local! {
 
 /// Run `f` against the UI's editable state, seeding it from cfg the first time.
 #[allow(clippy::cast_sign_loss)]  // showdepth is a small non-negative config float, bounded by clamp(0, 5)
+#[allow(clippy::cast_possible_wrap)]  // bounded config values fit comfortably in i32
 fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
     UI_STATE.with(|s| {
         let mut s = s.borrow_mut();

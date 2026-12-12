@@ -87,6 +87,7 @@ fn forward(name: &str, dll: &str) -> *mut c_void {
 // HRESULT D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
 //   const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**)
 #[no_mangle]
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 pub unsafe extern "system" fn D3D11CreateDevice(
     p_adapter: *mut c_void,
     driver_type: i32,
@@ -125,6 +126,7 @@ pub unsafe extern "system" fn D3D11CreateDevice(
 // HRESULT D3D11CreateDeviceAndSwapChain(..., DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
 //   ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**)
 #[no_mangle]
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 pub unsafe extern "system" fn D3D11CreateDeviceAndSwapChain(
     p_adapter: *mut c_void,
     driver_type: i32,

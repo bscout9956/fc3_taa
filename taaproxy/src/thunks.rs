@@ -1170,6 +1170,7 @@ unsafe fn adopt_swapchain(sc: *mut c_void) {
     log::info!("factory CreateSwapChain -> sc={sc:p}");
 }
 
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     this: *mut c_void,
     p_device: *mut c_void,

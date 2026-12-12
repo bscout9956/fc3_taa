@@ -5009,6 +5009,7 @@ unsafe fn bind_vb_il(ctx: *mut c_void, vb: *mut c_void, il: *mut c_void) -> bool
 /// intermediate call can clobber them. A degenerate scissor rect clips every
 /// pixel of a Draw while leaving `ClearRenderTargetView` untouched, which is
 /// exactly the "clear paints, draw does not" symptom being chased here.
+#[allow(clippy::cast_possible_wrap)]  // viewport dimensions are screen-bounded, far below i32::MAX
 unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
     let v = vt(ctx);
     let vp = Viewport {
@@ -5785,6 +5786,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
     fn hr_name_is_the_twos_complement_32bit_hex_form() {
         // hr_name is a formatter, not a name table: HRESULT is i32 and the log
         // shows the canonical 32-bit two's-complement hex — "0x" prefix,

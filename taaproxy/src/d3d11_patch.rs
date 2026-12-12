@@ -39,6 +39,7 @@ type CreateDeviceScFn = unsafe extern "system" fn(
     *mut *mut c_void, *mut *mut c_void, *mut u32, *mut *mut c_void,
 ) -> HRESULT;
 
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 unsafe extern "system" fn thunk_d3d11_create_device(
     p_adapter: *mut c_void,
     driver_type: i32,
@@ -69,6 +70,7 @@ unsafe extern "system" fn thunk_d3d11_create_device(
     hr
 }
 
+#[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
 unsafe extern "system" fn thunk_d3d11_create_device_and_swap_chain(
     p_adapter: *mut c_void,
     driver_type: i32,
