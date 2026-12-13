@@ -107,9 +107,9 @@ Texture2D gRing2 : register(t5);
 
 // Point: current frame, depth, and the 3x3 neighbourhood gather.
 SamplerState gPointClamp : register(s0);
-// Linear: history only. The jitter is a 2x2 grid at +-0.25 px, so consecutive samples
-// land half a pixel apart; point-sampling history there rounds every one to a single
-// texel and discards the sub-pixel information the jitter exists to collect.
+// Linear: history only. The jitter offsets (rook 2x2 at +-0.25 px, or Halton(2,3)
+// across the pixel) are sub-pixel; point-sampling history there rounds every sample
+// to a single texel and discards the sub-pixel information the jitter exists to collect.
 SamplerState gLinearClamp : register(s1);
 
 struct VSOut

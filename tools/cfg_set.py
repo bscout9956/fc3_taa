@@ -9,8 +9,8 @@ return NULL with no useful error, which is what made external writes look
 impossible earlier.
 
 Layout (taaproxy/src/cfg.rs): MAGIC=0, FLAGS_A=4 (u32 bitfield),
-SHOWDEPTH=12 (f32 bits), HW=20, DT=24, POSW=28 (f32 bits), LOGBUDGET=56,
-COUNTER_GEN=80.
+SHOWDEPTH=12 (f32 bits), HW=20, DT=24, POSW=28 (f32 bits), JPAT=32 (u32:
+0=rook, 1=halton), LOGBUDGET=56, COUNTER_GEN=80.
 FLAGS_A bits: B_TAA=1, B_CAM=256, B_JITTER=1024, B_CYCLIC=131072,
 B_CRASHLOG=1048576.
 
@@ -19,6 +19,7 @@ Usage:
   cfg_set.py setbits <hex-or-dec>     # OR these bits into FLAGS_A
   cfg_set.py clrbits <hex-or-dec>     # clear these bits from FLAGS_A
   cfg_set.py showdepth <n>            # SHOWDEPTH mode as a float
+  cfg_set.py jpat <rook|halton|0|1>   # jitter pattern
 """
 import ctypes
 import struct
@@ -29,6 +30,7 @@ SHM_SIZE = 1024
 OFF_MAGIC = 0
 OFF_FLAGS_A = 4
 OFF_SHOWDEPTH = 12
+OFF_JPAT = 32
 MAGIC = 0x46434366
 
 
@@ -60,8 +62,9 @@ def main() -> int:
         hw = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + 20))[0]
         dt = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + 24))[0]
         posw = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + 28))[0]
+        jpat = words[OFF_JPAT // 4]
         print(f"FLAGS_A={flags:#06x} SHOWDEPTH={showdepth} HW={hw} DT={dt} POSW={posw} "
-              f"LOGBUDGET={words[56 // 4]}")
+              f"JPAT={'halton' if jpat == 1 else 'rook'} LOGBUDGET={words[56 // 4]}")
         names = {1: "TAA", 256: "CAM", 1024: "JITTER", 131072: "CYCLIC", 1048576: "CRASHLOG"}
         on = [n for b, n in names.items() if flags & b]
         print("set:", ", ".join(on) if on else "(none)")
@@ -80,6 +83,15 @@ def main() -> int:
         val = float(sys.argv[2])
         ctypes.memmove(p + OFF_SHOWDEPTH, struct.pack("<f", val), 4)
         print(f"SHOWDEPTH={val}")
+        return 0
+    if cmd == "jpat":
+        arg = sys.argv[2].strip().lower()
+        val = {"rook": 0, "0": 0, "halton": 1, "1": 1}.get(arg)
+        if val is None:
+            print(f"unknown jpat {arg!r} - use rook|halton|0|1")
+            return 1
+        words[OFF_JPAT // 4] = val
+        print(f"JPAT={'halton' if val else 'rook'}")
         return 0
     print(__doc__)
     return 1

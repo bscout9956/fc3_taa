@@ -60,6 +60,8 @@ pub const OFF_SHOWDEPTH: usize = 12; // f32 bits
 const OFF_HW: usize = 20; // f32 bits
 const OFF_DT: usize = 24; // f32 bits
 const OFF_POSW: usize = 28; // f32 bits
+/// Jitter pattern selector (`JPAT_*`), u32.
+const OFF_JPAT: usize = 32;
 const OFF_LOGBUDGET: usize = 56;
 /// Bumped by the HUD whenever the log budget changes, so the logger re-opens
 /// its line counter ("start a fresh capture" applies to the log as well).
@@ -79,6 +81,21 @@ pub const B_CYCLIC: u32 = 1 << 17;
 /// Off by default; `FC3_TAA_CRASHLOG=1` enables it. Intended for the
 /// `diagnostic` cargo profile (release + debug info), see Cargo.toml.
 pub const B_CRASHLOG: u32 = 1 << 20;
+/// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, the persistent-map
+/// and UpdateSubresource probes, and the per-hook discovery lines (`omset_rt#`,
+/// `dsvcreate#`, …). Pure observability — gating it off removes the periodic
+/// full-map scans and histogram churn from the render thread (the periodic
+/// stutter the frame-time graph exists to show) without losing any functional
+/// path. Off by default; `FC3_TAA_DIAG=1` enables it, and the HUD's Logging
+/// tab toggles it at runtime.
+pub const B_DIAG: u32 = 1 << 11;
+
+// Jitter pattern values (OFF_JPAT). Rook is the default: the historical 2x2
+// grid at +-0.25 px. Halton samples the unit pixel with a low-discrepancy
+// (2,3) sequence instead. `FC3_TAA_JPAT` seeds it at startup; the HUD's TAA
+// tab switches it at runtime.
+pub const JPAT_ROOK: u32 = 0;
+pub const JPAT_HALTON: u32 = 1;
 
 struct CfgPtr(*mut u8);
 unsafe impl Send for CfgPtr {}
@@ -102,11 +119,13 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     // supplies the view-projection the reprojection needs -- no camera, no VP,
     // the resolve stays mode=off). FC3_TAA=0, FC3_TAA_JITTER=0 or FC3_TAA_CAM=0
     // disables any. CYCLIC defaults OFF so the EMA resolve is untouched until
-    // the mode is verified.
+    // the mode is verified. DIAG defaults OFF: its periodic scans are the
+    // render-thread spikes the frame-time graph exists to show.
     if env_ne0("FC3_TAA", true) { flags |= B_TAA; }
     if env_ne0("FC3_TAA_CAM", true) { flags |= B_CAM; }
     if env_ne0("FC3_TAA_JITTER", true) { flags |= B_JITTER; }
     if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
+    if env_ne0("FC3_TAA_DIAG", false) { flags |= B_DIAG; }
     if env_eq1("FC3_TAA_CRASHLOG") { flags |= B_CRASHLOG; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
@@ -123,6 +142,10 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     // which decoded 715k cameras at posw=0.2). TAA_AUDIT.md §5.
     w[OFF_DT / 4] = env_f32("FC3_TAA_DT").unwrap_or(0.2).to_bits();
     w[OFF_POSW / 4] = env_f32("FC3_TAA_POSW").unwrap_or(0.2).to_bits();
+    w[OFF_JPAT / 4] = std::env::var("FC3_TAA_JPAT")
+        .ok()
+        .and_then(|v| parse_jpat(&v))
+        .unwrap_or(JPAT_ROOK);
     w[OFF_LOGBUDGET / 4] = env_u32("FC3_TAA_LOGBUDGET").unwrap_or(200_000);
     w[OFF_COUNTER_GEN / 4] = 0;
     w
@@ -147,6 +170,16 @@ fn parse_f32(v: &str) -> Option<f32> {
 
 fn parse_u32(v: &str) -> Option<u32> {
     v.parse().ok()
+}
+
+/// Jitter pattern name or index. Empty means the default (rook), so an
+/// unset `FC3_TAA_JPAT` parses like "rook".
+fn parse_jpat(v: &str) -> Option<u32> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "" | "rook" | "0" => Some(JPAT_ROOK),
+        "halton" | "1" => Some(JPAT_HALTON),
+        _ => None,
+    }
 }
 
 /// History weight is clamped to [0,1] everywhere it enters the section (env
@@ -279,6 +312,7 @@ fn log_defaults_line() {
     if !flag(B_TAA) { parts.push("taa=0".into()); }
     if !flag(B_CAM) { parts.push("cam=0".into()); }
     if !flag(B_JITTER) { parts.push("jitter=0".into()); }
+    if word(OFF_JPAT) != JPAT_ROOK { parts.push("jpat=halton".into()); }
     if flag(B_CYCLIC) { parts.push("cyclic=1".into()); }
     if flag(B_CRASHLOG) { parts.push("crashlog=1".into()); }
     let sd = rd_f32(OFF_SHOWDEPTH);
@@ -310,10 +344,21 @@ pub fn cyclic() -> bool { flag(B_CYCLIC) }
 /// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
+/// Diagnostics on/off (`B_DIAG`): ml/probe/discovery log machinery.
+#[must_use]
+pub fn diag() -> bool { flag(B_DIAG) }
 #[must_use]
 pub fn cam_watch() -> bool { flag(B_CAM) }
 #[must_use]
 pub fn jitter() -> bool { flag(B_JITTER) }
+/// Jitter pattern selector: `JPAT_ROOK` or `JPAT_HALTON` (`OFF_JPAT`).
+#[must_use]
+pub fn jitter_pattern() -> u32 { word(OFF_JPAT) }
+/// The pattern name for logs and the HUD combo.
+#[must_use]
+pub fn jitter_pattern_name() -> &'static str {
+    if jitter_pattern() == JPAT_HALTON { "halton" } else { "rook" }
+}
 
 #[must_use]
 pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
@@ -363,7 +408,13 @@ pub fn set_taa_enabled(v: bool) {
 
 pub fn set_cam_watch(v: bool) { set_flag(B_CAM, v); log::info!("cfg: cam = {v}"); }
 pub fn set_jitter(v: bool) { set_flag(B_JITTER, v); log::info!("cfg: jitter = {v}"); }
+pub fn set_jitter_pattern(v: u32) {
+    let v = if v == JPAT_HALTON { JPAT_HALTON } else { JPAT_ROOK };
+    set_word(OFF_JPAT, v);
+    log::info!("cfg: jpat = {}", if v == JPAT_HALTON { "halton" } else { "rook" });
+}
 pub fn set_cyclic(v: bool) { set_flag(B_CYCLIC, v); log::info!("cfg: cyclic = {v}"); }
+pub fn set_diag_enabled(v: bool) { set_flag(B_DIAG, v); log::info!("cfg: diag = {v}"); }
 
 pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log::info!("cfg: showdepth = {v}"); }
 
@@ -547,5 +598,31 @@ mod tests {
         assert!(parse_skip_hooks("").is_empty());
         assert!(parse_skip_hooks(",,,").is_empty());
         assert_eq!(parse_skip_hooks("Map"), vec!["Map".to_string()]);
+    }
+
+    #[test]
+    fn jpat_accepts_names_and_indices_case_insensitively() {
+        assert_eq!(parse_jpat(""), Some(JPAT_ROOK));
+        assert_eq!(parse_jpat("rook"), Some(JPAT_ROOK));
+        assert_eq!(parse_jpat(" ROOK "), Some(JPAT_ROOK));
+        assert_eq!(parse_jpat("0"), Some(JPAT_ROOK));
+        assert_eq!(parse_jpat("halton"), Some(JPAT_HALTON));
+        assert_eq!(parse_jpat("Halton"), Some(JPAT_HALTON));
+        assert_eq!(parse_jpat("1"), Some(JPAT_HALTON));
+        assert_eq!(parse_jpat("blue"), None);
+        assert_eq!(parse_jpat("2"), None);
+    }
+
+    #[test]
+    fn flag_bits_do_not_overlap() {
+        // Every B_* bit lands in the same FLAGS_A word; a duplicate allocation
+        // would make two toggles flip each other. B_DIAG (1<<11) was checked
+        // free against every existing bit when it was added.
+        let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_CRASHLOG];
+        for (i, a) in bits.iter().enumerate() {
+            for b in &bits[i + 1..] {
+                assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");
+            }
+        }
     }
 }

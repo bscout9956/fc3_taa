@@ -22,11 +22,24 @@ use crate::hooks::{
     ORIG_SET_VIEWPORTS, ORIG_UNMAP, ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
 };
 use crate::{
-    camera, cap_clear_set, cb_note_bind, cb_seen, cl, clt, crashlog, gamestate, hud,
-    Ptr, region_readable, res_byte_width, taa, LAST_DSV, HRESULT,
+    camera, cap_clear, cap_clear_set, cb_note_bind, cb_seen, cfg, cl, clt, crashlog, gamestate,
+    hud, Ptr, region_readable, res_byte_width, taa, LAST_DSV, HRESULT,
 };
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
+
+// Per-stage microseconds of the last completed present, for the HUD's
+// performance readout. Measured only while the HUD is visible (one relaxed
+// load otherwise), so a closed HUD pays no clock reads. `stage_taa_us` covers
+// the whole of `taa::on_present` — resolve, depth tracker and markers — not
+// the resolve alone.
+static STAGE_TAA_US: AtomicU64 = AtomicU64::new(0);
+static STAGE_HUD_US: AtomicU64 = AtomicU64::new(0);
+static STAGE_PRESENT_US: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn stage_taa_us() -> u64 { STAGE_TAA_US.load(Ordering::Relaxed) }
+pub(crate) fn stage_hud_us() -> u64 { STAGE_HUD_US.load(Ordering::Relaxed) }
+pub(crate) fn stage_present_us() -> u64 { STAGE_PRESENT_US.load(Ordering::Relaxed) }
 /// Unmaps skipped because the recorded width exceeds the readable mapping (stale
 /// `res_byte_width` cache after resource-address reuse).
 static BADMAP_N: AtomicU32 = AtomicU32::new(0);
@@ -36,6 +49,10 @@ static GETIMM_LOGGED: AtomicU32 = AtomicU32::new(0);
 static DEFERRED_LOGGED: AtomicU32 = AtomicU32::new(0);
 static OMSET_NONULL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static OMSET_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
+// Budget for the OMSetRTUAV change line — same rationale as thunk_omset_rt's
+// 4000-line cap: OM state changes churn thousands of times per second, and an
+// uncapped line per change floods the log from the render thread.
+static OMSETUAV_LOGGED: AtomicU32 = AtomicU32::new(0);
 // Map lines are logged once each; the menu run produced 12.9M of them (1.27 GB
 // log). The map_info record stays unconditional, only the log line is budgeted.
 static MAP_LOG_BUDGET: AtomicU32 = AtomicU32::new(50000);
@@ -154,20 +171,28 @@ pub(crate) unsafe extern "system" fn thunk_map(
     // the Unmap-time decode; record it whenever the map succeeded.
     if hr == 0 && !pp_data.is_null() {
         let data = *(pp_data);
-        map_info().lock().unwrap().insert(
-            p_resource as usize,
-            MapRec { data: Ptr(data), map_type },
-        );
-        unsafe {
-            ml_map(p_resource as usize, data, map_type);
-            ml_summary();
-        }
-        let mb = MAP_LOG_BUDGET.load(Ordering::Relaxed);
-        if mb > 0 {
-            MAP_LOG_BUDGET.store(mb - 1, Ordering::Relaxed);
-            log::debug!(
-                "map res={p_resource:p} sub={sub_resource} type={map_type} flags={map_flags} data={data:p}"
-            );
+        // Cap-and-clear per the RES_MAP_CAP policy (lib.rs): persistently mapped
+        // buffers are removed only on Unmap, so without the cap this map grows
+        // with streaming churn — the unbounded-growth class that already aborted
+        // the process once (rust_oom via reserve_rehash on this path).
+        let mut g = map_info().lock().unwrap();
+        cap_clear(&mut g);
+        g.insert(p_resource as usize, MapRec { data: Ptr(data), map_type });
+        // Diagnostics only (B_DIAG): the lifecycle bookkeeping and the per-map
+        // line are pure observability, and at 15k-80k maps/s they are the
+        // periodic render-thread cost the frame-time graph shows.
+        if cfg::diag() {
+            unsafe {
+                ml_map(p_resource as usize, data, map_type);
+                ml_summary();
+            }
+            let mb = MAP_LOG_BUDGET.load(Ordering::Relaxed);
+            if mb > 0 {
+                MAP_LOG_BUDGET.store(mb - 1, Ordering::Relaxed);
+                log::debug!(
+                    "map res={p_resource:p} sub={sub_resource} type={map_type} flags={map_flags} data={data:p}"
+                );
+            }
         }
     }
     hr
@@ -176,6 +201,11 @@ pub(crate) unsafe extern "system" fn thunk_map(
 // ---------------------------------------------------------------------------
 // Map/Unmap lifecycle for shader-bound constant buffers
 // ---------------------------------------------------------------------------
+//
+// Entire section runs only when diagnostics are enabled (`cfg::diag`, B_DIAG /
+// `FC3_TAA_DIAG=1`, HUD Logging tab): at 15k-80k maps/s the bookkeeping and its
+// periodic summary are a render-thread cost, and the section exists to answer a
+// one-off investigation question, not to serve the resolve.
 //
 // One question only: does Unmap fire once the game is up, or does the resource stay
 // mapped? The persistent-map probe found the camera resource still in `map_info()` on
@@ -227,6 +257,9 @@ unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
     let Ok(mut g) = maplife().lock() else {
         return;
     };
+    // Cap-and-clear per the RES_MAP_CAP policy, same rationale as MAP_INFO:
+    // resource addresses churn and this map is never cleared otherwise.
+    cap_clear(&mut g);
     let e = g.entry(res).or_insert_with(MapLife::default);
     e.maps += 1;
     ML_MAPS.fetch_add(1, Ordering::Relaxed);
@@ -374,10 +407,18 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
 ) {
     clt!("enter Unmap this={:p} res={:p} sub={sub_resource}", this, p_resource);
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
-    if camera::watch_enabled() && PROBE_SCAN.fetch_add(1, Ordering::Relaxed).is_multiple_of(20000) {
+    // Diagnostics only (B_DIAG). The persistent-map scan walks the whole
+    // MAP_INFO table every 20 000 Unmaps (~every 0.3 s in-world) — a render-thread
+    // spike. Caveat: with diagnostics off, a camera buffer that is mapped once and
+    // never unmapped is never decoded here; in-world evidence (CURRENT-ISSUES.md
+    // s82) says the camera arrives via UpdateSubresource, so the functional decode
+    // below is unaffected, and TAA degrades gracefully to jitter-only without it.
+    if cfg::diag() && camera::watch_enabled()
+        && PROBE_SCAN.fetch_add(1, Ordering::Relaxed).is_multiple_of(20000)
+    {
         unsafe { probe_persistent() };
     }
-    if camera::watch_enabled() {
+    if cfg::diag() && camera::watch_enabled() {
         unsafe { ml_unmap(p_resource as usize) };
     }
     // The camera watch needs only the mapped pointer, which is still valid here
@@ -394,12 +435,14 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
             // The first twelve all landed before the first present, so a plain budget
             // hides every in-world skip. Report the running count instead: the rate says
             // whether this path is carrying anything once the game is up.
-            let n = PROBE_NOSIZE.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 12 || n.is_multiple_of(500) {
-                log::debug!(
-                    "probe: unmap res={:p} type={} skipped, width unknown, skip #{}",
-                    p_resource, r.map_type, n
-                );
+            if cfg::diag() {
+                let n = PROBE_NOSIZE.fetch_add(1, Ordering::Relaxed) + 1;
+                if n <= 12 || n.is_multiple_of(500) {
+                    log::debug!(
+                        "probe: unmap res={:p} type={} skipped, width unknown, skip #{}",
+                        p_resource, r.map_type, n
+                    );
+                }
             }
             // Collapsing would reindent a 60-line diagnostic block; kept split for readability.
             #[allow(clippy::collapsible_if)]
@@ -415,7 +458,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // unmapped in-world — the camera's own size — while the decode counter
                     // stays frozen. So they arrive and are rejected. `note()` logs a
                     // rejection only once per resource, which hides exactly this case.
-                    if EXPLAIN_N.fetch_add(1, Ordering::Relaxed) < 30 {
+                    if cfg::diag() && EXPLAIN_N.fetch_add(1, Ordering::Relaxed) < 30 {
                         let sl: &[u8] =
                             unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
                         let why = camera::explain(sl);
@@ -443,7 +486,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
                     if matches!(map_kind, 2..=5) {
                         camera::patch_jitter(p_resource as usize, r.data.0 as usize, w);
-                    } else if !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
+                    } else if cfg::diag() && !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
                         // A camera arriving through a read-only map would be silently
                         // un-jittered, so make that visible rather than leaving it as a
                         // puzzle about why the offset never lands.
@@ -453,7 +496,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                             p_resource, r.map_type
                         );
                     }
-                    } else {
+                    } else if cfg::diag() {
                         let n = BADMAP_N.fetch_add(1, Ordering::Relaxed) + 1;
                         if n <= 12 || n.is_multiple_of(500) {
                             log::debug!(
@@ -503,18 +546,22 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     // whether this thunk fires at all, and LAST_DSV staying null was ambiguous
     // between "never called" and "shared section broken".
     if p_dsv.is_null() {
-        let k = OMSET_NULL_LOGGED.fetch_add(1, Ordering::Relaxed);
-        if k < 10 {
-            log::info!("omset_rt-null#{k} this={this:p} num={num_views} prev={last:p}");
+        if cfg::diag() {
+            let k = OMSET_NULL_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 10 {
+                log::info!("omset_rt-null#{k} this={this:p} num={num_views} prev={last:p}");
+            }
         }
     } else {
         crate::camera::publish_dsv_nonnull(p_dsv);
-        let k = OMSET_NONULL_LOGGED.fetch_add(1, Ordering::Relaxed);
-        // High cap on purpose: the in-world bind sequence is the evidence for which
-        // attachment the scene draws into, and a 40-line budget was exhausted at
-        // world load before any in-world bind was ever logged.
-        if k < 4000 {
-            log::info!("omset_rt#{k} this={this:p} num={num_views} dsv={p_dsv:p} prev={last:p}");
+        if cfg::diag() {
+            let k = OMSET_NONULL_LOGGED.fetch_add(1, Ordering::Relaxed);
+            // High cap on purpose: the in-world bind sequence is the evidence for which
+            // attachment the scene draws into, and a 40-line budget was exhausted at
+            // world load before any in-world bind was ever logged.
+            if k < 4000 {
+                log::info!("omset_rt#{k} this={this:p} num={num_views} dsv={p_dsv:p} prev={last:p}");
+            }
         }
     }
     f(this, num_views, pp_rtvs, p_dsv);
@@ -570,10 +617,13 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     if last != p_dsv {
         crate::taa::snapshot_dsv(this, last);
     }
-    if p_dsv != last && !p_dsv.is_null() {
-        log::info!(
-            "omset_rt_uav numRTV={num_rtvs} dsv={p_dsv:p} uavStart={uav_start} numUAV={num_uavs} prev={last:p}"
-        );
+    if cfg::diag() && p_dsv != last && !p_dsv.is_null() {
+        let k = OMSETUAV_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 4000 {
+            log::info!(
+                "omset_rt_uav#{k} numRTV={num_rtvs} dsv={p_dsv:p} uavStart={uav_start} numUAV={num_uavs} prev={last:p}"
+            );
+        }
     }
     f(this, num_rtvs, pp_rtvs, p_dsv, uav_start, num_uavs, pp_uavs, p_uav_initial_counts);
     clt!("exit OMSetRTUAV");
@@ -598,7 +648,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
         // The main viewport feeds the per-depth-stencil stats.
         let vp0: [f32; 6] = unsafe { std::ptr::read(p_viewports.cast::<[f32; 6]>()) };
         crate::reshade_depth::on_viewport(this, vp0[2] as u32, vp0[3] as u32);
-        if seen_vp((arr, num_viewports)) {
+        if cfg::diag() && seen_vp((arr, num_viewports)) {
             let mut s = format!("set_viewports n={num_viewports}");
             for i in 0..n {
                 let vp: [f32; 6] = unsafe { std::ptr::read(p_viewports.add(i * 6).cast::<[f32; 6]>()) };
@@ -643,7 +693,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             && cb_seen().lock().is_ok_and(|s| s.contains(&(p_dst_resource as usize)))
         {
             // A probe that never fires proves nothing, so record that it ran.
-            if PROBE_USR_SEEN.fetch_add(1, Ordering::Relaxed) < 6 {
+            if cfg::diag() && PROBE_USR_SEEN.fetch_add(1, Ordering::Relaxed) < 6 {
                 log::info!(
                     "probe: usr candidate res={p_dst_resource:p} bound={bound:?} row={src_row_pitch}"
                 );
@@ -653,7 +703,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
             // UpdateSubresource delivery would have looked like "no camera anywhere"
             // rather than "camera arriving by a path the probe stopped watching".
             let n_seen = PROBE_USR.fetch_add(1, Ordering::Relaxed);
-            if n_seen == 4096 {
+            if cfg::diag() && n_seen == 4096 {
                 log::info!("probe: usr budget exhausted; sampling 1/64 thereafter");
             }
             if n_seen < 4096 || n_seen.is_multiple_of(64) {
@@ -699,8 +749,10 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
                     s.insert(cb as usize);
                 }
                 cb_note_bind(cb as usize);
-                let slot = (start_slot + i) as usize;
-                unsafe { ml_bind(cb as usize, 2, slot as u32) };
+                if cfg::diag() {
+                    let slot = (start_slot + i) as usize;
+                    unsafe { ml_bind(cb as usize, 2, slot as u32) };
+                }
             }
         }
     }
@@ -735,8 +787,10 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
                     s.insert(cb as usize);
                 }
                 cb_note_bind(cb as usize);
-                let slot = (start_slot + i) as usize;
-                unsafe { ml_bind(cb as usize, 1, slot as u32) };
+                if cfg::diag() {
+                    let slot = (start_slot + i) as usize;
+                    unsafe { ml_bind(cb as usize, 1, slot as u32) };
+                }
             }
         }
     }
@@ -760,6 +814,10 @@ pub(crate) unsafe extern "system" fn thunk_present(
     clt!("enter Present sc={:p} n={n} sync={sync_interval} flags={flags}", this);
     // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
     // read the back buffer and write the result back into it before DXGI takes it.
+    // Stage timing for the HUD's performance readout: six clock reads, and only
+    // while the HUD is open — a closed present pays one relaxed load.
+    let perf = hud::HUD_VISIBLE.load(Ordering::Relaxed);
+    let t0 = if perf { crate::now_us() } else { 0 };
     taa::on_present(this);
     // Publish where the game is (main menu vs world) into the shared section, so an
     // external automation harness can read it without opening the game. Throttled:
@@ -770,8 +828,16 @@ pub(crate) unsafe extern "system" fn thunk_present(
     }
     // The HUD goes after the resolve and before the original Present, so it lands
     // on top of the resolved output rather than under it.
+    let t1 = if perf { crate::now_us() } else { 0 };
     unsafe { hud::render_frame(this) };
+    let t2 = if perf { crate::now_us() } else { 0 };
     let hr = f(this, sync_interval, flags);
+    if perf {
+        let end = crate::now_us();
+        STAGE_TAA_US.store(t1.saturating_sub(t0), Ordering::Relaxed);
+        STAGE_HUD_US.store(t2.saturating_sub(t1), Ordering::Relaxed);
+        STAGE_PRESENT_US.store(end.saturating_sub(t2), Ordering::Relaxed);
+    }
     clt!("exit Present hr={hr:#x}");
     hr
 }
@@ -1103,10 +1169,12 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     }
     clt!("exit CreateDepthStencilView hr={:#x} dsv={:p}", hr,
         if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv });
-    let k = DSVCREATE_LOGGED.fetch_add(1, Ordering::Relaxed);
-    if k < 24 {
-        let dsv = if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv };
-        log::info!("dsvcreate#{k} res={p_resource:p} hr={hr:#x} dsv={dsv:p}");
+    if cfg::diag() {
+        let k = DSVCREATE_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 24 {
+            let dsv = if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv };
+            log::info!("dsvcreate#{k} res={p_resource:p} hr={hr:#x} dsv={dsv:p}");
+        }
     }
     hr
 }
@@ -1197,10 +1265,12 @@ pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx
         if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx });
     if !pp_ctx.is_null() {
         let ctx = *pp_ctx;
-        let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
-        if k < 20 {
-            let vt = if ctx.is_null() { std::ptr::null_mut() } else { *ctx.cast::<*mut c_void>() };
-            log::info!("getimmctx#{k} dev={this:p} ctx={ctx:p} vt={vt:p}");
+        if cfg::diag() {
+            let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 20 {
+                let vt = if ctx.is_null() { std::ptr::null_mut() } else { *ctx.cast::<*mut c_void>() };
+                log::info!("getimmctx#{k} dev={this:p} ctx={ctx:p} vt={vt:p}");
+            }
         }
         ensure_obs_hooks(ctx);
     }
@@ -1218,10 +1288,12 @@ pub(crate) unsafe extern "system" fn thunk_create_deferred(
         std::mem::transmute(ORIG_CREATE_DEFERRED.load(Ordering::Relaxed));
     let hr = f(this, flags, pp_ctx);
     clt!("exit CreateDeferredContext hr={hr:#x}");
-    let k = DEFERRED_LOGGED.fetch_add(1, Ordering::Relaxed);
-    if k < 20 {
-        let ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
-        log::info!("deferred#{k} dev={this:p} flags={flags} hr={hr:#x} ctx={ctx:p}");
+    if cfg::diag() {
+        let k = DEFERRED_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 20 {
+            let ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
+            log::info!("deferred#{k} dev={this:p} flags={flags} hr={hr:#x} ctx={ctx:p}");
+        }
     }
     if hr == 0 && !pp_ctx.is_null() {
         ensure_obs_hooks(*pp_ctx);
@@ -1478,9 +1550,11 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
     p_command_list: *mut c_void,
 ) {
     let n = ECL_SEEN.fetch_add(1, Ordering::Relaxed);
-    let k = ECL_LOGGED.fetch_add(1, Ordering::Relaxed);
-    if k < 5 {
-        log::info!("ecl#{n} ctx={this:p} list={p_command_list:p}");
+    if cfg::diag() {
+        let k = ECL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 5 {
+            log::info!("ecl#{n} ctx={this:p} list={p_command_list:p}");
+        }
     }
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
         std::mem::transmute(ORIG_EXECUTE_COMMAND_LIST.load(Ordering::Relaxed));
@@ -1502,7 +1576,7 @@ pub(crate) unsafe extern "system" fn thunk_om_set_dss(this: *mut c_void, dss: *m
     LAST_DSS.store(dss, Ordering::Relaxed);
     clt!("enter OMSetDepthStencilState this={:p} dss={:p} dss_out={:p} stencil_ref={stencil_ref}",
         this, dss, prev);
-    if dss != prev {
+    if cfg::diag() && dss != prev {
         let k = DSS_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 40 {
             log::info!("omset_dss#{k} dss={dss:p} prev={prev:p} stencil_ref={stencil_ref}");

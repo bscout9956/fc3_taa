@@ -252,3 +252,15 @@ from AGENTS.md). Any step that cannot meet this is not done.
   **Decided (2026-12-10 interview):** archive them to `research/` — keep the record and the code.
 - How much of the 3,559-line `TAA_MOD_NOTES.md` is still live vs superseded by
   `CURRENT-ISSUES.md`? Needs a pass before any doc merge.
+## 7. Control HUD layout redesign (2026-12-13)
+
+Four vision-driven rounds (baseline, structure, instruments, coherence) refined the ImGui
+control HUD in `taaproxy/src/hud.rs` — UI section only, no resolve/depth logic. Outcome:
+always-visible labelled status strip, one label-left/control-right row grammar, grouped
+accent-header sections, content-sized window, selected-vs-hover tab states, hover tooltips on
+cryptic knobs, fixed-scale frame-time plot with fps, one soft chrome language (rounding +
+spacing pass), ASCII-safe glyphs. Evidence and per-round rationale:
+`evidence/hud_refinement/round0/ … round3/` plus `evidence/hud_refinement/final/SUMMARY.md`.
+Final build md5 `9FE22BDD4FBB4926AE71736EBC25AB29`, verified live (no crash log, F10/tab
+interactivity, resolve counter climbing). `hud.rs` is now 2,012 lines (the §1 table's 2,017
+count is pinned to the 2026-12-10 survey and stays as surveyed).

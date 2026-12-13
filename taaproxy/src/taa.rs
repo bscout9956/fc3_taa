@@ -577,10 +577,11 @@ static PS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static VS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-/// Linear, for history only. The jitter pattern is a 2x2 grid at +-0.25 px, so
-/// consecutive samples sit half a pixel apart; point-sampling history at those offsets
-/// rounds each one to a single texel and throws away exactly the sub-pixel information
-/// the jitter exists to collect. Current frame and depth stay point-sampled.
+/// Linear, for history only. The jitter offsets (rook 2x2 at +-0.25 px, or
+/// Halton(2,3) across the pixel) are sub-pixel; point-sampling history at those
+/// offsets rounds each one to a single texel and throws away exactly the
+/// sub-pixel information the jitter exists to collect. Current frame and depth
+/// stay point-sampled.
 static SAMPLER_LINEAR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RS_CULL_NONE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static CB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -4256,10 +4257,11 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // per process, so no extra latch is needed.
     if n == 0 {
         log::info!(
-            "taa: [summary] depth_src={} depth_mode={} resolve=FULL jitter={} cyclic={} hw={} dt={} posw={} showdepth={}",
+            "taa: [summary] depth_src={} depth_mode={} resolve=FULL jitter={} jpat={} cyclic={} hw={} dt={} posw={} showdepth={}",
             "reshade",
             DEPTH_MODE.load(Ordering::Relaxed),
             crate::cfg::jitter(),
+            crate::cfg::jitter_pattern_name(),
             crate::cfg::cyclic(),
             crate::cfg::history_weight(),
             crate::cfg::depth_threshold(),

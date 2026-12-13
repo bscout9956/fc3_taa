@@ -7,7 +7,44 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
-> **2026-12-12 update (latest) — DEPTH DEBUG REGRESSION FIXED on `depth-select`: master's written-content capture/gate restored.**
+> **2026-12-13 update (latest) — Halton jitter pattern implemented on `feature/halton-jitter` (branch off `perf-static`).**
+>
+> **What was built.** `jitter_px()` keeps the 2x2 rook grid as the default; a new
+> `halton_px()` maps the Halton(2,3) van der Corput sequence to [-0.5, 0.5) px and
+> `jitter_px_sel()` dispatches between them per a new shared-section word
+> `JPAT` (`OFF_JPAT`=32, `JPAT_ROOK`=0 / `JPAT_HALTON`=1, `taaproxy/src/cfg.rs`).
+> Startup seed: `FC3_TAA_JPAT=rook|halton|0|1`. Runtime switch: the HUD's TAA tab
+> carries a "Jitter pattern" combo (next to the Jitter checkbox) and the status
+> strip shows `jpat <name>` on every tab. The `[summary]` line gained `jpat={}`.
+> `tools/cfg_set.py` learned `jpat <rook|halton>` and prints JPAT in `show`.
+> The shader needed no change — jitter reaches it as the `gJitterCur` uniform.
+> Tests: 4 new unit tests (radical-inverse values, determinism + bounds over
+> 1024 frames, pair distinctness over 4096 frames, rook unchanged) plus a
+> `parse_jpat` test; all 51 tests pass on the i686 target. Cyclic mode's box
+> average covers one 4-frame rook cycle; with halton it averages a partial
+> cycle (noted in the HUD tip).
+>
+> **Validated.** Clean `tools/build.ps1 -DeployGame` builds, deployed
+> `md5=A8D7430969E8C070A8A8F918DA489F11` (differs from previous, single
+> `d3d11.dll`, no stale `dxgi.dll`). In-game HUD evidence from the final build:
+> `evidence/halton/hud_rook.png` and `evidence/halton/hud_halton.png` — the
+> combo and the status strip track the pattern, flipped at runtime via
+> `cfg_set.py jpat halton`; the run log shows `jpat=rook` in the `[summary]`
+> line and `resolve=FULL`.
+>
+> **A/B captured (2026-12-13, after the operator cleared the Ubisoft gate).**
+> `evidence/halton/scene_rook.png` and `evidence/halton/scene_halton.png`:
+> same in-world room (loaded save, static camera), 2560x1440, rook shot then
+> `cfg_set.py jpat halton` then the halton shot. The resolve kept running
+> through the mid-run switch (`resolve #6000 … depth=true`), and the run's
+> `[summary]` line reads `resolve=FULL … jpat=rook` at startup. A still-frame
+> A/B shows no gross difference — the patterns differ in temporal sampling,
+> not in a single static frame. The earlier launch failure (game exits code 0
+> after a `taskkill /F`, the 2026-12-08 launcher/Ubisoft gate) cleared once the
+> operator re-authenticated; killing `UbisoftGameLauncher`/`UplayWebCore` and
+> the Steam `rungameid` route did not clear it on their own.
+
+> **2026-12-12 update — DEPTH DEBUG REGRESSION FIXED on `depth-select`: master's written-content capture/gate restored.**
 >
 > **What was restored.** `taaproxy/src/taa.rs`, `thunks.rs`, `hooks.rs` and `lib.rs` were taken
 > verbatim from master (`git checkout master -- …`), so the machinery the marker depends on is
