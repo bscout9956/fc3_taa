@@ -595,11 +595,9 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
                 arr[i * 6 + j] = vp[j].to_bits();
             }
         }
-        // ReShade path: the main viewport feeds the per-depth-stencil stats.
-        if crate::cfg::reshade_depth() {
-            let vp0: [f32; 6] = unsafe { std::ptr::read(p_viewports.cast::<[f32; 6]>()) };
-            crate::reshade_depth::on_viewport(this, vp0[2] as u32, vp0[3] as u32);
-        }
+        // The main viewport feeds the per-depth-stencil stats.
+        let vp0: [f32; 6] = unsafe { std::ptr::read(p_viewports.cast::<[f32; 6]>()) };
+        crate::reshade_depth::on_viewport(this, vp0[2] as u32, vp0[3] as u32);
         if seen_vp((arr, num_viewports)) {
             let mut s = format!("set_viewports n={num_viewports}");
             for i in 0..n {
@@ -792,13 +790,11 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
     let f: unsafe extern "system" fn(
         *mut c_void, *const taa::Tex2DDesc, *const c_void, *mut *mut c_void,
     ) -> HRESULT = std::mem::transmute(ORIG_CREATE_TEX2D.load(Ordering::Relaxed));
-    // ReShade path (`-reshade-depth`): rewrite depth-stencil creation descriptors
-    // to typeless + shader-resource bind (ReShade's `on_create_resource` D3D11
-    // branch) so the selected depth-stencil can be SRV'd directly, and record it
-    // in the tracker with the game's original descriptor. The classic candidate
-    // path is skipped while the switch is on; `probe_depth` is replaced by
-    // `reshade_depth::run` at present time.
-    if crate::cfg::reshade_depth() && !p_desc.is_null() {
+    // Rewrite depth-stencil creation descriptors to typeless + shader-resource
+    // bind (ReShade's `on_create_resource` D3D11 branch) so the selected
+    // depth-stencil can be SRV'd directly, and record it in the tracker with
+    // the game's original descriptor.
+    if !p_desc.is_null() {
         let orig = *p_desc;
         if let Some(rewritten) = crate::reshade_depth::rewrite_texture_desc(&orig) {
             let hr = f(this, &raw const rewritten, p_initial_data, pp_texture);
@@ -1076,12 +1072,12 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     clt!("enter CreateDepthStencilView this={:p} res={:p}", this, p_resource);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_DSV.load(Ordering::Relaxed));
-    // ReShade path: fix a default/typeless DSV view format to the typed
-    // depth-stencil format (ReShade's `on_create_resource_view`), so a view over
-    // the rewritten typeless depth resource gets a usable format. An explicit
-    // concrete format from the app passes through untouched.
+    // Fix a default/typeless DSV view format to the typed depth-stencil format
+    // (ReShade's `on_create_resource_view`), so a view over the rewritten
+    // typeless depth resource gets a usable format. An explicit concrete format
+    // from the app passes through untouched.
     let mut fixed_desc = [0u32; 8]; // D3D11_DEPTH_STENCIL_VIEW_DESC is 32 bytes.
-    let desc_arg: *const c_void = if crate::cfg::reshade_depth() && !p_desc.is_null() {
+    let desc_arg: *const c_void = if !p_desc.is_null() {
         std::ptr::copy_nonoverlapping(p_desc.cast::<u32>(), fixed_desc.as_mut_ptr(), 8);
         let fmt = fixed_desc[0];
         let typed = crate::reshade_depth::dsv_view_format(

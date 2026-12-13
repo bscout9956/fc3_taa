@@ -140,10 +140,6 @@ pub(crate) const OBJ_RELEASE: usize = 2;
 // ---------------------------------------------------------------------------
 
 const FMT_UNKNOWN: u32 = 0;
-const FMT_D32_FLOAT: u32 = 40;
-const FMT_R32_FLOAT: u32 = 41;
-const FMT_R32_UINT: u32 = 42;
-const FMT_D24_UNORM_S8_UINT: u32 = 45;
 // The SRV-compatible view format for a typeless D24S8 resource. D24_UNORM_S8_UINT
 // itself is *not* a shader-resource format, so probing it never works; this is the
 // one that does when the game created the buffer typeless.
@@ -714,8 +710,6 @@ static RESOLVES: AtomicU32 = AtomicU32::new(0);
 static SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
 static DEV_CTX_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-const DEPTH_PROBE_BUDGET: u32 = 30;
-
 static CLEAR_NO_RES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CLEAR_NOT_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 
@@ -760,7 +754,7 @@ static CAPTURED: AtomicU32 = AtomicU32::new(0);
 ///
 /// A depth texture is only readable as an SRV if it was created TYPELESS, so the
 /// format is logged rather than assumed; we keep the most recent single-sample
-/// candidate and let `probe_depth` find out whether it works.
+/// candidate and let the depth gate find out whether it works.
 /// Snapshot depth immediately before the game clears it.
 ///
 /// Every present-time probe found the depth resources uniform. That establishes the
@@ -1727,9 +1721,8 @@ pub(crate) unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
 }
 
 /// Publish a depth source for the resolve: the sample texture, its SRV, its
-/// dimensions and format. Used by the ReShade-style path (`reshade_depth.rs`),
-/// which selects the depth-stencil statistically instead of by candidate order;
-/// the classic `probe_depth` keeps its own inline updates. `tex` gets an owned
+/// dimensions and format. Used by `reshade_depth.rs`, which selects the
+/// depth-stencil statistically. `tex` gets an owned
 /// reference here, so the resolve can dereference it after the game releases it.
 ///
 /// # Safety
@@ -2081,115 +2074,6 @@ unsafe fn create_state_objects(dev: *mut c_void) -> bool {
     }
     CB.store(cb, Ordering::Relaxed);
     true
-}
-
-/// Try to get an SRV of the game's depth texture. Only TYPELESS depth formats
-/// can be read back, so this usually fails for a plain `D24_UNORM_S8_UINT` or
-/// `D32_FLOAT` buffer — that is expected, not an error.
-unsafe fn probe_depth(dev: *mut c_void, bw: u32, bh: u32) {
-    if DEPTH_MODE.load(Ordering::Relaxed) != 0 {
-        return;
-    }
-    // The pre-clear capture is preferred: the game's own depth texture reads cleared
-    // by the time Present runs, because the engine clears it a second time after the
-    // scene has written to it.
-    let using_capture =
-        CAPTURED.load(Ordering::Relaxed) != 0 && !CAPTURE_TEX.load(Ordering::Relaxed).is_null();
-    // Depth source selection: capture first (same-frame copy), then the held
-    // candidate, then every registered candidate; the first back-buffer-shaped one
-    // wins. Choosing on the most recent candidate alone is order-dependent -- FC3
-    // creates a half-resolution helper depth last under some loads, and the probe
-    // then called the whole run unusable while back-buffer-shaped candidates sat
-    // registered in DEPTH_ALL (2026-12-10 cold-start matrix: depth=undecided for
-    // every frame while 20 shaped candidates existed). DEPTH_ALL entries carry
-    // owned references, so the pointers stay valid for the probe to dereference.
-    let mut cands: Vec<(*mut c_void, u32, u32)> = Vec::new();
-    if using_capture {
-        let t = CAPTURE_TEX.load(Ordering::Relaxed);
-        cands.push((t, CAPTURE_W.load(Ordering::Relaxed), CAPTURE_H.load(Ordering::Relaxed)));
-    }
-    cands.push((
-        DEPTH_TEX.load(Ordering::Relaxed),
-        DEPTH_W.load(Ordering::Relaxed),
-        DEPTH_H.load(Ordering::Relaxed),
-    ));
-    if let Some(m) = DEPTH_ALL.get() {
-        for c in m.lock().unwrap().iter() {
-            cands.push((c.1.0, c.3, c.4));
-        }
-    }
-    let tex: *mut c_void = if let Some((t, _, _)) = cands.iter().find(|(_, w, h)| *w == bw && *h == bh) { *t } else {
-        // No shaped candidate yet: keep the old single-source accounting so the
-        // null budget and the size-mismatch log behave exactly as before.
-        let t = if using_capture {
-            CAPTURE_TEX.load(Ordering::Relaxed)
-        } else {
-            DEPTH_TEX.load(Ordering::Relaxed)
-        };
-        if t.is_null() {
-            // The game has not created a depth texture yet (menu screens often do
-            // not). Try again on a later present, up to a bounded budget.
-            let n = DEPTH_PROBE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-            if n + 1 == DEPTH_PROBE_BUDGET {
-                log::info!("taa: no depth-stencil texture after 30 presents; jitter-only variant");
-                DEPTH_MODE.store(1, Ordering::Relaxed);
-            }
-            return;
-        }
-        let (dw, dh) = if using_capture {
-            (CAPTURE_W.load(Ordering::Relaxed), CAPTURE_H.load(Ordering::Relaxed))
-        } else {
-            (DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed))
-        };
-        if SKIP_LOGGED.load(Ordering::Relaxed) < 5 {
-            log::info!(
-                "taa: depth {dw}x{dh} != back buffer {bw}x{bh}; not using it this frame"
-            );
-        }
-        return;
-    };
-    // A depth buffer that is not the size of the back buffer cannot reproject onto
-    // it. Note that this does NOT latch DEPTH_MODE: the game may still be creating
-    // the real one, and note_depth_texture resets the mode when it does.
-
-    let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
-    // R24_UNORM_X8_TYPELESS is the compatible SRV view of a typeless D24S8 buffer,
-    // which is the shape most games create depth in. D24_UNORM_S8_UINT is kept last
-    // as a cheap no-op probe, not as a substitute for it.
-    let tried_formats = [
-        FMT_R32_FLOAT,
-        FMT_R24_UNORM_X8_TYPELESS,
-        FMT_R32_UINT,
-        FMT_D32_FLOAT,
-        FMT_D24_UNORM_S8_UINT,
-    ];
-
-    for &fmt in &tried_formats {
-        let desc = SrvDesc {
-            format: fmt,
-            view_dimension: SRV_DIM_TEXTURE2D,
-            most_detailed_mip: 0,
-            mip_levels: u32::MAX,
-            ..Default::default()
-        };
-        let mut srv = std::ptr::null_mut();
-        let hr = fsrv(dev, tex, &raw const desc, &raw mut srv);
-        log::info!("taa: depth SRV probe fmt={fmt} hr={}", hr_name(hr));
-        if hr == 0 && !srv.is_null() {
-            DEPTH_SRV.store(srv, Ordering::Relaxed);
-            DEPTH_MODE.store(2, Ordering::Relaxed);
-            log::info!(
-                "taa: depth reprojection AVAILABLE via SRV format {fmt} src={} tex={:p} {}x{}",
-                if using_capture { "capture" } else { "live" },
-                tex,
-                bw,
-                bh
-            );
-            return;
-        }
-    }
-    log::info!("taa: depth buffer is not SRV-readable; falling back to the jitter-only variant");
-    DEPTH_MODE.store(1, Ordering::Relaxed);
 }
 
 unsafe fn ensure_init(dev: *mut c_void) -> bool {
@@ -4070,19 +3954,13 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
 
     // Depth is probed on the first presents after the game creates a depth
-    // texture; probe_depth retries within a bounded budget, and needs the back
+    // texture; the tracker retries within a bounded budget, and needs the back
     // buffer dimensions to reject a depth texture that belongs to another size.
     BACK_W.store(desc.width, Ordering::Relaxed);
     BACK_H.store(desc.height, Ordering::Relaxed);
-    // ReShade-style depth detection (`-reshade-depth`): the ported tracker
-    // commits the frame's statistics, selects the scene depth-stencil by draw
-    // workload and publishes its SRV. Without the switch, the classic candidate
-    // probe runs exactly as before.
-    if crate::cfg::reshade_depth() {
-        crate::reshade_depth::run(dev, ctx, desc.width, desc.height);
-    } else {
-        probe_depth(dev, desc.width, desc.height);
-    }
+    // The ported tracker commits the frame's statistics, selects the scene
+    // depth-stencil and publishes its SRV.
+    crate::reshade_depth::run(dev, ctx, desc.width, desc.height);
     // The capture described this frame and has now been consumed. Clearing it here
     // rather than at the end keeps every early return below from leaving a stale
     // frame's depth available to the next present.
@@ -4244,7 +4122,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if n == 0 {
         log::info!(
             "taa: [summary] depth_src={} depth_mode={} resolve=FULL jitter={} cyclic={} hw={} dt={} posw={} showdepth={}",
-            if crate::cfg::reshade_depth() { "reshade" } else { "probe" },
+            "reshade",
             DEPTH_MODE.load(Ordering::Relaxed),
             crate::cfg::jitter(),
             crate::cfg::cyclic(),

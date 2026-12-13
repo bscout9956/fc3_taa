@@ -290,11 +290,12 @@ fn main() {
             fail(format!("factory->CreateSwapChain hr={hr:#x}"));
         }
 
-        // --- Depth-stencil texture, so the proxy's depth discovery runs offline ---
+        // --- Depth-stencil texture, so the proxy's depth tracking runs offline ---
         // ID3D11Device::CreateTexture2D is vtable slot 5. The proxy hooks it and
-        // forwards BIND_DEPTH_STENCIL textures to note_depth_texture; on the next
-        // Present, probe_depth tries to make an SRV of it. DXGI_FORMAT 45 is the
-        // typed D24_UNORM_S8_UINT, whose compatible *view* format is
+        // rewrites BIND_DEPTH_STENCIL creation descriptors to typeless + shader
+        // resource (reshade_depth.rs); on the next Present the tracker scores the
+        // depth-stencils and publishes the selected one's SRV. DXGI_FORMAT 45 is
+        // the typed D24_UNORM_S8_UINT, whose compatible *view* format is
         // R24_UNORM_X8_TYPELESS (46) — the format that was missing until Priority 3.
         let dvt: *mut *mut c_void = *device.cast::<*mut *mut c_void>();
         let p_create_tex: CreateTex2DV = std::mem::transmute_copy(&(*dvt.add(5)));
@@ -335,10 +336,10 @@ fn main() {
             println!("Present#3 hr={:#x}", p_present2(sc2, 0, 0));
         }
 
-        // --- Depth of the wrong size: exercises the dimension check ---
-        // note_depth_texture always replaces the held candidate, so this second
-        // texture supersedes the good one. probe_depth must reject it on size and
-        // must NOT latch DEPTH_MODE, leaving room for a later real depth buffer.
+        // --- Depth of the wrong size: exercises the tracker's aspect-ratio filter ---
+        // The tracker selects by workload and filters candidates against the back
+        // buffer's aspect ratio; an off-size texture must not displace the
+        // back-buffer-sized one.
         let (depth_bad, hr_depth2) = make_depth(320, 240);
         println!("CreateTexture2D(D24S8 320x240) hr={hr_depth2:#x} tex={depth_bad:?}");
         if hr == 0 && !sc2.is_null() {
