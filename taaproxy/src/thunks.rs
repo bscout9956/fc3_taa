@@ -488,6 +488,12 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     crate::camera::publish_dsv(p_dsv);
     // ReShade path: track the bound depth-stencil per context.
     crate::reshade_depth::on_bind(this, p_dsv);
+    // Bind moment: the incoming depth-stencil still holds the previous frame's
+    // written depth (the frame's clear follows the bind); copy it into the
+    // tracker's backup while it is readable.
+    if !p_dsv.is_null() {
+        crate::reshade_depth::on_bind_capture(this, p_dsv);
+    }
     // [dsv2] unconditional (capped) bind log: on native the verbose gate hid
     // whether this thunk fires at all, and LAST_DSV staying null was ambiguous
     // between "never called" and "shared section broken".
@@ -530,6 +536,12 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     crate::camera::publish_dsv(p_dsv);
     crate::reshade_depth::on_bind(this, p_dsv);
+    // Bind moment: the incoming depth-stencil still holds the previous frame's
+    // written depth (the frame's clear follows the bind); copy it into the
+    // tracker's backup while it is readable.
+    if !p_dsv.is_null() {
+        crate::reshade_depth::on_bind_capture(this, p_dsv);
+    }
     if p_dsv != last && !p_dsv.is_null() {
         log::info!(
             "omset_rt_uav numRTV={num_rtvs} dsv={p_dsv:p} uavStart={uav_start} numUAV={num_uavs} prev={last:p}"

@@ -7,6 +7,45 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-12 update (latest) — DEPTH DEBUG (SHOWDEPTH marker) REGRESSION ON `depth-select`: ROOT-CAUSED.**
+>
+> **Symptom:** with `FC3_TAA_SHOWDEPTH=1` in-world, master (run with `-reshade-depth` /
+> `FC3_TAA_RESHADE_DEPTH=1`) shows the grayscale depth marker with scene structure — the
+> half-res (1280x720) written depth field, per the operator's observation of the live run —
+> while `depth-select` shows a uniform cleared-depth frame (flat white) at the same setting.
+>
+> **Root cause:** `7317be3` ("Remove classic depth enumerator; ReShade port is the sole depth
+> path" — the sole commit between master `e62e406` and `depth-select`) deleted the
+> marker-mode capture override in `bind_resolve_srvs` (master `taaproxy/src/taa.rs`, the
+> `@@ -3649,71 +2119,7` hunk of the master..depth-select diff) together with the capture
+> machinery that fed it (`CAPTURE_SRV`/`CAPTURES`/`CAP_WRITTEN_FRAME`, `snapshot_dsv`,
+> `bind_snapshot`, the pre-clear capture slots). On `depth-select` the marker therefore binds
+> only `DEPTH_SRV` — the SRV the ReShade tracker publishes over the typeless backup
+> depth-stencil (`taaproxy/src/taa.rs:2121` on `depth-select`, set by `publish_depth_source`,
+> `taaproxy/src/taa.rs:678`) — and that source reads as uniform cleared depth in-world. The
+> master marker never relied on it: the removed block preferred the live capture ("the written
+> scene depth is a half-res field") and fell back to `DEPTH_SRV` only when no capture existed.
+>
+> **Evidence:** both versions clean-built via `tools/build.ps1` and md5-verified on deploy:
+> master deployed `A70D7B757FCD4516AD261A7578E2B849` (built `8C84BA1099C8A5A466E7E6758295ADBA`),
+> `depth-select` deployed `FC0301757A2C6633F9FB914D6C67200C` (first deploy
+> `3160B7F09591B3BFA053437A1D6E4786`); every deploy confirmed to differ from the previous
+> binary, single `d3d11.dll`, no stale `dxgi.dll`. In-game runs with operator-driven
+> navigation (`fc3_ctl.py status` reported `in-game (agree)` on both):
+> `evidence/depth_regression/master_inworld.png` (working grayscale depth) vs
+> `evidence/depth_regression/head_inworld.png` (flat cleared depth). Logs
+> `evidence/depth_regression/master_run.log` and `evidence/depth_regression/head_run2.log`:
+> both show healthy acquisition (`reshade-depth: frame=… selected … 2560x1440 origfmt=44`,
+> `taa: resolve #… depth=true`), so depth *acquisition* is not the regression — only the
+> source the marker binds differs. Menu-level captures (`master_mainmenu.png`,
+> `head_mainmenu.png`) are flat on both branches and are not a discriminator.
+>
+> **Scope:** diagnosis only, no code changed. The cleared read of the tracker-published SRV
+> in-world is consistent with the removed master comment ("the probe latches an attachment
+> the engine leaves cleared in-world"); restoring a written-depth source for the marker on
+> `depth-select` (tracker backup copy or a new capture path) is the fix direction and is
+> deliberately out of scope here.
+
 > **2026-12-12 update (latest) — classic depth-probe path removed.** The in-tree depth
 > enumerator (`probe_depth`), its candidate registry, the pre-clear capture slots and the
 > content-gate/readback probes are gone from `taaproxy/src/taa.rs`. The ReShade port
