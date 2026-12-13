@@ -34,13 +34,13 @@ use dear_imgui_rs::sys as sys;
 use dear_imgui_rs::sys::backend_shim::{dx11, win32};
 use dear_imgui_rs::internal::RawWrapper;
 use dear_imgui_rs::texture::get_format_bytes_per_pixel;
-use dear_imgui_rs::{BackendFlags, Condition, Context, TextureFormat, TextureId, Ui};
+use dear_imgui_rs::{BackendFlags, Condition, Context, StyleColor, TextureFormat, TextureId, Ui};
 use dear_imgui_rs::render::{
     SnapshotTextureId, SynchronousRendererConsumer, TextureFeedback, TextureOp, TextureRequest,
     TextureUploadIdentity, TextureUploadRect,
 };
 
-use crate::{camera, cfg, gamepatch, taa};
+use crate::{camera, cfg, gamepatch, taa, thunks};
 
 // ---------------------------------------------------------------------------
 // Win32. Hand-declared rather than pulled from a crate: the project links no
@@ -451,6 +451,18 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     hud.last_ms = now;
     hud.frames += 1;
 
+    // Frame-time sample for the graph: this frame's present-to-present period.
+    UI_STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.ft_ring.len() != FT_RING_LEN {
+            s.ft_ring = vec![0.0; FT_RING_LEN];
+            s.ft_idx = 0;
+        }
+        let idx = s.ft_idx;
+        s.ft_ring[idx] = dt * 1000.0;
+        s.ft_idx = (idx + 1) % FT_RING_LEN;
+    });
+
     {
         let io = hud.ctx.io_mut();
         io.set_display_size([bw as f32, bh as f32]);
@@ -471,6 +483,7 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     {
         let ui = hud.ctx.frame();
         draw_panel(ui);
+        draw_perf_window(ui);
     }
 
     // Managed render. `pending` holds the only mutable borrow of the Context, so
@@ -903,6 +916,18 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     // No .ini file. The working directory is the game's own bin folder, and a
     // diagnostics HUD has no business leaving window-layout files beside the install.
     let _ = ctx.set_ini_filename(None::<&str>);
+
+    // One coherence pass over the chrome: soft corners on windows, frames, grabs
+    // and tabs, and a touch more vertical breathing room between rows.
+    {
+        let st = ctx.style_mut();
+        st.set_window_rounding(6.0);
+        st.set_window_border_size(1.0);
+        st.set_frame_rounding(4.0);
+        st.set_grab_rounding(3.0);
+        st.set_tab_rounding(4.0);
+        st.set_item_spacing([8.0, 6.0]);
+    }
 
     // Managed-texture mode, in the order the vendored crate's own mode tests use.
     //
@@ -1405,12 +1430,16 @@ fn panic_text(e: &Box<dyn std::any::Any + Send>) -> String {
 // ---------------------------------------------------------------------------
 // The UI.
 //
-// A tabbed layout: TAA behaviour, output (cursor and the depth-debug views),
-// logging, and the startup-only configuration. The shared readouts (resolve
-// count, depth mode, back size, camera/patch status, mouse position) live in a
-// header strip above the tab bar, so switching tabs never hides them. Every
-// control writes through `cfg`, which logs the change, so a captured log
-// reconstructs the run.
+// A tabbed layout: TAA behaviour first, then the readouts, output (cursor and
+// the depth-debug views), logging, and the startup-only configuration. The
+// readouts that matter at a glance (resolve count, depth source, back size,
+// camera freshness) live in a status strip above the tab bar, so switching
+// tabs never hides them. Every control writes through `cfg`, which logs the
+// change, so a captured log reconstructs the run.
+//
+// Row grammar: one column of left-aligned labels at `LABEL_COL`, one column of
+// controls to its right, so sliders, inputs and combos align with the checkbox
+// labels instead of floating beside them.
 //
 // Editable numeric fields keep their in-progress text in `UiState`, a thread_local,
 // not in the `Hud`: `draw_panel` is called while `hud.ctx` is mutably borrowed by
@@ -1436,7 +1465,18 @@ struct UiState {
     log_budget: i32,
     posw: f32,
     cursor_scale: f32,
+    /// Frame-time ring (ms), one sample per HUD frame. Empty until the first
+    /// frame pushes a sample; `ft_idx` is the next write slot, so the oldest
+    /// sample sits at `ft_idx` — the plot's `values_offset`.
+    ft_ring: Vec<f32>,
+    ft_idx: usize,
+    /// The separate frame-time window's open state (its close button writes it
+    /// back; the Stats tab checkbox mirrors it).
+    perf_win: bool,
 }
+
+/// Samples kept in the frame-time ring — ~4 s of history at 60 fps.
+const FT_RING_LEN: usize = 240;
 
 thread_local! {
     // Written out rather than `UiState::default()`: a `const` block cannot call a
@@ -1449,6 +1489,9 @@ thread_local! {
             log_budget: 0,
             posw: 0.0,
             cursor_scale: 1.0,
+            ft_ring: Vec::new(),
+            ft_idx: 0,
+            perf_win: true,
         })
     };
 }
@@ -1470,18 +1513,100 @@ fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Design tokens and row grammar.
+// ---------------------------------------------------------------------------
+
+/// The control column starts here; labels live to its left.
+const LABEL_COL: f32 = 170.0;
+
+const OK: [f32; 4] = [0.35, 0.85, 0.5, 1.0];
+const WARN: [f32; 4] = [1.0, 0.75, 0.3, 1.0];
+const BAD: [f32; 4] = [1.0, 0.45, 0.4, 1.0];
+const DIM: [f32; 4] = [0.62, 0.62, 0.62, 1.0];
+const TEXT: [f32; 4] = [0.85, 0.85, 0.85, 1.0];
+const ACCENT: [f32; 4] = [0.45, 0.7, 1.0, 1.0];
+
+/// Label in the left column, control in the right one.
+fn row<R>(ui: &Ui, label: &str, control: impl FnOnce() -> R) -> R {
+    ui.text(label);
+    ui.same_line_with_pos(LABEL_COL);
+    control()
+}
+
+/// A readout row: dim key, coloured value, same columns as the control rows.
+fn stat(ui: &Ui, key: &str, value: impl AsRef<str>, color: [f32; 4]) {
+    ui.text_colored(DIM, key);
+    ui.same_line_with_pos(LABEL_COL);
+    ui.text_colored(color, value.as_ref());
+}
+
+/// Group header with the accent colour and a rule under it.
+fn section(ui: &Ui, title: &str) {
+    ui.text_colored(ACCENT, title);
+    ui.separator();
+}
+
+/// Hover help for a knob whose name alone does not say what it does.
+fn tip(ui: &Ui, text: &str) {
+    if ui.is_item_hovered() {
+        ui.tooltip_text(text);
+    }
+}
+
+/// Thousands separators, read-side only: Rust's format strings have no `{:,}`.
+fn grouped<T: std::fmt::Display>(n: T) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The readouts that matter at a glance, visible on every tab.
+fn status_strip(ui: &Ui) {
+    let (bw, bh) = taa::back_size();
+    let stale = taa::camera_stale();
+    ui.text_colored(DIM, "resolve");
+    ui.same_line_with_pos(52.0);
+    ui.text(format!("#{}", taa::resolve_count()));
+    ui.same_line_with_pos(110.0);
+    ui.text_colored(DIM, "depth");
+    ui.same_line_with_pos(150.0);
+    ui.text_colored(OK, taa::depth_mode_name());
+    ui.same_line_with_pos(210.0);
+    ui.text_colored(DIM, "back");
+    ui.same_line_with_pos(244.0);
+    ui.text(format!("{}x{}", bw, bh));
+    ui.same_line_with_pos(320.0);
+    ui.text_colored(
+        if stale { WARN } else { OK },
+        if stale { "camera stale" } else { "camera ok" },
+    );
+}
+
 fn draw_panel(ui: &Ui) {
     ui.window("FC3 TAA")
-        .size([470.0, 560.0], Condition::FirstUseEver)
+        .size([470.0, 430.0], Condition::FirstUseEver)
         .build(|| {
-            ui.text_colored([1.0, 0.85, 0.35, 1.0], "FC3 TAA proxy");
             status_strip(ui);
             ui.separator();
+            // A selected tab must read as selected at a glance: brighter fill than
+            // hover, which stays near the window background.
+            let _selected = ui.push_style_color(StyleColor::TabSelected, [0.16, 0.32, 0.55, 1.0]);
+            let _hovered = ui.push_style_color(StyleColor::TabHovered, [0.1, 0.12, 0.16, 1.0]);
             // The tab tokens are RAII: Drop calls igEndTabItem / igEndTabBar, so each
             // one must stay bound for the whole body of its tab.
             if let Some(_bar) = ui.tab_bar("hud_tabs") {
                 if let Some(_tab) = ui.tab_item("TAA") {
                     taa_section(ui);
+                }
+                if let Some(_tab) = ui.tab_item("Stats") {
+                    stats_section(ui);
                 }
                 if let Some(_tab) = ui.tab_item("Output") {
                     output_section(ui);
@@ -1489,29 +1614,144 @@ fn draw_panel(ui: &Ui) {
                 if let Some(_tab) = ui.tab_item("Logging") {
                     logging_section(ui);
                 }
-                if let Some(_tab) = ui.tab_item("Startup-only") {
+                if let Some(_tab) = ui.tab_item("Startup") {
                     startup_section(ui);
                 }
             }
             ui.separator();
-            ui.text("F10 closes this HUD; input returns to the game.");
-            ui.text("Hidden costs one atomic load per frame.");
+            ui.dummy([0.0, 4.0]);
+            ui.text_colored(
+                DIM,
+                "F10 closes | F9 pauses | input returns to the game.",
+            );
         });
 }
 
-/// Readouts that belong to no single tab: resolve progress, back-buffer shape, camera
-/// and patch health, and where `ImGui` thinks the pointer is. Drawn above the tab bar
-/// so they stay on screen while the operator switches tabs.
-fn status_strip(ui: &Ui) {
+/// The frame-time graph lives in its own top-level window — movable and resizable
+/// (ImGui defaults), with a close button whose state the Stats tab checkbox mirrors.
+/// Drawn as a sibling of the main panel, not inside it.
+fn draw_perf_window(ui: &Ui) {
+    let mut open = with_ui(|s| s.perf_win);
+    if !open {
+        return;
+    }
+    let (ring, idx) = UI_STATE.with(|s| {
+        let s = s.borrow();
+        (s.ft_ring.clone(), s.ft_idx)
+    });
+    ui.window("Frame time")
+        .opened(&mut open)
+        .size([430.0, 150.0], Condition::FirstUseEver)
+        .position([1440.0, 30.0], Condition::FirstUseEver)
+        .build(|| {
+            if ring.is_empty() {
+                ui.text("waiting for frames...");
+                return;
+            }
+            // Oldest sample first: `ft_idx` is the next write slot.
+            let last = ring[(idx + ring.len() - 1) % ring.len()];
+            // A fixed 0..40 ms window keeps the trace's height comparable frame to
+            // frame; an auto-scaled axis makes every change look dramatic.
+            ui.plot_lines_config("frame ms", &ring)
+                .values_offset(idx)
+                .scale_min(0.0)
+                .scale_max(40.0)
+                .graph_size([398.0, 70.0])
+                .overlay_text(format!("{last:.2} ms"))
+                .build();
+            // Unwritten ring slots are 0.0 (samples are >= 1 ms), so they are
+            // excluded from the average/max rather than dragging them down.
+            let (mut sum, mut max, mut n) = (0.0f32, 0.0f32, 0usize);
+            for &v in &ring {
+                if v > 0.0 {
+                    sum += v;
+                    max = max.max(v);
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                let avg = sum / n as f32;
+                ui.text_colored(
+                    TEXT,
+                    // "~" not "≈": the default font has no U+2248 and renders a '?'.
+                    format!("avg {avg:.2} ms   max {max:.2} ms   ~ {:.1} fps", 1000.0 / avg),
+                );
+                if avg > 16.7 {
+                    ui.text_colored(WARN, "above the 60 fps budget (16.67 ms)");
+                }
+            }
+        });
+    with_ui(|s| s.perf_win = open);
+}
+
+/// The detailed readouts: resolve health, camera and patch counters with
+/// thousands separators, pointer position, and the per-stage microsecond line.
+fn stats_section(ui: &Ui) {
     let (bw, bh) = taa::back_size();
-    ui.text(format!(
-        "resolve #{}  depth={}  back {}x{}",
-        taa::resolve_count(),
-        taa::depth_mode_name(),
-        bw,
-        bh
-    ));
-    status_lines(ui);
+    let (notes, decoded) = camera::stats();
+    let (patched, rejected) = camera::patch_stats();
+    let stale = taa::camera_stale();
+    let valid = taa::history_valid();
+
+    section(ui, "Resolve");
+    stat(ui, "Resolve count", format!("#{}", taa::resolve_count()), TEXT);
+    stat(ui, "Depth source", taa::depth_mode_name(), OK);
+    stat(ui, "Back buffer", format!("{}x{}", bw, bh), TEXT);
+
+    section(ui, "Camera and patches");
+    stat(ui, "Camera decoded", grouped(decoded), TEXT);
+    stat(ui, "Camera notes", grouped(notes), TEXT);
+    stat(
+        ui,
+        "Patches",
+        format!("{} patched / {} rejected", grouped(patched), grouped(rejected)),
+        TEXT,
+    );
+    stat(
+        ui,
+        "History valid",
+        if valid { "yes" } else { "no" },
+        if valid { OK } else { WARN },
+    );
+    stat(
+        ui,
+        "Camera stale",
+        if stale { "yes (not reprojecting)" } else { "no" },
+        if stale { WARN } else { OK },
+    );
+
+    // Where ImGui thinks the pointer is. The game reads the mouse through DirectInput
+    // as well as window messages, so this is the only way to tell whether the arrow
+    // tracks the real pointer or is parked at a stale coordinate.
+    let io_ptr = unsafe { sys::igGetIO_Nil() };
+    if !io_ptr.is_null() {
+        let io = unsafe { &*io_ptr };
+        stat(
+            ui,
+            "Mouse",
+            format!("{:.0},{:.0}", io.MousePos.x, io.MousePos.y),
+            DIM,
+        );
+    }
+
+    ui.text_colored(
+        DIM,
+        format!(
+            "stage us: taa={} hud={} present={}",
+            thunks::stage_taa_us(),
+            thunks::stage_hud_us(),
+            thunks::stage_present_us()
+        ),
+    );
+    ui.separator();
+    let mut perf_win = with_ui(|s| s.perf_win);
+    if ui.checkbox("Frame-time window", &mut perf_win) {
+        with_ui(|s| s.perf_win = perf_win);
+    }
+    ui.text_colored(
+        DIM,
+        "Movable and resizable; the X closes it, this checkbox reopens.",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1519,10 +1759,12 @@ fn status_strip(ui: &Ui) {
 // ---------------------------------------------------------------------------
 
 fn taa_section(ui: &Ui) {
+    section(ui, "Resolve");
     let mut enabled = cfg::taa_enabled();
     if ui.checkbox("Enable resolve", &mut enabled) {
         cfg::set_taa_enabled(enabled);
     }
+    tip(ui, "TAA resolve on/off. Off shows the raw frames only.");
 
     // Read from the resolve, not from cfg: the pause is runtime state the F9 poll also
     // writes, and the checkbox has to show whatever it is now.
@@ -1530,63 +1772,51 @@ fn taa_section(ui: &Ui) {
     if ui.checkbox("Paused (also F9)", &mut paused) {
         let _ = taa::toggle_runtime();
     }
+    tip(ui, "Freeze the resolve. The last resolved frame stays on screen.");
 
     let mut hw = cfg::history_weight();
-    if ui.slider_f32("History weight", &mut hw, 0.0, 1.0) {
-        cfg::set_history_weight(hw);
-    }
+    row(ui, "History weight", || {
+        if ui.slider_f32("##history_weight", &mut hw, 0.0, 1.0) {
+            cfg::set_history_weight(hw);
+        }
+    });
+    tip(ui, "Blend of the previous frame into the new one. Higher is smoother, more prone to ghosting.");
 
     let mut dt = cfg::depth_threshold();
-    if ui.slider_f32("Depth-reject threshold", &mut dt, 0.0, 1.0) {
-        cfg::set_depth_threshold(dt);
-    }
+    row(ui, "Depth-reject threshold", || {
+        if ui.slider_f32("##depth_threshold", &mut dt, 0.0, 1.0) {
+            cfg::set_depth_threshold(dt);
+        }
+    });
+    tip(ui, "Reprojected pixels whose depth differs by more than this are rejected.");
 
     let mut jitter = cfg::jitter();
     if ui.checkbox("Jitter", &mut jitter) {
         cfg::set_jitter(jitter);
     }
+    tip(ui, "Per-frame sample jitter that drives the TAA history.");
 
     let mut cyclic = cfg::cyclic();
     if ui.checkbox("Cyclic raw-frame ring", &mut cyclic) {
         cfg::set_cyclic(cyclic);
     }
+    tip(ui, "Keep a ring of raw frames for the cyclic capture tool.");
 
-    ui.separator();
-    ui.text("Camera decode");
+    section(ui, "Camera decode");
     let mut cam = cfg::cam_watch();
     if ui.checkbox("Decode camera uploads", &mut cam) {
         cfg::set_cam_watch(cam);
     }
+    tip(ui, "Log camera matrix uploads to the proxy log.");
 
     let mut posw = with_ui(|s| s.posw);
-    if ui.input_float("Position-W tolerance", &mut posw) {
-        cfg::set_pos_w_tol(posw);
-    }
+    row(ui, "Position-W tolerance", || {
+        if ui.input_float("##pos_w_tol", &mut posw) {
+            cfg::set_pos_w_tol(posw);
+        }
+    });
     with_ui(|s| s.posw = posw);
-}
-
-fn status_lines(ui: &Ui) {
-    ui.text("Status");
-    let (notes, decoded) = camera::stats();
-    let (patched, rejected) = camera::patch_stats();
-    ui.text(format!("camera: notes={notes} decoded={decoded}"));
-    ui.text(format!("patch: patched={patched} rejected={rejected}"));
-    ui.text(format!(
-        "history valid={}  camera stale={}",
-        taa::history_valid(),
-        taa::camera_stale()
-    ));
-    if taa::camera_stale() {
-        ui.text_colored([1.0, 0.5, 0.3, 1.0], "camera is stale — not reprojecting");
-    }
-    // Where ImGui thinks the pointer is. The game reads the mouse through DirectInput
-    // as well as window messages, so this is the only way to tell whether the arrow
-    // tracks the real pointer or is parked at a stale coordinate.
-    let io_ptr = unsafe { sys::igGetIO_Nil() };
-    if !io_ptr.is_null() {
-        let io = unsafe { &*io_ptr };
-        ui.text(format!("mouse {:.0},{:.0}", io.MousePos.x, io.MousePos.y));
-    }
+    tip(ui, "Camera decode: accepted tolerance on the position-W coordinate.");
 }
 
 // ---------------------------------------------------------------------------
@@ -1595,39 +1825,45 @@ fn status_lines(ui: &Ui) {
 
 #[allow(clippy::cast_precision_loss)]  // showdepth is a small bounded config float
 fn output_section(ui: &Ui) {
+    section(ui, "Cursor");
     let mut soft = SOFT_CURSOR.load(Ordering::Relaxed);
     if ui.checkbox("Software cursor", &mut soft) {
         SOFT_CURSOR.store(soft, Ordering::Relaxed);
     }
+    tip(ui, "Draw ImGui's own cursor instead of letting the game hide it.");
     ui.text_colored(
-        [0.6, 0.6, 0.6, 1.0],
+        DIM,
         "The game hides the OS cursor; this draws ImGui's own."
     );
     if soft {
         // ImGui multiplies this by the viewport DPI scale, so the right number depends
         // on the desktop's scaling and on the resolution — dial it rather than fix it.
         let mut scale = with_ui(|s| s.cursor_scale);
-        if ui.slider_f32("Cursor scale", &mut scale, 0.4, 3.0) {
-            with_ui(|s| s.cursor_scale = scale);
-        }
-        with_ui(|s| s.cursor_scale = scale);
+        row(ui, "Cursor scale", || {
+            if ui.slider_f32("##cursor_scale", &mut scale, 0.4, 3.0) {
+                with_ui(|s| s.cursor_scale = scale);
+            }
+        });
     }
 
-    ui.separator();
+    section(ui, "Depth debug");
     let mut sd = with_ui(|s| s.showdepth);
-    if ui.combo_simple_string("SHOWDEPTH", &mut sd, &SHOWDEPTH_MODES) {
-        cfg::set_showdepth(sd as f32);
-    }
+    row(ui, "SHOWDEPTH", || {
+        if ui.combo_simple_string("##showdepth", &mut sd, &SHOWDEPTH_MODES) {
+            cfg::set_showdepth(sd as f32);
+        }
+    });
     with_ui(|s| s.showdepth = sd);
+    tip(ui, "Selects which debug view the resolve shader draws.");
     // Mode 3 replaces the reprojection and history path entirely, so a run with it
     // set says nothing about TAA working.
     if sd == 3 {
         ui.text_colored(
-            [1.0, 0.5, 0.3, 1.0],
+            BAD,
             "WARNING: feedback pulse bypasses reprojection and history."
         );
         ui.text_colored(
-            [1.0, 0.5, 0.3, 1.0],
+            BAD,
             "Jitter and blending observed in this mode are not the real path."
         );
     }
@@ -1639,22 +1875,36 @@ fn output_section(ui: &Ui) {
 
 #[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded budget value
 fn logging_section(ui: &Ui) {
-    let mut lb = with_ui(|s| s.log_budget);
-    if ui.input_int("Log line budget", &mut lb) {
-        // The setter re-opens the line counter itself (it bumps the counter
-        // generation), so a fresh ceiling is also a fresh capture.
-        cfg::set_log_budget(lb.max(0) as u32);
+    section(ui, "Diagnostics");
+    let mut diag = cfg::diag();
+    if ui.checkbox("Diagnostics (ml/probe/discovery logs)", &mut diag) {
+        cfg::set_diag_enabled(diag);
     }
+    tip(ui, "Enables the ml/probe/discovery log lines; off keeps them silent.");
+    ui.text_colored(
+        DIM,
+        "Off: no lifecycle scans or discovery lines; functional paths unchanged."
+    );
+
+    section(ui, "Line budget");
+    let mut lb = with_ui(|s| s.log_budget);
+    row(ui, "Log line budget", || {
+        if ui.input_int("##log_budget", &mut lb) {
+            // The setter re-opens the line counter itself (it bumps the counter
+            // generation), so a fresh ceiling is also a fresh capture.
+            cfg::set_log_budget(lb.max(0) as u32);
+        }
+    });
     with_ui(|s| s.log_budget = lb);
+    tip(ui, "Ceiling on proxy log lines for this run; raising it reopens the counter.");
 
     let lines = crate::log_lines();
     let budget = cfg::log_budget();
-    let exhausted = crate::log_exhausted();
-    ui.text(format!("log lines {lines} / {budget}"));
-    if exhausted {
+    stat(ui, "Captured", format!("{} / {}", grouped(lines), grouped(budget)), TEXT);
+    if crate::log_exhausted() {
         ui.text_colored(
-            [1.0, 0.35, 0.35, 1.0],
-            "BUDGET EXHAUSTED — the log is now silent by design."
+            BAD,
+            "BUDGET EXHAUSTED: the log is now silent by design."
         );
     }
 }
@@ -1665,23 +1915,32 @@ fn logging_section(ui: &Ui) {
 
 fn startup_section(ui: &Ui) {
     ui.text_colored(
-        [0.7, 0.7, 0.7, 1.0],
+        DIM,
         "Hooks are installed once, at load. These cannot change at runtime."
     );
-    ui.text(format!(
-        "FC3_TAA_NOHOOKS = {} (no hooks installed at all)",
-        cfg::nohooks()
-    ));
+    stat(
+        ui,
+        "NOHOOKS",
+        if cfg::nohooks() { "on" } else { "off" },
+        TEXT,
+    );
     let skip = cfg::skip_hooks_list();
-    ui.text(format!(
-        "FC3_TAA_SKIP_HOOKS = {}",
-        if skip.is_empty() { "(none)" } else { &skip }
-    ));
-    ui.text(format!(
-        "FC3_TAA_HUDTEST = {} (HUD force-opens at load)",
-        cfg::hudtest()
-    ));
-    ui.text("Change any of these by relaunching with the environment set.");
+    stat(
+        ui,
+        "SKIP_HOOKS",
+        if skip.is_empty() { "(none)" } else { &skip },
+        TEXT,
+    );
+    stat(
+        ui,
+        "HUDTEST",
+        if cfg::hudtest() { "on" } else { "off" },
+        TEXT,
+    );
+    ui.text_colored(
+        DIM,
+        "Change any of these by relaunching with the environment set."
+    );
 }
 
 // ---------------------------------------------------------------------------
