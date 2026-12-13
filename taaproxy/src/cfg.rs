@@ -79,6 +79,14 @@ pub const B_CYCLIC: u32 = 1 << 17;
 /// Off by default; `FC3_TAA_CRASHLOG=1` enables it. Intended for the
 /// `diagnostic` cargo profile (release + debug info), see Cargo.toml.
 pub const B_CRASHLOG: u32 = 1 << 20;
+/// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, the persistent-map
+/// and UpdateSubresource probes, and the per-hook discovery lines (`omset_rt#`,
+/// `dsvcreate#`, …). Pure observability — gating it off removes the periodic
+/// full-map scans and histogram churn from the render thread (the periodic
+/// stutter the frame-time graph exists to show) without losing any functional
+/// path. Off by default; `FC3_TAA_DIAG=1` enables it, and the HUD's Logging
+/// tab toggles it at runtime.
+pub const B_DIAG: u32 = 1 << 11;
 
 struct CfgPtr(*mut u8);
 unsafe impl Send for CfgPtr {}
@@ -102,11 +110,13 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     // supplies the view-projection the reprojection needs -- no camera, no VP,
     // the resolve stays mode=off). FC3_TAA=0, FC3_TAA_JITTER=0 or FC3_TAA_CAM=0
     // disables any. CYCLIC defaults OFF so the EMA resolve is untouched until
-    // the mode is verified.
+    // the mode is verified. DIAG defaults OFF: its periodic scans are the
+    // render-thread spikes the frame-time graph exists to show.
     if env_ne0("FC3_TAA", true) { flags |= B_TAA; }
     if env_ne0("FC3_TAA_CAM", true) { flags |= B_CAM; }
     if env_ne0("FC3_TAA_JITTER", true) { flags |= B_JITTER; }
     if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
+    if env_ne0("FC3_TAA_DIAG", false) { flags |= B_DIAG; }
     if env_eq1("FC3_TAA_CRASHLOG") { flags |= B_CRASHLOG; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
@@ -310,6 +320,9 @@ pub fn cyclic() -> bool { flag(B_CYCLIC) }
 /// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
+/// Diagnostics on/off (`B_DIAG`): ml/probe/discovery log machinery.
+#[must_use]
+pub fn diag() -> bool { flag(B_DIAG) }
 #[must_use]
 pub fn cam_watch() -> bool { flag(B_CAM) }
 #[must_use]
@@ -364,6 +377,7 @@ pub fn set_taa_enabled(v: bool) {
 pub fn set_cam_watch(v: bool) { set_flag(B_CAM, v); log::info!("cfg: cam = {v}"); }
 pub fn set_jitter(v: bool) { set_flag(B_JITTER, v); log::info!("cfg: jitter = {v}"); }
 pub fn set_cyclic(v: bool) { set_flag(B_CYCLIC, v); log::info!("cfg: cyclic = {v}"); }
+pub fn set_diag_enabled(v: bool) { set_flag(B_DIAG, v); log::info!("cfg: diag = {v}"); }
 
 pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log::info!("cfg: showdepth = {v}"); }
 
@@ -547,5 +561,18 @@ mod tests {
         assert!(parse_skip_hooks("").is_empty());
         assert!(parse_skip_hooks(",,,").is_empty());
         assert_eq!(parse_skip_hooks("Map"), vec!["Map".to_string()]);
+    }
+
+    #[test]
+    fn flag_bits_do_not_overlap() {
+        // Every B_* bit lands in the same FLAGS_A word; a duplicate allocation
+        // would make two toggles flip each other. B_DIAG (1<<11) was checked
+        // free against every existing bit when it was added.
+        let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_CRASHLOG];
+        for (i, a) in bits.iter().enumerate() {
+            for b in &bits[i + 1..] {
+                assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");
+            }
+        }
     }
 }

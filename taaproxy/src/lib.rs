@@ -331,6 +331,41 @@ pub(crate) fn cap_clear_set(g: &mut std::collections::HashSet<usize>) {
     }
 }
 
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    #[test]
+    fn cap_clear_keeps_the_map_under_the_cap() {
+        let mut m: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+        // Below the cap: untouched.
+        for i in 0..RES_MAP_CAP - 1 {
+            cap_clear(&mut m);
+            m.insert(i, i as u32);
+        }
+        assert_eq!(m.len(), RES_MAP_CAP - 1);
+        // Reach the cap, then the next cap_clear empties it.
+        m.insert(RES_MAP_CAP - 1, 0);
+        assert_eq!(m.len(), RES_MAP_CAP);
+        cap_clear(&mut m);
+        assert!(m.is_empty());
+        m.insert(RES_MAP_CAP, 1);
+        assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn cap_clear_set_keeps_the_set_under_the_cap() {
+        let mut s: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for i in 0..RES_MAP_CAP {
+            cap_clear_set(&mut s);
+            s.insert(i);
+        }
+        assert_eq!(s.len(), RES_MAP_CAP);
+        cap_clear_set(&mut s);
+        assert!(s.is_empty());
+    }
+}
+
 // Constant-buffer resources observed in PSSetConstantBuffers or
 // VSSetConstantBuffers. Verified via join_pscb_unmap.py: every pscb cb pointer
 // intersects a type=4 (WRITE_DISCARD) Map/Unmap res — these buffers are the
@@ -413,6 +448,15 @@ pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Microsecond variant of `now_ms` for per-stage timing, where sub-millisecond
+/// resolution matters (a resolve is typically well under 1 ms).
+#[allow(clippy::cast_possible_truncation)]  // elapsed microseconds are bounded far below u64::MAX
+pub(crate) fn now_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64)
 }
 
 // ByteWidth per resource, so repeated dumps of the same buffer do not re-QI.
