@@ -1,7 +1,6 @@
 //! Crash-investigation trace: entry/exit of the hooked D3D11 methods, DSV
-//! transitions, capture source/destination pointers, GPU readback HRESULTs,
-//! resolve spans and resource-destruction events, every line stamped with the
-//! calling thread id.
+//! transitions, resolve spans and resource-destruction events, every line
+//! stamped with the calling thread id.
 //!
 //! Emitted through the `log` facade with `target: "crashlog"`; the logger
 //! backend routes that target to its own writer thread and its own file,

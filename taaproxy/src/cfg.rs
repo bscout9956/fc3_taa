@@ -73,9 +73,9 @@ pub const B_JITTER: u32 = 1 << 10;
 /// reprojected). Off by default so the EMA resolve is untouched until verified.
 pub const B_CYCLIC: u32 = 1 << 17;
 /// Crash-investigation trace (diagnostic): entry/exit of every hooked D3D11
-/// method, DSV in/out transitions, capture src/dst pointers, readback HRESULTs,
-/// resolve begin/end and resource-destruction events, each stamped with the
-/// calling thread id, written to logs/crash.log outside the proxy.log budget.
+/// method, DSV in/out transitions, resolve begin/end and resource-destruction
+/// events, each stamped with the calling thread id, written to logs/crash.log
+/// outside the proxy.log budget.
 /// Off by default; `FC3_TAA_CRASHLOG=1` enables it. Intended for the
 /// `diagnostic` cargo profile (release + debug info), see Cargo.toml.
 pub const B_CRASHLOG: u32 = 1 << 20;
@@ -310,12 +310,6 @@ pub fn cyclic() -> bool { flag(B_CYCLIC) }
 /// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
-/// ReShade-style depth detection switch (`reshade_depth.rs`): `-reshade-depth`
-/// on the game command line or `FC3_TAA_RESHADE_DEPTH=1`. Startup-only, like
-/// NoHooks — the tracker's desc rewrites and event feeds are decided at load,
-/// and there is no runtime path back.
-#[must_use]
-pub fn reshade_depth() -> bool { startup().reshade_depth }
 #[must_use]
 pub fn cam_watch() -> bool { flag(B_CAM) }
 #[must_use]
@@ -423,7 +417,6 @@ pub struct Startup {
     pub nohooks: bool,
     pub skip_hooks: Vec<String>,
     pub hudtest: bool,
-    pub reshade_depth: bool,
 }
 
 impl Startup {
@@ -433,45 +426,6 @@ impl Startup {
                 .is_ok_and(|v| parse_nohooks(&v)),
             skip_hooks: parse_skip_hooks(&std::env::var("FC3_TAA_SKIP_HOOKS").unwrap_or_default()),
             hudtest: std::env::var_os("FC3_TAA_HUDTEST").is_some(),
-            reshade_depth: std::env::var("FC3_TAA_RESHADE_DEPTH")
-                .is_ok_and(|v| parse_ne0(&v))
-                || command_line_has_reshade_depth(),
-        }
-    }
-}
-
-/// `-reshade-depth` anywhere on the game's command line, case-insensitive. The
-/// proxy is a DLL inside the game process, so `GetCommandLineW` sees exactly the
-/// arguments the launcher passed. ASCII-only scan over the UTF-16 buffer: no
-/// conversion needed, and the pattern is pure ASCII.
-fn command_line_has_reshade_depth() -> bool {
-    unsafe {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetCommandLineW() -> *const u16;
-        }
-        let s = GetCommandLineW();
-        if s.is_null() {
-            return false;
-        }
-        let pat = b"-reshade-depth";
-        let lower = |c: u16| -> u16 { if c.wrapping_sub(b'A' as u16) < 26 { c + 32 } else { c } };
-        let mut i = 0usize;
-        loop {
-            if *s.add(i) == 0 {
-                return false;
-            }
-            let mut matched = true;
-            for (j, &pc) in pat.iter().enumerate() {
-                if lower(*s.add(i + j)) != lower(u16::from(pc)) {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
-                return true;
-            }
-            i += 1;
         }
     }
 }

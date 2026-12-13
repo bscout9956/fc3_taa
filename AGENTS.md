@@ -94,28 +94,28 @@ menu has been opened at least once this process", never "paused right now". Do n
 automation that treats it as a live pause level; current-pause detection is an open
 problem (unverified candidate: camera freeze while the proxy's frame counter advances).
 
-### Depth acquisition: the `-reshade-depth` alternative
+### Depth acquisition: the ReShade port (sole path)
 
-The proxy's default depth path is the in-tree enumerator in `taaproxy/src/taa.rs`
-(`probe_depth`). An opt-in alternative lives in `taaproxy/src/reshade_depth.rs`: a Rust
-port of ReShade's D3D11 depth tracking (`source/d3d11/d3d11_impl_state_block.cpp`,
+The proxy's only depth path is `taaproxy/src/reshade_depth.rs`: a Rust port of ReShade's
+D3D11 depth tracking (`source/d3d11/d3d11_impl_state_block.cpp`,
 `examples/09-depth/generic_depth_addon.cpp`, BSD-3-Clause, Patrick Mours) that scores every
 depth-stencil resource by the workload drawn into it, keeps a backup copy across clears, and
-publishes the selected one's SRV through `taa::publish_depth_source`.
+publishes the selected one's SRV through `taa::publish_depth_source`. `on_present` calls
+`reshade_depth::run` every frame; the resolve samples the published SRV once the tracker has
+settled (`DEPTH_MODE == 2`).
 
-It is startup-only — set `FC3_TAA_RESHADE_DEPTH` or pass `-reshade-depth` on the game command
-line; `tools/launch_game.ps1 -ReshadeDepth 1` does both. When it is off, no `reshade_depth`
-code runs and the default path is unchanged; when it is on, `on_present` calls
-`reshade_depth::run` instead of `probe_depth`. Log lines are prefixed `[reshade-depth]`, with
-the `SELECTED depth <ptr> WxH origfmt=… typelessfmt=… draws=… verts=…` milestone when the
-tracker settles on a buffer. Two FC3-specific adaptations are documented in the module
-header: the port follows ReShade's design rather than adapting it to the proxy's (so the
-per-resource stats, DSV-binding tracking and typeless rewrite stay as upstream has them and
-only the proxy's consumers adapt), and because FC3's geometry never traverses a hooked
-context (the same finding `taa.rs`'s snapshot note records), ReShade's draw-call counters
-stay at zero here — `DrawStats::binds` counts the OM state changes that bind each
-depth-stencil and feeds the same `better_than` comparison, so the selection still runs on
-ReShade's heuristic with the workload signal this game actually exposes.
+The original in-tree enumerator (`probe_depth`) and its candidate/capture machinery were
+removed on 2026-12-12, together with the `-reshade-depth` command-line switch, the
+`FC3_TAA_RESHADE_DEPTH` env var and `tools/launch_game.ps1 -ReshadeDepth`. Log lines are
+prefixed `[reshade-depth]`, with the `SELECTED depth <ptr> WxH origfmt=… typelessfmt=…
+draws=… verts=…` milestone when the tracker settles on a buffer. Two FC3-specific
+adaptations are documented in the module header: the port follows ReShade's design rather
+than adapting it to the proxy's (so the per-resource stats, DSV-binding tracking and
+typeless rewrite stay as upstream has them and only the proxy's consumers adapt), and
+because FC3's geometry never traverses a hooked context, ReShade's draw-call counters stay
+at zero here — the OM-state-change count per depth-stencil feeds the same `better_than`
+comparison, so the selection still runs on ReShade's heuristic with the workload signal this
+game actually exposes.
 
 ### Hard limits
 

@@ -692,6 +692,11 @@ that the interception layer no longer corrupts the frame.
 
 ### Priority 3, part 1: depth *availability* is not depth *resource validity*
 
+> **2026-12-12 note:** this section describes machinery that no longer exists. The whole
+> candidate-probe depth path (`note_depth_texture`, `probe_depth`, the capture slots and
+> content gate) was removed; the ReShade port in `taaproxy/src/reshade_depth.rs` is now the
+> sole depth path. Kept as a historical record of the session-13 findings.
+
 `note_depth_texture()` used to return early once `DEPTH_MODE != 0`. That single early return was
 the cause of three separate latent failures, all of which would have surfaced only in-game:
 

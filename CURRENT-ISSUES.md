@@ -7,6 +7,15 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+> **2026-12-12 update (latest) — classic depth-probe path removed.** The in-tree depth
+> enumerator (`probe_depth`), its candidate registry, the pre-clear capture slots and the
+> content-gate/readback probes are gone from `taaproxy/src/taa.rs`. The ReShade port
+> (`taaproxy/src/reshade_depth.rs`) is the sole depth acquisition path, run unconditionally
+> at every present; the `-reshade-depth` / `FC3_TAA_RESHADE_DEPTH` switch and
+> `launch_game.ps1 -ReshadeDepth` no longer exist. Probe/capture references below are the
+> historical record of the removed path — the crash classes they describe (probe storms,
+> readback OOM under address-space pressure) cannot occur through it anymore.
+
 > **2026-12-12 update (later) — CRASH DUMP SET RE-VERIFIED; per-dump diagnoses written.**
 >
 > All three Dec-12 WER dumps were re-analyzed with cdb (x86) and each now has a written

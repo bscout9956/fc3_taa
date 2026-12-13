@@ -47,10 +47,6 @@
 //     state changes that bind each depth-stencil and feeds ReShade's own
 //     `better_than` comparison; the counters, the filters and the selection
 //     loop are unchanged, only the workload source differs.
-//
-// Gated at every call site by `cfg::reshade_depth()` (the `-reshade-depth`
-// switch), so a run without the switch never touches this code and the existing
-// depth path is unchanged.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -401,9 +397,6 @@ type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c
 /// capability path, so MSAA depth stays untouched and unselectable).
 #[must_use]
 pub fn rewrite_texture_desc(desc: &Tex2DDesc) -> Option<Tex2DDesc> {
-    if !crate::cfg::reshade_depth() {
-        return None;
-    }
     if desc.bind_flags & BIND_DEPTH_STENCIL == 0 || desc.sample_count > 1 {
         return None;
     }
@@ -475,7 +468,7 @@ pub unsafe fn note_texture(tex: *mut c_void, orig: &Tex2DDesc) {
 /// # Safety
 /// `dsv` and `resource` must be valid, live objects.
 pub unsafe fn note_dsv(dsv: *mut c_void, resource: *mut c_void) {
-    if dsv.is_null() || resource.is_null() || !crate::cfg::reshade_depth() {
+    if dsv.is_null() || resource.is_null() {
         return;
     }
     device_data()
@@ -492,7 +485,7 @@ pub unsafe fn note_dsv(dsv: *mut c_void, resource: *mut c_void) {
 /// # Safety
 /// `ctx` and `dsv` must be valid, live objects; `dsv` may be null (unbind).
 pub unsafe fn on_bind(ctx: *mut c_void, dsv: *mut c_void) {
-    if ctx.is_null() || !crate::cfg::reshade_depth() {
+    if ctx.is_null() {
         return;
     }
     let mut guard = device_data().lock().unwrap();
@@ -534,7 +527,7 @@ pub unsafe fn on_bind(ctx: *mut c_void, dsv: *mut c_void) {
 /// # Safety
 /// `ctx` must be a valid, live device context.
 pub unsafe fn on_draw(ctx: *mut c_void, vertices: u64, instances: u64, indirect: bool) {
-    if ctx.is_null() || !crate::cfg::reshade_depth() {
+    if ctx.is_null() {
         return;
     }
     let mut guard = device_data().lock().unwrap();
@@ -581,7 +574,7 @@ pub unsafe fn on_draw(ctx: *mut c_void, vertices: u64, instances: u64, indirect:
 /// # Safety
 /// `ctx` must be a valid, live device context.
 pub unsafe fn on_viewport(ctx: *mut c_void, width: u32, height: u32) {
-    if ctx.is_null() || !crate::cfg::reshade_depth() {
+    if ctx.is_null() {
         return;
     }
     device_data()
@@ -602,7 +595,7 @@ pub unsafe fn on_viewport(ctx: *mut c_void, width: u32, height: u32) {
 /// # Safety
 /// `ctx` and `dsv` must be valid, live objects; `dsv` may be null.
 pub unsafe fn on_clear(ctx: *mut c_void, dsv: *mut c_void, clear_flags: u32, depth: f32) {
-    if ctx.is_null() || !crate::cfg::reshade_depth() {
+    if ctx.is_null() {
         return;
     }
     // Stencil-only clears do not affect the depth buffer (ReShade: depth != nullptr).
@@ -658,7 +651,7 @@ pub unsafe fn on_clear(ctx: *mut c_void, dsv: *mut c_void, clear_flags: u32, dep
 /// # Safety
 /// `dst` and `src` must be valid, live objects.
 pub unsafe fn on_execute_command_list(dst: *mut c_void, src: *mut c_void) {
-    if dst.is_null() || src.is_null() || !crate::cfg::reshade_depth() {
+    if dst.is_null() || src.is_null() {
         return;
     }
     let mut guard = device_data().lock().unwrap();
@@ -680,14 +673,14 @@ pub unsafe fn on_execute_command_list(dst: *mut c_void, src: *mut c_void) {
 
 /// Commit this frame's statistics, run the selection heuristic, and publish the
 /// selected depth-stencil's SRV as the proxy's depth source. Called from
-/// `taa::on_present` while the `-reshade-depth` switch is on, with the back
-/// buffer dimensions for the aspect-ratio filter.
+/// `taa::on_present` with the back buffer dimensions for the aspect-ratio
+/// filter.
 ///
 /// # Safety
 /// `dev`, `ctx` and the swapchain-derived `bw`/`bh` must be valid as used by the
 /// caller's resolve path.
 pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
-    if !crate::cfg::reshade_depth() || dev.is_null() {
+    if dev.is_null() {
         return;
     }
 

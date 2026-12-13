@@ -1681,10 +1681,6 @@ fn startup_section(ui: &Ui) {
         "FC3_TAA_HUDTEST = {} (HUD force-opens at load)",
         cfg::hudtest()
     ));
-    ui.text(format!(
-        "FC3_TAA_RESHADE_DEPTH = {} (ReShade-style depth tracker)",
-        cfg::reshade_depth()
-    ));
     ui.text("Change any of these by relaunching with the environment set.");
 }
 

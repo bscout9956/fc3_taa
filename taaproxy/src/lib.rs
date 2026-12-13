@@ -151,37 +151,6 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     true
 }
 
-/// Diagnostic companion to `region_readable`: describe the first region in
-/// [ptr, ptr+len) that fails the check (VAD state/protect/size *at the failure
-/// moment*, not after the fact). Callers rate-limit it — it allocates.
-pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
-    let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
-    let end = ptr.wrapping_add(len);
-    let mut p = ptr;
-    while p < end {
-        let got = VirtualQuery(
-            p as *const c_void,
-            &raw mut mbi,
-            std::mem::size_of::<MEMORY_BASIC_INFORMATION>() as u32,
-        );
-        if got == 0 {
-            return format!("VQ-failed at {:x}", p);
-        }
-        if mbi.state != MEM_COMMIT
-            || mbi.region_size == 0
-            || mbi.protect & (PAGE_NOACCESS | PAGE_GUARD) != 0
-            || mbi.protect & PAGE_READABLE_MASK == 0
-        {
-            return format!(
-                "base={:x} region_size={:#x} state={:#x} protect={:#x} len={:#x}",
-                mbi.base_address as usize, mbi.region_size, mbi.state, mbi.protect, len
-            );
-        }
-        p = p.wrapping_add(mbi.region_size);
-    }
-    format!("all-readable len={:#x}", len)
-}
-
 #[must_use]
 pub fn log_lines() -> u32 {
     logger::log_lines()
