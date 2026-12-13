@@ -911,7 +911,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     // Advance only once the frame has been consumed, so a present that finds no camera
     // does not skip an index the patcher is still using.
     unsafe { advance_frame() };
-    let (px, py) = if jitter_enabled() { jitter_px(k) } else { (0.0, 0.0) };
+    let (px, py) = if jitter_enabled() { jitter_px_sel(k) } else { (0.0, 0.0) };
     let inv = inv_view(&cam);
 
     // inv(V) * V must be the identity. Composed here rather than assumed: inv_view builds
@@ -1012,8 +1012,10 @@ pub fn stats() -> (u64, u64) {
 // with `R_row2 = -row3.head`, which is already in the buffer. The w column
 // (floats 3, 7, 15) stays zero, so the decode's own guards still accept the buffer.
 
-/// A 2x2 grid at +-0.25 px. Four distinct sub-pixel positions, so four frames
-/// together sample the area of one pixel rather than stacking on one point.
+/// The rook pattern: a 2x2 grid at +-0.25 px. Four distinct sub-pixel
+/// positions, so four frames together sample the area of one pixel rather
+/// than stacking on one point. The default; `jitter_px_sel` dispatches to it
+/// or to `halton_px` per `cfg::jitter_pattern`.
 #[must_use]
 pub fn jitter_px(k: u32) -> (f32, f32) {
     match k % 4 {
@@ -1021,6 +1023,44 @@ pub fn jitter_px(k: u32) -> (f32, f32) {
         1 => (0.25, -0.25),
         2 => (-0.25, 0.25),
         _ => (0.25, 0.25),
+    }
+}
+
+/// Radical inverse of `n` in `base` — the van der Corput core of a Halton
+/// sequence. Exact in f64 for every u32 input: the digit loop accumulates at
+/// most 32 terms of magnitude >= 2^-32, well inside f64's 52-bit mantissa.
+fn radical_inverse(mut n: u32, base: u32) -> f64 {
+    let mut r = 0.0f64;
+    let mut f = 1.0f64;
+    while n > 0 {
+        f /= base as f64;
+        r += f * (n % base) as f64;
+        n /= base;
+    }
+    r
+}
+
+/// Halton(2,3) sample for frame `k`, mapped to [-0.5, 0.5) px so one pixel is
+/// covered uniformly instead of on four grid points. Distinct `k` always give
+/// distinct pairs (the radical inverse is injective per base), so no two frames
+/// in any stretch repeat a position.
+#[must_use]
+pub fn halton_px(k: u32) -> (f32, f32) {
+    (
+        (radical_inverse(k, 2) - 0.5) as f32,
+        (radical_inverse(k, 3) - 0.5) as f32,
+    )
+}
+
+/// The jitter offset for frame `k` under the configured pattern. Rook (the
+/// default) or Halton, per `cfg::jitter_pattern`; anything else falls back to
+/// rook so an out-of-range word in the shared section cannot stall the sampler.
+#[must_use]
+pub fn jitter_px_sel(k: u32) -> (f32, f32) {
+    if crate::cfg::jitter_pattern() == crate::cfg::JPAT_HALTON {
+        halton_px(k)
+    } else {
+        jitter_px(k)
     }
 }
 
@@ -1088,7 +1128,7 @@ pub unsafe fn jitter_ndc(k: u32) -> Option<(f32, f32)> {
     if !(w > 0.0) || !(h > 0.0) {
         return None;
     }
-    let (px, py) = jitter_px(k);
+    let (px, py) = jitter_px_sel(k);
     Some((2.0 * px / w, 2.0 * py / h))
 }
 
@@ -1381,6 +1421,53 @@ mod tests {
             Err(guard) => guard,
             Ok(_) => panic!("expected rejection, got Ok"),
         }
+    }
+
+    #[test]
+    fn radical_inverse_matches_known_values() {
+        // van der Corput(2): 0, 1/2, 1/4, 3/4, 1/8, ...
+        assert_eq!(radical_inverse(0, 2), 0.0);
+        assert_eq!(radical_inverse(1, 2), 0.5);
+        assert_eq!(radical_inverse(2, 2), 0.25);
+        assert_eq!(radical_inverse(3, 2), 0.75);
+        assert_eq!(radical_inverse(4, 2), 0.125);
+        // van der Corput(3): 0, 1/3, 2/3, 1/9, ...
+        assert_eq!(radical_inverse(1, 3), 1.0 / 3.0);
+        assert_eq!(radical_inverse(2, 3), 2.0 / 3.0);
+        assert_eq!(radical_inverse(3, 3), 1.0 / 9.0);
+    }
+
+    #[test]
+    fn halton_px_is_deterministic_and_in_bounds() {
+        for k in 0..1024u32 {
+            let (x, y) = halton_px(k);
+            assert!((-0.5..0.5).contains(&x), "k={k} x={x}");
+            assert!((-0.5..0.5).contains(&y), "k={k} y={y}");
+            assert_eq!((x, y), halton_px(k), "k={k} not deterministic");
+        }
+    }
+
+    #[test]
+    fn halton_px_pairs_are_distinct() {
+        // The radical inverse is injective per base, so no two frame indices
+        // in a long stretch share a sample position.
+        let mut seen = std::collections::BTreeSet::new();
+        for k in 0..4096u32 {
+            let (x, y) = halton_px(k);
+            assert!(
+                seen.insert((x.to_bits(), y.to_bits())),
+                "duplicate halton position at k={k}"
+            );
+        }
+    }
+
+    #[test]
+    fn rook_pattern_unchanged() {
+        assert_eq!(jitter_px(0), (-0.25, -0.25));
+        assert_eq!(jitter_px(1), (0.25, -0.25));
+        assert_eq!(jitter_px(2), (-0.25, 0.25));
+        assert_eq!(jitter_px(3), (0.25, 0.25));
+        assert_eq!(jitter_px(4), jitter_px(0));
     }
 
     #[test]

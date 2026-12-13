@@ -1587,6 +1587,10 @@ fn status_strip(ui: &Ui) {
         if stale { WARN } else { OK },
         if stale { "camera stale" } else { "camera ok" },
     );
+    ui.same_line_with_pos(384.0);
+    ui.text_colored(DIM, "jpat");
+    ui.same_line_with_pos(418.0);
+    ui.text(cfg::jitter_pattern_name());
 }
 
 fn draw_panel(ui: &Ui) {
@@ -1758,6 +1762,8 @@ fn stats_section(ui: &Ui) {
 // TAA
 // ---------------------------------------------------------------------------
 
+const JPAT_MODES: [&str; 2] = ["rook 2x2 (+-0.25 px)", "halton (2,3)"];
+
 fn taa_section(ui: &Ui) {
     section(ui, "Resolve");
     let mut enabled = cfg::taa_enabled();
@@ -1796,11 +1802,20 @@ fn taa_section(ui: &Ui) {
     }
     tip(ui, "Per-frame sample jitter that drives the TAA history.");
 
+    // Index into JPAT_MODES, which is ordered JPAT_ROOK=0, JPAT_HALTON=1.
+    let mut jpat = cfg::jitter_pattern() as usize;
+    row(ui, "Jitter pattern", || {
+        if ui.combo_simple_string("##jitter_pattern", &mut jpat, &JPAT_MODES) {
+            cfg::set_jitter_pattern(u32::try_from(jpat).unwrap_or(cfg::JPAT_ROOK));
+        }
+    });
+    tip(ui, "Sub-pixel sample pattern: the rook 2x2 grid, or a Halton(2,3) sequence spanning one pixel. Switching mid-run costs one frame of offset mismatch while the patcher and the resolve catch up.");
+
     let mut cyclic = cfg::cyclic();
     if ui.checkbox("Cyclic raw-frame ring", &mut cyclic) {
         cfg::set_cyclic(cyclic);
     }
-    tip(ui, "Keep a ring of raw frames for the cyclic capture tool.");
+    tip(ui, "Keep a ring of raw frames for the cyclic capture tool. The box average covers one 4-frame rook cycle; with the halton pattern it averages a partial cycle.");
 
     section(ui, "Camera decode");
     let mut cam = cfg::cam_watch();
