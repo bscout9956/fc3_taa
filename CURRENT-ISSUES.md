@@ -7,7 +7,69 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
-> **2026-12-12 update (latest) — DEPTH DEBUG (SHOWDEPTH marker) REGRESSION ON `depth-select`: ROOT-CAUSED.**
+> **2026-12-12 update (latest) — DEPTH DEBUG REGRESSION FIXED on `depth-select`: master's written-content capture/gate restored.**
+>
+> **What was restored.** `taaproxy/src/taa.rs`, `thunks.rs`, `hooks.rs` and `lib.rs` were taken
+> verbatim from master (`git checkout master -- …`), so the machinery the marker depends on is
+> byte-identical to the version that worked: the pre-clear capture slots (`CAPTURE_TEX/SRV/W/H/SRC`,
+> `CaptureSlot`/`CAPTURES`, `ensure_capture`, `capture_depth`), the content gate
+> (`depth_verdict` + `DEPTH_VERDICT`/`PROBE_ATTEMPT`/`DEPTH_PROBE_SPACING`), the three observation
+> moments (`snapshot_dsv` at unbind, `bind_snapshot` at bind, `omic_probe` through the chained
+> `OMSetRenderTargets` observer), `present_depth_probe`, `note_clear_dsv`, `psr_snapshot`, the
+> marker override in `bind_resolve_srvs`, and the `e6423b5` crash guards (`region_readable`,
+> `describe_unreadable`, probe spacing/caps). No refactoring and no new heuristics.
+>
+> **What stayed removed (branch intent).** `probe_depth` and its now-dead constants, and every
+> `cfg::reshade_depth()` gate — the three in `thunks.rs` are unconditional exactly as `7317be3`
+> had them, `on_present` calls `reshade_depth::run` unconditionally, and the summary line hardcodes
+> `depth_src=reshade`. The `-reshade-depth`/`FC3_TAA_RESHADE_DEPTH` switch, launcher plumbing and
+> HUD env line remain gone.
+>
+> **One deliberate deviation from the removal list.** `DEPTH_ALL`/`note_depth_texture` were kept.
+> `is_depth_candidate()` reads that registry and gates master's marker-mode full-res capture and
+> the `[mdprobe]` path; removing it would have silently disabled the machinery being restored.
+> Only the probing built on top of the registry is gone.
+>
+> **Validation** (clean build via `tools/build.ps1 -DeployGame`, deployed
+> `md5=A581085F109C6FEF560047E4A1FC4FCC`, confirmed to differ from the previous
+> `652F3D409577A24B41B2293DB6B86101`; single `d3d11.dll`, no stale `dxgi.dll`; operator-driven
+> navigation, `fc3_ctl.py status` = `in-game (agree)`):
+> 1. **Marker source is the written half-res field.** `[mdbind] … origin=capture cap=0x4650444c
+>    (1280x720) … full_fresh=false` on all 17 logged binds; `[dgate] 46ac00e4 1280x720 fmt=44
+>    WRITES DEPTH (dominant 32346/184320, distinct 16384)`; `[capstats] … distinct=16384
+>    dominant=32358/184320` — the capture's readback matches the source's.
+> 2. **The cleared full-res buffer is rejected by the gate.** `[dgate] 46ac2224 2560x1440 fmt=44
+>    uniform (dominant 721951/737280, distinct 2)` and `[mdsnap] … 2560x1440 good=Some(false)
+>    take=false`; the 512x512 square is rejected too (`good=Some(false)`, rank below screen-shaped).
+> 3. **Visual match with master.** `evidence/depth_regression/fix3_inworld.png` vs
+>    `master_inworld.png`: mean 240.0/std 23.1 vs mean 239.9/std 23.2, mean abs pixel diff 0.15.
+>    The broken `head_inworld.png` measured mean 255.0/std 1.4 — flat, as diagnosed.
+> 4. **No stale capture.** The capture is refreshed continuously (`[mdsnap] … 1280x720
+>    good=Some(true) take=true` at both `om` and `omi` moments) and the marker bind logs its
+>    origin (`origin=capture`) rather than inferring it; `full_fresh=false` correctly reports that
+>    no back-buffer-sized slot is fresh, because that slot is never written in-world.
+> 5. **Resolve path active — and what it does not prove.** `taa: resolve #… 2560x1440 fmt=87
+>    depth=true` and `reshade-depth: … SELECTED depth …` lines are present, so the resolve runs
+>    with a depth input. That proves only the resolve path is active. **The reprojection source is
+>    the tracker's pick, `0x46ac2224` 2560x1440 (`origfmt=44`, `draws=0`, `binds=9..14`), and its
+>    contents are uniform (distinct 2 per the gate readback) — not valid scene depth.** TAA
+>    reprojection therefore still samples a cleared buffer; fixing that is a separate change and is
+>    not claimed here.
+>
+> **Two authoritative sources, one per consumer.** The SHOWDEPTH marker reads the restored
+> written-content gate (readback evidence); TAA reprojection reads the tracker's binds heuristic.
+> The tracker may keep selecting the cleared 2560x1440 — that is accepted, and check 5 above is
+> the record of it.
+>
+> **Rollback point:** checkpoint commit `5a991f81198c73609a9d04e4b4bae5ed5f35c1bc` (code changes
+> plus all depth-regression evidence; `evidence/` is gitignored and was force-added).
+> `git reset --hard` to it does **not** remove untracked or ignored files created afterwards —
+> remove those by name, never with a blanket `git clean`.
+>
+> Evidence: `evidence/depth_regression/fix3_inworld.png`, `fix3_run.log` (filtered slice of
+> `logs/proxy.log`: summary/mdbind/mdsnap/dgate/capstats/mdverdict/mdctx/SELECTED/resolve lines).
+
+> **2026-12-12 update — DEPTH DEBUG (SHOWDEPTH marker) REGRESSION ON `depth-select`: ROOT-CAUSED** (fixed by the entry above).
 >
 > **Symptom:** with `FC3_TAA_SHOWDEPTH=1` in-world, master (run with `-reshade-depth` /
 > `FC3_TAA_RESHADE_DEPTH=1`) shows the grayscale depth marker with scene structure — the
@@ -46,13 +108,14 @@ only, and it supersedes older conclusions where they disagree.
 > `depth-select` (tracker backup copy or a new capture path) is the fix direction and is
 > deliberately out of scope here.
 
-> **2026-12-12 update (latest) — classic depth-probe path removed.** The in-tree depth
-> enumerator (`probe_depth`), its candidate registry, the pre-clear capture slots and the
-> content-gate/readback probes are gone from `taaproxy/src/taa.rs`. The ReShade port
-> (`taaproxy/src/reshade_depth.rs`) is the sole depth acquisition path, run unconditionally
+> **2026-12-12 update — classic depth-probe path removed; capture/gate machinery restored (see the entry above).** The in-tree depth
+> enumerator (`probe_depth`) is gone from `taaproxy/src/taa.rs`. The ReShade port
+> (`taaproxy/src/reshade_depth.rs`) is the sole depth *acquisition* path, run unconditionally
 > at every present; the `-reshade-depth` / `FC3_TAA_RESHADE_DEPTH` switch and
-> `launch_game.ps1 -ReshadeDepth` no longer exist. Probe/capture references below are the
-> historical record of the removed path — the crash classes they describe (probe storms,
+> `launch_game.ps1 -ReshadeDepth` no longer exist. The pre-clear capture slots, the content
+> gate and the readback probes were removed with it and have since been restored verbatim from
+> master, because the SHOWDEPTH marker reads them. Probe references below are the
+> historical record of the removed enumerator — the crash classes it described (probe storms,
 > readback OOM under address-space pressure) cannot occur through it anymore.
 
 > **2026-12-12 update (later) — CRASH DUMP SET RE-VERIFIED; per-dump diagnoses written.**

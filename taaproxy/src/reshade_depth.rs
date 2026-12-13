@@ -353,11 +353,6 @@ static DEVICE: OnceLock<Mutex<DeviceData>> = OnceLock::new();
 const RESOURCE_CAP: usize = 64;
 static NOSEL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static SRV_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
-// TODO(probe): temporary diagnostics for the depth-debug regression — whether clears
-// reach the selected depth-stencil and whether the clear-time backup copy ever fires.
-// Remove both counters and all [probe] log lines once the regression is fixed.
-static PROBE_SEL_CLEARS: AtomicU64 = AtomicU64::new(0);
-static PROBE_COPIES: AtomicU64 = AtomicU64::new(0);
 // Diagnostics for why a present produces no selection: how often on_present runs,
 // how many draws the hooks see and how many of those had a depth-stencil bound.
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
@@ -524,41 +519,6 @@ pub unsafe fn on_bind(ctx: *mut c_void, dsv: *mut c_void) {
     }
 }
 
-/// The bind moment is when the incoming depth-stencil still holds the previous
-/// frame's written depth: the frame's clear follows the bind, so a copy queued
-/// here captures written depth. (The unbind moment reads cleared in this game —
-/// master's capture machinery documented the same phase shift.) Copy the live
-/// depth into the selected resource's backup so the published SRV holds written
-/// depth instead of the born-cleared backup — the clear-time copy never fires
-/// for this game's scene depth.
-///
-/// # Safety
-/// `ctx` and `dsv` must be valid, live objects; `dsv` may be null.
-pub unsafe fn on_bind_capture(ctx: *mut c_void, dsv: *mut c_void) {
-    if ctx.is_null() || dsv.is_null() {
-        return;
-    }
-    let guard = device_data().lock().unwrap();
-    let d = &guard;
-    let Some(&tex) = d.dsv_to_resource.get(&(dsv as usize)) else {
-        return;
-    };
-    if tex != d.selected {
-        return;
-    }
-    let Some(info) = d.resources.get(&tex) else {
-        return;
-    };
-    let Some(entry) = d.backups.iter().find(|b| b.depth == tex) else {
-        return;
-    };
-    let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-    f_copy(ctx, entry.backup_tex.0, info.held.0);
-    // TODO(probe): temporary — count capture copies alongside clear-time ones.
-    // Remove once the fix is validated.
-    PROBE_COPIES.fetch_add(1, Ordering::Relaxed);
-}
-
 /// ReShade's `on_draw` / `on_draw_indexed` / `on_draw_indirect`: accumulate the
 /// draw workload for the currently bound depth-stencil. `vertices` is what the
 /// API layer reports (vertex count for non-indexed draws, index count for
@@ -654,19 +614,6 @@ pub unsafe fn on_clear(ctx: *mut c_void, dsv: *mut c_void, clear_flags: u32, dep
         .stats_per_used_depth_stencil
         .entry(tex)
         .or_insert_with(DepthStencilFrameStats::default);
-    // TODO(probe): temporary — shows whether clears reach the selected
-    // depth-stencil and what workload the gate below sees. Remove once fixed.
-    if tex == d.selected {
-        let n = PROBE_SEL_CLEARS.fetch_add(1, Ordering::Relaxed);
-        if n < 5 || n.is_multiple_of(600) {
-            log::info!(
-                "reshade-depth: [probe] clear on selected {:x} drawcalls={} backups={}",
-                tex,
-                stats.current.drawcalls,
-                d.backups.len()
-            );
-        }
-    }
     // Ignore clears when there was no meaningful workload (start of a frame).
     if stats.current.drawcalls == 0 {
         return;
@@ -681,8 +628,6 @@ pub unsafe fn on_clear(ctx: *mut c_void, dsv: *mut c_void, clear_flags: u32, dep
         let backup = d.backups[backup_idx.unwrap()].backup_tex.0;
         let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
         f_copy(ctx, backup, info.held.0);
-        // TODO(probe): temporary — count clear-time backup copies. Remove once fixed.
-        PROBE_COPIES.fetch_add(1, Ordering::Relaxed);
         stats.copied_during_frame = true;
         if current_stats.better_than(&state.best_copy_stats) {
             state.best_copy_stats = current_stats;
@@ -903,14 +848,6 @@ pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
     } else if frame.is_multiple_of(120) {
         log::info!(
             "reshade-depth: frame={frame} selected {tex:x} {width}x{height} origfmt={orig_format} draws={draws} verts={vertices}",
-        );
-        // TODO(probe): temporary — backup presence and copy activity for the
-        // published source. Remove once fixed.
-        log::info!(
-            "reshade-depth: [probe] backup={:p} copies_total={} copied_during_frame={}",
-            backup.as_ref().map_or(std::ptr::null_mut(), |&b| b),
-            PROBE_COPIES.load(Ordering::Relaxed),
-            copied_during_frame
         );
     }
 

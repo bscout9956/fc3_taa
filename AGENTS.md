@@ -104,9 +104,9 @@ publishes the selected one's SRV through `taa::publish_depth_source`. `on_presen
 `reshade_depth::run` every frame; the resolve samples the published SRV once the tracker has
 settled (`DEPTH_MODE == 2`).
 
-The original in-tree enumerator (`probe_depth`) and its candidate/capture machinery were
-removed on 2026-12-12, together with the `-reshade-depth` command-line switch, the
-`FC3_TAA_RESHADE_DEPTH` env var and `tools/launch_game.ps1 -ReshadeDepth`. Log lines are
+The original in-tree enumerator (`probe_depth`) was removed on 2026-12-12, together with the
+`-reshade-depth` command-line switch, the `FC3_TAA_RESHADE_DEPTH` env var and
+`tools/launch_game.ps1 -ReshadeDepth`. Log lines are
 prefixed `[reshade-depth]`, with the `SELECTED depth <ptr> WxH origfmt=… typelessfmt=…
 draws=… verts=…` milestone when the tracker settles on a buffer. Two FC3-specific
 adaptations are documented in the module header: the port follows ReShade's design rather
@@ -116,6 +116,20 @@ because FC3's geometry never traverses a hooked context, ReShade's draw-call cou
 at zero here — the OM-state-change count per depth-stencil feeds the same `better_than`
 comparison, so the selection still runs on ReShade's heuristic with the workload signal this
 game actually exposes.
+
+The SHOWDEPTH marker does **not** read the tracker's SRV; it has its own authoritative source —
+the written-content capture/gate machinery in `taaproxy/src/taa.rs`. That machinery was deleted
+by `7317be3` together with the enumerator, which broke the marker (flat cleared depth in-world),
+and was restored verbatim from master on 2026-12-12. `snapshot_dsv` (unbind), `bind_snapshot`
+(bind) and `omic_probe` (chained observer) observe depth attachments at three moments,
+`depth_verdict` decides by readback whether an attachment holds written depth, `capture_depth`
+copies the ones that do into proxy-owned slots, and `bind_resolve_srvs` binds the marker to that
+capture (`[mdbind] … origin=capture`). In-world the written field is the 1280x720 one while the
+2560x1440 back-buffer-sized buffer reads uniform, so the gate rejects the latter. One
+authoritative source per consumer: marker → the written-content gate; TAA reprojection → the
+tracker's binds heuristic. The tracker's pick here is the cleared 2560x1440, which is accepted —
+`resolve … depth=true` proves only that the resolve path is active, not that its depth input holds
+valid scene depth.
 
 ### Hard limits
 

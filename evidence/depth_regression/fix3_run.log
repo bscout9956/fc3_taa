@@ -1,0 +1,1081 @@
+[1797128098540] INFO taa: [mdsnap] frame=9877 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128098600] INFO taa: [mdsnap] frame=9881 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128098600] INFO taa: [mdctx] frame=9881 om_per_ctx=[(137915248, 709682)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128098652] INFO taa: [mdsnap] frame=9886 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128098706] INFO taa: [mdsnap] frame=9890 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128098764] INFO taa: [mdsnap] frame=9894 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128098822] INFO taa: [mdsnap] frame=9899 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128098827] INFO taa: resolve #9900 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128098876] INFO taa: [mdsnap] frame=9903 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128098876] INFO taa: [mdctx] frame=9903 om_per_ctx=[(137915248, 711377)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128098930] INFO taa: [mdsnap] frame=9908 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128098990] INFO taa: [mdsnap] frame=9912 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128099041] INFO taa: [mdsnap] frame=9917 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128099100] INFO taa: [mdsnap] frame=9921 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128099149] INFO taa: [mdsnap] frame=9926 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128099149] INFO taa: [mdctx] frame=9926 om_per_ctx=[(137915248, 713064)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128099216] INFO taa: [mdsnap] frame=9930 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128099274] INFO taa: [mdsnap] frame=9934 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128099337] INFO taa: [mdsnap] frame=9939 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128099396] INFO taa: [mdsnap] frame=9943 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128099460] INFO taa: [mdsnap] frame=9948 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128099460] INFO taa: [mdctx] frame=9948 om_per_ctx=[(137915248, 714732)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128099534] INFO taa: [mdsnap] frame=9952 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128099589] INFO taa: [mdsnap] frame=9957 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128099665] INFO taa: [capstats] frame=9960 cap distinct=16384 dominant=32362/184320
+[1797128099749] INFO taa: [mdbind] frame=9960 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128099761] INFO taa: [mdsnap] frame=9961 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128099886] INFO taa: [mdsnap] frame=9966 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128099952] INFO taa: [mdsnap] frame=9970 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128099952] INFO taa: [mdctx] frame=9970 om_per_ctx=[(137915248, 716397)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128100012] INFO taa: [mdsnap] frame=9974 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128100072] INFO taa: [mdsnap] frame=9979 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128100129] INFO taa: [mdsnap] frame=9983 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128100183] INFO taa: [mdsnap] frame=9988 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128100246] INFO taa: [mdsnap] frame=9992 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128100246] INFO taa: [mdctx] frame=9992 om_per_ctx=[(137915248, 718090)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128100485] INFO taa: [mdsnap] frame=9997 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128100544] INFO taa: [mdsnap] frame=10001 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128100599] INFO taa: [mdsnap] frame=10006 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128100658] INFO taa: [mdsnap] frame=10010 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128100719] INFO taa: [mdsnap] frame=10014 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128100719] INFO taa: [mdctx] frame=10014 om_per_ctx=[(137915248, 719757)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128100774] INFO taa: [mdsnap] frame=10019 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128100831] INFO taa: [mdsnap] frame=10023 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128100891] INFO taa: [mdsnap] frame=10028 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128100954] INFO taa: [mdsnap] frame=10032 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128101012] INFO taa: [mdsnap] frame=10037 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128101012] INFO taa: [mdctx] frame=10037 om_per_ctx=[(137915248, 721452)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128101074] INFO taa: [mdsnap] frame=10041 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128101124] INFO taa: [mdsnap] frame=10046 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128101177] INFO taa: [mdsnap] frame=10050 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128101234] INFO taa: [mdsnap] frame=10054 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128101287] INFO taa: [mdsnap] frame=10059 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128101287] INFO taa: [mdctx] frame=10059 om_per_ctx=[(137915248, 723116)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128101350] INFO taa: [mdsnap] frame=10063 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128101415] INFO taa: [mdsnap] frame=10068 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128101487] INFO taa: [mdsnap] frame=10072 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128101547] INFO taa: [mdsnap] frame=10077 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128101620] INFO taa: [capstats] frame=10080 cap distinct=16384 dominant=32360/184320
+[1797128101719] INFO taa: [mdbind] frame=10080 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128101734] INFO taa: [mdsnap] frame=10081 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128101734] INFO taa: [mdctx] frame=10081 om_per_ctx=[(137915248, 724782)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128101862] INFO taa: [mdsnap] frame=10086 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128101961] INFO taa: [mdsnap] frame=10090 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128102040] INFO taa: [mdsnap] frame=10094 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128102115] INFO taa: [mdsnap] frame=10099 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128102200] INFO taa: [mdsnap] frame=10103 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128102200] INFO taa: [mdctx] frame=10103 om_per_ctx=[(137915248, 726477)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128102280] INFO taa: [mdsnap] frame=10108 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128102371] INFO taa: [mdsnap] frame=10112 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128102623] INFO taa: [mdsnap] frame=10117 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128102689] INFO taa: [mdsnap] frame=10121 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128102755] INFO taa: [mdsnap] frame=10126 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128102755] INFO taa: [mdctx] frame=10126 om_per_ctx=[(137915248, 728164)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128102818] INFO taa: [mdsnap] frame=10130 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128102888] INFO taa: [mdsnap] frame=10134 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128102949] INFO taa: [mdsnap] frame=10139 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128103002] INFO taa: [mdsnap] frame=10143 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128103060] INFO taa: [mdsnap] frame=10148 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128103060] INFO taa: [mdctx] frame=10148 om_per_ctx=[(137915248, 729832)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128103121] INFO taa: [mdsnap] frame=10152 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128103179] INFO taa: [mdsnap] frame=10157 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128103242] INFO taa: [mdsnap] frame=10161 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128103291] INFO taa: [mdsnap] frame=10166 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128103356] INFO taa: [mdsnap] frame=10170 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128103356] INFO taa: [mdctx] frame=10170 om_per_ctx=[(137915248, 731497)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128103410] INFO taa: [mdsnap] frame=10174 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128103469] INFO taa: [mdsnap] frame=10179 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128103530] INFO taa: [mdsnap] frame=10183 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128103595] INFO taa: [mdsnap] frame=10188 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128103664] INFO taa: [mdsnap] frame=10192 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128103664] INFO taa: [mdctx] frame=10192 om_per_ctx=[(137915248, 733190)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128103713] INFO taa: [mdsnap] frame=10197 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128103748] INFO taa: resolve #10200 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128103779] INFO taa: [capstats] frame=10200 cap distinct=16384 dominant=32359/184320
+[1797128103866] INFO taa: [mdbind] frame=10200 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128103877] INFO taa: [mdsnap] frame=10201 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128104086] INFO taa: [mdsnap] frame=10206 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128104159] INFO taa: [mdsnap] frame=10210 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128104226] INFO taa: [mdsnap] frame=10214 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128104226] INFO taa: [mdctx] frame=10214 om_per_ctx=[(137915248, 734857)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128104288] INFO taa: [mdsnap] frame=10219 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128104344] INFO taa: [mdsnap] frame=10223 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128104399] INFO taa: [mdsnap] frame=10228 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128104458] INFO taa: [mdsnap] frame=10232 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128104707] INFO taa: [mdsnap] frame=10237 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128104707] INFO taa: [mdctx] frame=10237 om_per_ctx=[(137915248, 736552)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128104773] INFO taa: [mdsnap] frame=10241 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128104833] INFO taa: [mdsnap] frame=10246 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128104894] INFO taa: [mdsnap] frame=10250 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128104956] INFO taa: [mdsnap] frame=10254 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128105019] INFO taa: [mdsnap] frame=10259 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128105019] INFO taa: [mdctx] frame=10259 om_per_ctx=[(137915248, 738216)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128105073] INFO taa: [mdsnap] frame=10263 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128105126] INFO taa: [mdsnap] frame=10268 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128105181] INFO taa: [mdsnap] frame=10272 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128105235] INFO taa: [mdsnap] frame=10277 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128105306] INFO taa: [mdsnap] frame=10281 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128105306] INFO taa: [mdctx] frame=10281 om_per_ctx=[(137915248, 739882)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128105367] INFO taa: [mdsnap] frame=10286 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128105428] INFO taa: [mdsnap] frame=10290 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128105483] INFO taa: [mdsnap] frame=10294 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128105538] INFO taa: [mdsnap] frame=10299 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128105596] INFO taa: [mdsnap] frame=10303 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128105596] INFO taa: [mdctx] frame=10303 om_per_ctx=[(137915248, 741577)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128105652] INFO taa: [mdsnap] frame=10308 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128105713] INFO taa: [mdsnap] frame=10312 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128105763] INFO taa: [mdsnap] frame=10317 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128105825] INFO taa: [capstats] frame=10320 cap distinct=16384 dominant=32362/184320
+[1797128105913] INFO taa: [mdbind] frame=10320 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128105922] INFO taa: [mdsnap] frame=10321 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128106043] INFO taa: [mdsnap] frame=10326 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106043] INFO taa: [mdctx] frame=10326 om_per_ctx=[(137915248, 743264)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128106095] INFO taa: [mdsnap] frame=10330 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106145] INFO taa: [mdsnap] frame=10334 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106192] INFO taa: [mdsnap] frame=10339 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106246] INFO taa: [mdsnap] frame=10343 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128106298] INFO taa: [mdsnap] frame=10348 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128106298] INFO taa: [mdctx] frame=10348 om_per_ctx=[(137915248, 744932)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128106351] INFO taa: [mdsnap] frame=10352 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106583] INFO taa: [mdsnap] frame=10357 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128106643] INFO taa: [mdsnap] frame=10361 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128106691] INFO taa: [mdsnap] frame=10366 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106746] INFO taa: [mdsnap] frame=10370 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106746] INFO taa: [mdctx] frame=10370 om_per_ctx=[(137915248, 746597)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128106800] INFO taa: [mdsnap] frame=10374 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106853] INFO taa: [mdsnap] frame=10379 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128106908] INFO taa: [mdsnap] frame=10383 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128106960] INFO taa: [mdsnap] frame=10388 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128107013] INFO taa: [mdsnap] frame=10392 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128107013] INFO taa: [mdctx] frame=10392 om_per_ctx=[(137915248, 748290)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128107063] INFO taa: [mdsnap] frame=10397 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128107115] INFO taa: [mdsnap] frame=10401 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128107165] INFO taa: [mdsnap] frame=10406 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128107232] INFO taa: [mdsnap] frame=10410 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128107289] INFO taa: [mdsnap] frame=10414 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128107289] INFO taa: [mdctx] frame=10414 om_per_ctx=[(137915248, 749957)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128107346] INFO taa: [mdsnap] frame=10419 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128107398] INFO taa: [mdsnap] frame=10423 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128107454] INFO taa: [mdsnap] frame=10428 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128107516] INFO taa: [mdsnap] frame=10432 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128107565] INFO taa: [mdsnap] frame=10437 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128107565] INFO taa: [mdctx] frame=10437 om_per_ctx=[(137915248, 751652)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128107630] INFO taa: [capstats] frame=10440 cap distinct=16384 dominant=32357/184320
+[1797128107717] INFO taa: [mdbind] frame=10440 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128107728] INFO taa: [mdsnap] frame=10441 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128107849] INFO taa: [mdsnap] frame=10446 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128107910] INFO taa: [mdsnap] frame=10450 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128107954] INFO taa: [mdsnap] frame=10454 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108004] INFO taa: [mdsnap] frame=10459 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108004] INFO taa: [mdctx] frame=10459 om_per_ctx=[(137915248, 753316)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128108060] INFO taa: [mdsnap] frame=10463 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128108109] INFO taa: [mdsnap] frame=10468 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128108165] INFO taa: [mdsnap] frame=10472 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108394] INFO taa: [mdsnap] frame=10477 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128108446] INFO taa: [mdsnap] frame=10481 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128108446] INFO taa: [mdctx] frame=10481 om_per_ctx=[(137915248, 754982)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128108494] INFO taa: [mdsnap] frame=10486 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108545] INFO taa: [mdsnap] frame=10490 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108593] INFO taa: [mdsnap] frame=10494 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108637] INFO taa: [mdsnap] frame=10499 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108642] INFO taa: resolve #10500 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128108686] INFO taa: [mdsnap] frame=10503 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128108686] INFO taa: [mdctx] frame=10503 om_per_ctx=[(137915248, 756677)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128108742] INFO taa: [mdsnap] frame=10508 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128108793] INFO taa: [mdsnap] frame=10512 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108843] INFO taa: [mdsnap] frame=10517 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128108899] INFO taa: [mdsnap] frame=10521 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128108945] INFO taa: [mdsnap] frame=10526 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128108945] INFO taa: [mdctx] frame=10526 om_per_ctx=[(137915248, 758364)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128108994] INFO taa: [mdsnap] frame=10530 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109046] INFO taa: [mdsnap] frame=10534 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109107] INFO taa: [mdsnap] frame=10539 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109168] INFO taa: [mdsnap] frame=10543 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128109227] INFO taa: [mdsnap] frame=10548 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128109227] INFO taa: [mdctx] frame=10548 om_per_ctx=[(137915248, 760032)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128109292] INFO taa: [mdsnap] frame=10552 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109341] INFO taa: [mdsnap] frame=10557 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128109408] INFO taa: [capstats] frame=10560 cap distinct=16384 dominant=32363/184320
+[1797128109494] INFO taa: [mdbind] frame=10560 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128109505] INFO taa: [mdsnap] frame=10561 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128109621] INFO taa: [mdsnap] frame=10566 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109678] INFO taa: [mdsnap] frame=10570 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109678] INFO taa: [mdctx] frame=10570 om_per_ctx=[(137915248, 761697)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128109727] INFO taa: [mdsnap] frame=10574 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109776] INFO taa: [mdsnap] frame=10579 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109824] INFO taa: [mdsnap] frame=10583 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128109876] INFO taa: [mdsnap] frame=10588 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128109926] INFO taa: [mdsnap] frame=10592 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128109926] INFO taa: [mdctx] frame=10592 om_per_ctx=[(137915248, 763390)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128110148] INFO taa: [mdsnap] frame=10597 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128110197] INFO taa: [mdsnap] frame=10601 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128110242] INFO taa: [mdsnap] frame=10606 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110295] INFO taa: [mdsnap] frame=10610 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110346] INFO taa: [mdsnap] frame=10614 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110346] INFO taa: [mdctx] frame=10614 om_per_ctx=[(137915248, 765057)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128110395] INFO taa: [mdsnap] frame=10619 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110447] INFO taa: [mdsnap] frame=10623 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128110495] INFO taa: [mdsnap] frame=10628 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128110548] INFO taa: [mdsnap] frame=10632 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110599] INFO taa: [mdsnap] frame=10637 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128110599] INFO taa: [mdctx] frame=10637 om_per_ctx=[(137915248, 766752)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128110654] INFO taa: [mdsnap] frame=10641 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128110700] INFO taa: [mdsnap] frame=10646 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110761] INFO taa: [mdsnap] frame=10650 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110809] INFO taa: [mdsnap] frame=10654 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110858] INFO taa: [mdsnap] frame=10659 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128110858] INFO taa: [mdctx] frame=10659 om_per_ctx=[(137915248, 768416)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128110911] INFO taa: [mdsnap] frame=10663 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128110969] INFO taa: [mdsnap] frame=10668 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128111028] INFO taa: [mdsnap] frame=10672 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128111071] INFO taa: [mdsnap] frame=10677 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128111130] INFO taa: [capstats] frame=10680 cap distinct=16384 dominant=32362/184320
+[1797128111215] INFO taa: [mdbind] frame=10680 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128111227] INFO taa: [mdsnap] frame=10681 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128111227] INFO taa: [mdctx] frame=10681 om_per_ctx=[(137915248, 770082)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128111343] INFO taa: [mdsnap] frame=10686 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128111397] INFO taa: [mdsnap] frame=10690 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128111457] INFO taa: [mdsnap] frame=10694 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128111514] INFO taa: [mdsnap] frame=10699 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128111566] INFO taa: [mdsnap] frame=10703 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128111566] INFO taa: [mdctx] frame=10703 om_per_ctx=[(137915248, 771777)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128111616] INFO taa: [mdsnap] frame=10708 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128111664] INFO taa: [mdsnap] frame=10712 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128111888] INFO taa: [mdsnap] frame=10717 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128111939] INFO taa: [mdsnap] frame=10721 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128111992] INFO taa: [mdsnap] frame=10726 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128111992] INFO taa: [mdctx] frame=10726 om_per_ctx=[(137915248, 773464)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128112048] INFO taa: [mdsnap] frame=10730 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112102] INFO taa: [mdsnap] frame=10734 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112156] INFO taa: [mdsnap] frame=10739 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112207] INFO taa: [mdsnap] frame=10743 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128112260] INFO taa: [mdsnap] frame=10748 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128112260] INFO taa: [mdctx] frame=10748 om_per_ctx=[(137915248, 775132)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128112314] INFO taa: [mdsnap] frame=10752 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112368] INFO taa: [mdsnap] frame=10757 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128112421] INFO taa: [mdsnap] frame=10761 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128112467] INFO taa: [mdsnap] frame=10766 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112521] INFO taa: [mdsnap] frame=10770 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112521] INFO taa: [mdctx] frame=10770 om_per_ctx=[(137915248, 776797)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128112568] INFO taa: [mdsnap] frame=10774 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112622] INFO taa: [mdsnap] frame=10779 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112673] INFO taa: [mdsnap] frame=10783 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128112727] INFO taa: [mdsnap] frame=10788 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128112795] INFO taa: [mdsnap] frame=10792 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128112795] INFO taa: [mdctx] frame=10792 om_per_ctx=[(137915248, 778490)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128112841] INFO taa: [mdsnap] frame=10797 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128112872] INFO taa: resolve #10800 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128112904] INFO taa: [capstats] frame=10800 cap distinct=16384 dominant=32362/184320
+[1797128112995] INFO taa: [mdbind] frame=10800 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128113005] INFO taa: [mdsnap] frame=10801 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128113128] INFO taa: [mdsnap] frame=10806 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113179] INFO taa: [mdsnap] frame=10810 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113234] INFO taa: [mdsnap] frame=10814 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113234] INFO taa: [mdctx] frame=10814 om_per_ctx=[(137915248, 780157)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128113293] INFO taa: [mdsnap] frame=10819 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113347] INFO taa: [mdsnap] frame=10823 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128113406] INFO taa: [mdsnap] frame=10828 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128113457] INFO taa: [mdsnap] frame=10832 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113692] INFO taa: [mdsnap] frame=10837 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128113692] INFO taa: [mdctx] frame=10837 om_per_ctx=[(137915248, 781852)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128113747] INFO taa: [mdsnap] frame=10841 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128113795] INFO taa: [mdsnap] frame=10846 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113845] INFO taa: [mdsnap] frame=10850 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113902] INFO taa: [mdsnap] frame=10854 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113955] INFO taa: [mdsnap] frame=10859 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128113955] INFO taa: [mdctx] frame=10859 om_per_ctx=[(137915248, 783516)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128114004] INFO taa: [mdsnap] frame=10863 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128114059] INFO taa: [mdsnap] frame=10868 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128114114] INFO taa: [mdsnap] frame=10872 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128114160] INFO taa: [mdsnap] frame=10877 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128114209] INFO taa: [mdsnap] frame=10881 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128114209] INFO taa: [mdctx] frame=10881 om_per_ctx=[(137915248, 785182)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128114252] INFO taa: [mdsnap] frame=10886 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128114309] INFO taa: [mdsnap] frame=10890 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128114363] INFO taa: [mdsnap] frame=10894 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128114415] INFO taa: [mdsnap] frame=10899 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128114474] INFO taa: [mdsnap] frame=10903 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128114474] INFO taa: [mdctx] frame=10903 om_per_ctx=[(137915248, 786877)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128114538] INFO taa: [mdsnap] frame=10908 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128114601] INFO taa: [mdsnap] frame=10912 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128114649] INFO taa: [mdsnap] frame=10917 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128114715] INFO taa: [capstats] frame=10920 cap distinct=16384 dominant=32360/184320
+[1797128114802] INFO taa: [mdbind] frame=10920 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128114812] INFO taa: [mdsnap] frame=10921 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128114937] INFO taa: [mdsnap] frame=10926 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128114937] INFO taa: [mdctx] frame=10926 om_per_ctx=[(137915248, 788564)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128114992] INFO taa: [mdsnap] frame=10930 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115043] INFO taa: [mdsnap] frame=10934 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115115] INFO taa: [mdsnap] frame=10939 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115167] INFO taa: [mdsnap] frame=10943 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128115218] INFO taa: [mdsnap] frame=10948 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128115218] INFO taa: [mdctx] frame=10948 om_per_ctx=[(137915248, 790232)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128115272] INFO taa: [mdsnap] frame=10952 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115505] INFO taa: [mdsnap] frame=10957 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128115563] INFO taa: [mdsnap] frame=10961 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128115620] INFO taa: [mdsnap] frame=10966 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115673] INFO taa: [mdsnap] frame=10970 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115673] INFO taa: [mdctx] frame=10970 om_per_ctx=[(137915248, 791897)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128115721] INFO taa: [mdsnap] frame=10974 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115768] INFO taa: [mdsnap] frame=10979 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115820] INFO taa: [mdsnap] frame=10983 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128115885] INFO taa: [mdsnap] frame=10988 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128115934] INFO taa: [mdsnap] frame=10992 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128115934] INFO taa: [mdctx] frame=10992 om_per_ctx=[(137915248, 793590)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128115982] INFO taa: [mdsnap] frame=10997 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128116034] INFO taa: [mdsnap] frame=11001 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128116075] INFO taa: [mdsnap] frame=11006 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116126] INFO taa: [mdsnap] frame=11010 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116178] INFO taa: [mdsnap] frame=11014 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116178] INFO taa: [mdctx] frame=11014 om_per_ctx=[(137915248, 795257)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128116234] INFO taa: [mdsnap] frame=11019 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116291] INFO taa: [mdsnap] frame=11023 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128116357] INFO taa: [mdsnap] frame=11028 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128116411] INFO taa: [mdsnap] frame=11032 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116459] INFO taa: [mdsnap] frame=11037 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128116459] INFO taa: [mdctx] frame=11037 om_per_ctx=[(137915248, 796952)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128116528] INFO taa: [capstats] frame=11040 cap distinct=16384 dominant=32356/184320
+[1797128116613] INFO taa: [mdbind] frame=11040 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128116625] INFO taa: [mdsnap] frame=11041 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128116750] INFO taa: [mdsnap] frame=11046 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116805] INFO taa: [mdsnap] frame=11050 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116857] INFO taa: [mdsnap] frame=11054 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116912] INFO taa: [mdsnap] frame=11059 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128116912] INFO taa: [mdctx] frame=11059 om_per_ctx=[(137915248, 798616)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128116968] INFO taa: [mdsnap] frame=11063 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128117016] INFO taa: [mdsnap] frame=11068 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128117075] INFO taa: [mdsnap] frame=11072 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128117209] INFO taa: [mdverdict] frame=11074 46ac00e4 1280x720 distinct=16384 dominant=32356/184320
+[1797128117307] INFO taa: [mdsnap] frame=11077 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128117368] INFO taa: [mdsnap] frame=11081 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128117368] INFO taa: [mdctx] frame=11081 om_per_ctx=[(137915248, 800282)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128117419] INFO taa: [mdsnap] frame=11086 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128117466] INFO taa: [mdsnap] frame=11090 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128117528] INFO taa: [mdsnap] frame=11094 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128117579] INFO taa: [mdsnap] frame=11099 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128117584] INFO taa: resolve #11100 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128117624] INFO taa: [mdsnap] frame=11103 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128117624] INFO taa: [mdctx] frame=11103 om_per_ctx=[(137915248, 801977)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128117679] INFO taa: [mdsnap] frame=11108 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128117736] INFO taa: [mdsnap] frame=11112 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128117788] INFO taa: [mdsnap] frame=11117 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128117845] INFO taa: [mdsnap] frame=11121 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128117896] INFO taa: [mdsnap] frame=11126 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128117896] INFO taa: [mdctx] frame=11126 om_per_ctx=[(137915248, 803664)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128117954] INFO taa: [mdsnap] frame=11130 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118004] INFO taa: [mdsnap] frame=11134 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118059] INFO taa: [mdsnap] frame=11139 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118117] INFO taa: [mdsnap] frame=11143 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128118180] INFO taa: [mdsnap] frame=11148 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128118180] INFO taa: [mdctx] frame=11148 om_per_ctx=[(137915248, 805332)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128118243] INFO taa: [mdsnap] frame=11152 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118294] INFO taa: [mdsnap] frame=11157 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128118364] INFO taa: [capstats] frame=11160 cap distinct=16384 dominant=32363/184320
+[1797128118448] INFO taa: [mdbind] frame=11160 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128118461] INFO taa: [mdsnap] frame=11161 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128118582] INFO taa: [mdsnap] frame=11166 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118637] INFO taa: [mdsnap] frame=11170 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118637] INFO taa: [mdctx] frame=11170 om_per_ctx=[(137915248, 806997)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128118689] INFO taa: [mdsnap] frame=11174 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118739] INFO taa: [mdsnap] frame=11179 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118790] INFO taa: [mdsnap] frame=11183 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128118837] INFO taa: [mdsnap] frame=11188 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128118893] INFO taa: [mdsnap] frame=11192 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128118893] INFO taa: [mdctx] frame=11192 om_per_ctx=[(137915248, 808690)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128119124] INFO taa: [mdsnap] frame=11197 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128119184] INFO taa: [mdsnap] frame=11201 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128119236] INFO taa: [mdsnap] frame=11206 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119296] INFO taa: [mdsnap] frame=11210 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119352] INFO taa: [mdsnap] frame=11214 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119352] INFO taa: [mdctx] frame=11214 om_per_ctx=[(137915248, 810357)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128119405] INFO taa: [mdsnap] frame=11219 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119450] INFO taa: [mdsnap] frame=11223 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128119501] INFO taa: [mdsnap] frame=11228 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128119561] INFO taa: [mdsnap] frame=11232 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119615] INFO taa: [mdsnap] frame=11237 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128119615] INFO taa: [mdctx] frame=11237 om_per_ctx=[(137915248, 812052)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128119671] INFO taa: [mdsnap] frame=11241 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128119724] INFO taa: [mdsnap] frame=11246 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119778] INFO taa: [mdsnap] frame=11250 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119832] INFO taa: [mdsnap] frame=11254 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119882] INFO taa: [mdsnap] frame=11259 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128119882] INFO taa: [mdctx] frame=11259 om_per_ctx=[(137915248, 813716)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128119937] INFO taa: [mdsnap] frame=11263 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128119998] INFO taa: [mdsnap] frame=11268 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128120069] INFO taa: [mdsnap] frame=11272 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128120122] INFO taa: [mdsnap] frame=11277 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128120189] INFO taa: [capstats] frame=11280 cap distinct=16384 dominant=32354/184320
+[1797128120276] INFO taa: [mdbind] frame=11280 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128120286] INFO taa: [mdsnap] frame=11281 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128120286] INFO taa: [mdctx] frame=11281 om_per_ctx=[(137915248, 815382)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128120404] INFO taa: [mdsnap] frame=11286 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128120453] INFO taa: [mdsnap] frame=11290 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128120507] INFO taa: [mdsnap] frame=11294 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128120570] INFO taa: [mdsnap] frame=11299 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128120623] INFO taa: [mdsnap] frame=11303 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128120623] INFO taa: [mdctx] frame=11303 om_per_ctx=[(137915248, 817077)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128120676] INFO taa: [mdsnap] frame=11308 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128120731] INFO taa: [mdsnap] frame=11312 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128120963] INFO taa: [mdsnap] frame=11317 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128121023] INFO taa: [mdsnap] frame=11321 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128121071] INFO taa: [mdsnap] frame=11326 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121071] INFO taa: [mdctx] frame=11326 om_per_ctx=[(137915248, 818764)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128121126] INFO taa: [mdsnap] frame=11330 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121178] INFO taa: [mdsnap] frame=11334 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121234] INFO taa: [mdsnap] frame=11339 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121290] INFO taa: [mdsnap] frame=11343 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128121339] INFO taa: [mdsnap] frame=11348 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128121339] INFO taa: [mdctx] frame=11348 om_per_ctx=[(137915248, 820432)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128121391] INFO taa: [mdsnap] frame=11352 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121443] INFO taa: [mdsnap] frame=11357 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128121498] INFO taa: [mdsnap] frame=11361 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128121545] INFO taa: [mdsnap] frame=11366 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121601] INFO taa: [mdsnap] frame=11370 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121601] INFO taa: [mdctx] frame=11370 om_per_ctx=[(137915248, 822097)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128121651] INFO taa: [mdsnap] frame=11374 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121707] INFO taa: [mdsnap] frame=11379 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121760] INFO taa: [mdsnap] frame=11383 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128121822] INFO taa: [mdsnap] frame=11388 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128121889] INFO taa: [mdsnap] frame=11392 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128121889] INFO taa: [mdctx] frame=11392 om_per_ctx=[(137915248, 823790)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128121945] INFO taa: [mdsnap] frame=11397 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128121978] INFO taa: resolve #11400 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128122011] INFO taa: [capstats] frame=11400 cap distinct=16384 dominant=32362/184320
+[1797128122094] INFO taa: [mdbind] frame=11400 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128122104] INFO taa: [mdsnap] frame=11401 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128122231] INFO taa: [mdsnap] frame=11406 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128122293] INFO taa: [mdsnap] frame=11410 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128122346] INFO taa: [mdsnap] frame=11414 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128122346] INFO taa: [mdctx] frame=11414 om_per_ctx=[(137915248, 825457)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128122395] INFO taa: [mdsnap] frame=11419 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128122443] INFO taa: [mdsnap] frame=11423 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128122498] INFO taa: [mdsnap] frame=11428 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128122556] INFO taa: [mdsnap] frame=11432 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128122786] INFO taa: [mdsnap] frame=11437 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128122786] INFO taa: [mdctx] frame=11437 om_per_ctx=[(137915248, 827152)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128122845] INFO taa: [mdsnap] frame=11441 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128122895] INFO taa: [mdsnap] frame=11446 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128122946] INFO taa: [mdsnap] frame=11450 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128122993] INFO taa: [mdsnap] frame=11454 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128123045] INFO taa: [mdsnap] frame=11459 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128123045] INFO taa: [mdctx] frame=11459 om_per_ctx=[(137915248, 828816)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128123096] INFO taa: [mdsnap] frame=11463 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128123149] INFO taa: [mdsnap] frame=11468 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128123198] INFO taa: [mdsnap] frame=11472 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128123249] INFO taa: [mdsnap] frame=11477 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128123307] INFO taa: [mdsnap] frame=11481 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128123307] INFO taa: [mdctx] frame=11481 om_per_ctx=[(137915248, 830482)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128123358] INFO taa: [mdsnap] frame=11486 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128123410] INFO taa: [mdsnap] frame=11490 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128123465] INFO taa: [mdsnap] frame=11494 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128123518] INFO taa: [mdsnap] frame=11499 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128123567] INFO taa: [mdsnap] frame=11503 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128123567] INFO taa: [mdctx] frame=11503 om_per_ctx=[(137915248, 832177)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128123625] INFO taa: [mdsnap] frame=11508 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128123684] INFO taa: [mdsnap] frame=11512 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128123735] INFO taa: [mdsnap] frame=11517 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128123800] INFO taa: [capstats] frame=11520 cap distinct=16384 dominant=32359/184320
+[1797128123884] INFO taa: [mdbind] frame=11520 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128123896] INFO taa: [mdsnap] frame=11521 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128124016] INFO taa: [mdsnap] frame=11526 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124016] INFO taa: [mdctx] frame=11526 om_per_ctx=[(137915248, 833864)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128124066] INFO taa: [mdsnap] frame=11530 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124114] INFO taa: [mdsnap] frame=11534 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124168] INFO taa: [mdsnap] frame=11539 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124215] INFO taa: [mdsnap] frame=11543 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128124263] INFO taa: [mdsnap] frame=11548 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128124263] INFO taa: [mdctx] frame=11548 om_per_ctx=[(137915248, 835532)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128124315] INFO taa: [mdsnap] frame=11552 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124543] INFO taa: [mdsnap] frame=11557 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128124602] INFO taa: [mdsnap] frame=11561 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128124668] INFO taa: [mdsnap] frame=11566 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124720] INFO taa: [mdsnap] frame=11570 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124720] INFO taa: [mdctx] frame=11570 om_per_ctx=[(137915248, 837197)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128124765] INFO taa: [mdsnap] frame=11574 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124813] INFO taa: [mdsnap] frame=11579 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124861] INFO taa: [mdsnap] frame=11583 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128124913] INFO taa: [mdsnap] frame=11588 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128124964] INFO taa: [mdsnap] frame=11592 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128124964] INFO taa: [mdctx] frame=11592 om_per_ctx=[(137915248, 838890)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128125013] INFO taa: [mdsnap] frame=11597 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128125064] INFO taa: [mdsnap] frame=11601 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128125111] INFO taa: [mdsnap] frame=11606 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125164] INFO taa: [mdsnap] frame=11610 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125216] INFO taa: [mdsnap] frame=11614 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125216] INFO taa: [mdctx] frame=11614 om_per_ctx=[(137915248, 840557)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128125265] INFO taa: [mdsnap] frame=11619 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125318] INFO taa: [mdsnap] frame=11623 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128125378] INFO taa: [mdsnap] frame=11628 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128125439] INFO taa: [mdsnap] frame=11632 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125483] INFO taa: [mdsnap] frame=11637 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128125483] INFO taa: [mdctx] frame=11637 om_per_ctx=[(137915248, 842252)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128125543] INFO taa: [capstats] frame=11640 cap distinct=16384 dominant=32355/184320
+[1797128125628] INFO taa: [mdbind] frame=11640 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128125638] INFO taa: [mdsnap] frame=11641 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128125755] INFO taa: [mdsnap] frame=11646 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125809] INFO taa: [mdsnap] frame=11650 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125865] INFO taa: [mdsnap] frame=11654 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125918] INFO taa: [mdsnap] frame=11659 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128125918] INFO taa: [mdctx] frame=11659 om_per_ctx=[(137915248, 843916)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128125969] INFO taa: [mdsnap] frame=11663 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128126021] INFO taa: [mdsnap] frame=11668 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128126074] INFO taa: [mdsnap] frame=11672 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128126304] INFO taa: [mdsnap] frame=11677 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128126363] INFO taa: [mdsnap] frame=11681 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128126363] INFO taa: [mdctx] frame=11681 om_per_ctx=[(137915248, 845582)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128126410] INFO taa: [mdsnap] frame=11686 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128126463] INFO taa: [mdsnap] frame=11690 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128126512] INFO taa: [mdsnap] frame=11694 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128126575] INFO taa: [mdsnap] frame=11699 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128126580] INFO taa: resolve #11700 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128126631] INFO taa: [mdsnap] frame=11703 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128126631] INFO taa: [mdctx] frame=11703 om_per_ctx=[(137915248, 847277)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128126679] INFO taa: [mdsnap] frame=11708 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128126737] INFO taa: [mdsnap] frame=11712 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128126781] INFO taa: [mdsnap] frame=11717 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128126839] INFO taa: [mdsnap] frame=11721 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128126885] INFO taa: [mdsnap] frame=11726 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128126885] INFO taa: [mdctx] frame=11726 om_per_ctx=[(137915248, 848964)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128126940] INFO taa: [mdsnap] frame=11730 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128126992] INFO taa: [mdsnap] frame=11734 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128127042] INFO taa: [mdsnap] frame=11739 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128127092] INFO taa: [mdsnap] frame=11743 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128127151] INFO taa: [mdsnap] frame=11748 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128127151] INFO taa: [mdctx] frame=11748 om_per_ctx=[(137915248, 850632)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128127221] INFO taa: [mdsnap] frame=11752 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128127269] INFO taa: [mdsnap] frame=11757 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128127335] INFO taa: [capstats] frame=11760 cap distinct=16384 dominant=32359/184320
+[1797128127420] INFO taa: [mdbind] frame=11760 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128127432] INFO taa: [mdsnap] frame=11761 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128127550] INFO taa: [mdsnap] frame=11766 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128127599] INFO taa: [mdsnap] frame=11770 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128127599] INFO taa: [mdctx] frame=11770 om_per_ctx=[(137915248, 852297)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128127647] INFO taa: [mdsnap] frame=11774 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128127696] INFO taa: [mdsnap] frame=11779 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128127745] INFO taa: [mdsnap] frame=11783 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128127792] INFO taa: [mdsnap] frame=11788 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128127842] INFO taa: [mdsnap] frame=11792 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128127842] INFO taa: [mdctx] frame=11792 om_per_ctx=[(137915248, 853990)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128128073] INFO taa: [mdsnap] frame=11797 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128128134] INFO taa: [mdsnap] frame=11801 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128128181] INFO taa: [mdsnap] frame=11806 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128229] INFO taa: [mdsnap] frame=11810 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128284] INFO taa: [mdsnap] frame=11814 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128284] INFO taa: [mdctx] frame=11814 om_per_ctx=[(137915248, 855657)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128128336] INFO taa: [mdsnap] frame=11819 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128392] INFO taa: [mdsnap] frame=11823 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128128444] INFO taa: [mdsnap] frame=11828 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128128501] INFO taa: [mdsnap] frame=11832 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128555] INFO taa: [mdsnap] frame=11837 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128128555] INFO taa: [mdctx] frame=11837 om_per_ctx=[(137915248, 857352)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128128610] INFO taa: [mdsnap] frame=11841 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128128659] INFO taa: [mdsnap] frame=11846 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128719] INFO taa: [mdsnap] frame=11850 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128778] INFO taa: [mdsnap] frame=11854 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128836] INFO taa: [mdsnap] frame=11859 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128128836] INFO taa: [mdctx] frame=11859 om_per_ctx=[(137915248, 859016)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128128895] INFO taa: [mdsnap] frame=11863 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128128959] INFO taa: [mdsnap] frame=11868 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128129031] INFO taa: [mdsnap] frame=11872 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128129077] INFO taa: [mdsnap] frame=11877 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128129146] INFO taa: [capstats] frame=11880 cap distinct=16384 dominant=32360/184320
+[1797128129233] INFO taa: [mdbind] frame=11880 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128129243] INFO taa: [mdsnap] frame=11881 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128129243] INFO taa: [mdctx] frame=11881 om_per_ctx=[(137915248, 860682)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128129398] INFO taa: [mdsnap] frame=11886 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128129469] INFO taa: [mdsnap] frame=11890 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128129532] INFO taa: [mdsnap] frame=11894 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128129598] INFO taa: [mdsnap] frame=11899 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128129661] INFO taa: [mdsnap] frame=11903 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128129661] INFO taa: [mdctx] frame=11903 om_per_ctx=[(137915248, 862377)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128129713] INFO taa: [mdsnap] frame=11908 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128129772] INFO taa: [mdsnap] frame=11912 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130006] INFO taa: [mdsnap] frame=11917 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128130067] INFO taa: [mdsnap] frame=11921 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128130118] INFO taa: [mdsnap] frame=11926 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130118] INFO taa: [mdctx] frame=11926 om_per_ctx=[(137915248, 864064)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128130175] INFO taa: [mdsnap] frame=11930 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130231] INFO taa: [mdsnap] frame=11934 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130288] INFO taa: [mdsnap] frame=11939 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130345] INFO taa: [mdsnap] frame=11943 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128130399] INFO taa: [mdsnap] frame=11948 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128130399] INFO taa: [mdctx] frame=11948 om_per_ctx=[(137915248, 865732)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128130459] INFO taa: [mdsnap] frame=11952 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130512] INFO taa: [mdsnap] frame=11957 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128130570] INFO taa: [mdsnap] frame=11961 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128130625] INFO taa: [mdsnap] frame=11966 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130684] INFO taa: [mdsnap] frame=11970 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130684] INFO taa: [mdctx] frame=11970 om_per_ctx=[(137915248, 867397)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128130738] INFO taa: [mdsnap] frame=11974 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130794] INFO taa: [mdsnap] frame=11979 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130856] INFO taa: [mdsnap] frame=11983 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128130922] INFO taa: [mdsnap] frame=11988 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128130988] INFO taa: [mdsnap] frame=11992 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128130988] INFO taa: [mdctx] frame=11992 om_per_ctx=[(137915248, 869090)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128131037] INFO taa: [mdsnap] frame=11997 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128131072] INFO taa: resolve #12000 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128131102] INFO taa: [capstats] frame=12000 cap distinct=16384 dominant=32357/184320
+[1797128131192] INFO taa: [mdbind] frame=12000 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128131204] INFO taa: [mdsnap] frame=12001 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128131337] INFO taa: [mdsnap] frame=12006 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128131409] INFO taa: [mdsnap] frame=12010 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128131495] INFO taa: [mdsnap] frame=12014 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128131495] INFO taa: [mdctx] frame=12014 om_per_ctx=[(137915248, 870757)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128131573] INFO taa: [mdsnap] frame=12019 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128131642] INFO taa: [mdsnap] frame=12023 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128131727] INFO taa: [mdsnap] frame=12028 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128131796] INFO taa: [mdsnap] frame=12032 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132048] INFO taa: [mdsnap] frame=12037 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128132048] INFO taa: [mdctx] frame=12037 om_per_ctx=[(137915248, 872452)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128132109] INFO taa: [mdsnap] frame=12041 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128132174] INFO taa: [mdsnap] frame=12046 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132239] INFO taa: [mdsnap] frame=12050 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132311] INFO taa: [mdsnap] frame=12054 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132379] INFO taa: [mdsnap] frame=12059 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132379] INFO taa: [mdctx] frame=12059 om_per_ctx=[(137915248, 874116)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128132441] INFO taa: [mdsnap] frame=12063 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128132505] INFO taa: [mdsnap] frame=12068 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128132585] INFO taa: [mdsnap] frame=12072 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132648] INFO taa: [mdsnap] frame=12077 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128132724] INFO taa: [mdsnap] frame=12081 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128132724] INFO taa: [mdctx] frame=12081 om_per_ctx=[(137915248, 875782)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128132790] INFO taa: [mdsnap] frame=12086 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132866] INFO taa: [mdsnap] frame=12090 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132929] INFO taa: [mdsnap] frame=12094 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128132993] INFO taa: [mdsnap] frame=12099 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128133059] INFO taa: [mdsnap] frame=12103 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128133059] INFO taa: [mdctx] frame=12103 om_per_ctx=[(137915248, 877477)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128133130] INFO taa: [mdsnap] frame=12108 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128133210] INFO taa: [mdsnap] frame=12112 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128133275] INFO taa: [mdsnap] frame=12117 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128133351] INFO taa: [capstats] frame=12120 cap distinct=16384 dominant=32355/184320
+[1797128133437] INFO taa: [mdbind] frame=12120 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128133451] INFO taa: [mdsnap] frame=12121 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128133579] INFO taa: [mdsnap] frame=12126 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128133579] INFO taa: [mdctx] frame=12126 om_per_ctx=[(137915248, 879164)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128133644] INFO taa: [mdsnap] frame=12130 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128133710] INFO taa: [mdsnap] frame=12134 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128133776] INFO taa: [mdsnap] frame=12139 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128133840] INFO taa: [mdsnap] frame=12143 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128133903] INFO taa: [mdsnap] frame=12148 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128133903] INFO taa: [mdctx] frame=12148 om_per_ctx=[(137915248, 880832)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128133965] INFO taa: [mdsnap] frame=12152 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128134199] INFO taa: [mdsnap] frame=12157 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128134265] INFO taa: [mdsnap] frame=12161 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128134320] INFO taa: [mdsnap] frame=12166 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128134391] INFO taa: [mdsnap] frame=12170 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128134391] INFO taa: [mdctx] frame=12170 om_per_ctx=[(137915248, 882497)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128134465] INFO taa: [mdsnap] frame=12174 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128134537] INFO taa: [mdsnap] frame=12179 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128134605] INFO taa: [mdsnap] frame=12183 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128134672] INFO taa: [mdsnap] frame=12188 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128134736] INFO taa: [mdsnap] frame=12192 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128134736] INFO taa: [mdctx] frame=12192 om_per_ctx=[(137915248, 884190)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128134793] INFO taa: [mdsnap] frame=12197 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128134864] INFO taa: [mdsnap] frame=12201 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128134924] INFO taa: [mdsnap] frame=12206 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128134987] INFO taa: [mdsnap] frame=12210 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128135049] INFO taa: [mdsnap] frame=12214 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128135049] INFO taa: [mdctx] frame=12214 om_per_ctx=[(137915248, 885857)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128135112] INFO taa: [mdsnap] frame=12219 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128135173] INFO taa: [mdsnap] frame=12223 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128135242] INFO taa: [mdsnap] frame=12228 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128135312] INFO taa: [mdsnap] frame=12232 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128135369] INFO taa: [mdsnap] frame=12237 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128135369] INFO taa: [mdctx] frame=12237 om_per_ctx=[(137915248, 887552)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128135441] INFO taa: [capstats] frame=12240 cap distinct=16384 dominant=32360/184320
+[1797128135525] INFO taa: [mdbind] frame=12240 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128135540] INFO taa: [mdsnap] frame=12241 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128135675] INFO taa: [mdsnap] frame=12246 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128135748] INFO taa: [mdsnap] frame=12250 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128135814] INFO taa: [mdsnap] frame=12254 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128135882] INFO taa: [mdsnap] frame=12259 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128135882] INFO taa: [mdctx] frame=12259 om_per_ctx=[(137915248, 889216)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128135950] INFO taa: [mdsnap] frame=12263 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128136016] INFO taa: [mdsnap] frame=12268 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128136094] INFO taa: [mdsnap] frame=12272 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128136336] INFO taa: [mdsnap] frame=12277 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128136410] INFO taa: [mdsnap] frame=12281 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128136410] INFO taa: [mdctx] frame=12281 om_per_ctx=[(137915248, 890882)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128136470] INFO taa: [mdsnap] frame=12286 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128136535] INFO taa: [mdsnap] frame=12290 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128136595] INFO taa: [mdsnap] frame=12294 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128136665] INFO taa: [mdsnap] frame=12299 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128136674] INFO taa: resolve #12300 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128136738] INFO taa: [mdsnap] frame=12303 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128136738] INFO taa: [mdctx] frame=12303 om_per_ctx=[(137915248, 892577)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128136800] INFO taa: [mdsnap] frame=12308 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128136867] INFO taa: [mdsnap] frame=12312 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128136933] INFO taa: [mdsnap] frame=12317 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128137002] INFO taa: [mdsnap] frame=12321 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128137062] INFO taa: [mdsnap] frame=12326 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128137062] INFO taa: [mdctx] frame=12326 om_per_ctx=[(137915248, 894264)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128137137] INFO taa: [mdsnap] frame=12330 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128137201] INFO taa: [mdsnap] frame=12334 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128137279] INFO taa: [mdsnap] frame=12339 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128137351] INFO taa: [mdsnap] frame=12343 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128137420] INFO taa: [mdsnap] frame=12348 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128137420] INFO taa: [mdctx] frame=12348 om_per_ctx=[(137915248, 895932)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128137497] INFO taa: [mdsnap] frame=12352 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128137557] INFO taa: [mdsnap] frame=12357 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128137636] INFO taa: [capstats] frame=12360 cap distinct=16384 dominant=32362/184320
+[1797128137718] INFO taa: [mdbind] frame=12360 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128137732] INFO taa: [mdsnap] frame=12361 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128137867] INFO taa: [mdsnap] frame=12366 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128137938] INFO taa: [mdsnap] frame=12370 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128137938] INFO taa: [mdctx] frame=12370 om_per_ctx=[(137915248, 897597)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128138011] INFO taa: [mdsnap] frame=12374 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128138074] INFO taa: [mdsnap] frame=12379 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128138139] INFO taa: [mdsnap] frame=12383 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128138208] INFO taa: [mdsnap] frame=12388 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128138278] INFO taa: [mdsnap] frame=12392 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128138278] INFO taa: [mdctx] frame=12392 om_per_ctx=[(137915248, 899290)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128138513] INFO taa: [mdsnap] frame=12397 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128138586] INFO taa: [mdsnap] frame=12401 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128138653] INFO taa: [mdsnap] frame=12406 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128138716] INFO taa: [mdsnap] frame=12410 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128138784] INFO taa: [mdsnap] frame=12414 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128138784] INFO taa: [mdctx] frame=12414 om_per_ctx=[(137915248, 900957)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128138852] INFO taa: [mdsnap] frame=12419 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128138918] INFO taa: [mdsnap] frame=12423 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128138981] INFO taa: [mdsnap] frame=12428 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128139049] INFO taa: [mdsnap] frame=12432 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128139107] INFO taa: [mdsnap] frame=12437 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128139107] INFO taa: [mdctx] frame=12437 om_per_ctx=[(137915248, 902652)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128139170] INFO taa: [mdsnap] frame=12441 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128139238] INFO taa: [mdsnap] frame=12446 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128139297] INFO taa: [mdsnap] frame=12450 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128139348] INFO taa: [mdsnap] frame=12454 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128139396] INFO taa: [mdsnap] frame=12459 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128139396] INFO taa: [mdctx] frame=12459 om_per_ctx=[(137915248, 904316)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128139442] INFO taa: [mdsnap] frame=12463 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128139498] INFO taa: [mdsnap] frame=12468 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128139557] INFO taa: [mdsnap] frame=12472 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128139604] INFO taa: [mdsnap] frame=12477 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128139663] INFO taa: [capstats] frame=12480 cap distinct=16384 dominant=32362/184320
+[1797128139747] INFO taa: [mdbind] frame=12480 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128139757] INFO taa: [mdsnap] frame=12481 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128139757] INFO taa: [mdctx] frame=12481 om_per_ctx=[(137915248, 905982)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128139873] INFO taa: [mdsnap] frame=12486 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128139925] INFO taa: [mdsnap] frame=12490 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128139972] INFO taa: [mdsnap] frame=12494 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140020] INFO taa: [mdsnap] frame=12499 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140064] INFO taa: [mdsnap] frame=12503 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128140064] INFO taa: [mdctx] frame=12503 om_per_ctx=[(137915248, 907677)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128140108] INFO taa: [mdsnap] frame=12508 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128140159] INFO taa: [mdsnap] frame=12512 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140385] INFO taa: [mdsnap] frame=12517 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128140437] INFO taa: [mdsnap] frame=12521 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128140480] INFO taa: [mdsnap] frame=12526 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140480] INFO taa: [mdctx] frame=12526 om_per_ctx=[(137915248, 909364)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128140527] INFO taa: [mdsnap] frame=12530 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140573] INFO taa: [mdsnap] frame=12534 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140627] INFO taa: [mdsnap] frame=12539 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140672] INFO taa: [mdsnap] frame=12543 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128140718] INFO taa: [mdsnap] frame=12548 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128140718] INFO taa: [mdctx] frame=12548 om_per_ctx=[(137915248, 911032)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128140769] INFO taa: [mdsnap] frame=12552 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140814] INFO taa: [mdsnap] frame=12557 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128140861] INFO taa: [mdsnap] frame=12561 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128140904] INFO taa: [mdsnap] frame=12566 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140953] INFO taa: [mdsnap] frame=12570 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128140953] INFO taa: [mdctx] frame=12570 om_per_ctx=[(137915248, 912697)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128141002] INFO taa: [mdsnap] frame=12574 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128141048] INFO taa: [mdsnap] frame=12579 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128141100] INFO taa: [mdsnap] frame=12583 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128141153] INFO taa: [mdsnap] frame=12588 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128141213] INFO taa: [mdsnap] frame=12592 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128141213] INFO taa: [mdctx] frame=12592 om_per_ctx=[(137915248, 914390)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128141258] INFO taa: [mdsnap] frame=12597 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128141289] INFO taa: resolve #12600 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128141320] INFO taa: [capstats] frame=12600 cap distinct=16384 dominant=32356/184320
+[1797128141406] INFO taa: [mdbind] frame=12600 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128141417] INFO taa: [mdsnap] frame=12601 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128141535] INFO taa: [mdsnap] frame=12606 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128141581] INFO taa: [mdsnap] frame=12610 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128141629] INFO taa: [mdsnap] frame=12614 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128141629] INFO taa: [mdctx] frame=12614 om_per_ctx=[(137915248, 916057)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128141680] INFO taa: [mdsnap] frame=12619 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128141727] INFO taa: [mdsnap] frame=12623 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128141772] INFO taa: [mdsnap] frame=12628 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128141819] INFO taa: [mdsnap] frame=12632 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142054] INFO taa: [mdsnap] frame=12637 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128142054] INFO taa: [mdctx] frame=12637 om_per_ctx=[(137915248, 917752)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128142111] INFO taa: [mdsnap] frame=12641 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128142160] INFO taa: [mdsnap] frame=12646 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142213] INFO taa: [mdsnap] frame=12650 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142265] INFO taa: [mdsnap] frame=12654 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142322] INFO taa: [mdsnap] frame=12659 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142322] INFO taa: [mdctx] frame=12659 om_per_ctx=[(137915248, 919416)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128142376] INFO taa: [mdsnap] frame=12663 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128142429] INFO taa: [mdsnap] frame=12668 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128142484] INFO taa: [mdsnap] frame=12672 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142532] INFO taa: [mdsnap] frame=12677 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128142589] INFO taa: [mdsnap] frame=12681 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128142589] INFO taa: [mdctx] frame=12681 om_per_ctx=[(137915248, 921082)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128142640] INFO taa: [mdsnap] frame=12686 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142695] INFO taa: [mdsnap] frame=12690 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142747] INFO taa: [mdsnap] frame=12694 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142794] INFO taa: [mdsnap] frame=12699 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128142845] INFO taa: [mdsnap] frame=12703 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128142845] INFO taa: [mdctx] frame=12703 om_per_ctx=[(137915248, 922777)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128142900] INFO taa: [mdsnap] frame=12708 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128142961] INFO taa: [mdsnap] frame=12712 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128143009] INFO taa: [mdsnap] frame=12717 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128143072] INFO taa: [capstats] frame=12720 cap distinct=16384 dominant=32362/184320
+[1797128143161] INFO taa: [mdbind] frame=12720 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128143171] INFO taa: [mdsnap] frame=12721 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128143292] INFO taa: [mdsnap] frame=12726 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128143292] INFO taa: [mdctx] frame=12726 om_per_ctx=[(137915248, 924464)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128143348] INFO taa: [mdsnap] frame=12730 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128143402] INFO taa: [mdsnap] frame=12734 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128143456] INFO taa: [mdsnap] frame=12739 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128143511] INFO taa: [mdsnap] frame=12743 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128143564] INFO taa: [mdsnap] frame=12748 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128143564] INFO taa: [mdctx] frame=12748 om_per_ctx=[(137915248, 926132)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128143620] INFO taa: [mdsnap] frame=12752 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128143846] INFO taa: [mdsnap] frame=12757 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128143899] INFO taa: [mdsnap] frame=12761 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128143944] INFO taa: [mdsnap] frame=12766 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128143995] INFO taa: [mdsnap] frame=12770 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128143995] INFO taa: [mdctx] frame=12770 om_per_ctx=[(137915248, 927797)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128144044] INFO taa: [mdsnap] frame=12774 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128144092] INFO taa: [mdsnap] frame=12779 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128144141] INFO taa: [mdsnap] frame=12783 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128144184] INFO taa: [mdsnap] frame=12788 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128144231] INFO taa: [mdsnap] frame=12792 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128144231] INFO taa: [mdctx] frame=12792 om_per_ctx=[(137915248, 929490)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128144275] INFO taa: [mdsnap] frame=12797 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128144329] INFO taa: [mdsnap] frame=12801 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128144376] INFO taa: [mdsnap] frame=12806 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128144427] INFO taa: [mdsnap] frame=12810 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128144474] INFO taa: [mdsnap] frame=12814 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128144474] INFO taa: [mdctx] frame=12814 om_per_ctx=[(137915248, 931157)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128144525] INFO taa: [mdsnap] frame=12819 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128144575] INFO taa: [mdsnap] frame=12823 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128144629] INFO taa: [mdsnap] frame=12828 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128144690] INFO taa: [mdsnap] frame=12832 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128144738] INFO taa: [mdsnap] frame=12837 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128144738] INFO taa: [mdctx] frame=12837 om_per_ctx=[(137915248, 932852)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128144803] INFO taa: [capstats] frame=12840 cap distinct=16384 dominant=32358/184320
+[1797128144889] INFO taa: [mdbind] frame=12840 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128144900] INFO taa: [mdsnap] frame=12841 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128145020] INFO taa: [mdsnap] frame=12846 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145067] INFO taa: [mdsnap] frame=12850 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145117] INFO taa: [mdsnap] frame=12854 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145169] INFO taa: [mdsnap] frame=12859 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145169] INFO taa: [mdctx] frame=12859 om_per_ctx=[(137915248, 934516)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128145217] INFO taa: [mdsnap] frame=12863 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128145265] INFO taa: [mdsnap] frame=12868 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128145319] INFO taa: [mdsnap] frame=12872 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145553] INFO taa: [mdsnap] frame=12877 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128145605] INFO taa: [mdsnap] frame=12881 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128145605] INFO taa: [mdctx] frame=12881 om_per_ctx=[(137915248, 936182)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128145650] INFO taa: [mdsnap] frame=12886 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145698] INFO taa: [mdsnap] frame=12890 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145744] INFO taa: [mdsnap] frame=12894 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145789] INFO taa: [mdsnap] frame=12899 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145793] INFO taa: resolve #12900 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128145834] INFO taa: [mdsnap] frame=12903 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128145834] INFO taa: [mdctx] frame=12903 om_per_ctx=[(137915248, 937877)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128145878] INFO taa: [mdsnap] frame=12908 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128145923] INFO taa: [mdsnap] frame=12912 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128145966] INFO taa: [mdsnap] frame=12917 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128146016] INFO taa: [mdsnap] frame=12921 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128146058] INFO taa: [mdsnap] frame=12926 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146058] INFO taa: [mdctx] frame=12926 om_per_ctx=[(137915248, 939564)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128146100] INFO taa: [mdsnap] frame=12930 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146147] INFO taa: [mdsnap] frame=12934 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146196] INFO taa: [mdsnap] frame=12939 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146239] INFO taa: [mdsnap] frame=12943 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128146293] INFO taa: [mdsnap] frame=12948 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128146293] INFO taa: [mdctx] frame=12948 om_per_ctx=[(137915248, 941232)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128146350] INFO taa: [mdsnap] frame=12952 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146395] INFO taa: [mdsnap] frame=12957 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128146453] INFO taa: [capstats] frame=12960 cap distinct=16384 dominant=32363/184320
+[1797128146536] INFO taa: [mdbind] frame=12960 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128146547] INFO taa: [mdsnap] frame=12961 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128146662] INFO taa: [mdsnap] frame=12966 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146709] INFO taa: [mdsnap] frame=12970 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146709] INFO taa: [mdctx] frame=12970 om_per_ctx=[(137915248, 942897)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128146752] INFO taa: [mdsnap] frame=12974 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146797] INFO taa: [mdsnap] frame=12979 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146838] INFO taa: [mdsnap] frame=12983 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128146879] INFO taa: [mdsnap] frame=12988 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128146928] INFO taa: [mdsnap] frame=12992 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128146928] INFO taa: [mdctx] frame=12992 om_per_ctx=[(137915248, 944590)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128147150] INFO taa: [mdsnap] frame=12997 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128147199] INFO taa: [mdsnap] frame=13001 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128147243] INFO taa: [mdsnap] frame=13006 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147288] INFO taa: [mdsnap] frame=13010 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147330] INFO taa: [mdsnap] frame=13014 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147330] INFO taa: [mdctx] frame=13014 om_per_ctx=[(137915248, 946257)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128147374] INFO taa: [mdsnap] frame=13019 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147416] INFO taa: [mdsnap] frame=13023 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128147460] INFO taa: [mdsnap] frame=13028 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128147507] INFO taa: [mdsnap] frame=13032 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147552] INFO taa: [mdsnap] frame=13037 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128147552] INFO taa: [mdctx] frame=13037 om_per_ctx=[(137915248, 947952)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128147597] INFO taa: [mdsnap] frame=13041 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128147637] INFO taa: [mdsnap] frame=13046 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147684] INFO taa: [mdsnap] frame=13050 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147733] INFO taa: [mdsnap] frame=13054 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147780] INFO taa: [mdsnap] frame=13059 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147780] INFO taa: [mdctx] frame=13059 om_per_ctx=[(137915248, 949616)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128147826] INFO taa: [mdsnap] frame=13063 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128147878] INFO taa: [mdsnap] frame=13068 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128147932] INFO taa: [mdsnap] frame=13072 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128147977] INFO taa: [mdsnap] frame=13077 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128148035] INFO taa: [capstats] frame=13080 cap distinct=16384 dominant=32358/184320
+[1797128148114] INFO taa: [mdbind] frame=13080 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128148124] INFO taa: [mdsnap] frame=13081 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128148124] INFO taa: [mdctx] frame=13081 om_per_ctx=[(137915248, 951282)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128148238] INFO taa: [mdsnap] frame=13086 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128148283] INFO taa: [mdsnap] frame=13090 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128148328] INFO taa: [mdsnap] frame=13094 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128148376] INFO taa: [mdsnap] frame=13099 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128148421] INFO taa: [mdsnap] frame=13103 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128148421] INFO taa: [mdctx] frame=13103 om_per_ctx=[(137915248, 952977)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128148464] INFO taa: [mdsnap] frame=13108 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128148510] INFO taa: [mdsnap] frame=13112 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128148736] INFO taa: [mdsnap] frame=13117 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128148787] INFO taa: [mdsnap] frame=13121 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128148829] INFO taa: [mdsnap] frame=13126 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128148829] INFO taa: [mdctx] frame=13126 om_per_ctx=[(137915248, 954664)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128148878] INFO taa: [mdsnap] frame=13130 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128148922] INFO taa: [mdsnap] frame=13134 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128148968] INFO taa: [mdsnap] frame=13139 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149014] INFO taa: [mdsnap] frame=13143 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128149059] INFO taa: [mdsnap] frame=13148 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128149059] INFO taa: [mdctx] frame=13148 om_per_ctx=[(137915248, 956332)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128149111] INFO taa: [mdsnap] frame=13152 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149157] INFO taa: [mdsnap] frame=13157 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128149205] INFO taa: [mdsnap] frame=13161 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128149250] INFO taa: [mdsnap] frame=13166 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149300] INFO taa: [mdsnap] frame=13170 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149300] INFO taa: [mdctx] frame=13170 om_per_ctx=[(137915248, 957997)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128149351] INFO taa: [mdsnap] frame=13174 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149408] INFO taa: [mdsnap] frame=13179 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149452] INFO taa: [mdsnap] frame=13183 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128149504] INFO taa: [mdsnap] frame=13188 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128149562] INFO taa: [mdsnap] frame=13192 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149562] INFO taa: [mdctx] frame=13192 om_per_ctx=[(137915248, 959690)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128149604] INFO taa: [mdsnap] frame=13197 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128149635] INFO taa: resolve #13200 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128149666] INFO taa: [capstats] frame=13200 cap distinct=16384 dominant=32361/184320
+[1797128149751] INFO taa: [mdbind] frame=13200 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128149760] INFO taa: [mdsnap] frame=13201 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128149875] INFO taa: [mdsnap] frame=13206 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149926] INFO taa: [mdsnap] frame=13210 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149977] INFO taa: [mdsnap] frame=13214 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128149977] INFO taa: [mdctx] frame=13214 om_per_ctx=[(137915248, 961357)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128150026] INFO taa: [mdsnap] frame=13219 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128150071] INFO taa: [mdsnap] frame=13223 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128150117] INFO taa: [mdsnap] frame=13228 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128150171] INFO taa: [mdsnap] frame=13232 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128150397] INFO taa: [mdsnap] frame=13237 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128150397] INFO taa: [mdctx] frame=13237 om_per_ctx=[(137915248, 963052)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128150448] INFO taa: [mdsnap] frame=13241 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128150489] INFO taa: [mdsnap] frame=13246 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128150538] INFO taa: [mdsnap] frame=13250 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128150584] INFO taa: [mdsnap] frame=13254 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128150632] INFO taa: [mdsnap] frame=13259 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128150632] INFO taa: [mdctx] frame=13259 om_per_ctx=[(137915248, 964716)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128150682] INFO taa: [mdsnap] frame=13263 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128150731] INFO taa: [mdsnap] frame=13268 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128150779] INFO taa: [mdsnap] frame=13272 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128150820] INFO taa: [mdsnap] frame=13277 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128150870] INFO taa: [mdsnap] frame=13281 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128150870] INFO taa: [mdctx] frame=13281 om_per_ctx=[(137915248, 966382)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128150911] INFO taa: [mdsnap] frame=13286 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128150956] INFO taa: [mdsnap] frame=13290 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128151004] INFO taa: [mdsnap] frame=13294 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128151050] INFO taa: [mdsnap] frame=13299 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128151097] INFO taa: [mdsnap] frame=13303 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128151097] INFO taa: [mdctx] frame=13303 om_per_ctx=[(137915248, 968077)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128151150] INFO taa: [mdsnap] frame=13308 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128151204] INFO taa: [mdsnap] frame=13312 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128151246] INFO taa: [mdsnap] frame=13317 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128151305] INFO taa: [capstats] frame=13320 cap distinct=16384 dominant=32362/184320
+[1797128151388] INFO taa: [mdbind] frame=13320 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128151398] INFO taa: [mdsnap] frame=13321 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128151514] INFO taa: [mdsnap] frame=13326 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128151514] INFO taa: [mdctx] frame=13326 om_per_ctx=[(137915248, 969764)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128151562] INFO taa: [mdsnap] frame=13330 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128151605] INFO taa: [mdsnap] frame=13334 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128151655] INFO taa: [mdsnap] frame=13339 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128151704] INFO taa: [mdsnap] frame=13343 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128151753] INFO taa: [mdsnap] frame=13348 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128151753] INFO taa: [mdctx] frame=13348 om_per_ctx=[(137915248, 971432)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128151802] INFO taa: [mdsnap] frame=13352 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152033] INFO taa: [mdsnap] frame=13357 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128152087] INFO taa: [mdsnap] frame=13361 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128152135] INFO taa: [mdsnap] frame=13366 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152190] INFO taa: [mdsnap] frame=13370 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152191] INFO taa: [mdctx] frame=13370 om_per_ctx=[(137915248, 973097)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128152242] INFO taa: [mdsnap] frame=13374 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152290] INFO taa: [mdsnap] frame=13379 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152342] INFO taa: [mdsnap] frame=13383 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128152388] INFO taa: [mdsnap] frame=13388 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128152443] INFO taa: [mdsnap] frame=13392 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152443] INFO taa: [mdctx] frame=13392 om_per_ctx=[(137915248, 974790)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128152489] INFO taa: [mdsnap] frame=13397 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128152535] INFO taa: [mdsnap] frame=13401 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128152577] INFO taa: [mdsnap] frame=13406 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152624] INFO taa: [mdsnap] frame=13410 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152673] INFO taa: [mdsnap] frame=13414 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152673] INFO taa: [mdctx] frame=13414 om_per_ctx=[(137915248, 976457)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128152721] INFO taa: [mdsnap] frame=13419 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152768] INFO taa: [mdsnap] frame=13423 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128152821] INFO taa: [mdsnap] frame=13428 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128152880] INFO taa: [mdsnap] frame=13432 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128152923] INFO taa: [mdsnap] frame=13437 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128152923] INFO taa: [mdctx] frame=13437 om_per_ctx=[(137915248, 978152)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128152983] INFO taa: [capstats] frame=13440 cap distinct=16384 dominant=32356/184320
+[1797128153072] INFO taa: [mdbind] frame=13440 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128153080] INFO taa: [mdsnap] frame=13441 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128153194] INFO taa: [mdsnap] frame=13446 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153243] INFO taa: [mdsnap] frame=13450 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153288] INFO taa: [mdsnap] frame=13454 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153334] INFO taa: [mdsnap] frame=13459 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153334] INFO taa: [mdctx] frame=13459 om_per_ctx=[(137915248, 979816)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128153378] INFO taa: [mdsnap] frame=13463 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128153425] INFO taa: [mdsnap] frame=13468 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128153477] INFO taa: [mdsnap] frame=13472 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153706] INFO taa: [mdsnap] frame=13477 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128153760] INFO taa: [mdsnap] frame=13481 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128153760] INFO taa: [mdctx] frame=13481 om_per_ctx=[(137915248, 981482)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128153804] INFO taa: [mdsnap] frame=13486 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153857] INFO taa: [mdsnap] frame=13490 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153907] INFO taa: [mdsnap] frame=13494 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153955] INFO taa: [mdsnap] frame=13499 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128153960] INFO taa: resolve #13500 2560x1440 fmt=87 depth=true history_w=0.5 (hr deferred)
+[1797128154003] INFO taa: [mdsnap] frame=13503 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128154003] INFO taa: [mdctx] frame=13503 om_per_ctx=[(137915248, 983177)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128154047] INFO taa: [mdsnap] frame=13508 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128154098] INFO taa: [mdsnap] frame=13512 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154145] INFO taa: [mdsnap] frame=13517 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128154193] INFO taa: [mdsnap] frame=13521 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128154237] INFO taa: [mdsnap] frame=13526 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154237] INFO taa: [mdctx] frame=13526 om_per_ctx=[(137915248, 984864)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128154287] INFO taa: [mdsnap] frame=13530 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154332] INFO taa: [mdsnap] frame=13534 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154381] INFO taa: [mdsnap] frame=13539 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154431] INFO taa: [mdsnap] frame=13543 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128154487] INFO taa: [mdsnap] frame=13548 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128154487] INFO taa: [mdctx] frame=13548 om_per_ctx=[(137915248, 986532)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128154544] INFO taa: [mdsnap] frame=13552 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154586] INFO taa: [mdsnap] frame=13557 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128154643] INFO taa: [capstats] frame=13560 cap distinct=16384 dominant=32362/184320
+[1797128154729] INFO taa: [mdbind] frame=13560 bound=0x4650444c origin=capture cap=0x4650444c (1280x720) depsrv=0x4650420c back=2560x1440 full_fresh=false
+[1797128154739] INFO taa: [mdsnap] frame=13561 src=omi ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128154853] INFO taa: [mdsnap] frame=13566 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154900] INFO taa: [mdsnap] frame=13570 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154900] INFO taa: [mdctx] frame=13570 om_per_ctx=[(137915248, 988197)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]
+[1797128154944] INFO taa: [mdsnap] frame=13574 src=om ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128154992] INFO taa: [mdsnap] frame=13579 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128155042] INFO taa: [mdsnap] frame=13583 src=om ctx=0x8386b70 tex=0x46ac00e4 1280x720 fmt=44 good=Some(true) rank=1099512549376 best=1099512549376 take=true
+[1797128155086] INFO taa: [mdsnap] frame=13588 src=omi ctx=0x8386b70 tex=0x46ac2024 512x512 fmt=44 good=Some(false) rank=262144 best=1099512549376 take=false
+[1797128155134] INFO taa: [mdsnap] frame=13592 src=omi ctx=0x8386b70 tex=0x46ac2224 2560x1440 fmt=44 good=Some(false) rank=1099515314176 best=1099512549376 take=false
+[1797128155134] INFO taa: [mdctx] frame=13592 om_per_ctx=[(137915248, 989890)] draws seen=2 with_dsv=0 ecl=0 draw_ctxs=[137915248]

@@ -16,6 +16,7 @@ use crate::hooks::{
     ORIG_CREATE_DSV, ORIG_CREATE_SC, ORIG_CREATE_SRV, ORIG_CREATE_TEX2D, ORIG_DRAW, ORIG_DRAW_AUTO,
     ORIG_DRAW_I_IND, ORIG_DRAW_II_IND, ORIG_DRAW_INDEXED, ORIG_DRAW_INDEXED_INSTANCED,
     ORIG_DRAW_INSTANCED, ORIG_EXECUTE_COMMAND_LIST, ORIG_GET_IMM_CTX, ORIG_MAP, ORIG_OMSET_RT,
+    ORIG_OMSET_RT_CAP,
     ORIG_OMSET_RTUAV,
     ORIG_OM_SET_DSS, ORIG_PRESENT, ORIG_PSCB, ORIG_PSR, ORIG_RELEASE_DSV, ORIG_RELEASE_TEX,
     ORIG_SET_VIEWPORTS, ORIG_UNMAP, ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
@@ -477,23 +478,27 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     p_dsv: *mut c_void,
 ) {
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
+    note_om_event(this);
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
     clt!("enter OMSetRenderTargets this={:p} num={} rtvs={:p} dsv_in={:p} dsv_out={:p}",
         this, num_views, pp_rtvs, p_dsv, last);
+    // ReShade's unbind trigger: whatever the outgoing attachment held is gone the
+    // moment the renderer moves on, so copy it out while it is still readable.
+    if last != p_dsv {
+        crate::taa::snapshot_dsv(this, last);
+    }
+    // Phase-shifted second observation moment (taa::bind_snapshot): in the merged
+    // single-image build the unbind moment reads cleared every time, so the bound
+    // moment of a depth-candidate DSV is observed too while a marker is up.
+    crate::taa::bind_snapshot(this, p_dsv);
     // Share the bound DSV with the resolve image: this context hook runs in
     // `[d3d11.dll]`, but the readback/resolve runs in `[dxgi.dll]`, whose own
     // LAST_DSV static is never set. See camera.rs OFF_DSV.
     crate::camera::publish_dsv(p_dsv);
     // ReShade path: track the bound depth-stencil per context.
     crate::reshade_depth::on_bind(this, p_dsv);
-    // Bind moment: the incoming depth-stencil still holds the previous frame's
-    // written depth (the frame's clear follows the bind); copy it into the
-    // tracker's backup while it is readable.
-    if !p_dsv.is_null() {
-        crate::reshade_depth::on_bind_capture(this, p_dsv);
-    }
     // [dsv2] unconditional (capped) bind log: on native the verbose gate hid
     // whether this thunk fires at all, and LAST_DSV staying null was ambiguous
     // between "never called" and "shared section broken".
@@ -516,6 +521,32 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     clt!("exit OMSetRenderTargets");
 }
 
+/// Inner capture-observer callback of the chained `OMSetRenderTargets` pair
+/// (see `hooks::chain_capture_observer`). Runs AFTER the outer `thunk_omset_rt`
+/// has queued its snapshot/probe GPU work, so this probe lands at the shifted
+/// GPU-timeline phase the two-image build observed by accident — the phase that
+/// read written scene depth (`[omic]` evidence, Phase-2 topology reproduction).
+/// Own budget/state, marker-gated inside `taa::omic_probe`; chains to native.
+pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
+    this: *mut c_void,
+    num_views: u32,
+    pp_rtvs: *const *mut c_void,
+    p_dsv: *mut c_void,
+) {
+    let orig = ORIG_OMSET_RT_CAP.load(Ordering::Relaxed);
+    if orig.is_null() {
+        // Chaining always stores the previous slot value; null would mean the
+        // slot was patched out from under us. Drop the call rather than jump nowhere.
+        log::info!("omset_rt_cap: chain orig null, dropping call");
+        return;
+    }
+    clt!("enter OMSetRenderTargets(cap) this={:p} num={} dsv_in={:p}", this, num_views, p_dsv);
+    crate::taa::omic_probe(this, p_dsv);
+    let f: OmSetRtFn = std::mem::transmute(orig);
+    f(this, num_views, pp_rtvs, p_dsv);
+    clt!("exit OMSetRenderTargets(cap)");
+}
+
 pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     this: *mut c_void,
     num_rtvs: u32,
@@ -536,11 +567,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     crate::camera::publish_dsv(p_dsv);
     crate::reshade_depth::on_bind(this, p_dsv);
-    // Bind moment: the incoming depth-stencil still holds the previous frame's
-    // written depth (the frame's clear follows the bind); copy it into the
-    // tracker's backup while it is readable.
-    if !p_dsv.is_null() {
-        crate::reshade_depth::on_bind_capture(this, p_dsv);
+    if last != p_dsv {
+        crate::taa::snapshot_dsv(this, last);
     }
     if p_dsv != last && !p_dsv.is_null() {
         log::info!(
@@ -750,8 +778,8 @@ pub(crate) unsafe extern "system" fn thunk_present(
 
 // HRESULT ID3D11Device::CreateTexture2D(This, const D3D11_TEXTURE2D_DESC*,
 //   const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**) — slot 5.
-// Purpose: rewrite depth-stencil creation descriptors so the selected depth
-// can be SRV'd by the depth tracker (reshade_depth.rs).
+// Only purpose: find the game's depth-stencil texture so the TAA resolve can
+// decide whether depth-based reprojection is possible (taa.rs).
 pub(crate) unsafe extern "system" fn thunk_create_texture2d(
     this: *mut c_void,
     p_desc: *const taa::Tex2DDesc,
@@ -785,6 +813,9 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
     if hr == 0 && !p_desc.is_null() && !pp_texture.is_null() {
         let desc = *p_desc;
         let tex = *pp_texture;
+        if desc.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
+            taa::note_depth_texture(tex, &desc);
+        }
         // Crashlog: identity at creation pairs with the Release hook below to give
         // each texture a full create -> destroy lifetime in the trace.
         cl!("create tex={:p} {}x{} fmt={} usage={:#x} bind={:#x}",
@@ -1006,6 +1037,9 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
 // void ID3D11DeviceContext::ClearDepthStencilView(This, ID3D11DepthStencilView*,
 //   UINT, FLOAT, UINT8) — slot 53.
 //
+// The snapshot has to be taken before the original call. On the same immediate
+// context a copy issued here is ordered ahead of the clear, so it preserves the scene
+// depth the clear is about to destroy; the clear does not retroactively change it.
 // UINT8 occupies a full slot under the x86 ABI, so it is carried as u32 to keep the
 // pass-through bit-identical to whatever the game passed.
 pub(crate) unsafe extern "system" fn thunk_clear_dsv(
@@ -1015,10 +1049,11 @@ pub(crate) unsafe extern "system" fn thunk_clear_dsv(
     depth: f32,
     stencil: u32,
 ) {
+    taa::note_clear_dsv(this, dsv);
     clt!("enter ClearDepthStencilView this={:p} dsv={:p} flags={clear_flags} depth={depth} stencil={stencil}",
         this, dsv);
-    // DepthCopyBeforeClears — queue the backup copy before the native clear
-    // executes, so the backup holds the written depth.
+    // ReShade path: DepthCopyBeforeClears — queue the backup copy before the
+    // native clear executes, so the backup holds the written depth.
     crate::reshade_depth::on_clear(this, dsv, clear_flags, depth);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
         std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
@@ -1144,6 +1179,11 @@ pub(crate) unsafe extern "system" fn thunk_psr(
     let f: unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void) =
         std::mem::transmute(ORIG_PSR.load(Ordering::Relaxed));
     clt!("enter PSSetShaderResources this={:p} slot={start_slot} n={num_views}", this);
+    if !pp_views.is_null() {
+        for i in 0..num_views.min(32) {
+            crate::taa::psr_snapshot(this, *pp_views.add(i as usize));
+        }
+    }
     f(this, start_slot, num_views, pp_views);
     clt!("exit PSSetShaderResources");
 }
@@ -1230,6 +1270,45 @@ pub(crate) fn note_srv_tex(srv: *mut c_void, tex: *mut c_void) {
     }
 }
 
+pub(crate) fn srv_texture(srv: *mut c_void) -> *mut c_void {
+    match SRV_TEX.get() {
+        Some(m) => match m.lock().unwrap().get(&(srv as usize)) {
+            Some(t) => *t as *mut c_void,
+            None => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+
+pub(crate) fn dsv_texture(view: *mut c_void) -> *mut c_void {
+    match DSV_TEX.get() {
+        Some(m) => match m.lock().unwrap().get(&(view as usize)) {
+            Some(t) => *t as *mut c_void,
+            None => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+
+// Per-context OMSetRenderTargets event counts: which contexts actually issue
+// output-merger state changes in-world. Paired with draw_stats() this answers
+// "is the scene-rendering context hooked and active at all".
+static OM_PER_CTX: OnceLock<Mutex<std::collections::HashMap<usize, u64>>> = OnceLock::new();
+
+pub(crate) fn note_om_event(this: *mut c_void) {
+    let mut m = OM_PER_CTX
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap();
+    *m.entry(this as usize).or_insert(0) += 1;
+}
+
+pub(crate) fn om_per_ctx() -> Vec<(usize, u64)> {
+    match OM_PER_CTX.get() {
+        Some(m) => m.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect(),
+        None => Vec::new(),
+    }
+}
 // Draw workload grouped by bound DSV view: draws, and vertices/indices submitted.
 static DSV_WORK: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
     OnceLock::new();
@@ -1279,6 +1358,19 @@ unsafe fn note_draw(this: *mut c_void, dsv: *mut c_void, n: u64) {
     let e = m.entry(dsv as usize).or_insert((0, 0));
     e.0 += 1;
     e.1 += n;
+}
+
+/// (draw calls seen, draw calls with a bound DSV, contexts that saw draws).
+pub(crate) fn draw_stats() -> (u64, u64, Vec<usize>) {
+    let ctxs = match DRAW_CTXS.get() {
+        Some(m) => m.lock().unwrap().clone(),
+        None => Vec::new(),
+    };
+    (
+        DRAWS_SEEN.load(Ordering::Relaxed),
+        DRAWS_WITH_DSV.load(Ordering::Relaxed),
+        ctxs,
+    )
 }
 
 pub(crate) unsafe extern "system" fn thunk_draw_indexed(
@@ -1398,6 +1490,10 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
     crate::reshade_depth::on_execute_command_list(this, p_command_list);
     f(this, p_command_list);
     clt!("exit ExecuteCommandList");
+}
+
+pub(crate) fn ecl_count() -> u64 {
+    ECL_SEEN.load(Ordering::Relaxed)
 }
 
 pub(crate) unsafe extern "system" fn thunk_om_set_dss(this: *mut c_void, dss: *mut c_void, stencil_ref: u32) {
