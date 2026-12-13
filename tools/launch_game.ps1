@@ -94,9 +94,6 @@ if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve en
 if ($Crashlog -ne '0') { Write-Host "launch: CRASHLOG=$Crashlog -> crash trace armed (logs/crash.log)" }
 if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter armed via env" }
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
-# FC3_TAA is no longer set here, so the resolve starts at its shipping default: off.
-# Say so, or the first launch after this change looks like a regression.
-Write-Host "launch: the resolve starts DISABLED -- tick 'Enable resolve' in the HUD."
 Write-Host "launch: the log records the startup defaults and every later HUD change."
 
 $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru

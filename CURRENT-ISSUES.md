@@ -912,12 +912,6 @@ only, and it supersedes older conclusions where they disagree.
 >    password", the operator must type it — injected input does not register).
 > 3. `pwsh -NoProfile -File tools/launch_game.ps1`. `logs/proxy.log` only appears once
 >    the game reaches D3D11 init; do not conclude failure earlier.
-> 4. The resolve starts disabled (compiled default). Arm it by ticking "Enable resolve"
->    in the HUD (F10, real keypress) or by setting FLAGS_A bits in the shared section
->    `Local\FC3TAA_Cfg` from outside (word at offset 4: B_TAA=1<<0, B_CAM=1<<8,
->    B_JITTER=1<<10 — `tools/taa_toggle.py` shows the mapping pattern; note the pause
->    flag lives in the *other* section, `Local\FC3TAA_Cam`).
-
 > **2026-12-08 update — Ghidra session COMPLETE.** Targeted RE of `FC3_d3d11.dll`
 > finished (Ghidra 12.2 headless, project `C:\vibedev\ghidra_fc3\fc3`; phases A–F).
 > Full results, verified-vs-inferred marks, and the Q1–Q4 answers are in
