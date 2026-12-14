@@ -14,7 +14,11 @@
 - **Avoid subagents.** We don't have enough hardware resources to run two instances in parallel in llama.cpp, so what happens is the main agent and the subagent compete for the KV cache. They take turns and one invalidates the other, requiring multiple rounds of length prompt processing from scratch.
 - **Close the game when not actively testing it.** Far Cry 3 and the Strata model that runs this agent share the same GPU; a running game competes for GPU resources and slows the agent down. Close the game after a measurement run (`taskkill /IM farcry3_d3d11.exe /F`) and relaunch only for the next test, not before.
 
-## FC3 Validation Rules:
+## Commit rules
+
+- **Do not ever commit or stage files that contain secrets or API keys.** This is a hard security requirement.
+
+## FC3 Validation Rules
 
 - **Issues that are visual require visual validation.** Any issue that is visual requires visual validation. (e.g: A depth buffer debug does not show up and you just implemented a fix.) Validation must go beyond just logs, it must also include visual proof. A screenshot. That evidence must be saved on the evidence directory and presented to the user.
 
@@ -80,7 +84,7 @@ module name) so its sibling `fc3_state.py` resolves. Exit codes:
 Two independent routes, and the harness reports whether they agree:
 
 | route | source | how |
-|---|---|---|
+| --- | --- | --- |
 | out-of-process memory read | `tools/fc3_state.py` | `ReadProcessMemory` on the five state name objects |
 | in-process publish | `taaproxy/src/gamestate.rs` | shared section `Local\FC3TAA_Cam`, offset 132 (`OFF_STATE`), 136 (`OFF_PAUSE_SEEN`) |
 
