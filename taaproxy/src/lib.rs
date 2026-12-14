@@ -25,7 +25,7 @@
 
 use std::ffi::{c_void, CStr};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
 // taa/camera/cfg/gamestate are pub so the integration tests under tests/ can reach
@@ -113,6 +113,18 @@ const PAGE_READABLE_MASK: u32 = 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_GUARD: u32 = 0x100;
 
+// VirtualQuery measurement counters for docs/UNMAP_VQ_OPT.md §5: every
+// `VirtualQuery` invocation `region_readable` consumes. A relaxed atomic is
+// nanoseconds against a VirtualQuery's microseconds, so counting cannot
+// measurably distort what it measures. `describe_unreadable` is not counted:
+// it is diagnostics-only and rate-limited to the first eight failures.
+static VQ_CALLS: AtomicU64 = AtomicU64::new(0);
+
+#[must_use]
+pub(crate) fn vq_calls() -> u64 {
+    VQ_CALLS.load(Ordering::Relaxed)
+}
+
 /// True when every page of [ptr, ptr+len) is committed and readable.
 ///
 /// A mapped pointer can outlive its backing: `res_byte_width` caches `ByteWidth` per
@@ -128,10 +140,18 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     if ptr == 0 || len == 0 {
         return false;
     }
+    // checked_add, not wrapping_add: on i686 `ptr + len` can overflow (a high
+    // mapping plus a large cached width), and the wrapped `end < ptr` made the
+    // loop body never run — returning `true` for a range that was never
+    // verified at all. Overflow means the range is not representable, so the
+    // honest answer is "not readable".
+    let Some(end) = ptr.checked_add(len) else {
+        return false;
+    };
     let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
-    let end = ptr.wrapping_add(len);
     let mut p = ptr;
     while p < end {
+        VQ_CALLS.fetch_add(1, Ordering::Relaxed);
         let got = VirtualQuery(
             p as *const c_void,
             &raw mut mbi,
@@ -146,7 +166,12 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
         if mbi.protect & PAGE_READABLE_MASK == 0 {
             return false;
         }
-        p = p.wrapping_add(mbi.region_size);
+        // A region reported by VirtualQuery cannot span the address-space wrap,
+        // but the guard is free and keeps the loop's termination unconditional.
+        p = match p.checked_add(mbi.region_size) {
+            Some(next) => next,
+            None => return false,
+        };
     }
     true
 }
@@ -156,7 +181,11 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
 /// moment*, not after the fact). Callers rate-limit it — it allocates.
 pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
     let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
-    let end = ptr.wrapping_add(len);
+    // Same overflow guard as `region_readable`: a wrapped end would report
+    // "all-readable" for a range that was never queried.
+    let Some(end) = ptr.checked_add(len) else {
+        return format!("overflow ptr={:x} len={:#x}", ptr, len);
+    };
     let mut p = ptr;
     while p < end {
         let got = VirtualQuery(
@@ -177,7 +206,10 @@ pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
                 mbi.base_address as usize, mbi.region_size, mbi.state, mbi.protect, len
             );
         }
-        p = p.wrapping_add(mbi.region_size);
+        p = match p.checked_add(mbi.region_size) {
+            Some(next) => next,
+            None => return format!("region-overflow at {:x}", p),
+        };
     }
     format!("all-readable len={:#x}", len)
 }
@@ -328,6 +360,40 @@ pub(crate) fn cap_clear<V>(g: &mut std::collections::HashMap<usize, V>) {
 pub(crate) fn cap_clear_set(g: &mut std::collections::HashSet<usize>) {
     if g.len() >= RES_MAP_CAP {
         g.clear();
+    }
+}
+
+#[cfg(test)]
+mod region_readable_tests {
+    use super::*;
+
+    #[test]
+    fn null_and_zero_length_are_rejected() {
+        assert!(!unsafe { region_readable(0, 16) });
+        assert!(!unsafe { region_readable(0x1234_0000, 0) });
+    }
+
+    #[test]
+    fn overflowing_range_is_rejected_not_passed() {
+        // The pre-fix `wrapping_add` made `end < ptr`, the loop never ran, and
+        // the guard returned `true` for a range it never verified. These tests
+        // run on the shipping i686 target (the crate does not compile for
+        // 64-bit hosts), where usize is 32-bit.
+        assert!(!unsafe { region_readable(usize::MAX - 8, 16) });
+        // A u32 ByteWidth cache value against a high mapping pointer: the
+        // exact shape the stale-width crash class produced on i686.
+        assert!(!unsafe { region_readable(0x4000_0000, usize::MAX) });
+        // 32-bit-only overflow: 0x8000_0000 + 0x8000_0000 = 2^32 wraps usize
+        // on i686 (checked_add -> None -> false) but is representable on
+        // 64-bit, so this case pins the rejection to the 32-bit path.
+        assert!(!unsafe { region_readable(0x8000_0000, 0x8000_0000) });
+    }
+
+    #[test]
+    fn a_live_heap_address_reads_as_readable() {
+        let v: Vec<u8> = vec![0xAB; 64];
+        let ptr = v.as_ptr() as usize;
+        assert!(unsafe { region_readable(ptr, v.len()) });
     }
 }
 
