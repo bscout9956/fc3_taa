@@ -20,6 +20,10 @@
 #   -Diag                   FC3_TAA_DIAG=1 diagnostics logging (B_DIAG-gated bookkeeping)
 #   -Depthsel               FC3_TAA_DEPTHSEL=1 stage-5 depth selector (PublishedDepthSlot
 #                           boundary; enables resolve like -Showdepth)
+#   -Validate               FC3_TAA_VALIDATE=1 stage-6 async validation (staging ring +
+#                           contract S/C/I ingestion at Present; enables resolve, and
+#                           should be paired with -Depthsel since captures only flow in
+#                           normal mode with the selector active)
 #
 # Every FC3_TAA_* diagnostic variable inherited from the parent shell is cleared first,
 # so this script's run is fully described by its own arguments plus the log.
@@ -63,7 +67,13 @@ param(
     # the selector's PublishedDepthSlot boundary and normal mode issues the proven
     # K1 capture. Off by default (legacy tracker path). Also enables resolve, like
     # -Showdepth, because on_present returns early unless it is on.
-    [string]$Depthsel = '0'
+    [string]$Depthsel = '0',
+    # Stage-6 async validation (FC3_TAA_VALIDATE=1, B_VALIDATE): the ValidationManager
+    # enqueues EVENT queries after each capture copy and ingests contract S/C results at
+    # Present. Off by default. Also enables resolve, like -Showdepth, because on_present
+    # returns early unless it is on; pair with -Depthsel because captures only flow in
+    # normal mode with the selector active.
+    [string]$Validate = '0'
 )
 
 if ($Help) {
@@ -95,6 +105,12 @@ if ($Depthsel -ne '0') {
     # which returns early unless resolve is enabled.
     $env:FC3_TAA = '1'
 }
+if ($Validate -ne '0') {
+    $env:FC3_TAA_VALIDATE = $Validate
+    # Validation ingestion lives inside on_present, which returns early unless resolve
+    # is enabled; a validation run must enable it.
+    $env:FC3_TAA = '1'
+}
 if ($Showdepth -ne '0') {
     $env:FC3_TAA_SHOWDEPTH = $Showdepth
     # The Present-side readback of the PoC lives inside on_present, which returns
@@ -114,6 +130,7 @@ if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve en
 if ($Crashlog -ne '0') { Write-Host "launch: CRASHLOG=$Crashlog -> crash trace armed (logs/crash.log)" }
 if ($Diag -ne '0') { Write-Host "launch: DIAG=$Diag -> diagnostics logging armed (B_DIAG)" }
 if ($Depthsel -ne '0') { Write-Host "launch: DEPTHSEL=$Depthsel -> stage-5 selector + published boundary armed (resolve enabled)" }
+if ($Validate -ne '0') { Write-Host "launch: VALIDATE=$Validate -> stage-6 async validation armed (resolve enabled)" }
 if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter armed via env" }
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 Write-Host "launch: the log records the startup defaults and every later HUD change."

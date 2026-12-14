@@ -10,6 +10,14 @@
 //! `TrustedProvenance` mode, published through its own boundary with the
 //! device-identity invariant, consumed by the resolve behind the config
 //! switch (legacy path stays intact until stage 7).
+//! Stage 6 adds the `ValidationManager` (§7 stage-6 row, §1.8, §1.3.1):
+//! asynchronous validation of individual captures — staging ring + EVENT
+//! queries enqueued enqueue-only after each K1 capture copy, Present-time
+//! ingestion with stale-result dropping, contract-I published-slot integrity,
+//! and the K3 diagnostics (`[vsrc]`/`[vcap]`/`[vslot]`/`[vsample]`), behind
+//! the `FC3_TAA_VALIDATE` switch. Contract R is a fail-closed gate only:
+//! the §1.7 issuance gate is unresolved (stage-1 V10 inconclusive), so no
+//! equivalence result is admissible and none is emitted.
 //!
 //! Spec: `docs/depth_architecture_review/REDESIGN_SPEC.md` Rev. 4.3, §7 stage 1
 //! ("Device/context ownership + investigation ... no behavior change"), §1.2
@@ -35,11 +43,13 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use crate::taa::{
-    addref, qi, release, vt, Guid, SyncPtr, Tex2DDesc, TexGetDescFn, IID_ID3D11_TEXTURE2D,
+    addref, hr_name, qi, release, vt, Guid, SyncPtr, Tex2DDesc, TexGetDescFn, IID_ID3D11_TEXTURE2D,
     TEX_GET_DESC, DSV_GET_RESOURCE, BIND_DEPTH_STENCIL, CreateTexture2DFn, CreateSrvFn,
     SrvDesc, CopyResourceFn, CTX_COPY_RESOURCE, DEV_CREATE_TEXTURE2D, DEV_CREATE_SRV,
     SRV_DIM_TEXTURE2D, FMT_R24G8_TYPELESS, FMT_R24_UNORM_X8_TYPELESS, BIND_SHADER_RESOURCE,
-    USAGE_DEFAULT,
+    USAGE_DEFAULT, USAGE_STAGING, CPU_ACCESS_READ, MAP_READ, MappedSubresource, MapFn, UnmapFn,
+    CreateQueryFn, GetDataFn, EndFn, QueryDesc, QUERY_EVENT, GETDATA_DONOTFLUSH, CTX_GET_DATA,
+    CTX_END, DEV_CREATE_QUERY,
 };
 
 // ---------------------------------------------------------------------------
@@ -876,6 +886,13 @@ pub unsafe fn capture(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) -> Opt
         size: (w, h),
         ctx: ctx as usize,
     };
+    // §1.8 event 2: the validation copies and the EVENT query are enqueued
+    // immediately after the capture copy — same batch, same thread, same
+    // context, enqueue-only (the same-source-snapshot guarantee requires it;
+    // deferring to Present-time would break contract C's equality claim).
+    if crate::cfg::validation() {
+        enqueue_validation(dev, ctx, slot_tex, tex, &record);
+    }
     note_capture(record, slot_srv);
     Some(record)
 }
@@ -1073,18 +1090,27 @@ pub fn capture_fresh(frame: u64, now: u64, window: u32) -> bool {
 // no-depth (§1.4, defense in depth).
 // ---------------------------------------------------------------------------
 
-/// §1.4 validation state, carried with the publication. Stages 2–5 use only
-/// `Trusted` (provenance) and `Unknown` (no recorded provenance — ineligible);
-/// `Valid`/`Pending`/`Cleared` become live with the stage-6 ValidationManager.
-/// The two trusted/validated notions are never merged (§1.5).
-#[allow(dead_code)]  // Pending/Unknown/Valid/Cleared become live with the stage-6 ValidationManager (§1.8); stages 2–5 construct only Trusted
+/// §1.3/§1.4 validation state, carried with the publication. Stages 2–5 use
+/// only `Trusted` (provenance) and `Unknown` (no recorded provenance —
+/// ineligible); stage 6's ValidationManager adds live `Pending`/`Valid`/
+/// `Invalid` transitions per capture (§1.8). `Unknown` is never treated as
+/// `Valid` or `Trusted` anywhere (§1.3); the trusted/validated notions are
+/// never merged (§1.5), and `Trusted` never substitutes for evidence.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ValidationState {
     Pending,
+    /// §1.3: nothing verified about this capture — never treated as Valid or
+    /// Trusted anywhere. Constructed by the migration path's bookkeeping.
+    #[allow(dead_code)]
     Unknown,
+    /// Content-verified via contract S on this specific capture (stage 6+).
     Valid,
+    /// Provenance trust only: the capture came from the experimentally proven
+    /// path (K1). Not content-verified; the selector's fallback tier once
+    /// validation is live (§1.5).
     Trusted,
-    Cleared,
+    /// Content-verified as NOT holding written depth (contract S failed).
+    Invalid,
 }
 
 impl ValidationState {
@@ -1094,7 +1120,7 @@ impl ValidationState {
             ValidationState::Unknown => "unknown",
             ValidationState::Valid => "valid",
             ValidationState::Trusted => "trusted",
-            ValidationState::Cleared => "cleared",
+            ValidationState::Invalid => "invalid",
         }
     }
 }
@@ -1102,7 +1128,6 @@ impl ValidationState {
 /// §1.10 source-content confidence — independent of `frame`: a recent
 /// `CopyResource` proves the copy happened recently, nothing about whether the
 /// source holds current scene depth.
-#[allow(dead_code)]  // Observed lands with contract S in stage 6 (§1.8/§1.10)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SourceConfidence {
     /// Contract S passed recently (content-verified; stage 6+).
@@ -1157,6 +1182,7 @@ pub enum DepthPolicy {
 static PUBLISHED: Mutex<Option<PublishedDepth>> = Mutex::new(None);
 static SEL_LAST_KEY: Mutex<Option<String>> = Mutex::new(None);
 static SEL_UNKNOWN_LOGGED: AtomicU32 = AtomicU32::new(0);
+static SEL_INVALID_LOGGED: AtomicU32 = AtomicU32::new(0);
 static SEL_MISMATCH_LOGGED: AtomicU32 = AtomicU32::new(0);
 static SEL_RESOLVE_DEV_LOGGED: AtomicU32 = AtomicU32::new(0);
 
@@ -1266,6 +1292,12 @@ pub struct SelectionEntry {
     pub screen_shaped: bool,
     pub stale_risk: bool,
     pub fresh: bool,
+    /// Stage 6 (§1.5: with validation enabled, `Trusted` becomes the fallback
+    /// tier beneath `Valid`; the two are never merged): 0 = content-validated
+    /// (contract S passed on this capture), 1 = Trusted provenance (no
+    /// validation recorded, or its result still Pending). Validation status
+    /// dominates size; ordering below the tier is unchanged.
+    pub tier: u8,
 }
 
 impl SelectionEntry {
@@ -1277,12 +1309,16 @@ impl SelectionEntry {
         u64::from(self.size.0) * u64::from(self.size.1)
     }
 
-    /// §1.5 TrustedProvenance ordering: trusted → fresher capture frame →
-    /// screen shape → size as tiebreak only, with the stable generation
-    /// tiebreak; the StaleRisk tier (§1.10 rule 1, K2) keeps the half-res
-    /// fallback below every non-stale candidate — size and freshness never
-    /// override the confidence tier.
+    /// §1.5 ordering: validation tier (validated-written before provenance-
+    /// trusted, stage 6) → trusted → fresher capture frame → screen shape →
+    /// size as tiebreak only, with the stable generation tiebreak; the
+    /// StaleRisk tier (§1.10 rule 1, K2) keeps the half-res fallback below
+    /// every non-stale candidate — size and freshness never override the
+    /// confidence tier.
     fn better_than(&self, other: &Self, now: u64) -> bool {
+        if self.tier != other.tier {
+            return self.tier < other.tier;
+        }
         if self.stale_risk != other.stale_risk {
             return !self.stale_risk;
         }
@@ -1361,6 +1397,7 @@ pub unsafe fn select_and_publish(
     let mut unknown = 0usize;
     let mut mismatch = 0usize;
     let mut offshape = 0usize;
+    let mut invalid = 0usize;
     for rec in records {
         let cand = match rec.src_candidate {
             Some(c) => c,
@@ -1389,6 +1426,20 @@ pub unsafe fn select_and_publish(
             offshape += 1;
             continue;
         }
+        // Stage 6 (§1.5: validation status dominates): a content-verified
+        // capture ranks in tier 0; a content-verified-bad capture is never
+        // published (excluded, counted); everything else — no outcome, or its
+        // result still Pending — keeps the Trusted provenance tier.
+        let tier = match outcome_for(rec.size) {
+            // §1.3: a verdict never migrates between captures — the Valid
+            // result only tiers this record when it belongs to THIS capture.
+            Some(o) if o.state == ValidationState::Valid && o.frame == rec.frame => 0,
+            Some(o) if o.state == ValidationState::Invalid && o.frame == rec.frame => {
+                invalid += 1;
+                continue;
+            }
+            _ => 1,
+        };
         entries.push(SelectionEntry {
             candidate: cand,
             frame: rec.frame,
@@ -1396,7 +1447,13 @@ pub unsafe fn select_and_publish(
             screen_shaped,
             stale_risk: stale_risk_class(w, h, back.0, back.1),
             fresh: capture_fresh(rec.frame, now, window),
+            tier,
         });
+    }
+    if invalid > 0 && SEL_INVALID_LOGGED.fetch_add(1, Ordering::Relaxed) == 0 {
+        log::info!(
+            "taa: [dgate] {invalid} capture record(s) contract-S-invalid — never published (§1.5: content-verified-bad is excluded, not ranked)"
+        );
     }
     if unknown > 0 && SEL_UNKNOWN_LOGGED.fetch_add(1, Ordering::Relaxed) == 0 {
         log::info!(
@@ -1432,18 +1489,28 @@ pub unsafe fn select_and_publish(
     // The publication owns its SRV reference (§1.4); the pool holds the slot
     // for the process lifetime, so the pointer cannot dangle between swaps.
     let held = addref(srv as *mut c_void);
+    let validated = chosen.tier == 0;
     let p = PublishedDepth {
         candidate: chosen.candidate,
         srv: SyncPtr(held),
         frame: chosen.frame,
         width: chosen.size.0,
         height: chosen.size.1,
-        // Stages 2–5: validation is absent; trust attaches to the proven
-        // acquisition mechanism (§1.5 TrustedProvenance mode), never to
-        // content verification.
-        validation: ValidationState::Trusted,
+        // Stage 6 (§1.5): with validation live, a contract-S-validated capture
+        // publishes `Valid` + `Observed`; without one (switch off, no outcome
+        // yet, or result Pending) trust attaches to the proven acquisition
+        // mechanism (§1.5 TrustedProvenance mode), never to content. The two
+        // notions are never merged, and `Trusted` never substitutes for
+        // evidence. Half-res always carries StaleRisk regardless (§1.10 rule 2).
+        validation: if validated {
+            ValidationState::Valid
+        } else {
+            ValidationState::Trusted
+        },
         source_confidence: if chosen.stale_risk {
             SourceConfidence::StaleRisk
+        } else if validated {
+            SourceConfidence::Observed
         } else {
             SourceConfidence::ProvenanceTrusted
         },
@@ -1456,7 +1523,7 @@ pub unsafe fn select_and_publish(
     log_selection_transition(
         &format!("{}:{}x{}", p.candidate.key(), p.width, p.height),
         &format!(
-            "publish cand={} frame={} {}x{} validation={} confidence={} age={} back={}x{} (stage-5 selector, TrustedProvenance)",
+            "publish cand={} frame={} {}x{} validation={} confidence={} age={} back={}x{} ({})",
             p.candidate.key(),
             p.frame,
             p.width,
@@ -1465,10 +1532,917 @@ pub unsafe fn select_and_publish(
             p.source_confidence.name(),
             now.wrapping_sub(p.frame),
             back.0,
-            back.1
+            back.1,
+            if validated { "stage-6 selector, contract-S validated" } else { "stage-5 selector, TrustedProvenance" }
         ),
     );
     Some(p)
+}
+
+// ---------------------------------------------------------------------------
+// ValidationManager (stage 6: spec §7 stage-6 row, §1.8, §1.3.1 contracts
+// S/C/I/R, §1.6 budget, §5.2 K3 diagnostics).
+//
+// Asynchronous validation of individual captured images, per §1.8's four
+// events: (1) the capture copy is issued at the OM observation (K1, unchanged);
+// (2) immediately after it — same batch, same thread, same context — the
+// contract-S copy (`slot → stagingA`), the contract-C copy (`source →
+// stagingB`) and one EVENT query are enqueued, enqueue-only: no Map, no Flush,
+// no GetData on a hooked thread (§1.1 principle 6; the synchronous-stall class
+// is structurally excluded); (3) the EVENT signals GPU-side (G3 — completion
+// only, it validates no content); (4) CPU ingestion happens at the next
+// Present (§5.1: Present is the single ingestion point), on signaled queries
+// only, with stale results dropped on a `(generation, capture frame)` mismatch.
+//
+// Contract I re-verifies the published slot's integrity each frame: the copy
+// is enqueued at the END of `on_present`, after the resolve's draws (the F6
+// lesson — the diagnostic must not insert commands into the middle of the
+// frame's engine work it is diagnosing), and its fingerprint is ingested at
+// the next Present against the recorded baseline. Its stagingC is a ring
+// lease (§1.6: the ring serves S/C/I; a slot serves one job at a time) —
+// not a dedicated persistent texture, which would compete with the ring's
+// second pair for the ceiling at full-HD-class sizes.
+//
+// Contract R (resolve sampling) is implemented as a fail-closed gate only:
+// §1.3.1 forbids enabling it until the §1.7 issuance gate establishes the CB
+// snapshot's non-interleaving condition, and stage 1 reported V10
+// inconclusive — so no equivalence result is admissible this stage and none
+// is ever emitted (`contract_r` below).
+//
+// The staging ring replaces the deleted single shared `STAGING_TEX` +
+// `MDPROBE_BUSY` serialization (§1.8 "Ring replacement"): R ≥ 2 slots per
+// active size class, leased under the §1.6/§4.2 ownership state machine — a
+// slot is leasable only in Free state, never reused while its EVENT has not
+// signaled or its result awaits ingestion. Staging bytes are accounted in
+// exact logical sizes against the same 83,886,080-byte ceiling as the capture
+// pool (§1.6 accounting basis); a request that would exceed it is skipped and
+// logged, never partially satisfied.
+// ---------------------------------------------------------------------------
+
+/// §1.8: R ≥ 2 staging slots per active size class — two in-flight validation
+/// copies without a busy flag, bounding CPU-side memory.
+pub const RING_SLOTS_PER_CLASS: usize = 2;
+
+/// F11 calibration preserved unchanged (§2.1 `ProbeVerdict::writes_depth`
+/// KEEP row): fewest distinct sampled words a buffer may hold and still be
+/// called written. A cleared depth-stencil is one value; a nearly cleared one
+/// is two or three. Measured in-world, a real 1280x720 scene depth read 70648
+/// distinct values with 46% off-mode, while cleared attachments read 1–2.
+pub const DEPTH_MIN_DISTINCT: usize = 32;
+
+/// Floor on the off-mode share (pixels differing from the dominant value).
+/// Either test alone misfires (F11): the distinct count collapses on a clear,
+/// but a 98%-sky buffer passes distinct while carrying almost no information.
+const OFF_MODE_FLOOR: f64 = 0.02;
+
+/// Ceiling on distinct words recorded per sampled histogram — the i686
+/// address-space guard the old probe histogram carried (verdict-safe: a
+/// buffer at the cap is far past `DEPTH_MIN_DISTINCT`; the cap only turns
+/// `distinct` into a lower bound and can push the off-mode share up).
+pub const PROBE_HIST_CAP: usize = 16384;
+
+/// Sparse-sampling stride (§1.8 "Sparse sampling"): every 8th pixel in each
+/// axis → 1/64 coverage. The F11 calibration leaves enormous headroom, and
+/// coverage is a logged parameter reported with every result (§1.3.1 wording
+/// rule: sampled evidence is never described as exhaustive).
+pub const SAMPLE_STEP: u32 = 8;
+
+/// FNV-1a offset basis — the fingerprint hash component of contract I.
+const FNV_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// §1.3.1 contract S statistics + contract I fingerprint, over one sparse
+/// sample of a row-major 32-bit-word image. `sampled`/`total` give the
+/// coverage every log line must carry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SampleStats {
+    pub sampled: u64,
+    pub distinct: usize,
+    pub dominant: u64,
+    pub hash: u64,
+    pub total: u64,
+}
+
+impl SampleStats {
+    /// F11 verdict: written depth field rather than a clear value.
+    pub fn writes_depth(&self) -> bool {
+        if self.sampled == 0 || self.distinct < DEPTH_MIN_DISTINCT {
+            return false;
+        }
+        #[allow(clippy::cast_precision_loss)]  // pixel counts far below 2^53, exact in f64
+        {
+            let off = (self.sampled - self.dominant) as f64 / self.sampled as f64;
+            off >= OFF_MODE_FLOOR
+        }
+    }
+
+    /// Contract I equality: sampled statistics + hash, all four fields.
+    fn same_fingerprint(&self, other: &SampleStats) -> bool {
+        self.sampled == other.sampled
+            && self.distinct == other.distinct
+            && self.dominant == other.dominant
+            && self.hash == other.hash
+    }
+}
+
+/// Sparse-sample statistics over a mapped staging region. `data` is the mapped
+/// bytes, `pitch` the row stride in bytes; sample positions are every
+/// `step`-th pixel of each axis. Words are read unaligned-safe (little-endian);
+/// the histogram saturates at `PROBE_HIST_CAP` (later unseen words still count
+/// in `sampled` and the hash, only the distinct tally freezes).
+#[allow(clippy::many_single_char_names)]  // w/h/x/y are conventional dimensions, as in readback_reason_hist
+pub fn sample_stats(data: &[u8], pitch: usize, w: u32, h: u32, step: u32) -> SampleStats {
+    let mut hist: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    let mut sampled = 0u64;
+    let mut hash = FNV_BASIS;
+    let mut y = 0u32;
+    while y < h {
+        let row = (y as usize) * pitch;
+        let mut x = 0u32;
+        while x < w {
+            let off = row + (x as usize) * 4;
+            if off + 4 <= data.len() {
+                let word =
+                    u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
+                hash = (hash ^ u64::from(word)).wrapping_mul(FNV_PRIME);
+                sampled += 1;
+                if hist.contains_key(&word) {
+                    *hist.get_mut(&word).expect("checked") += 1;
+                } else if hist.len() < PROBE_HIST_CAP {
+                    hist.insert(word, 1);
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+    let dominant = hist.values().max().copied().unwrap_or(0);
+    SampleStats {
+        sampled,
+        distinct: hist.len(),
+        dominant,
+        hash,
+        total: u64::from(w) * u64::from(h),
+    }
+}
+
+/// Contract C sampled equality (§1.3.1): compare stagingA (slot copy) against
+/// stagingB (source copy) at the same sparse-sample positions. Returns
+/// (sampled, mismatched). Sampled, never exhaustive — the log line carries the
+/// coverage so the evidence class stays inspectable (§1.3.1 wording rule).
+#[allow(clippy::many_single_char_names)]  // a/b/w/h/x/y are conventional dimensions and operands, as in readback_reason_hist
+pub fn sampled_mismatches(a: &[u8], b: &[u8], pitch: usize, w: u32, h: u32, step: u32) -> (u64, u64) {
+    let mut sampled = 0u64;
+    let mut mismatched = 0u64;
+    let mut y = 0u32;
+    while y < h {
+        let row = (y as usize) * pitch;
+        let mut x = 0u32;
+        while x < w {
+            let off = row + (x as usize) * 4;
+            if off + 4 <= a.len() && off + 4 <= b.len() {
+                let wa = u32::from_le_bytes([a[off], a[off + 1], a[off + 2], a[off + 3]]);
+                let wb = u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+                sampled += 1;
+                if wa != wb {
+                    mismatched += 1;
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+    (sampled, mismatched)
+}
+
+/// §6.2 stale-result dropping: a validation result belongs to the capture it
+/// validated. The result is applied only while the pool's current record for
+/// that size still carries the same candidate generation and capture frame;
+/// a superseded capture's result is dropped, never applied to another image.
+pub fn record_is_current(
+    rec: Option<CaptureRecord>,
+    cand: Option<CandidateId>,
+    frame: u64,
+) -> bool {
+    match rec {
+        Some(r) => r.frame == frame && r.src_candidate == cand,
+        None => false,
+    }
+}
+
+// --- Staging ring (§1.8 ring replacement) ------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RingState {
+    /// Leasable: no EVENT outstanding, no result awaiting ingestion.
+    Free,
+    /// EVENT issued; the slot is never reused until signal + ingestion (§4.2).
+    Pending,
+}
+
+struct RingSlot {
+    tex_a: SyncPtr,
+    tex_b: SyncPtr,
+    /// EVENT query for this lease; null while Free.
+    query: SyncPtr,
+    state: RingState,
+    /// Which job holds the slot: false = contracts S/C (capture validation),
+    /// true = contract I (published-slot fingerprint). A slot serves one job
+    /// at a time (§1.6); stagingB is unused by the I job.
+    is_i: bool,
+    cand: Option<CandidateId>,
+    frame: u64,
+    src: usize,
+    slot_tex: usize,
+}
+
+impl RingSlot {
+    fn null() -> RingSlot {
+        RingSlot {
+            tex_a: SyncPtr(std::ptr::null_mut()),
+            tex_b: SyncPtr(std::ptr::null_mut()),
+            query: SyncPtr(std::ptr::null_mut()),
+            state: RingState::Free,
+            is_i: false,
+            cand: None,
+            frame: 0,
+            src: 0,
+            slot_tex: 0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct RingClass {
+    slots: Vec<RingSlot>,
+    /// Round-robin cursor (§1.6).
+    next: usize,
+    /// Staging textures allocated and budget-counted (once per class).
+    created: bool,
+}
+
+static RING: LazyLock<Mutex<std::collections::HashMap<(u32, u32), RingClass>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// Per-size validation outcome — the selector's tier input (§1.5) and the
+/// stale-drop anchor (§6.2). Keyed by capture size, exactly like the pool's
+/// one-record-per-size pool it parallels.
+#[derive(Clone, Copy)]
+pub struct ValidationOutcome {
+    pub state: ValidationState,
+    /// The capture frame this outcome belongs to (a verdict never migrates
+    /// between captures, §1.3).
+    pub frame: u64,
+}
+
+static OUTCOMES: LazyLock<Mutex<std::collections::HashMap<(u32, u32), ValidationOutcome>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+pub fn outcome_for(size: (u32, u32)) -> Option<ValidationOutcome> {
+    match OUTCOMES.lock() {
+        Ok(m) => m.get(&size).copied(),
+        Err(_) => None,
+    }
+}
+
+fn set_outcome(size: (u32, u32), state: ValidationState, frame: u64) {
+    if let Ok(mut m) = OUTCOMES.lock() {
+        m.insert(size, ValidationOutcome { state, frame });
+    }
+}
+
+/// Pure round-robin lease pick: the first Free slot from the cursor, else None.
+fn pick_free(states: &[RingState], next: usize) -> Option<usize> {
+    if states.is_empty() {
+        return None;
+    }
+    for i in 0..states.len() {
+        let idx = (next + i) % states.len();
+        if states[idx] == RingState::Free {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+enum Lease {
+    /// (slot index, tex_a, tex_b) — textures created and budget-counted.
+    Ready(usize, usize, usize),
+    /// Both slots of the class hold in-flight validation (§1.8 event 3):
+    /// contracts S/C defer for this capture; the candidate keeps its
+    /// Trusted/Unknown state (§1.6 exhaustion rules — skip, never evict).
+    Busy,
+    /// The class's staging textures would exceed the §1.6 ceiling.
+    NoBudget,
+}
+
+/// Lease a Free ring slot for `size`, creating the class's staging textures
+/// on first use. Device calls run outside the ring lock (they re-enter the
+/// hooked `CreateTexture2D` thunk, which takes other locks — the same discipline
+/// the capture pool follows).
+///
+/// # Safety
+/// `dev` must be a live device; `src_fmt` the source texture's format.
+unsafe fn lease_ring_slot(dev: *mut c_void, size: (u32, u32), src_fmt: u32) -> Lease {
+    // Fast path: an existing Free slot with its pair already allocated.
+    // A Free slot whose pair was never allocated (class created, budget short
+    // at an earlier lease) falls through to the allocation path below.
+    // A created class with every slot in flight returns Busy: it must NEVER
+    // fall through to pair creation — that would book the budget a second time
+    // and leak the overwritten slot's textures. (Live-run finding: the
+    // fall-through inflated used_bytes to 5 slot-equivalents and starved the
+    // §1.6 ceiling for every other contract.)
+    {
+        let ring = ring_lock();
+        if let Some(class) = ring.get(&size) {
+            let n = class.slots.len();
+            // Prefer a Free slot whose pair is already allocated (round-robin
+            // from the cursor); a Free slot awaiting its first pair only falls
+            // through to allocation when no ready slot exists.
+            for i in 0..n {
+                let idx = (class.next + i) % n;
+                if class.slots[idx].state == RingState::Free && !class.slots[idx].tex_a.0.is_null() {
+                    let s = &class.slots[idx];
+                    return Lease::Ready(idx, s.tex_a.0 as usize, s.tex_b.0 as usize);
+                }
+            }
+            let any_free = class.slots.iter().any(|s| s.state == RingState::Free);
+            if !any_free && class.created {
+                return Lease::Busy;
+            }
+        }
+    }
+    // Allocation path: budget gate, then create the pair for the chosen slot.
+    let bytes = 2 * slot_bytes(size.0, size.1); // stagingA + stagingB, logical basis
+    {
+        let mut pool = pool_lock();
+        if pool.used_bytes + bytes > CAPTURE_BUDGET_BYTES {
+            pool.skipped += 1;
+            let k = VSKIP_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 8 {
+                log::info!(
+                    "taa: [capstats] ring: staging pair for {}x{} ({bytes} B) would exceed the {CAPTURE_BUDGET_BYTES} B ceiling — contracts S/C skipped for this capture (§1.6 exhaustion: skip, never partially satisfied)",
+                    size.0, size.1
+                );
+            }
+            return Lease::NoBudget;
+        }
+    }
+    let (tex_a, tex_b) = match create_staging_pair(dev, size, src_fmt) {
+        Some(pair) => pair,
+        // Creation failed (logged, capped inside `create_staging`): the same
+        // skip class as budget exhaustion — defer, never evict (§1.6).
+        None => return Lease::NoBudget,
+    };
+    let mut ring = ring_lock();
+    let class = ring.entry(size).or_default();
+    if !class.created {
+        class.created = true;
+        class.slots.clear();
+        for _ in 0..RING_SLOTS_PER_CLASS {
+            class.slots.push(RingSlot::null());
+        }
+        class.next = 0;
+    }
+    // The pair's bytes are booked in the same pool counter as capture slots,
+    // once per created pair, so the §1.6 ceiling sees one total.
+    pool_lock().used_bytes += bytes;
+    let states: Vec<RingState> = class.slots.iter().map(|s| s.state).collect();
+    let idx = pick_free(&states, class.next).unwrap_or(0);
+    // The slot picked here was Free with a null pair (the fast path returned
+    // Ready otherwise); assigning it leaks nothing and books once.
+    class.slots[idx].tex_a = SyncPtr(tex_a);
+    class.slots[idx].tex_b = SyncPtr(tex_b);
+    Lease::Ready(idx, tex_a as usize, tex_b as usize)
+}
+
+fn ring_lock() -> std::sync::MutexGuard<'static, std::collections::HashMap<(u32, u32), RingClass>> {
+    RING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The class's staging pair: `tex_a` mirrors the capture slot's typeless
+/// format (contract S copies slot→A, same-format), `tex_b` the source's own
+/// format (contract C copies source→B, same-format — G6). USAGE_STAGING +
+/// CPU_ACCESS_READ, no bind flags (a staging resource carries no views).
+///
+/// # Safety
+/// `dev` must be a live device.
+unsafe fn create_staging_pair(
+    dev: *mut c_void,
+    size: (u32, u32),
+    src_fmt: u32,
+) -> Option<(*mut c_void, *mut c_void)> {
+    // Two independent textures even at equal format: contract C compares the
+    // slot copy against the source copy — sharing one texture would compare
+    // the image with itself.
+    let a = create_staging(dev, size, FMT_R24G8_TYPELESS)?;
+    let b = create_staging(dev, size, src_fmt)?;
+    Some((a, b))
+}
+
+/// One USAGE_STAGING/CPU_ACCESS_READ texture, or None (logged, capped).
+///
+/// # Safety
+/// `dev` must be a live device.
+unsafe fn create_staging(dev: *mut c_void, size: (u32, u32), fmt: u32) -> Option<*mut c_void> {
+    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+    let desc = Tex2DDesc {
+        width: size.0,
+        height: size.1,
+        mip_levels: 1,
+        array_size: 1,
+        format: fmt,
+        sample_count: 1,
+        sample_quality: 0,
+        usage: USAGE_STAGING,
+        bind_flags: 0,
+        cpu_access_flags: CPU_ACCESS_READ,
+        misc_flags: 0,
+    };
+    let mut tex = std::ptr::null_mut();
+    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut tex);
+    if hr != 0 || tex.is_null() {
+        let k = VSKIP_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 8 {
+            log::info!(
+                "taa: [capstats] staging CreateTexture2D hr={} {}x{} fmt={} — contracts S/C skipped for this capture",
+                hr_name(hr), size.0, size.1, fmt
+            );
+        }
+        return None;
+    }
+    Some(tex)
+}
+
+static VSKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
+static VBUSY_LOGGED: AtomicU32 = AtomicU32::new(0);
+static VQRY_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static VSTALE_LOGGED: AtomicU32 = AtomicU32::new(0);
+static VMAP_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static VGETDATA_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// K3 diagnostic counters — one per correctness notion, never merged (§1.3.1,
+/// §5.2): S outcomes, C comparisons, I fingerprint results, R (always zero
+/// this stage — the gate never admits a pass).
+static VSRC_N: AtomicU64 = AtomicU64::new(0);
+static VCAP_N: AtomicU64 = AtomicU64::new(0);
+static VSLOT_N: AtomicU64 = AtomicU64::new(0);
+static VSLOT_MISMATCH_N: AtomicU64 = AtomicU64::new(0);
+static VSAMPLE_N: AtomicU64 = AtomicU64::new(0);
+static VMDPRES_TICK: AtomicU64 = AtomicU64::new(0);
+
+/// §1.8 event 2 — validation-copy issue. Called from `capture` immediately
+/// after the capture copy, on the issuing context, in the same batch: the
+/// same-source-snapshot guarantee (§1.3.1 contract C) requires the copies to
+/// be enqueued back-to-back, not deferred to Present-time. Enqueue-only: the
+/// only GPU work is two `CopyResource` calls and one EVENT query creation.
+///
+/// # Safety
+/// `ctx` must be a live device context, `slot_tex`/`src` live textures.
+pub unsafe fn enqueue_validation(
+    dev: *mut c_void,
+    ctx: *mut c_void,
+    slot_tex: usize,
+    src: *mut c_void,
+    record: &CaptureRecord,
+) {
+    // Source format for stagingB (contract C copies source→B, same format).
+    let mut sd = Tex2DDesc::default();
+    let f_desc: TexGetDescFn = std::mem::transmute(*vt(src).add(TEX_GET_DESC));
+    f_desc(src, &raw mut sd);
+    let lease = match lease_ring_slot(dev, record.size, sd.format) {
+        Lease::Ready(idx, a, b) => (idx, a, b),
+        Lease::Busy => {
+            let k = VBUSY_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 8 {
+                log::info!(
+                    "taa: [capstats] ring: both {}x{} staging slots in flight — contracts S/C deferred for this capture (§1.8 event 3; candidate keeps its Trusted state)",
+                    record.size.0, record.size.1
+                );
+            }
+            return;
+        }
+        Lease::NoBudget => return,
+    };
+    let (idx, tex_a, tex_b) = lease;
+    // EVENT query for this lease (creation is a device call, CPU-side).
+    let qdesc = QueryDesc { query_type: QUERY_EVENT, misc_flags: 0 };
+    let f_query: CreateQueryFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_QUERY));
+    let mut query = std::ptr::null_mut();
+    let hr = f_query(dev, &raw const qdesc, &raw mut query);
+    if hr != 0 || query.is_null() {
+        let k = VQRY_FAIL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 8 {
+            log::info!("taa: [capstats] CreateQuery(EVENT) hr={} — contracts S/C skipped for this capture", hr_name(hr));
+        }
+        return;
+    }
+    // The two validation copies, immediately after the capture copy, same
+    // context — G2 places them at consecutive command-stream positions.
+    let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+    f_copy(ctx, tex_a as *mut c_void, slot_tex as *mut c_void);
+    f_copy(ctx, tex_b as *mut c_void, src);
+    // End is what signals an EVENT query (EVENT needs only End, no Begin);
+    // enqueue-only like the copies — it never waits.
+    let f_end: EndFn = std::mem::transmute(*vt(ctx).add(CTX_END));
+    f_end(ctx, query);
+    // Mark the slot Pending with its result identity (§1.8 event 4 anchors:
+    // (candidate generation, capture frame)).
+    {
+        let mut ring = ring_lock();
+        if let Some(class) = ring.get_mut(&record.size) {
+            if let Some(slot) = class.slots.get_mut(idx) {
+                slot.query = SyncPtr(query);
+                slot.state = RingState::Pending;
+                slot.is_i = false;
+                slot.cand = record.src_candidate;
+                slot.frame = record.frame;
+                slot.src = record.src;
+                slot.slot_tex = slot_tex;
+                class.next = (idx + 1) % class.slots.len().max(1);
+            }
+        }
+    }
+    // A newer capture is in flight: its outcome is Pending until ingested
+    // (§1.5 last-good retention reads this tier — Pending never upgrades to
+    // Valid implicitly).
+    set_outcome(record.size, ValidationState::Pending, record.frame);
+}
+
+/// §1.8 event 4 — CPU ingestion at Present (the single ingestion point, §5.1).
+/// Polls each Pending ring slot's EVENT query with `GetData(DONOTFLUSH)` — no
+/// thread waits on the GPU anywhere — and ingests signaled results: contract S
+/// statistics (stagingA), contract C sampled equality (stagingA vs stagingB),
+/// stale-result dropping, and the `[vsrc]`/`[vcap]`/`[mdpres]` vocabulary.
+/// Also drives contract I's ingestion (the published-slot fingerprint).
+///
+/// # Safety
+/// `ctx` must be a live device context.
+pub unsafe fn ingest_validation(ctx: *mut c_void) {
+    // Collect the slots whose EVENT has signaled (or errored) this Present.
+    let mut done: Vec<((u32, u32), usize, bool, Option<CandidateId>, u64, usize, usize)> = Vec::new();
+    {
+        let mut ring = ring_lock();
+        let f_get: GetDataFn = std::mem::transmute(*vt(ctx).add(CTX_GET_DATA));
+        for (size, class) in ring.iter_mut() {
+            for (idx, slot) in class.slots.iter_mut().enumerate() {
+                if slot.state != RingState::Pending || slot.query.0.is_null() {
+                    continue;
+                }
+                let hr = f_get(ctx, slot.query.0, std::ptr::null_mut(), 0, GETDATA_DONOTFLUSH);
+                if hr == 1 {
+                    continue; // not signaled yet — stays in flight
+                }
+                let meta = (
+                    *size,
+                    idx,
+                    slot.is_i,
+                    slot.cand,
+                    slot.frame,
+                    slot.tex_a.0 as usize,
+                    slot.tex_b.0 as usize,
+                );
+                release(slot.query.0);
+                slot.query = SyncPtr(std::ptr::null_mut());
+                slot.state = RingState::Free;
+                slot.is_i = false;
+                if hr != 0 {
+                    let k = VGETDATA_FAIL_LOGGED.fetch_add(1, Ordering::Relaxed);
+                    if k < 8 {
+                        log::info!("taa: [mdpres] GetData hr={} — validation result dropped (slot reclaimed)", hr_name(hr));
+                    }
+                    continue;
+                }
+                done.push(meta);
+            }
+        }
+    }
+    for (size, _idx, is_i, cand, frame, tex_a, tex_b) in done {
+        if is_i {
+            // Contract I: fingerprint the published slot's copy against the
+            // recorded baseline. No pool-record stale-drop — the I job's
+            // identity is the publication it fingerprinted, and a changed
+            // publication re-baselines rather than dropping (§1.3.1).
+            ingest_i(ctx, size, cand, frame, tex_a);
+            continue;
+        }
+        // §6.2 stale-drop: the result applies only to the capture it validated.
+        if !record_is_current(capture_record(size.0, size.1), cand, frame) {
+            let k = VSTALE_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 8 {
+                log::info!(
+                    "taa: [vsrc] stale-drop cand={} frame={} {}x{} — superseded capture; result dropped, never applied (§6.2)",
+                    cand.map_or_else(|| "-".to_string(), |c| c.key()), frame, size.0, size.1
+                );
+            }
+            continue;
+        }
+        ingest_s_c(ctx, size, cand, frame, tex_a, tex_b);
+    }
+}
+
+/// Contract S (stagingA statistics → `writes_depth`) + contract C (sampled
+/// equality stagingA vs stagingB), mapped on the Present thread only.
+///
+/// # Safety
+/// `ctx` must be a live device context; `tex_a`/`tex_b` live staging textures.
+#[allow(clippy::many_single_char_names, clippy::too_many_arguments)]  // a/b conventional operands; one contract pair per call
+unsafe fn ingest_s_c(
+    ctx: *mut c_void,
+    size: (u32, u32),
+    cand: Option<CandidateId>,
+    frame: u64,
+    tex_a: usize,
+    tex_b: usize,
+) {
+    let cand_key = cand.map_or_else(|| "-".to_string(), |c| c.key());
+    let a = match map_read(ctx, tex_a, size) {
+        Some(m) => m,
+        None => return,
+    };
+    let b = match map_read(ctx, tex_b, size) {
+        Some(m) => m,
+        None => {
+            unmap(ctx, tex_a);
+            return;
+        }
+    };
+    let a_bytes = unsafe { std::slice::from_raw_parts(a.data, a.len) };
+    let b_bytes = unsafe { std::slice::from_raw_parts(b.data, b.len) };
+    let stats = sample_stats(a_bytes, a.pitch as usize, size.0, size.1, SAMPLE_STEP);
+    let (sampled, mismatched) =
+        sampled_mismatches(a_bytes, b_bytes, a.pitch as usize, size.0, size.1, SAMPLE_STEP);
+    unmap(ctx, tex_a);
+    unmap(ctx, tex_b);
+
+    let good = stats.writes_depth();
+    let n = VSRC_N.fetch_add(1, Ordering::Relaxed) + 1;
+    // §1.3.1 wording rule: every line carries its sample coverage — sampled
+    // evidence is never described as exhaustive.
+    log::info!(
+        "taa: [vsrc] frame={} cand={} {}x{} distinct={} dominant={}/{} off={:.1}% good={} coverage=1/{} (sampled {} of {} px)",
+        frame, cand_key, size.0, size.1, stats.distinct, stats.dominant, stats.sampled,
+        off_mode_pct(stats), if good { "written-depth" } else { "clear/uniform" },
+        SAMPLE_STEP * SAMPLE_STEP, stats.sampled, stats.total
+    );
+    let m = VCAP_N.fetch_add(1, Ordering::Relaxed) + 1;
+    log::info!(
+        "taa: [vcap] frame={} cand={} {}x{} sampled-equality mismatches={}/{} coverage=1/{} — sampled, not exhaustive (§1.3.1); G2 same-context ordering makes C probabilistic until E1/E3 report stream isolation",
+        frame, cand_key, size.0, size.1, mismatched, sampled, SAMPLE_STEP * SAMPLE_STEP
+    );
+    set_outcome(size, if good { ValidationState::Valid } else { ValidationState::Invalid }, frame);
+    // §5.2 `[mdpres]` census: result-ingestion cadence at Present.
+    let t = VMDPRES_TICK.fetch_add(1, Ordering::Relaxed) + 1;
+    if t.is_multiple_of(120) {
+        log::info!(
+            "taa: [mdpres] frame={} ingested={} vsrc={} vcap={} vslot={} vslot-mismatch={} vsample={}",
+            crate::taa::resolves_now(), t, n, m,
+            VSLOT_N.load(Ordering::Relaxed), VSLOT_MISMATCH_N.load(Ordering::Relaxed),
+            VSAMPLE_N.load(Ordering::Relaxed)
+        );
+    }
+}
+
+struct Mapped {
+    data: *const u8,
+    pitch: u32,
+    len: usize,
+}
+
+/// Map a staging texture READ on the Present thread, guarded by
+/// `region_readable` (the F13 crash-class guard, lib.rs:139 — §2.1 KEEP row,
+/// "KEPT inside ValidationManager (stage 6 only)").
+///
+/// # Safety
+/// `ctx` must be a live device context; `tex` a live staging texture.
+unsafe fn map_read(ctx: *mut c_void, tex: usize, size: (u32, u32)) -> Option<Mapped> {
+    let v = vt(ctx);
+    let mut msr = MappedSubresource { data: std::ptr::null_mut(), row_pitch: 0, depth_pitch: 0 };
+    let f_map: MapFn = std::mem::transmute(*v.add(crate::taa::CTX_MAP));
+    let hr = f_map(ctx, tex as *mut c_void, 0, MAP_READ, 0, (&raw mut msr).cast::<c_void>());
+    if hr != 0 || msr.data.is_null() {
+        let k = VMAP_FAIL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 8 {
+            log::info!("taa: [mdpres] Map(READ) hr={} {}x{} staging={:p} — result dropped", hr_name(hr), size.0, size.1, tex as *mut c_void);
+        }
+        return None;
+    }
+    let len = msr.row_pitch as usize * size.1 as usize;
+    if !crate::region_readable(msr.data as usize, len) {
+        let k = VMAP_FAIL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 8 {
+            log::info!("taa: [mdpres] mapped region not readable (data={:p} len={len}) — result dropped", msr.data);
+        }
+        return None;
+    }
+    Some(Mapped { data: msr.data as *const u8, pitch: msr.row_pitch, len })
+}
+
+///
+/// # Safety
+/// `ctx` must be a live device context; `tex` a mapped staging texture.
+unsafe fn unmap(ctx: *mut c_void, tex: usize) {
+    let f_unmap: UnmapFn = std::mem::transmute(*vt(ctx).add(crate::taa::CTX_UNMAP));
+    f_unmap(ctx, tex as *mut c_void, 0);
+}
+
+#[allow(clippy::cast_precision_loss)]  // pixel counts far below 2^53, exact in f64
+fn off_mode_pct(s: SampleStats) -> f64 {
+    if s.sampled == 0 {
+        0.0
+    } else {
+        (s.sampled - s.dominant) as f64 * 100.0 / s.sampled as f64
+    }
+}
+
+// --- Contract I: published-slot lifetime/integrity (§1.3.1) -------------------
+
+/// The recorded fingerprint of the currently published slot — the baseline
+/// contract I compares against. One baseline at a time: when the publication
+/// changes identity, the next ingest re-baselines (the check covers
+/// [fingerprint recording, post-sampling of the current frame], §1.3.1).
+static CI_BASELINE: Mutex<Option<(CandidateId, u64, SampleStats)>> = Mutex::new(None);
+static VI_BUSY_LOGGED: AtomicU32 = AtomicU32::new(0);
+static VI_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// Contract I issue (§1.3.1): copy the published slot into a leased ring
+/// slot's stagingA + EVENT, enqueued at the END of `on_present` — after the
+/// resolve's draws for the frame, never mid-frame. One copy per frame,
+/// published slot only.
+///
+/// stagingC is a **ring lease**, not a dedicated persistent texture (§1.6:
+/// "staging ring for contracts S/C/I" — a slot serves one job at a time, and
+/// the ring's budget line already counts these bytes). A dedicated stagingC
+/// would compete with the ring's second pair for the §1.6 ceiling: at
+/// 2560x1440 the pool + two pairs already book 73.7 MB of the 83,886,080 B
+/// ceiling, leaving no room for a separate 14.7 MB texture. With every slot
+/// in flight or unaffordable, the frame's check is skipped and logged (§1.6
+/// exhaustion: skip, never evict).
+///
+/// # Safety
+/// `dev`/`ctx` must be live device objects.
+pub unsafe fn contract_i_enqueue(dev: *mut c_void, ctx: *mut c_void) {
+    let p = match published_snapshot() {
+        Some(p) => p,
+        None => return,
+    };
+    let (slot_tex, w, h) = match slot_ptrs(p.width, p.height) {
+        Some((tex, _srv)) => (tex, p.width, p.height),
+        None => return,
+    };
+    let (idx, tex_a) = match lease_ring_slot(dev, (w, h), FMT_R24G8_TYPELESS) {
+        Lease::Ready(idx, a, _b) => (idx, a),
+        Lease::Busy => {
+            let k = VI_BUSY_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 8 {
+                log::info!("taa: [vslot] contract I skipped: all {}x{} staging slots in flight — integrity check deferred (§1.6 skip rule)", w, h);
+            }
+            return;
+        }
+        Lease::NoBudget => {
+            let k = VI_FAIL_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 8 {
+                log::info!("taa: [vslot] contract I skipped: no budget for a staging slot — integrity check skipped (§1.6)");
+            }
+            return;
+        }
+    };
+    let qdesc = QueryDesc { query_type: QUERY_EVENT, misc_flags: 0 };
+    let f_query: CreateQueryFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_QUERY));
+    let mut query = std::ptr::null_mut();
+    let hr = f_query(dev, &raw const qdesc, &raw mut query);
+    if hr != 0 || query.is_null() {
+        let k = VI_FAIL_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 8 {
+            log::info!("taa: [vslot] CreateQuery(EVENT) hr={} — integrity check skipped", hr_name(hr));
+        }
+        return; // the slot stays Free — nothing was issued against it
+    }
+    let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+    f_copy(ctx, tex_a as *mut c_void, slot_tex as *mut c_void);
+    // End signals the EVENT query (EVENT needs only End); enqueue-only.
+    let f_end: EndFn = std::mem::transmute(*vt(ctx).add(CTX_END));
+    f_end(ctx, query);
+    {
+        let mut ring = ring_lock();
+        if let Some(class) = ring.get_mut(&(w, h)) {
+            if let Some(slot) = class.slots.get_mut(idx) {
+                slot.query = SyncPtr(query);
+                slot.state = RingState::Pending;
+                slot.is_i = true;
+                slot.cand = Some(p.candidate);
+                slot.frame = p.frame;
+                slot.slot_tex = slot_tex;
+                class.next = (idx + 1) % class.slots.len().max(1);
+            }
+        }
+    }
+    crate::cl!("vslot copy slot={:p} staging={:p} {}x{} cand={} frame={}",
+        slot_tex as *mut c_void, tex_a as *mut c_void, w, h, p.candidate.key(), p.frame);
+}
+
+/// Contract I ingest: fingerprint the leased slot's stagingA against the
+/// recorded baseline and emit `[vslot]` (the F10 check: does the slot still
+/// hold what it held at capture?). Runs on the Present thread inside the
+/// ring-ingestion loop; the mismatch implicates [fingerprint recording,
+/// post-sampling], and contract R disambiguates which — when it runs.
+///
+/// # Safety
+/// `ctx` must be a live device context; `tex_a` a live staging texture.
+unsafe fn ingest_i(ctx: *mut c_void, size: (u32, u32), cand: Option<CandidateId>, frame: u64, tex_a: usize) {
+    let Some(cand) = cand else { return };
+    let Some(m) = map_read(ctx, tex_a, size) else { return };
+    let m_bytes = unsafe { std::slice::from_raw_parts(m.data, m.len) };
+    let stats = sample_stats(m_bytes, m.pitch as usize, size.0, size.1, SAMPLE_STEP);
+    unmap(ctx, tex_a);
+    VSLOT_N.fetch_add(1, Ordering::Relaxed);
+    let mut base = CI_BASELINE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let same = base.as_ref().is_some_and(|(c, f, _)| *c == cand && *f == frame);
+    match base.as_ref() {
+        None => {
+            *base = Some((cand, frame, stats));
+            log::info!(
+                "taa: [vslot] baseline cand={} frame={} {}x{} fp=distinct:{}/dominant:{}/hash:{:016x} coverage=1/{}",
+                cand.key(), frame, size.0, size.1,
+                stats.distinct, stats.dominant, stats.hash, SAMPLE_STEP * SAMPLE_STEP
+            );
+        }
+        Some(_) if !same => {
+            // Publication changed identity: the old baseline no longer
+            // describes this slot — re-baseline, never compare across it.
+            *base = Some((cand, frame, stats));
+            log::info!(
+                "taa: [vslot] baseline reset cand={} frame={} (previous publication superseded) fp=distinct:{}/dominant:{}/hash:{:016x}",
+                cand.key(), frame, stats.distinct, stats.dominant, stats.hash
+            );
+        }
+        Some((c, f, fp)) => {
+            if stats.same_fingerprint(fp) {
+                log::info!(
+                    "taa: [vslot] match cand={} frame={} {}x{} fp=distinct:{}/dominant:{}/hash:{:016x} — slot holds its fingerprinted contents at post-sampling",
+                    c.key(), *f, size.0, size.1, stats.distinct, stats.dominant, stats.hash
+                );
+            } else {
+                VSLOT_MISMATCH_N.fetch_add(1, Ordering::Relaxed);
+                log::warn!(
+                    "taa: [vslot] MISMATCH cand={} frame={} {}x{} baseline=distinct:{}/dominant:{}/hash:{:016x} now=distinct:{}/dominant:{}/hash:{:016x} — slot changed within [fingerprint recording, post-sampling] (F10 check; R disambiguates when run)",
+                    c.key(), *f, size.0, size.1, fp.distinct, fp.dominant, fp.hash,
+                    stats.distinct, stats.dominant, stats.hash
+                );
+            }
+        }
+    }
+}
+
+// --- Contract R: resolve sampling correctness (§1.3.1) — fail-closed gate ----
+
+/// Contract R reproduces the production resolve's recorded submission
+/// configuration and compares the shader's sampled depth against the slot's
+/// independently-read fingerprint. §1.3.1 is explicit: **R remains disabled
+/// until every requirement is implemented and verified** — above all the CB
+/// snapshot ordering contract's condition 4, which depends on the §1.7
+/// issuance gate. Stage 1 (`STAGE1_INVESTIGATION.md`) reported V10
+/// INCONCLUSIVE — the engine's primary submission path bypasses all hooks
+/// (F7) — so the gate "stays in force permanently until new evidence
+/// exists", and no full-equivalence result is admissible. The gate below is
+/// therefore the whole of contract R this stage: it enumerates the conditions,
+/// reports the first unmet one, and never runs a pass or emits an equivalence
+/// claim. K3's `[vsample]` counter stays at zero by construction.
+pub mod contract_r {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static NOTED: AtomicBool = AtomicBool::new(false);
+
+    /// The §1.3.1 enablement conditions that are NOT met. An empty list would
+    /// mean every requirement holds — unreachable while the issuance gate is
+    /// unresolved (stage-1 V10 inconclusive), and the only path to a pass.
+    pub fn unmet_conditions() -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if !crate::cfg::vsample() {
+            v.push("FC3_TAA_VSAMPLE switch off");
+        }
+        // §1.3.1 item 1 condition 4: the CB snapshot's non-interleaving
+        // enqueue is unverifiable until the §1.7 issuance gate reports.
+        v.push(
+            "§1.7 issuance gate unresolved (stage-1 V10 inconclusive; F7 unhooked submission path) — CB snapshot ordering condition 4 unverifiable, no full-equivalence result admissible",
+        );
+        // V11 (getter/policy coverage) is verified (STAGE1_INVESTIGATION.md) —
+        // it blocks nothing; listed here only so the enumeration stays honest.
+        v
+    }
+
+    /// Once-per-run `[vsample]`-class log: the disabled reason, so the absent
+    /// diagnostic is never mistaken for a diagnostic that found nothing
+    /// (§5.2's absence-logging rule, applied to R).
+    pub fn note_gate() {
+        if !NOTED.swap(true, Ordering::Relaxed) {
+            let unmet = unmet_conditions();
+            log::info!(
+                "taa: [vsample] contract R disabled (fail-closed, §1.3.1): {} — no equivalence claim emitted; revisit when the issuance gate resolves",
+                unmet.join("; ")
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1802,7 +2776,14 @@ mod tests {
     }
 
     fn sel(gen: u64, frame: u64, size: (u32, u32), shaped: bool, stale: bool, fresh: bool) -> SelectionEntry {
-        SelectionEntry { candidate: cand(gen), frame, size, screen_shaped: shaped, stale_risk: stale, fresh }
+        // Tier 1 (Trusted provenance) — the stage-2–5 default; tier-0 cases
+        // use `sel_valid`.
+        SelectionEntry { candidate: cand(gen), frame, size, screen_shaped: shaped, stale_risk: stale, fresh, tier: 1 }
+    }
+
+    fn sel_valid(gen: u64, frame: u64, size: (u32, u32), stale: bool, fresh: bool) -> SelectionEntry {
+        // Tier 0: contract-S validated (§1.5: validation status dominates).
+        SelectionEntry { candidate: cand(gen), frame, size, screen_shaped: true, stale_risk: stale, fresh, tier: 0 }
     }
 
     #[test]
@@ -1964,5 +2945,156 @@ mod tests {
             publish(None);
         }
         DEVICES.lock().unwrap().retain(|e| e.id != dev_id);
+    }
+
+    // --- Stage 6 validation mechanics (pure, no COM — the readiness rule) ---
+
+    fn word_image(w: u32, h: u32, fill: impl Fn(u32, u32) -> u32) -> Vec<u8> {
+        let mut v = Vec::with_capacity((w as usize) * (h as usize) * 4);
+        for y in 0..h {
+            for x in 0..w {
+                v.extend_from_slice(&fill(x, y).to_le_bytes());
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn writes_depth_preserves_the_f11_calibration() {
+        // Cleared attachment: one or two distinct values — never "written".
+        let cleared = SampleStats { sampled: 1000, distinct: 2, dominant: 998, hash: 0, total: 1000 };
+        assert!(!cleared.writes_depth());
+        // 98.1%-sky buffer: passes distinct but the off-mode floor (2%) rejects it.
+        let sky = SampleStats { sampled: 1000, distinct: 40, dominant: 981, hash: 0, total: 1000 };
+        assert!(!sky.writes_depth());
+        // The F11 in-world reading: 70648 distinct, 46% off-mode — written.
+        let scene = SampleStats { sampled: 100_000, distinct: DEPTH_MIN_DISTINCT + 1, dominant: 54_000, hash: 0, total: 100_000 };
+        assert!(scene.writes_depth());
+        // Boundary: exactly 32 distinct with exactly 2% off-mode passes;
+        // one distinct fewer fails.
+        let edge = SampleStats { sampled: 1000, distinct: DEPTH_MIN_DISTINCT, dominant: 980, hash: 0, total: 1000 };
+        assert!(edge.writes_depth());
+        let under = SampleStats { sampled: 1000, distinct: DEPTH_MIN_DISTINCT - 1, dominant: 980, hash: 0, total: 1000 };
+        assert!(!under.writes_depth());
+        // No samples: never written.
+        assert!(!SampleStats { sampled: 0, distinct: 0, dominant: 0, hash: 0, total: 0 }.writes_depth());
+    }
+
+    #[test]
+    fn sample_stats_counts_sparse_positions_and_saturates_the_histogram() {
+        // 64x64 image, step 8 → 8x8 = 64 samples.
+        let img = word_image(64, 64, |x, y| x + y);
+        let s = sample_stats(&img, 64 * 4, 64, 64, 8);
+        assert_eq!(s.sampled, 64);
+        assert_eq!(s.total, 64 * 64);
+        // Uniform image: one distinct value, dominant == sampled.
+        let flat = word_image(64, 64, |_, _| 0x8000_0000);
+        let f = sample_stats(&flat, 64 * 4, 64, 64, 8);
+        assert_eq!((f.distinct, f.dominant, f.sampled), (1, 64, 64));
+        // Two-tone: distinct 2; dominant is the majority side.
+        let two = word_image(64, 64, |x, _| if x < 32 { 1 } else { 2 });
+        let t = sample_stats(&two, 64 * 4, 64, 64, 8);
+        assert_eq!(t.distinct, 2);
+        // The hash is order-dependent: shuffling one sampled word changes it.
+        let mut shuffled = img.clone();
+        shuffled[0..4].copy_from_slice(&99u32.to_le_bytes());
+        let h2 = sample_stats(&shuffled, 64 * 4, 64, 64, 8);
+        assert_ne!(h2.hash, s.hash);
+    }
+
+    #[test]
+    fn sampled_mismatches_compares_at_the_same_positions() {
+        let a = word_image(64, 64, |x, y| (x + y) as u32);
+        let mut b = a.clone();
+        // One word differs at a sampled position (0,0) and one at an
+        // unsampled position (1,1) — only the sampled one counts.
+        b[0..4].copy_from_slice(&7u32.to_le_bytes());
+        let off = (1 * 64 + 1) * 4;
+        b[off..off + 4].copy_from_slice(&7u32.to_le_bytes());
+        let (sampled, mismatched) = sampled_mismatches(&a, &b, 64 * 4, 64, 64, 8);
+        assert_eq!(sampled, 64);
+        assert_eq!(mismatched, 1, "only sampled positions are compared (§1.3.1: sampled, not exhaustive)");
+        // Identical images: zero mismatches.
+        let (s2, m2) = sampled_mismatches(&a, &a, 64 * 4, 64, 64, 8);
+        assert_eq!((s2, m2), (64, 0));
+    }
+
+    #[test]
+    fn ring_lease_is_round_robin_and_never_reuses_a_pending_slot() {
+        // §1.6/§4.2 state machine, pure core: a Pending slot is never picked.
+        assert_eq!(pick_free(&[], 0), None);
+        assert_eq!(pick_free(&[RingState::Pending, RingState::Free], 0), Some(1));
+        assert_eq!(pick_free(&[RingState::Free, RingState::Pending], 1), Some(0), "cursor wraps");
+        assert_eq!(pick_free(&[RingState::Pending, RingState::Pending], 0), None, "both in flight: defer (§1.8 event 3)");
+    }
+
+    #[test]
+    fn stale_results_drop_on_generation_or_frame_mismatch() {
+        // §6.2: the result applies only to the capture it validated.
+        let rec = CaptureRecord {
+            frame: 100,
+            src: 0x1000,
+            src_candidate: Some(CandidateId { device_id: 1, generation: 7 }),
+            slot_tex: 0x2000,
+            size: (1280, 720),
+            ctx: 0x3000,
+        };
+        let cand = Some(CandidateId { device_id: 1, generation: 7 });
+        assert!(record_is_current(Some(rec), cand, 100));
+        // Superseded by a newer capture of the same candidate.
+        assert!(!record_is_current(Some(rec), cand, 101));
+        // A different generation (recycled address, fresh identity).
+        let other = Some(CandidateId { device_id: 1, generation: 8 });
+        assert!(!record_is_current(Some(rec), other, 100));
+        // No provenance, no record: never current.
+        assert!(!record_is_current(None, None, 100));
+    }
+
+    #[test]
+    fn contract_r_gate_is_fail_closed_while_the_issuance_gate_is_unresolved() {
+        // §1.3.1: R never runs and never emits an equivalence claim while any
+        // condition is unmet — the issuance gate (stage-1 V10 inconclusive)
+        // is among them unconditionally.
+        let unmet = contract_r::unmet_conditions();
+        assert!(!unmet.is_empty());
+        assert!(unmet.iter().any(|c| c.contains("issuance gate")));
+    }
+
+    #[test]
+    fn validation_tier_dominates_the_ordering() {
+        // §1.5: validated-written before provenance-trusted; within the tier,
+        // the established ordering still applies.
+        let now = 1000;
+        let valid_old = sel_valid(1, now - 200, (1280, 720), false, true);
+        let trusted_fresh = sel(2, now - 1, (1280, 720), true, false, true);
+        let pair1 = [trusted_fresh, valid_old];
+        let best = select_best(&pair1, now).expect("eligible");
+        assert_eq!(best.candidate.generation, 1, "tier 0 outranks a fresher tier 1");
+        // Half-res validated still beats full-res trusted? No — the StaleRisk
+        // tier keeps K2: staleness dominates within/across when it differs…
+        let valid_half = sel_valid(3, now - 1, (640, 360), true, true);
+        let pair2 = [valid_half, trusted_fresh];
+        let best2 = select_best(&pair2, now).expect("eligible");
+        // tier first, then stale-risk: the validated half-res (tier 0, stale)
+        // outranks the trusted full-res (tier 1) — validation status dominates
+        // size (§1.5 rule 2), and K2 governs ordering *within* a tier.
+        assert_eq!(best2.candidate.generation, 3);
+        // Within tier 1, K2 still holds: fresh half-res loses to old full-res.
+        let t1_full = sel(4, now - 200, (1280, 720), true, false, true);
+        let t1_half = sel(5, now - 1, (640, 360), true, true, true);
+        let pair3 = [t1_half, t1_full];
+        let best3 = select_best(&pair3, now).expect("eligible");
+        assert_eq!(best3.candidate.generation, 4);
+    }
+
+    #[test]
+    fn fingerprint_equality_is_all_four_fields() {
+        // Contract I: sampled statistics + hash; any difference is a mismatch.
+        let base = SampleStats { sampled: 64, distinct: 30, dominant: 40, hash: 0x1234, total: 4096 };
+        assert!(base.same_fingerprint(&base));
+        assert!(!base.same_fingerprint(&SampleStats { sampled: 64, distinct: 30, dominant: 40, hash: 0x1235, total: 4096 }));
+        assert!(!base.same_fingerprint(&SampleStats { sampled: 64, distinct: 30, dominant: 41, hash: 0x1234, total: 4096 }));
+        assert!(!base.same_fingerprint(&SampleStats { sampled: 63, distinct: 30, dominant: 40, hash: 0x1234, total: 4096 }));
+        assert!(!base.same_fingerprint(&SampleStats { sampled: 64, distinct: 31, dominant: 40, hash: 0x1234, total: 4096 }));
     }
 }

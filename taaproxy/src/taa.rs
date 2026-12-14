@@ -45,6 +45,9 @@ const DEV_CREATE_VS: usize = 12;
 const DEV_CREATE_PS: usize = 15;
 const DEV_CREATE_RS: usize = 22;
 const DEV_CREATE_SAMPLER: usize = 23;
+/// Stage 6 (§1.8): EVENT-query creation for the async validation ring.
+/// Slot read out of ID3D11DeviceVtbl (SDK 10.0.26100.0, member order = vtable order).
+pub(crate) const DEV_CREATE_QUERY: usize = 24;
 pub(crate) const DEV_GET_IMMEDIATE_CONTEXT: usize = 40;
 
 // ID3D11DeviceContext (115 slots)
@@ -54,8 +57,8 @@ const CTX_PS_SHADER: usize = 9;
 const CTX_PS_SAMPLERS: usize = 10;
 const CTX_VS_SHADER: usize = 11;
 const CTX_DRAW: usize = 13;
-const CTX_MAP: usize = 14;
-const CTX_UNMAP: usize = 15;
+pub(crate) const CTX_MAP: usize = 14;
+pub(crate) const CTX_UNMAP: usize = 15;
 const CTX_PS_CB: usize = 16;
 const CTX_IA_SET_IL: usize = 17;
 const CTX_IA_SET_VB: usize = 18;
@@ -67,6 +70,14 @@ const CTX_RS_STATE: usize = 43;
 const CTX_RS_VIEWPORTS: usize = 44;
 const CTX_RS_SCISSORS: usize = 45;
 pub(crate) const CTX_COPY_RESOURCE: usize = 47;
+/// Stage 6 (§1.8): `ID3D11DeviceContext::GetData` — the EVENT-query poll used
+/// at Present-time ingestion (§6.1 G3: the query signals when all preceding
+/// commands on its context completed; it validates no content).
+pub(crate) const CTX_GET_DATA: usize = 29;
+/// `ID3D11DeviceContext::End` — what signals an EVENT query. Per the D3D11_QUERY
+/// docs, EVENT queries require only End (no Begin); GetData stays S_FALSE until the
+/// command stream reaches it (ReShade's wait_idle uses the same End-then-poll pattern).
+pub(crate) const CTX_END: usize = 28;
 const CTX_VS_GET_CB: usize = 72;
 const CTX_PS_GET_SRV: usize = 73;
 const CTX_PS_GET_SHADER: usize = 74;
@@ -156,7 +167,7 @@ const BIND_CONSTANT_BUFFER: u32 = 0x4;
 // um/d3d11.h:1217 enum D3D11_USAGE
 pub(crate) const USAGE_DEFAULT: u32 = 0;
 const USAGE_DYNAMIC: u32 = 2;
-const USAGE_STAGING: u32 = 3;
+pub(crate) const USAGE_STAGING: u32 = 3;
 
 // um/d3d11.h:1193 and um/d3dcommon.h:315 — separate enums, both put 2D at 4.
 const RTV_DIM_TEXTURE2D: u32 = 4;
@@ -179,10 +190,23 @@ const ADDRESS_CLAMP: u32 = 3;
 // um/d3d11.idl:556 D3D11_USAGE: DEFAULT=0, IMMUTABLE=1, DYNAMIC=2, STAGING=3
 // um/d3d11.idl:574 D3D11_CPU_ACCESS_FLAG: WRITE=0x10000, READ=0x20000
 const CPU_ACCESS_WRITE: u32 = 0x0001_0000;
-const CPU_ACCESS_READ: u32 = 0x0002_0000;
+pub(crate) const CPU_ACCESS_READ: u32 = 0x0002_0000;
 // D3D11_MAP: READ=1, WRITE=2, READ_WRITE=3, WRITE_DISCARD=4, WRITE_NO_OVERWRITE=5
-const MAP_READ: u32 = 1;
+pub(crate) const MAP_READ: u32 = 1;
 const MAP_WRITE_DISCARD: u32 = 4;
+// um/d3d11.h:6442 enum D3D11_QUERY: EVENT = 0 (signals when all preceding
+// commands on its context completed, §6.1 G3 — it validates no content).
+pub(crate) const QUERY_EVENT: u32 = 0;
+// um/d3d11.h:6439 D3D11_ASYNC_GETDATA_DONOTFLUSH: poll without flushing —
+// the Present-time ingestion never waits on the GPU (§1.8 event 3).
+pub(crate) const GETDATA_DONOTFLUSH: u32 = 0x1;
+
+/// um/d3d11.h:6469 struct D3D11_QUERY_DESC { D3D11_QUERY Query; UINT MiscFlags; }
+#[repr(C)]
+pub(crate) struct QueryDesc {
+    pub query_type: u32,
+    pub misc_flags: u32,
+}
 
 /// um/d3d11.h:2228 struct `D3D11_MAPPED_SUBRESOURCE`. This is what Map's last
 /// parameter actually points at, and Map writes all of it unconditionally —
@@ -190,10 +214,10 @@ const MAP_WRITE_DISCARD: u32 = 4;
 /// neighbouring stack slots, and it also throws `RowPitch` away, which a texture
 /// readback needs because pitch is implementation-defined.
 #[repr(C)]
-struct MappedSubresource {
-    data: *mut c_void,
-    row_pitch: u32,
-    depth_pitch: u32,
+pub(crate) struct MappedSubresource {
+    pub data: *mut c_void,
+    pub row_pitch: u32,
+    pub depth_pitch: u32,
 }
 
 // The callee (real d3d11 Map) writes the whole struct unconditionally, so the
@@ -510,10 +534,21 @@ const RESOLVE_VERT_COUNT: u32 = 3;
 // The last argument is a D3D11_MAPPED_SUBRESOURCE*, typed here as void* so the
 // same alias serves both the write path (which only wants pData) and the
 // readback path (which needs RowPitch).
-type MapFn = unsafe extern "system" fn(
+pub(crate) type MapFn = unsafe extern "system" fn(
     *mut c_void, *mut c_void, u32, u32, u32, *mut c_void,
 ) -> HRESULT;
-type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
+pub(crate) type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
+// Stage 6 (§1.8): ID3D11Device::CreateQuery(This, pQueryDesc, ppQuery) and
+// ID3D11DeviceContext::GetData(This, pAsync, pData, DataSize, GetDataFlags).
+// GetData returns S_OK (0) once the EVENT query has signaled, S_FALSE (1)
+// while it has not — the poll class the no-worker-thread default relies on.
+pub(crate) type CreateQueryFn = unsafe extern "system" fn(
+    *mut c_void, *const QueryDesc, *mut *mut c_void,
+) -> HRESULT;
+pub(crate) type GetDataFn = unsafe extern "system" fn(
+    *mut c_void, *mut c_void, *mut c_void, u32, u32,
+) -> HRESULT;
+pub(crate) type EndFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
 type TopologyFn = unsafe extern "system" fn(*mut c_void, u32);
 // IASetInputLayout(This, pInputLayout)
 type SetIlFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
@@ -762,15 +797,24 @@ static CLEAR_CALL_LOGGED: AtomicU32 = AtomicU32::new(0);
 #[allow(dead_code)]  // stage 2: capture-attempt path removed; [snap] vocabulary kept for stage 4/6 observation
 static SNAP_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-/// Stage-2 migration note: validation is absent and its diagnostics are not
-/// emitted; logged once per run so the stopped probes are never mistaken for
-/// probes that found nothing (`REDESIGN_SPEC` §5.2).
+/// Migration-stage validation state, logged once per run so the stopped probes
+/// are never mistaken for probes that found nothing (`REDESIGN_SPEC` §5.2).
+/// Stage 6 (§7 stage-6 row, §1.8): with `FC3_TAA_VALIDATE` on, the async
+/// ValidationManager runs (staging ring + EVENT queries, Present-time
+/// ingestion); with it off, validation stays absent as in stages 2–5 and the
+/// original disabled line is emitted.
 fn note_validation_disabled() {
     static NOTED: AtomicBool = AtomicBool::new(false);
     if !NOTED.swap(true, Ordering::Relaxed) {
-        log::info!(
-            "taa: [dgate] validation: disabled by migration stage (stage 2 removed the synchronous readbacks; async validation lands in stage 6)"
-        );
+        if crate::cfg::validation() {
+            log::info!(
+                "taa: [dgate] validation: stage-6 async validation active (staging ring + EVENT queries, Present-time ingestion, FC3_TAA_VALIDATE=1)"
+            );
+        } else {
+            log::info!(
+                "taa: [dgate] validation: disabled (stage-6 async validation implemented; FC3_TAA_VALIDATE=1 enables it)"
+            );
+        }
     }
 }
 
@@ -1396,7 +1440,7 @@ pub(crate) unsafe fn qi(obj: *mut c_void, iid: &Guid) -> *mut c_void {
     }
 }
 
-fn hr_name(hr: HRESULT) -> String {
+pub(crate) fn hr_name(hr: HRESULT) -> String {
     format!("{hr:#010x}")
 }
 
@@ -3382,6 +3426,16 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     restore_state(ctx, &saved);
     if trace {
         log::debug!("taa: [trace] state restored");
+    }
+    // Stage 6 (§1.9 step 4, §1.3.1): validation-result ingestion happens here —
+    // Present is the single ingestion point (§5.1), keeping every Map/GetData
+    // off the hooked threads — then the contract-I integrity copy for the
+    // published slot is enqueued AFTER this frame's resolve draws, never
+    // mid-frame (the F6 lesson: observation must not perturb the measured).
+    if crate::cfg::validation() {
+        crate::depthsys::ingest_validation(ctx);
+        crate::depthsys::contract_i_enqueue(dev, ctx);
+        crate::depthsys::contract_r::note_gate();
     }
     // Mode 5 (reason map): the render target *is* the reason map, so report its
     // byte-lane histogram. One readback, one stall, opt-in with the marker view.

@@ -98,15 +98,17 @@ menu has been opened at least once this process", never "paused right now". Do n
 automation that treats it as a live pause level; current-pause detection is an open
 problem (unverified candidate: camera freeze while the proxy's frame counter advances).
 
-### Depth acquisition: the ReShade port (sole path)
+### Depth acquisition: the ReShade port (legacy path) and the depthsys system (stages 3–6)
 
-The proxy's only depth path is `taaproxy/src/reshade_depth.rs`: a Rust port of ReShade's
+The legacy depth path is `taaproxy/src/reshade_depth.rs`: a Rust port of ReShade's
 D3D11 depth tracking (`source/d3d11/d3d11_impl_state_block.cpp`,
 `examples/09-depth/generic_depth_addon.cpp`, BSD-3-Clause, Patrick Mours) that scores every
 depth-stencil resource by the workload drawn into it, keeps a backup copy across clears, and
 publishes the selected one's SRV through `taa::publish_depth_source`. `on_present` calls
 `reshade_depth::run` every frame; the resolve samples the published SRV once the tracker has
-settled (`DEPTH_MODE == 2`).
+settled (`DEPTH_MODE == 2`). The depth rewrite's replacement system (`taaproxy/src/depthsys.rs`,
+`FC3_TAA_DEPTHSEL`) is described below; until stage 7 the tracker remains the publisher the
+legacy resolve path consumes.
 
 The original in-tree enumerator (`probe_depth`) was removed on 2026-12-12, together with the
 `-reshade-depth` command-line switch, the `FC3_TAA_RESHADE_DEPTH` env var and
@@ -121,25 +123,27 @@ at zero here — the OM-state-change count per depth-stencil feeds the same `bet
 comparison, so the selection still runs on ReShade's heuristic with the workload signal this
 game actually exposes.
 
-The SHOWDEPTH marker does **not** read the tracker's SRV. Since depth-rewrite **stage 2**
-(2026-12-14, committed as a checkpoint with a documented acceptance deviation — see
-`docs/depth_architecture_review/STAGE2_REPORT.md`) the written-content capture/gate machinery
-in `taaproxy/src/taa.rs` is gone: the synchronous readbacks (`depth_verdict`,
-`readback_stats`, `PROBE_ATTEMPT`/`MDPROBE_*` serialization) were removed per
-`REDESIGN_SPEC.md` §7, and validation absence is logged once per run as
-`[dgate] validation: disabled by migration stage`. The only capture left is the marker-mode
-async OM-unbind capture in `snapshot_tex`, gated by `is_depth_candidate` (DEPTH_ALL
-registration from the hooked `CreateTexture2D`) — and DEPTH_ALL is **never populated in FC3**
-(zero `[depthcand]` lines in every build, stage-0 through stage-2), so the gate never passes
-and no capture fires: the marker renders as a flat field and normal mode resolves
-no-depth (`[depthstate] normal mode -> no-depth`), an accepted consequence for stages 2–5.
-The stage-2 acceptance "capture cadence matches reference" is therefore unreachable in
-scope (the reference's captures all came from the removed verdict path) — the goal stop rule
-fired; stage-3 registry population or stage-4 acquisition unification are the repair paths.
-The tracker (`reshade_depth.rs`) remains the depth publisher for the resolve path
-(`[mdbind] … origin=depthsrv`), and TAA reprojection still uses its binds heuristic —
-`resolve … depth=true` proves only that the resolve path is active, not that its depth input
-holds valid scene depth.
+The SHOWDEPTH marker does **not** read the tracker's SRV. The depth rewrite (stages 0–6,
+2026-12-14, per `docs/depth_architecture_review/REDESIGN_SPEC.md` Rev. 4.3 and the
+`STAGE2_REPORT.md`–`STAGE6_REPORT.md` checkpoints) removed the stage-2-era synchronous
+readback machinery from `taaproxy/src/taa.rs` and replaced it, stage by stage, with the
+`depthsys.rs` system: device/candidate registry (stage 3), unified budgeted capture pool
+(stage 4), deterministic `DepthSelector` + `PublishedDepthSlot` publication boundary behind
+`FC3_TAA_DEPTHSEL` (stage 5), and the stage-6 `ValidationManager` — a staging ring
+(R ≥ 2 slots per size class, stagingC leased from the ring), one EVENT query per capture
+(signaled with `End`, polled with `GetData` at Present only), contracts S/C/I ingested at
+Present, contract R a fail-closed gate that never runs while the §1.7 issuance gate is
+unresolved (stage-1 V10 inconclusive), and the exact-byte 83,886,080 B budget across pool +
+ring. Validation is **off by default**: `FC3_TAA_VALIDATE=1` (launcher `-Validate 1`, pair
+with `-Depthsel 1`) arms it; the off line logs `[dgate] validation: disabled`. Live caveat
+(stage 6): FC3's captured depth content is a uniform field, so contract S verdicts captures
+`Invalid` (excluded from publication) and the `Valid` tier is only unit-tested; and the
+armed configuration costs ~+32% frame time at 2560x1440 from the mandatory per-capture
+validation copies (§1.8 event 2) — the default configuration matches the stage-0 frame-time
+reference. The tracker (`reshade_depth.rs`) remains the depth publisher for the legacy
+resolve path, and TAA reprojection still uses its binds heuristic — `resolve … depth=true`
+proves only that the resolve path is active, not that its depth input holds valid scene
+depth.
 
 ### Hard limits
 

@@ -81,6 +81,20 @@ pub const B_CYCLIC: u32 = 1 << 17;
 /// legacy path stays fully functional (dual-run) until the switch flips and
 /// stage 7 retires the legacy path. `FC3_TAA_DEPTHSEL=1` seeds it at startup.
 pub const B_DEPTHSEL: u32 = 1 << 12;
+/// Stage-6 async validation switch (`REDESIGN_SPEC` §7 stage-6 row, §1.8):
+/// with it on, each K1 capture enqueues its contract-S/C validation copies +
+/// EVENT query on the issuing context (enqueue-only, off every lock), results
+/// are ingested at Present with stale-result dropping, and contract I checks
+/// the published slot's integrity each frame. Off by default: stages 2–5
+/// behavior (TrustedProvenance selection, no validation) is untouched until
+/// the switch flips. `FC3_TAA_VALIDATE=1` seeds it at startup.
+pub const B_VALIDATE: u32 = 1 << 13;
+/// Contract R switch (§1.3.1): the resolve-sampling diagnostic pass. Off by
+/// default AND fail-closed — its execution additionally requires the §1.7
+/// issuance gate to be resolved, which stage 1 reported inconclusive (V10),
+/// so no equivalence result can be emitted this stage. `FC3_TAA_VSAMPLE=1`
+/// seeds it at startup.
+pub const B_VSAMPLE: u32 = 1 << 14;
 /// Crash-investigation trace (diagnostic): entry/exit of every hooked D3D11
 /// method, DSV in/out transitions, resolve begin/end and resource-destruction
 /// events, each stamped with the calling thread id, written to logs/crash.log
@@ -134,6 +148,8 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
     if env_ne0("FC3_TAA_DIAG", false) { flags |= B_DIAG; }
     if env_ne0("FC3_TAA_DEPTHSEL", false) { flags |= B_DEPTHSEL; }
+    if env_ne0("FC3_TAA_VALIDATE", false) { flags |= B_VALIDATE; }
+    if env_ne0("FC3_TAA_VSAMPLE", false) { flags |= B_VSAMPLE; }
     if env_eq1("FC3_TAA_CRASHLOG") { flags |= B_CRASHLOG; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
@@ -323,6 +339,8 @@ fn log_defaults_line() {
     if word(OFF_JPAT) != JPAT_ROOK { parts.push("jpat=halton".into()); }
     if flag(B_CYCLIC) { parts.push("cyclic=1".into()); }
     if flag(B_DEPTHSEL) { parts.push("depthsel=1".into()); }
+    if flag(B_VALIDATE) { parts.push("validate=1".into()); }
+    if flag(B_VSAMPLE) { parts.push("vsample=1".into()); }
     if flag(B_CRASHLOG) { parts.push("crashlog=1".into()); }
     let sd = rd_f32(OFF_SHOWDEPTH);
     if sd != 0.0 { parts.push(format!("showdepth={sd}")); }
@@ -358,6 +376,14 @@ pub fn crashlog() -> bool { flag(B_CRASHLOG) }
 /// `PublishedDepthSlot` boundary instead of the legacy tracker path.
 #[must_use]
 pub fn depth_selector() -> bool { flag(B_DEPTHSEL) }
+/// Stage-6 async validation on/off (`B_VALIDATE`): staging ring + EVENT
+/// queries + Present-time ingestion + contract I (§1.8, §1.3.1).
+#[must_use]
+pub fn validation() -> bool { flag(B_VALIDATE) }
+/// Contract R switch (`B_VSAMPLE`): fail-closed regardless — execution also
+/// requires the §1.7 issuance gate, inconclusive per stage 1 (V10).
+#[must_use]
+pub fn vsample() -> bool { flag(B_VSAMPLE) }
 /// Diagnostics on/off (`B_DIAG`): ml/probe/discovery log machinery.
 #[must_use]
 pub fn diag() -> bool { flag(B_DIAG) }
@@ -432,6 +458,14 @@ pub fn set_diag_enabled(v: bool) { set_flag(B_DIAG, v); log::info!("cfg: diag = 
 pub fn set_depth_selector(v: bool) {
     set_flag(B_DEPTHSEL, v);
     log::info!("cfg: depthsel = {v} (stage-5 publication boundary {}) ", if v { "active" } else { "inactive; legacy tracker path" });
+}
+pub fn set_validation(v: bool) {
+    set_flag(B_VALIDATE, v);
+    log::info!("cfg: validate = {v} (stage-6 async validation {}) ", if v { "active" } else { "inactive; TrustedProvenance selection" });
+}
+pub fn set_vsample(v: bool) {
+    set_flag(B_VSAMPLE, v);
+    log::info!("cfg: vsample = {v} (contract R — fail-closed while the §1.7 issuance gate is unresolved)");
 }
 
 pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log::info!("cfg: showdepth = {v}"); }
@@ -636,7 +670,7 @@ mod tests {
         // Every B_* bit lands in the same FLAGS_A word; a duplicate allocation
         // would make two toggles flip each other. B_DIAG (1<<11) was checked
         // free against every existing bit when it was added.
-        let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_DEPTHSEL, B_CRASHLOG];
+        let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_DEPTHSEL, B_VALIDATE, B_VSAMPLE, B_CRASHLOG];
         for (i, a) in bits.iter().enumerate() {
             for b in &bits[i + 1..] {
                 assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");
