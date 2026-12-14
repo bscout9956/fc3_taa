@@ -180,6 +180,9 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
 /// Diagnostic companion to `region_readable`: describe the first region in
 /// [ptr, ptr+len) that fails the check (VAD state/protect/size *at the failure
 /// moment*, not after the fact). Callers rate-limit it — it allocates.
+/// Stage 2 removed its only caller (the synchronous readback); kept for the
+/// stage-6 ValidationManager, which guards staging-ring reads with it.
+#[allow(dead_code)]  // stage 2: caller removed; kept for stage-6 validation per spec §2.4
 pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
     let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
     // Same overflow guard as `region_readable`: a wrapped end would report

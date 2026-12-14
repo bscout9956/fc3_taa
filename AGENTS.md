@@ -117,19 +117,25 @@ at zero here — the OM-state-change count per depth-stencil feeds the same `bet
 comparison, so the selection still runs on ReShade's heuristic with the workload signal this
 game actually exposes.
 
-The SHOWDEPTH marker does **not** read the tracker's SRV; it has its own authoritative source —
-the written-content capture/gate machinery in `taaproxy/src/taa.rs`. That machinery was deleted
-by `7317be3` together with the enumerator, which broke the marker (flat cleared depth in-world),
-and was restored verbatim from master on 2026-12-12. `snapshot_dsv` (unbind), `bind_snapshot`
-(bind) and `omic_probe` (chained observer) observe depth attachments at three moments,
-`depth_verdict` decides by readback whether an attachment holds written depth, `capture_depth`
-copies the ones that do into proxy-owned slots, and `bind_resolve_srvs` binds the marker to that
-capture (`[mdbind] … origin=capture`). In-world the written field is the 1280x720 one while the
-2560x1440 back-buffer-sized buffer reads uniform, so the gate rejects the latter. One
-authoritative source per consumer: marker → the written-content gate; TAA reprojection → the
-tracker's binds heuristic. The tracker's pick here is the cleared 2560x1440, which is accepted —
-`resolve … depth=true` proves only that the resolve path is active, not that its depth input holds
-valid scene depth.
+The SHOWDEPTH marker does **not** read the tracker's SRV. Since depth-rewrite **stage 2**
+(2026-12-14, committed as a checkpoint with a documented acceptance deviation — see
+`docs/depth_architecture_review/STAGE2_REPORT.md`) the written-content capture/gate machinery
+in `taaproxy/src/taa.rs` is gone: the synchronous readbacks (`depth_verdict`,
+`readback_stats`, `PROBE_ATTEMPT`/`MDPROBE_*` serialization) were removed per
+`REDESIGN_SPEC.md` §7, and validation absence is logged once per run as
+`[dgate] validation: disabled by migration stage`. The only capture left is the marker-mode
+async OM-unbind capture in `snapshot_tex`, gated by `is_depth_candidate` (DEPTH_ALL
+registration from the hooked `CreateTexture2D`) — and DEPTH_ALL is **never populated in FC3**
+(zero `[depthcand]` lines in every build, stage-0 through stage-2), so the gate never passes
+and no capture fires: the marker renders as a flat field and normal mode resolves
+no-depth (`[depthstate] normal mode -> no-depth`), an accepted consequence for stages 2–5.
+The stage-2 acceptance "capture cadence matches reference" is therefore unreachable in
+scope (the reference's captures all came from the removed verdict path) — the goal stop rule
+fired; stage-3 registry population or stage-4 acquisition unification are the repair paths.
+The tracker (`reshade_depth.rs`) remains the depth publisher for the resolve path
+(`[mdbind] … origin=depthsrv`), and TAA reprojection still uses its binds heuristic —
+`resolve … depth=true` proves only that the resolve path is active, not that its depth input
+holds valid scene depth.
 
 ### Hard limits
 

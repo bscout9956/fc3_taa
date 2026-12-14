@@ -7,7 +7,23 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
-> **2026-12-13 update (latest) — Halton jitter pattern implemented on `feature/halton-jitter` (branch off `perf-static`).**
+> **2026-12-14 update (latest) — depth rewrite stage 2 implemented, acceptance blocked (uncommitted).**
+>
+> Stage 2 of `docs/depth_architecture_review/REDESIGN_SPEC.md` §7 (remove synchronous
+> production readbacks: `depth_verdict`, `readback_stats`, `STAGING_TEX` depth consumers,
+> `PROBE_ATTEMPT`/`MDPROBE_*`) is implemented in the working tree (`taaproxy/src/taa.rs`,
+> `lib.rs`), builds clean, tests/clippy green, deployed md5
+> `382E3924B6CE5420CC64770898075D17`. Frame-time A/B passed (median 8.57 ms, no ~200 ms
+> spike signature). The capture-cadence acceptance is **unreachable in stage-2 scope**:
+> every reference build has zero `[depthcand]` lines, so DEPTH_ALL was never populated and
+> the F5/marker capture never fired — all reference captures came from the verdict-gated
+> path stage 2 deletes. SHOWDEPTH now renders flat and normal mode resolves no-depth.
+> Stop rule fired; full diagnosis in `docs/depth_architecture_review/STAGE2_REPORT.md` and
+> `evidence/stage2_reference/`. **Closed (user decision 2026-12-14): committed as an isolated
+> checkpoint on `14a2c10` with the deviation documented — SHOWDEPTH acceptance is explicitly
+> not claimed.** Registry integration (`DEPTH_ALL` population) is left for stage 3.
+
+> **2026-12-13 update — Halton jitter pattern implemented on `feature/halton-jitter` (branch off `perf-static`).**
 >
 > **What was built.** `jitter_px()` keeps the 2x2 rook grid as the default; a new
 > `halton_px()` maps the Halton(2,3) van der Corput sequence to [-0.5, 0.5) px and
