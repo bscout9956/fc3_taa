@@ -544,6 +544,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
 ) {
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
     note_om_event(this);
+    crate::depthsys::note(crate::depthsys::site::OMSET_RT, this);
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
@@ -610,6 +611,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
         return;
     }
     clt!("enter OMSetRenderTargets(cap) this={:p} num={} dsv_in={:p}", this, num_views, p_dsv);
+    crate::depthsys::note(crate::depthsys::site::OMSET_RT_CAP, this);
     crate::taa::omic_probe(this, p_dsv);
     let f: OmSetRtFn = std::mem::transmute(orig);
     f(this, num_views, pp_rtvs, p_dsv);
@@ -626,6 +628,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     pp_uavs: *const *mut c_void,
     p_uav_initial_counts: *const u32,
 ) {
+    crate::depthsys::note(crate::depthsys::site::OMSET_RT_UAV, this);
     let f: OmSetRtUavFn = std::mem::transmute(ORIG_OMSET_RTUAV.load(Ordering::Relaxed));
     let last = LAST_DSV.load(Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
@@ -656,6 +659,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
     num_viewports: u32,
     p_viewports: *const f32,
 ) {
+    crate::depthsys::note(crate::depthsys::site::SET_VIEWPORTS, this);
     let f: SetViewportsFn = std::mem::transmute(ORIG_SET_VIEWPORTS.load(Ordering::Relaxed));
     clt!("enter RSSetViewports this={:p} n={num_viewports}", this);
     if !p_viewports.is_null() && num_viewports >= 1 {
@@ -692,6 +696,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
     src_row_pitch: u32,
     src_depth_pitch: u32,
 ) {
+    crate::depthsys::note(crate::depthsys::site::UPDATE_SUBRES, this);
     let f: UpdateSubresFn = std::mem::transmute(ORIG_UPDATE_SUBRES.load(Ordering::Relaxed));
     clt!("enter UpdateSubresource this={:p} dst={:p} sub={dst_sub_resource} row={src_row_pitch}",
         this, p_dst_resource);
@@ -754,6 +759,7 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
     num_buffers: u32,
     pp_cbs: *const *mut c_void,
 ) {
+    crate::depthsys::note(crate::depthsys::site::PS_CB, this);
     let f: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
     clt!("enter PSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
         this,
@@ -792,6 +798,7 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
     num_buffers: u32,
     pp_cbs: *const *mut c_void,
 ) {
+    crate::depthsys::note(crate::depthsys::site::VS_CB, this);
     let f: PscbFn = std::mem::transmute(ORIG_VSCB.load(Ordering::Relaxed));
     clt!("enter VSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
         this,
@@ -827,6 +834,8 @@ pub(crate) unsafe extern "system" fn thunk_present(
 ) -> HRESULT {
     let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    crate::depthsys::note(crate::depthsys::site::PRESENT, this);
+    crate::depthsys::present_tick();
     // Rate-limited heartbeat: the first frames and every 300th thereafter. Analysis
     // (ml_map lifecycle lines, smoketest PASS check) places events against the
     // present count, so these lines must exist without verbose flooding.
@@ -1137,6 +1146,7 @@ pub(crate) unsafe extern "system" fn thunk_clear_dsv(
     depth: f32,
     stencil: u32,
 ) {
+    crate::depthsys::note(crate::depthsys::site::CLEAR_DSV, this);
     taa::note_clear_dsv(this, dsv);
     clt!("enter ClearDepthStencilView this={:p} dsv={:p} flags={clear_flags} depth={depth} stencil={stencil}",
         this, dsv);
@@ -1285,8 +1295,11 @@ pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx
     f(this, pp_ctx);
     clt!("exit GetImmediateContext ctx={:p}",
         if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx });
+    crate::depthsys::note(crate::depthsys::site::GET_IMM_CTX, this);
     if !pp_ctx.is_null() {
         let ctx = *pp_ctx;
+        // V1 census: the device→context mapping the engine itself asks for.
+        log::info!("[census] get_imm_ctx dev={this:p} ctx={ctx:p}");
         if cfg::diag() {
             let k = GETIMM_LOGGED.fetch_add(1, Ordering::Relaxed);
             if k < 20 {
@@ -1310,6 +1323,13 @@ pub(crate) unsafe extern "system" fn thunk_create_deferred(
         std::mem::transmute(ORIG_CREATE_DEFERRED.load(Ordering::Relaxed));
     let hr = f(this, flags, pp_ctx);
     clt!("exit CreateDeferredContext hr={hr:#x}");
+    // V2 census (E6): does the engine create deferred contexts at all?
+    crate::depthsys::note(crate::depthsys::site::CREATE_DEFERRED, this);
+    let deferred_ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
+    let n = crate::depthsys::note_deferred(this);
+    log::info!(
+        "[census] create_deferred dev={this:p} hr={hr:#x} ctx={deferred_ctx:p} device_count={n}"
+    );
     if cfg::diag() {
         let k = DEFERRED_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 20 {

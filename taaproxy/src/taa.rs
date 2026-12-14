@@ -4085,6 +4085,9 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if dev.is_null() || ctx.is_null() {
         return;
     }
+    // V1 census: the context the resolve actually issues on, correlated
+    // against the OM-hook contexts in the census dump.
+    crate::depthsys::note_resolve_ctx(ctx);
     if !ensure_init(dev) {
         return;
     }

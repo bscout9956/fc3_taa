@@ -36,6 +36,7 @@ pub mod taa;
 pub mod camera;
 pub mod cfg;
 pub(crate) mod crashlog;
+pub(crate) mod depthsys;
 pub(crate) mod hud;
 mod gamepatch;
 pub mod gamestate;

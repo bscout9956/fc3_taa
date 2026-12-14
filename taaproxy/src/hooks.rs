@@ -336,6 +336,10 @@ pub(crate) unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
 }
 
 pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
+    // Stage-1 DeviceRegistry skeleton (REDESIGN_SPEC §1.2/§7): structural
+    // identity + the read-only V9 multithread-protection reading. Observation
+    // only; the legacy DEVICE/CTX statics below are untouched.
+    crate::depthsys::register_device(dev, ctx);
     if !dev.is_null() {
         log::info!("device={dev:p}");
     }
