@@ -17,6 +17,7 @@
 #   -Showdepth              show-depth mode for the run (enables resolve)
 #   -Hudtest                force the diagnostics HUD open at load
 #   -Crashlog               FC3_TAA_CRASHLOG=1 crash trace (pair with a -Diagnostic build)
+#   -Diag                   FC3_TAA_DIAG=1 diagnostics logging (B_DIAG-gated bookkeeping)
 #
 # Every FC3_TAA_* diagnostic variable inherited from the parent shell is cleared first,
 # so this script's run is fully described by its own arguments plus the log.
@@ -50,7 +51,12 @@ param(
     # entry/exit, DSV in/out transitions, resolve begin/end and resource destruction —
     # each stamped with the thread id — to logs/crash.log. Off by default; pair with a
     # build.ps1 -Diagnostic deploy.
-    [string]$Crashlog = '0'
+    [string]$Crashlog = '0',
+    # Diagnostics logging (FC3_TAA_DIAG=1): the B_DIAG flag the lifecycle bookkeeping,
+    # the ml_* lines and the vq: measurement heartbeat are gated on. Off by default;
+    # env is the only reproducible path for an unattended run (the HUD ignores
+    # injected keypresses).
+    [string]$Diag = '0'
 )
 
 if ($Help) {
@@ -75,6 +81,7 @@ if ($NoHooks -ne '0') { $env:FC3_TAA_NOHOOKS = $NoHooks }
 if ($SkipHooks -ne '') { $env:FC3_TAA_SKIP_HOOKS = $SkipHooks }
 if ($Hudtest -ne '0') { $env:FC3_TAA_HUDTEST = $Hudtest }
 if ($Crashlog -ne '0') { $env:FC3_TAA_CRASHLOG = $Crashlog }
+if ($Diag -ne '0') { $env:FC3_TAA_DIAG = $Diag }
 if ($Showdepth -ne '0') {
     $env:FC3_TAA_SHOWDEPTH = $Showdepth
     # The Present-side readback of the PoC lives inside on_present, which returns
@@ -92,6 +99,7 @@ if ($Measure -ne '0') {
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks'"
 if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve enabled via env" }
 if ($Crashlog -ne '0') { Write-Host "launch: CRASHLOG=$Crashlog -> crash trace armed (logs/crash.log)" }
+if ($Diag -ne '0') { Write-Host "launch: DIAG=$Diag -> diagnostics logging armed (B_DIAG)" }
 if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter armed via env" }
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 Write-Host "launch: the log records the startup defaults and every later HUD change."
