@@ -1,7 +1,7 @@
 # Depth System Redesign — Module-Level Specification
 
 Status: design specification, **not yet authorized for implementation**.
-Revision: **Rev. 3** — Rev. 2 revised per the required-revision memo (nine blockers); Rev. 3 corrects the multithread-protection default claim and tightens the seven post-Rev.2 audit areas (record in §9.1). Changed sections are tagged `(Rev. 2)` / `(Rev. 3)`. Rev. 1 module/function/static mappings and the migration structure are preserved; §10–§12 carry the unknowns, experiments, and stage-safety statement.
+Revision: **Rev. 4** (master document).
 Companion document: `docs/depth_architecture_review/REVIEW.md` (the architectural review this spec is built on). All `file:line` citations refer to `taaproxy/src/` unless prefixed otherwise.
 
 This spec maps every existing depth-related function, static, hook, COM reference, GPU resource, cross-thread operation, and diagnostic to its fate in the rewrite, and adopts the direction approved after the review:
@@ -81,7 +81,7 @@ enum ValidationState {
     Pending { frame: u64 },
     Valid { frame: u64 },   // content-verified via the §1.3.1 contracts (stage 6+)
     Trusted { frame: u64, mechanism: TrustedMechanism },
-              // (Rev. 2) provenance-based trust ONLY: the capture came from the
+              // provenance-based trust ONLY: the capture came from the
               // experimentally proven path (K1). Not content-verified. This is the
               // selector's input while validation is disabled (stages 2–5) and the
               // fallback tier afterwards. Unknown is never upgraded to Trusted or
@@ -103,7 +103,7 @@ enum ValidationState {
 
 Each notion has its own diagnostic counter and log field (§5.2); none is inferred from another.
 
-### 1.3.1 Measurement contracts (Rev. 2 — blocker 3)
+### 1.3.1 Measurement contracts
 
 Each contract names the GPU resources compared, the operation, its exact command-stream position, the mechanism, what the result proves and does not prove, and its blocking behavior. **An `ID3D11Query` EVENT establishes completion of preceding commands on its context (§6.1 G3); it never validates content.** Content conclusions come only from CPU-side samples of staging copies.
 
@@ -116,32 +116,54 @@ Each contract names the GPU resources compared, the operation, its exact command
 - Does NOT prove: the source still holds it now (§1.10); the slot still holds it at resolve time (contract I); the shader samples it correctly (contract R).
 - Blocking: none — enqueue-only on the issuing thread; CPU work at ingest.
 
-**Contract C — capture correctness (source→slot equality).**
+**Contract C — sampled source→slot equivalence evidence.**
 - Resources: `stagingA` (slot copy) vs `stagingB` (source copy).
 - Operation: at acquisition, same context, immediately after contract S's copy: `CopyResource(source → stagingB)`; one EVENT covers both. At ingest: **sampled** equality comparison of A vs B at the same sample positions.
-- Command-stream position: same batch as S, after the capture copy.
-- **(Rev. 3) Same-source-snapshot guarantee:** the capture copy, `stagingA` copy, and `stagingB` copy are enqueued back-to-back in one batch on the issuing context, and same-context ordering (G2) places them at consecutive command-stream positions. `stagingB` therefore reflects the source at the **same stream position** as the capture copy — not at some other point in the frame. The comparison is slot-vs-source *of one snapshot*, so C isolates copy fidelity from content.
-- **(Rev. 3) Caveat:** G2 is a per-submission-stream guarantee. If V10 shows commands from other threads interleaving into this context's stream *between* these three copies, equality becomes probabilistic rather than guaranteed — settling that is part of E1/E3.
+- Command-stream position: same batch as S, after the capture copy (§1.8 fixes the enqueue timing).
+- **Same-source-snapshot guarantee:** the capture copy, `stagingA` copy, and `stagingB` copy are enqueued back-to-back in one batch on the issuing context, and same-context ordering (G2) places them at consecutive command-stream positions. `stagingB` therefore reflects the source at the **same stream position** as the capture copy — not at some other point in the frame. The comparison is slot-vs-source *of one snapshot*, so C isolates copy fidelity from content.
+- **Isolation limit:** G2 is a per-submission-stream guarantee. If commands from other threads interleave into this context's stream *between* these three copies — possible only if the serialization question (E3/V10) resolves as multi-thread issuance — equality becomes probabilistic rather than guaranteed. Until E1/E3 establish command-stream isolation, C's equality claim is probabilistic by construction.
 - Mechanism: two staging copies + one EVENT + CPU sampled compare.
-- Proves: slot == source at the compared sample positions at copy time.
-- Does NOT prove: byte-exact equality everywhere (sampled, not exhaustive — stated limitation; exhaustive equality would need a full readback per capture, rejected on cost); temporal stability; whether the source held scene depth at all (that is contract S's statistic, not this comparison).
+- **What the combined S+C result establishes:** *sampled evidence* that the slot's contents at copy time are (a) depth-like in distribution (S's statistics) and (b) equal to the source at the sampled positions (C's comparison), under same-context ordering of the three copies.
+- **What it does not establish:** byte-exact equality everywhere — it is sampled, not exhaustive (an exhaustive comparison would need a full readback per capture, rejected on cost); equality at unsampled positions; whether the source held scene depth at all (that is contract S's statistic, not this comparison); temporal stability across frames; and unconditional source-to-slot correctness — confidence scales with sample coverage (a logged tunable parameter, reported with every `[vcap]` line) and with command-stream isolation, which is unproven until E1/E3 report.
+- **Wording rule:** sampled equality is never described as unconditional source-to-slot correctness; every `[vcap]` log line carries its sample coverage so the evidence class of each result is inspectable after the fact.
 - Blocking: none.
 
 **Contract I — capture-slot lifetime/integrity.**
 - Resources: published slot vs its recorded fingerprint.
-- Operation **(Rev. 3 repositioned):** at Present, **after the resolve's draw calls for the frame have been enqueued** — at the end of `on_present`, not before the resolve draws. The diagnostic must not insert commands into the middle of the frame's engine work it is diagnosing (the F6 lesson: observation changes timing). `CopyResource(published_slot → stagingC)` + EVENT on the resolve context; ingested at the next Present: compare the `stagingC` fingerprint (sampled statistics + hash) against the fingerprint recorded when the publication was made. Runs for the published slot only (one copy per frame, negligible).
-- **Detection window (Rev. 3):** the check covers [fingerprint recording, post-sampling of the current frame]. A mismatch implicates that window: either the shader sampled changed contents, or the slot changed after sampling — contract R disambiguates which. This detects the F10/s75–s76 failure mode (byte-identical at capture, ≥1.0 at resolve) whenever the overwrite landed before the frame's sampling, which is the observed failure's shape.
+- Operation: at Present, **after the resolve's draw calls for the frame have been enqueued** — at the end of `on_present`, not before the resolve draws. The diagnostic must not insert commands into the middle of the frame's engine work it is diagnosing (the F6 lesson: observation changes timing). `CopyResource(published_slot → stagingC)` + EVENT on the resolve context; ingested at the next Present: compare the `stagingC` fingerprint (sampled statistics + hash) against the fingerprint recorded when the publication was made. Runs for the published slot only (one copy per frame, negligible).
+- **Detection window:** the check covers [fingerprint recording, post-sampling of the current frame]. A mismatch implicates that window: either the shader sampled changed contents, or the slot changed after sampling — contract R disambiguates which. This detects the F10/s75–s76 failure mode (byte-identical at capture, ≥1.0 at resolve) whenever the overwrite landed before the frame's sampling, which is the observed failure's shape.
 - Proves: the slot held the fingerprinted contents at post-sampling time.
 - Does NOT prove: why an overwrite happened; that the shader read it correctly (contract R); that contents were correct *before* the recorded fingerprint.
 - Blocking: none (enqueue-only at end of Present; CPU compare at next ingest).
 
 **Contract R — resolve sampling correctness.**
-- Resources: published slot's typeless SRV, bound into the **actual resolve pixel shader** — `PS_DEPTH`, the depth-variant shader the resolve itself uses (taa.rs:251, 576).
-- Operation **(Rev. 3 strengthened):** marker-mode only, every N frames (diagnostic cadence, not per-frame): bind the published SRV into the real resolve shader with the resolve's sampler state and render a full-screen pass into a staging-readable RTV; read back; compare the sampled depth values against the slot's independently-read fingerprint (contract I's staging read). Rev. 2's synthetic-quad approximation is **rejected**: a quad with a copied sampling setup can at most prove an SRV references the expected resource, whereas this measures what the real shader sees through its real code path.
-- Mechanism: GPU pass with the production shader + readback + CPU compare. Marker mode stays observation-only (§1.1 principle 5) — the pass is diagnostic and never feeds selection.
-- Proves: the actual resolve shader's sampling path produces values matching the slot contents.
-- Does NOT prove **(Rev. 3, explicit):** (a) that those values represent the **current scene** — a shader can faithfully sample a stale slot; source-content freshness is orthogonal to this contract and remains unestablished (§1.10); (b) reprojection/camera math (out of scope); (c) behavior at frames outside the marker cadence.
+Binding the production pixel shader and sampler is not, by itself, equivalent to executing the production resolve. R therefore reproduces the full sampling configuration the production resolve runs with:
+
+- Resources: published slot's typeless SRV, bound in the depth-SRV slot of a **diagnostic variant derived from the production `PS_DEPTH` HLSL** (taa.rs:251, 576), changed **only in the output assignment** (write the raw sampled depth value out to the RTV) so the sampled value survives to readback without shader-internal transforms.
+- Required state, enumerated:
+  1. **Constant buffer:** the same CB *object* bound GPU-side as the production resolve binds it. If the CB is recycled before the diagnostic pass runs, the pass is classified as *sampling-configuration equivalence* rather than full equivalence, and its result is labeled accordingly.
+  2. **SRVs:** all production-resolve SRVs bound identically (depth in the production depth-SRV slot; any other SRV the resolve binds gets its production binding).
+  3. **Dimensions/viewport:** back-buffer dimensions and viewport of the frame being diagnosed.
+  4. **Render target:** a diagnostic staging-readable RTV of the same dimensions, write-only, owned by the diagnostic pass — never the production back buffer.
+  5. **Samplers:** the resolve's sampler state (`SAMPLER` / `SAMPLER_LINEAR`, taa.rs:579-585).
+  6. Other pipeline state (RS/blends/Rasterizer): enumerated, irrelevant to sampling, set to neutral defaults.
+- Operation and timing: at the **end of `on_present`, after the production resolve's draw calls for the frame have been enqueued** (the same repositioning contract I uses — the diagnostic must not insert commands into the middle of the frame's engine work it is diagnosing, F6 lesson). Runs at marker cadence only (every N frames), never every frame. Reads without mutating production state; marker mode stays observation-only (§1.1 principle 5) and never feeds selection.
+- Proves: the depth-sampling subsystem as configured by production — shader code path, sampler, SRV slot, CB binding — produces values matching the slot's independently-read fingerprint (contract I's staging read) on the diagnosed frame.
+- Does NOT prove, explicitly: (a) that those values represent the **current scene** — a shader can faithfully sample a stale slot; source-content freshness is orthogonal to this contract and remains unestablished (§1.10); a successful GPU sampling pass establishes only that a shader sees particular values; (b) full resolve execution — reprojection/camera math and the rest of the resolve pipeline are out of scope; (c) behavior at frames outside the marker cadence; (d) anything about the production resolve *at large* when the CB was recycled — in that case only the sampling configuration was reproduced.
 - Blocking: none (marker-gated; readback ingested off the hooked thread).
+
+**I/R combined interpretation.** Contract I can detect that a slot changed after its fingerprint was recorded, but a mismatch does not establish whether the resolve sampled the changed contents; contract R runs only at marker cadence, so it will not necessarily overlap every I mismatch. The outcomes are interpreted as follows:
+
+| I (slot integrity) | R (sampling pass) | Observation | Causal conclusion |
+|---|---|---|---|
+| match | match (same frame window) | slot contents and sampled values both stable | No F10-class failure observed in this window |
+| match | mismatch | slot stable but sampling differs from slot fingerprint | Sampling-configuration mismatch (shader/sampler/CB/binding), not slot corruption |
+| mismatch | not run (cadence gap) | slot changed after fingerprint | **Inconclusive** — cannot distinguish "resolve sampled changed contents" from "slot changed after sampling" |
+| mismatch | match | slot changed, yet sampled values still match the fingerprint recorded pre-change | Slot change landed after the resolve sampled (F10 shape); sampling path itself sound |
+| mismatch | mismatch | slot changed and sampling differs | Slot corruption is the leading hypothesis; sampling configuration may also contribute — not separable without a controlled run |
+| any | run outside I's frame window | temporally disjoint observations | **Inconclusive** — no overlap, no inference; correlation reported only when windows overlap |
+
+Disambiguation requires an R pass sampling within the same frame window I covers. `[vslot]` and `[vsample]` results are correlated in logs **only** with documented overlap; observations are logged as facts, causal conclusions are emitted separately and only when the overlap condition holds.
 
 **Enqueue cost per acquisition (stage 6):** two staging copies + one EVENT — GPU-side, non-blocking; the staging ring (§1.8) bounds CPU-side memory. In stages 2–5 none of these run; selection uses `Trusted` provenance (§1.5).
 
@@ -154,13 +176,13 @@ struct PublishedDepth {
     frame: u64,                             // capture frame (copy-issue time)
     width: u32, height: u32,
     validation: ValidationState,            // carried with the publication
-    source_confidence: SourceConfidence,    // (Rev. 2) §1.10 — independent of `frame`
+    source_confidence: SourceConfidence,    // §1.10 — independent of `frame`
 }
 ```
 
 `PublishedDepthSlot` replaces the value as a unit (single mutex or `Arc` swap). The resolve consumer reads one snapshot: candidate, SRV, frame, size, validation — they can never disagree.
 
-**Device identity invariant (Rev. 2 — blocker 8).** The published candidate's `device_id` must equal the `DeviceId` of the context the resolve runs on. `DeviceRegistry` assigns identities at device creation (hooks.rs:338, multi-device per hooks.rs:342-346); the selector considers only candidates from the resolve's device, and a cross-device publication is rejected and logged (`[dgate]`). Cross-device publication is permitted only via a documented and experimentally verified mechanism — none exists today (REVIEW.md V5 unresolved), so the invariant is absolute in this design. **(Rev. 3, stage-5 hardening):** the resolve's device identity is re-derived at each Present from the resolve context's own device (`GetDevice` on the context the resolve runs on), not cached from selection time, and the publication path re-checks `PublishedDepth.candidate.device_id` against it at publish time — selection-time filtering alone is not relied upon (defense in depth). A mismatch at either point is rejected, logged (`[dgate]`), and resolves as no-depth for that frame.
+**Device identity invariant.** The published candidate's `device_id` must equal the `DeviceId` of the context the resolve runs on. `DeviceRegistry` assigns identities at device creation (hooks.rs:338, multi-device per hooks.rs:342-346); the selector considers only candidates from the resolve's device, and a cross-device publication is rejected and logged (`[dgate]`). Cross-device publication is permitted only via a documented and experimentally verified mechanism — none exists today (REVIEW.md V5 unresolved), so the invariant is absolute in this design. The resolve's device identity is re-derived at each Present from the resolve context's own device (`GetDevice` on the context the resolve runs on), not cached from selection time, and the publication path re-checks `PublishedDepth.candidate.device_id` against it at publish time — selection-time filtering alone is not relied upon (defense in depth). A mismatch at either point is rejected, logged (`[dgate]`), and resolves as no-depth for that frame.
 
 During migration, the new implementation publishes through **its own boundary** (`PublishedDepthSlot`), *not* through `publish_depth_source` (taa.rs:1793) or the `DEPTH_TEX`/`DEPTH_SRV` statics it writes. The resolve consumer (`bind_resolve_srvs`, taa.rs:3657; `fresh_capture_srv`, taa.rs:3618) is adapted deliberately in the stage where selection unifies (stage 5), with the old publication path left intact until the switch flips. After retirement (stage 7) `publish_depth_source` is deleted.
 
@@ -176,18 +198,18 @@ The selector evaluates candidates with a validation state and a capture frame fr
 
 `capture_rank` (taa.rs:1107) and `CAPTURE_GOOD_RANK` (taa.rs:1101) are deleted; their screen-shape preference survives as predicate functions inside the selector.
 
-**Behavior while validation is disabled (stages 2–5) (Rev. 2 — blocker 4).** The contradiction "selector requires validated-written, validation is absent" is resolved by separating *experimentally trusted capture paths* from *per-capture runtime validation*:
+**Behavior while validation is disabled (stages 2–5).** The contradiction "selector requires validated-written, validation is absent" is resolved by separating *experimentally trusted capture paths* from *per-capture runtime validation*:
 
 - In stages 2–5 the selector runs in **TrustedProvenance mode**: eligibility requires `ValidationState::Trusted` — a capture whose provenance is the experimentally proven acquisition path (K1: OM-unbind async GPU-to-GPU copy; F5/s73–s74). Trust attaches to the *mechanism and its experimental record*, not to per-capture content verification.
 - `Unknown` is **never** silently treated as `Valid` or `Trusted`: a capture without recorded provenance (e.g., a legacy-path capture during dual-run) is ineligible, and the reason is logged once per transition (`[dgate]`).
 - Ordering in TrustedProvenance mode: trusted → fresher capture frame → screen shape → size as tiebreak only. Half-res remains eligible as fallback (K2), always carrying `source_confidence: StaleRisk` (§1.10).
 - **Last-good retention:** when a newer capture is `Pending`/`Unknown`, the selector may keep publishing the previous `Valid` (stage 6+) or `Trusted` (stages 2–5) capture **only within its freshness window**, and the publication's `frame`/`validation` fields state the older capture's truth. The window expiring means publish nothing (nodepth permutation) — the previous capture is never extended silently.
 - When validation is enabled (stage 6+), `Trusted` becomes the fallback tier beneath `Valid`; the two are never merged into one state, so "proven path" and "content-verified" remain distinguishable in every log and in the HUD.
-- **(Rev. 3) `Trusted` never substitutes for evidence:** it is a statement about the *mechanism's* experimental record, never about a capture's current contents. Trusted publications are labeled as such in `[dgate]` logs and the HUD; no statistic ever counts `Trusted` as content-validated; no code path upgrades `Trusted` to `Valid` without contract S passing on that specific capture; and `Trusted` carries no claim about source-content freshness (§1.10) — a trusted-mechanism capture can still faithfully copy a stale source.
+- **`Trusted` never substitutes for evidence:** it is a statement about the *mechanism's* experimental record, never about a capture's current contents. Trusted publications are labeled as such in `[dgate]` logs and the HUD; no statistic ever counts `Trusted` as content-validated; no code path upgrades `Trusted` to `Valid` without contract S passing on that specific capture; and `Trusted` carries no claim about source-content freshness (§1.10) — a trusted-mechanism capture can still faithfully copy a stale source.
 
-### 1.6 Capture slot pool (adjustment E, 32-bit budget) — Rev. 2 rewrite (blocker 7)
+### 1.6 Capture slot pool (adjustment E, 32-bit budget)
 
-Rev. 1 stated "K = 4 slots, ≤ 16 MiB total at 1440p-class sizes" — internally inconsistent: one 2560x1440 D24S8 texture is ≈ 14.06 MiB, so four 1440p-class slots would need ≈ 56 MiB. The budget math is made explicit below. **K is per size class; a global budget caps the total.**
+Slot counts are per size class; a global byte budget caps the total.
 
 Byte costs (D24S8 stored as 32 bits/pixel → `w*h*4`; SRV and driver overhead excluded — bounded, reported, not budgeted):
 
@@ -198,7 +220,13 @@ Byte costs (D24S8 stored as 32 bits/pixel → `w*h*4`; SRV and driver overhead e
 | 640x360 | 921,600 B ≈ 0.88 MiB | 2 | 1.76 MiB |
 | **Capture pool total** | | | **≈ 26.4 MiB** |
 
-Reference points: the nine engine-created 1280x720 candidates (F1) total ≈ 31.6 MiB of engine memory — the pool is smaller than what the game already allocates. **(Rev. 3 — ceiling covers every allocation category):** the configurable global ceiling (default 64 MiB) bounds *all* depth-system GPU allocations: capture pool (≈ 26.4 MiB) + staging ring for contracts S/C (≤ 2 slots per active size class; ≈ 36.9 MiB worst case with all three classes active) + contract I's `stagingC` slot (reuses the ring) + contract R's diagnostic RTV (small, ≤ 1 MiB at diagnostic resolution). SRV/query/constant-buffer objects are metadata-scale, bounded by slot/query counts, tallied separately and reported. The pool reports actual usage to the HUD. **(Rev. 3 — exhaustion never invalidates in-flight publications):** budget exhaustion can only *skip* work — new captures skip+log; ring allocation failure defers validation for that capture (contracts S/C skipped and logged; the candidate keeps its `Trusted`/`Unknown` state); contract I failure skips that frame's integrity check (logged). Nothing in any exhaustion path evicts, recycles, or unreferences a Published slot or an active `CaptureRecord`.
+Exact worst-case accounting (logical bytes, D24S8 at 4 B/pixel): capture pool = 1×14,745,600 + 3×3,686,400 + 2×921,600 = **27,648,000 B (26.3671875 MiB)**; staging ring for contracts S/C = 2 slots × (14,745,600 + 3,686,400 + 921,600) = **38,707,200 B (36.9140625 MiB)** worst case with all three size classes active; contract R's diagnostic RTV ≤ **1,048,576 B (1 MiB)**; contract I's `stagingC` reuses the ring (no extra allocation). Worst-case total: **67,403,776 B = 64.28125 MiB** — which exceeds a 64 MiB ceiling, so the enforced ceiling is set to **66 MiB (69,206,016 bytes)**, leaving ~1.7 MiB of headroom for metadata-scale objects (SRVs, queries, CBs — tallied and reported separately, not budgeted).
+
+**Accounting basis:** the budget is enforced in exact *logical* texture sizes (`w*h*4` for D24S8). Actual driver allocations may exceed logical sizes (alignment, tiling, compression, per-device overhead) and are **not observable through the D3D11 API** — they are a reported-not-budgeted category, and their aggregate is estimated from the pointer-map footprint cap (lib.rs:340-358) on the 32-bit address space, which remains the binding memory constraint. The budget check runs in exact bytes against the 69,206,016 ceiling; a request that would exceed it is skipped and logged, never partially satisfied.
+
+Reference point: the nine engine-created 1280x720 candidates (F1) total ≈ 31.6 MiB of engine memory — the proxy's pool is smaller than what the game already allocates.
+
+Exhaustion behavior — every path only *skips* work; none touches live state: capture for a class with no Available slot skips+logs (`[capstats]`); ring allocation failure defers contracts S/C for that capture (candidate keeps its `Trusted`/`Unknown` state, skip logged); contract I failure skips that frame's integrity check (logged); contract R failure skips the cadence pass (logged). Nothing in any exhaustion path evicts, recycles, or unreferences a Published slot or an active `CaptureRecord` — an in-flight publication can never be invalidated by budget pressure.
 
 Rules:
 
@@ -206,7 +234,7 @@ Rules:
 - **Budget exhaustion behavior:** when a class has no Available slot, the capture for that class is **skipped and logged** (`[capstats]`); the pool never evicts a slot that is Published, PendingValidation, or referenced by an active CaptureRecord. If only in-use slots exist, capture defers to the next observation; persistent deferral is a visible diagnostic condition, not a silent failure.
 - Round-robin assignment within a class; a slot may be reused across candidates only under the state machine below.
 
-**Slot states and transitions (Rev. 2):**
+**Slot states and transitions:**
 
 ```
 Available ──issue capture──▶ BeingWritten ──record created──▶ Captured
@@ -220,7 +248,7 @@ any ──device teardown / removal──▶ Retired (references released, §4.3
 - **A slot is never overwritten while any consumer can still reference its contents** (blocker 7's core property): reissue from `Captured` requires the previous record superseded or ingested; reissue from `BeingWritten` never happens (one in-flight copy per slot).
 - GPU-completion note: an enqueued copy completes in order on its issuing context before subsequent commands (G2), so a validation staging copy enqueued after the capture copy on the same context necessarily sees the finished capture — no completion query is needed for same-context ordering. Cross-context consumers rely on refcounts, not on query state (§1.8).
 
-### 1.7 Acquisition flow (K1) — Rev. 2 expansion (blocker 6)
+### 1.7 Acquisition flow (K1)
 
 **The OM hook execution sequence, derived from the working implementation (not invented).** The current `thunk_omset_rt` (thunks.rs:539-591) executes, in order:
 
@@ -236,23 +264,36 @@ any ──device teardown / removal──▶ Retired (references released, §4.3
 
 The load-bearing property: **all GPU work is enqueued before the original call executes.** At that GPU-timeline point the outgoing DSV is still the context's bound DSV, and the capture copy precedes any clear/draw of the incoming pass. The new architecture preserves this ordering exactly; no cleaner ordering is adopted without evidence.
 
-`OMSetRenderTargetsAndUnorderedAccessViews` (thunks.rs:619-652) follows the same pattern with two deviations that exist today: the bound-state update happens *before* the outgoing capture (thunks.rs:636 vs 640), and there is no bind-moment observation. Both still enqueue GPU work before the original call (thunks.rs:650). Rev. 2: stage 4 unifies the UAV variant onto the `thunk_omset_rt` ordering as a documented, A/B-tested deviation — not silently.
+`OMSetRenderTargetsAndUnorderedAccessViews` (thunks.rs:619-652) follows the same pattern with two deviations that exist today: the bound-state update happens *before* the outgoing capture (thunks.rs:636 vs 640), and there is no bind-moment observation. Both still enqueue GPU work before the original call (thunks.rs:650). Stage 4 unifies the UAV variant onto the `thunk_omset_rt` ordering as a documented, A/B-tested deviation — not silently.
 
-**Per-context outgoing-DSV state (Rev. 2).** The global `LAST_DSV` (lib.rs:338) is **deleted**. The ObservationLayer holds a bounded map `ContextId → bound DSV` keyed by the context pointer (`this`) passed to each OM thunk, with owned view-map entries. Rationale: multiple contexts exist (hooks.rs:342-346) and a single global slot cross-talks between them — today's failure mode is documented in-source (taa.rs:3451: a DSV bound on an unhooked context leaves `LAST_DSV` null; the dxgi image never sets it, thunks.rs:561-563). With the resolve reading `PublishedDepth` (§1.4), the dxgi side no longer needs the DSV bridge for depth; `camera::publish_dsv` (camera.rs:158/184) remains only for its non-depth camera consumers (verified at stage 4, not assumed).
+**Per-context outgoing-DSV state.** The global `LAST_DSV` (lib.rs:338) is **deleted**. The ObservationLayer holds a bounded map `ContextId → bound DSV` keyed by the context pointer (`this`) passed to each OM thunk, with owned view-map entries. Rationale: multiple contexts exist (hooks.rs:342-346) and a single global slot cross-talks between them — today's failure mode is documented in-source (taa.rs:3451: a DSV bound on an unhooked context leaves `LAST_DSV` null; the dxgi image never sets it, thunks.rs:561-563). With the resolve reading `PublishedDepth` (§1.4), the dxgi side no longer needs the DSV bridge for depth; `camera::publish_dsv` (camera.rs:158/184) remains only for its non-depth camera consumers (verified at stage 4, not assumed).
 
 **Resource-binding hazards and pipeline-state preservation.** The capture copy is enqueued while the outgoing DSV is still OM-bound to the context. Copying from an OM-bound source is what the current implementation does and is experimentally proven (F5/s73–s74) — it is **not** a documented D3D11 guarantee, so it is classified as established behavior and re-verified in stage 1 (V-item, §6.2). Pipeline state is preserved because the hook only enqueues commands and calls the original with unmodified arguments; the copy's internal resource bindings are managed by the runtime and do not alter the caller's OM/RS/PS state (established behavior — the game's frames render correctly with the hook active today).
 
 **Retained special case:** the resolve's own OM setup must not trigger acquisition — today's `RESOLVE_OM_ACTIVE` guard (taa.rs:1230-1236, checked at taa.rs:1270-1272, with its RAII guard `ResolveOmGuard`) exists because capturing the outgoing attachment at the resolve's OM call overwrites the valid frame capture right before the resolve samples it. This guard carries over verbatim in behavior into the acquisition trigger.
 
-**Issuance-thread policy gate (Rev. 2 — blocker 1; Rev. 3 corrected).** The sequence above issues GPU commands on whatever thread the engine calls the OM thunk from. Per the corrected threading guarantees (§6.1 G5a–G5d), API-call safety is **not** cross-thread command ordering, and the documented default is that multithread protection is **off** with single-thread immediate-context use expected. Therefore: the acquisition path may issue commands from hooked threads only after stage 1 measures (a) the multithread-protection state via `GetMultithreadProtected()` (V9 — FALSE is expected per documentation, not an anomaly), (b) which threads actually invoke the OM thunks (V3/V10), and (c) under a FALSE reading, whether FC3 serializes immediate-context calls on its own and whether hook-side issuance at the OM point is safe under that serialization; under a TRUE reading, protection prevents simultaneous calls only — the actual command ordering must still be established. If multi-thread issuance is observed without the required ordering or serialization, acquisition issuance is **blocked pending a user decision**; the fallback of deferring issuance to the Present thread changes the GPU-timeline phase and is *not* equivalent to K1 (Present-time reads were observed cleared, F2/s68), so it is a last resort, not a default.
+**Issuance-thread policy gate.** The sequence above issues GPU commands on whatever thread the engine calls the OM thunk from. Per the corrected threading guarantees (§6.1 G5a–G5d), API-call safety is **not** cross-thread command ordering, and the documented default is that multithread protection is **off** with single-thread immediate-context use expected. Therefore: the acquisition path may issue commands from hooked threads only after stage 1 measures (a) the multithread-protection state via `GetMultithreadProtected()` (V9 — FALSE is expected per documentation, not an anomaly), (b) which threads actually invoke the OM thunks (V3/V10), and (c) under a FALSE reading, whether FC3 serializes immediate-context calls on its own and whether hook-side issuance at the OM point is safe under that serialization; under a TRUE reading, protection prevents simultaneous calls only — the actual command ordering must still be established. If multi-thread issuance is observed without the required ordering or serialization, acquisition issuance is **blocked pending a user decision**; the fallback of deferring issuance to the Present thread changes the GPU-timeline phase and is *not* equivalent to K1 (Present-time reads were observed cleared, F2/s68), so it is a last resort, not a default. Note the inherent limit of this gate: serialization cannot be fully established from within the proxy, because the engine's primary submission path bypasses all hooks (F7). An inconclusive E3/V10 result keeps the gate in force permanently until new evidence exists; absence of concurrent OM-hook execution is not evidence of exclusivity.
 
 ### 1.8 Validation flow (stage 6, after context investigation)
 
-- A staging ring of R slots (R ≥ 2 per active size class) replaces the single shared `STAGING_TEX` (taa.rs:691-694) and the `MDPROBE_BUSY` serialization (taa.rs:993-997). Ring slots are budgeted and reported like capture slots (§1.6).
-- Validation enqueues the §1.3.1 contracts on the **same context that issued the capture copy** (recorded in `CaptureRecord.context_id`), immediately after it: `CopyResource(slot → stagingA)` (contract S) + `CopyResource(source → stagingB)` (contract C) + one `ID3D11Query(EVENT)`. **The EVENT establishes completion of those copies on that context (§6.1 G3) — it validates no content.** Content conclusions come from CPU samples of stagingA/stagingB at ingest. Same-context ordering (G2) guarantees the EVENT signals after the copies; cross-context safety for the resolve consumer is established by slot refcounts (§1.6), not by the query (adjustment B).
-- Results are ingested off the hooked thread: at the next Present (cheap `GetData` on signaled queries) or on a dedicated worker thread **only after** the stage-1 investigation establishes the threading policy. A background thread never issues D3D11 commands on the game's immediate context without an explicit serialization policy (§6.2).
-- A result is applied only if its `(candidate generation, capture frame)` still matches the candidate's current `CaptureRecord`; stale results are dropped (§6.2).
-- Statistics are computed from a **sparse sample**, not a full-image scan (REVIEW.md §5.11): the calibration (F11: 70,648 distinct values full-image vs threshold 32) leaves enormous sampling headroom.
+**Four distinct events, with timing fixed:**
+
+1. **Capture issue** — the acquisition thread issues `CopyResource(source → slot)` at the OM observation, in the acquisition submission stream, enqueued before the original OM call (§1.7; thunks.rs:539-591 ordering preserved verbatim).
+2. **Validation-copy issue** — **immediately after** the capture copy, in the same batch, on the same thread and context: `CopyResource(slot → stagingA)` (contract S), `CopyResource(source → stagingB)` (contract C), and one `ID3D11Query(EVENT)` covering both. This timing is **mandatory**: deferring the validation copies to Present-time ingestion would break the same-source-snapshot guarantee (the source may be modified between the capture copy and the validation copy, and C's equality claim would then compare two different snapshots). **The EVENT establishes completion of those copies on that context (§6.1 G3) — it validates no content.** Content conclusions come from CPU samples of stagingA/stagingB at ingest.
+3. **EVENT completion** — GPU-side, asynchronous. No thread waits on the query anywhere; a signaled query is cheap to observe.
+4. **CPU ingestion** — at the next Present (cheap `GetData` on signaled queries), on the Present thread. Results whose `(candidate generation, capture frame)` no longer match the candidate's current `CaptureRecord` are dropped as stale (§6.2). Default: no dedicated worker thread — ingestion at Present keeps it entirely off hooked threads. A dedicated worker is added **only after** the stage-1 investigation establishes the threading policy, and a background thread never issues D3D11 commands on the game's immediate context without an explicit serialization policy (§6.2).
+
+**Acquisition-thread accounting** (item 2's extra work):
+
+- Per acquisition, on the hooked thread: two extra full-screen GPU copies + one query creation/signal — **enqueue-only**, no `Map`, no `Flush`, no `GetData`; the synchronous-stall class (the current production readback's failure mode) is structurally excluded because no operation on the hooked thread waits.
+- GPU bandwidth: worst case ≈ 2 full-screen read+write round-trips (~28 MiB of traffic at 1440p) — GPU-side only, off the hooked thread's critical path; measured in the stage-6 A/B against the frozen reference.
+- Perturbation: no synchronous operation is added to hooked threads; verified by comparing the frame-time profile against the stage-0 reference, not by assumption.
+
+Cross-context safety for the resolve consumer is established by slot refcounts (§1.6), not by the query (adjustment B). The staging ring is budgeted and reported like capture slots (§1.6, accounting basis: logical bytes).
+
+**Ring replacement.** A staging ring of R slots (R ≥ 2 per active size class) replaces the single shared `STAGING_TEX` (taa.rs:691-694) and the `MDPROBE_BUSY` serialization (taa.rs:993-997): the ring is what allows multiple in-flight validation copies without a busy-flag, and it bounds CPU-side memory (event 2 above).
+
+**Sparse sampling.** Statistics (contract S) and equality comparison (contract C) are computed from a **sparse sample**, not a full-image scan (REVIEW.md §5.11): the calibration (F11: 70,648 distinct values full-image vs threshold 32) leaves enormous sampling headroom. Sample coverage is a logged tunable parameter and is reported with every result (§1.3.1 wording rule).
 
 ### 1.9 Presentation flow
 
@@ -265,7 +306,7 @@ The load-bearing property: **all GPU work is enqueued before the original call e
 
 The resolve never re-derives freshness from side state; `PublishedDepth.frame` vs the current frame counter is the only freshness test, and it concerns the *publication*, while candidate-level staleness was already decided by the selector.
 
-### 1.10 Capture freshness vs. source-content freshness (Rev. 2 — blocker 5)
+### 1.10 Capture freshness vs. source-content freshness
 
 A recent `CopyResource` proves the copy happened recently. It says nothing about whether the source texture holds *current scene* depth. Three fields are therefore independent and never conflated:
 
@@ -287,7 +328,7 @@ A recent `CopyResource` proves the copy happened recently. It says nothing about
 2. A half-res publication always carries `source_confidence: StaleRisk`, shown in the HUD and logged with `[dgate]` decisions.
 3. The existing depth-rejection threshold (`depth_threshold`, taa.rs:1808, `gResolve.y`) remains the mitigation for stale-content reprojection error: wrong depth is rejected, falling back to the current frame. This is existing behavior, not a new guarantee.
 
-**(Rev. 3):** No contract in §1.3.1 closes this gap. In particular, a successful contract R establishes that the shader sees particular values — it does not establish that those values represent the current scene. Source-content freshness remains independent of validation, capture, and sampling correctness alike.
+**:** No contract in §1.3.1 closes this gap. In particular, a successful contract R establishes that the shader sees particular values — it does not establish that those values represent the current scene. Source-content freshness remains independent of validation, capture, and sampling correctness alike.
 
 **Documented tension to surface (not resolved here):** the source comment at taa.rs:1276-1285 states the unbind moment "always reads the attachment after the engine's depth clear in the merged single-image build", while the experimental record F5 (s73/s74) shows the async unbind capture preserving written depth from ~frame 1980. Both cannot describe the same GPU-timeline phase. Experiment E2 (§11) resolves which phase the proven capture actually reads; until then K1 stands as directed, and the phase question is tracked as a V-item (§6.2).
 
@@ -478,7 +519,7 @@ Every COM reference in the depth system, with its holder and release point:
 
 | Reference | Acquired at | Held by | Released at |
 |---|---|---|---|
-| Candidate resource (`ID3D11Texture2D`) | `qi` at registration (pattern: taa.rs:1743 `SyncPtr(qi(tex, &IID_ID3D11_RESOURCE))`) | `Candidate.resource` (registry) | Registry eviction / device teardown / `Release` hook retirement |
+| Candidate resource (`ID3D11Texture2D`) | `qi` at registration (pattern: taa.rs:1743 `SyncPtr(qi(tex, &IID_ID3D11_RESOURCE))`) | `Candidate.resource` (registry) | Registry eviction by policy, or device teardown only — an observed `Release` never releases (semantics below) |
 | Capture slot texture + SRV | `CreateTexture2D`/`CreateShaderResourceView` in `ensure_capture` pattern (taa.rs:807) | Pool slot (`CaptureSlot { tex, srv }`, taa.rs:771-773 pattern) | Pool teardown; never while referenced by a `CaptureRecord`, pending validation, or the publication |
 | Published SRV | Selector picks a capture slot's SRV (`qi` for the typeless view where needed — reshade_depth.rs:146/417 typeless machinery) | `PublishedDepth.srv` | Unit replacement releases the old one exactly once; teardown releases the last |
 | Slot SRV (engine-visible views) | `thunk_create_srv` observation | Registry view map (owned; replaces `SRV_TEX` raw map, thunks.rs:1355) | Entry eviction / retirement |
@@ -487,18 +528,18 @@ Every COM reference in the depth system, with its holder and release point:
 | EVENT queries | `ValidationManager` creation | Ring slot | After ingestion (`GetData`) — query released with its slot cycle |
 | Legacy `DEPTH_TEX`/`DEPTH_SRV` | `publish_depth_source` (taa.rs:1793-1795: `qi` in, `release` on swap) | Statics | Today: on re-publish; after stage 7: entire path deleted |
 
-**Release semantics and candidate retirement (Rev. 2 — blocker 2).** An observed `Release` call is a reference decrement, **not** destruction, and it is *not* a retirement signal:
+**Release semantics and candidate retirement.** An observed `Release` call is a reference decrement, **not** destruction, and it is *not* a retirement signal:
 
 - The registry (and any in-flight `CaptureRecord`) holds its own COM reference (G1), so the object stays alive regardless of what the engine does. Intermediate engine releases are indistinguishable from final ones unless every `AddRef`/`Release` is hooked — the design does not hook `AddRef`, so it does not pretend to know the engine's refcount.
 - A `Release`-hook observation (thunks.rs:1228/1235) therefore only marks the candidate `engine_released` — a soft state meaning "the engine dropped a reference; it may or may not be the last". It **never** triggers retirement, eviction, or identity invalidation.
 - Retirement happens **only by registry policy**: cap/LRU eviction, or device teardown (§4.3). Eviction releases the registry's reference — which may be the last one and may destroy the object. That is safe precisely because the registry no longer needs it.
-- **In-flight pinning (Rev. 3 — acquisition and every release path defined):** a `CaptureRecord` takes its owned source reference (via `qi`) **before** the copy is issued; eviction of a candidate referenced by an active record is blocked, closing the F13 "CopyResource from a freed resource" AV window between enqueue and GPU execution. The pin's release paths, exhaustively:
+- **In-flight pinning:** a `CaptureRecord` takes its owned source reference (via `qi`) **before** the copy is issued; eviction of a candidate referenced by an active record is blocked, closing the F13 "CopyResource from a freed resource" AV window between enqueue and GPU execution. The pin's release paths, exhaustively:
   1. **Supersession** — a newer capture of the same candidate replaces the record; the old pin is released when the old record is no longer published or validation-in-flight.
   2. **Validation ingest** (stage 6) — the record's result is ingested or dropped as stale; the pin is released with the record.
   3. **Failed capture submission** — slot allocation failure, budget skip, null context/device, or any error before/after issue: the pin is released immediately; no partial pin is ever left behind (the release runs on every failure exit, not only the success path).
   4. **Device removal/teardown** — all pins of the affected `DeviceId` are released in the §4.3 step-4 sweep; removed-device objects tolerate `Release` (other method calls may fail and are treated as logged no-ops).
 
-**Lifetimes, defined separately (Rev. 2):**
+**Lifetimes, defined separately:**
 
 | Lifetime | Extent | Rule |
 |---|---|---|
@@ -510,13 +551,23 @@ Every COM reference in the depth system, with its holder and release point:
 
 Generation allocation note (adjustment C, sharpened): a global epoch bumped on eviction is **not sufficient by itself** — the invariant is that *every newly registered resource instance receives a new identity even if its COM address matches a previous resource*. Monotonic-per-device generation at registration time guarantees this unconditionally; owned references additionally prevent address recycling while entries live, so the two mechanisms cover different windows and both are kept.
 
+**Ownership and release transitions (formalized).** Every COM reference in the depth system, with its holder and the exhaustive set of transitions that release it:
+
+| Reference | Holder | Release transitions | Indefinite-hold case |
+|---|---|---|---|
+| Candidate resource ref | `CandidateRegistry` entry | Policy eviction (cap/LRU) only; device-teardown sweep (§4.3 step 4). An observed `Release` sets `engine_released` and **never releases** | Indefinite while the registry entry lives — `engine_released` is a soft state, not a release path |
+| Capture-record source pin | `CaptureRecord` (acquired via `qi` before issue) | Supersession (old pin released once the old record is no longer published or validation-in-flight); validation ingest, success or stale-drop (stage 6); **every** failed-submission exit — slot-allocation failure, budget skip, null context/device, post-issue error (release runs on failure paths, not only success); device-teardown sweep | Stages 2–5 have no ingest path, so a published capture's pin may remain live indefinitely — accepted by design; supersession and teardown still bound it |
+| Active slot record | Capture slot pool | Reclaim per the §1.6 state machine only — never while referenced by a `CaptureRecord`, pending validation, or the publication | A published capture holds its slot indefinitely by design (last-good retention, §1.5) |
+| Published SRV ref | `PublishedDepthSlot` | Unit replacement (old released exactly once at swap); teardown releases the last | Indefinite until superseded — the resolve consumer reads the unit, so no partial-release window exists |
+| Pending-validation ref (ring slot + EVENT query) | `ValidationManager` ring slot | Reclaimed after EVENT signals and the result is ingested or dropped stale; device removal invalidates all pending queries of that `DeviceId` (§4.3) | N/A in stages 2–5 — no validation is enqueued, so no ring slots or queries exist |
+
 Ownership invariants (each fixes a review finding):
 
 1. **Registry holds the only long-lived reference to candidates** — addresses cannot be recycled under live entries (REVIEW.md A1/A6).
 2. **No raw `usize` pointer is dereferenced without a held reference or a `region_readable`-style guard** (lib.rs:139) for CPU-side reads.
 3. **The publication owns its SRV** — resolve can never bind a released object (fixes the non-atomic alias group, REVIEW.md §5.8).
 4. **Slots are refcounted** (published / pending-validation / active-record) — in-flight capture contents cannot be recycled (adjustment E).
-5. **No retirement path exists that is triggered by an observed `Release` alone** (Rev. 2).
+5. **No retirement path exists that is triggered by an observed `Release` alone**.
 
 ### 4.3 GPU resource lifecycle
 
@@ -532,7 +583,7 @@ Ownership invariants (each fixes a review finding):
 
 Memory accounting: pool + ring report total bytes; the HUD shows them (§1.6). In a 32-bit process this is a hard budget property, not a nicety (F13 history: pointer-map OOM class).
 
-**Device lifecycle and removal transition (Rev. 2 — blocker 8).** `DeviceRegistry` entries are created at `on_device_created` (hooks.rs:338). Today nothing handles `DXGI_ERROR_DEVICE_REMOVED` (REVIEW.md §5.9, observed in dump 10380): after removal every registry entry and slot dangles. The new system defines device removal as an explicit state transition, `Live → Removed → (re-init) Live'`:
+**Device lifecycle and removal transition.** `DeviceRegistry` entries are created at `on_device_created` (hooks.rs:338). Today nothing handles `DXGI_ERROR_DEVICE_REMOVED` (REVIEW.md §5.9, observed in dump 10380): after removal every registry entry and slot dangles. The new system defines device removal as an explicit state transition, `Live → Removed → (re-init) Live'`:
 
 On any HRESULT indicating device removal, for the affected `DeviceId`:
 
@@ -592,7 +643,7 @@ Every existing diagnostic survives with its vocabulary; each gains `candidate=<d
 | HUD: depth source, resolve count, back size, frame-time graph | hud.rs:1578-1580, 1702 | KEEP — sourced from `PublishedDepth` + Presentation counters; new rows: slot pool bytes, candidate count, validation states |
 | Crash log (`FC3_TAA_CRASHLOG`) | crashlog.rs | KEEP unchanged — the depth system emits milestones through the same facade |
 
-**New diagnostics required by K3** (the four correctness notions; Rev. 2 — each bound to its §1.3.1 measurement contract), each an independent counter + log field, never merged:
+**New diagnostics required by K3** (the four correctness notions; each bound to its §1.3.1 measurement contract), each an independent counter + log field, never merged:
 
 | Notion | Contract | Diagnostic |
 |---|---|---|
@@ -617,8 +668,8 @@ The spec may only rely on the first list. The second list is the stage-1 investi
 | G3 | An `ID3D11Query` EVENT signals when all preceding commands on its context have completed. | Validation completion detection (§1.8) — **within one context only** |
 | G4 | `Map(D3D11_MAP_READ)` on a staging texture synchronizes with the GPU and blocks until prior copies complete. | The current stutter mechanism (F6/F8) — and why the new design never maps on a hooked thread |
 | G5a | `ID3D11Device` management/creation calls are thread-safe (documented D3D11 multithreading semantics). | `DeviceRegistry` |
-| G5b | **(Rev. 3 corrected)** `ID3D11Multithread` — obtained via `QueryInterface` from the immediate device context — exposes `GetMultithreadProtected()`/`SetMultithreadProtected()`/`Enter`/`Leave`. Per Microsoft's documentation (ID3D11Multithread, d3d11_4.h): *"By default, multithread protection is turned off"* and *"By default in D3D11, applications can only use one thread with the immediate context at a time."* `GetMultithreadProtected()` reports the current state (true if protection is on, false otherwise); it does not establish a default. Rev. 2's "enabled by default" claim was **incorrect and is retracted**. With protection on, the runtime serializes concurrent immediate-context calls (call safety — no state corruption); with it off, the application must serialize. | Stage 1 queries the actual state (V9). **FALSE is an entirely plausible, expected observation** — see the V9 branch consequences |
-| G5c | **API-call safety is not command ordering.** Even with protection enabled, the relative ordering of commands submitted to the same immediate context *from different threads* is not defined by the API, and protection prevents *simultaneous* calls without making an arbitrary sequence of engine operations atomic; ordering guarantees hold within a single thread's submission sequence on one context (G2 applies per submission stream). **(Rev. 3)** The fact that our OM hook executes on a particular thread proves nothing about exclusivity: another thread may be issuing commands through the same immediate context concurrently. The documented default contract is single-thread immediate-context use; whether FC3 honors it, enables protection, or serializes on its own is exactly what V3/V10 must measure. | Acquisition issuance gate (§1.7): multi-thread issuance requires stage-1 evidence (V3/V10), not this guarantee |
+| G5b | `ID3D11Multithread` — obtained via `QueryInterface` from the immediate device context — exposes `GetMultithreadProtected()`/`SetMultithreadProtected()`/`Enter`/`Leave`. Per Microsoft's documentation (ID3D11Multithread, d3d11_4.h): *"By default, multithread protection is turned off"* and *"By default in D3D11, applications can only use one thread with the immediate context at a time."* `GetMultithreadProtected()` reports the current state (true if protection is on, false otherwise); it does not establish a default. With protection on, the runtime serializes concurrent immediate-context calls (call safety — no state corruption); with it off, the application must serialize. | Stage 1 queries the actual state (V9). **FALSE is an entirely plausible, expected observation** — see the V9 branch consequences |
+| G5c | **API-call safety is not command ordering.** Even with protection enabled, the relative ordering of commands submitted to the same immediate context *from different threads* is not defined by the API, and protection prevents *simultaneous* calls without making an arbitrary sequence of engine operations atomic; ordering guarantees hold within a single thread's submission sequence on one context (G2 applies per submission stream). The fact that our OM hook executes on a particular thread proves nothing about exclusivity: another thread may be issuing commands through the same immediate context concurrently. The documented default contract is single-thread immediate-context use; whether FC3 honors it, enables protection, or serializes on its own is exactly what V3/V10 must measure. | Acquisition issuance gate (§1.7): multi-thread issuance requires stage-1 evidence (V3/V10), not this guarantee |
 | G5d | Deferred contexts are single-owner: one thread creates, uses, and finalizes them; their command lists execute only when flushed onto another context (e.g., via `ExecuteCommandList`). They are not thread-safe for concurrent use. | V2 census (does the engine use deferred contexts at all — thunks.rs:1303) |
 | G6 | `CopyResource` GPU→GPU between compatible textures is a full copy; the destination retains content until overwritten. | Slot semantics, budgeting (§1.6) |
 | G7 | A D24S8 resource read through a TYPELESS SRV yields depth as float (ReShade's established technique). | Typeless-view helpers (§4.3; reshade_depth.rs:146/417 machinery) |
@@ -635,8 +686,8 @@ The spec may only rely on the first list. The second list is the stage-1 investi
 | V6 | `GetData` polling of EVENT queries from the Present thread is cheap enough at ~60 Hz with a small ring. | Validates the no-worker-thread default (§5.1) | Stage-6 implementation + frame-time A/B |
 | V7 | The 640x360 half-res field's staleness boundary across scene transitions (F3: never cleared). | K2 fallback safety: a stale field can mislead reprojection | Observation census: field content hash across transitions |
 | V8 | Immediate-context submissions from a hooked thread are ordered relative to the engine's own submissions on that context (G5c covers call safety, not ordering). | Acquisition copy must land after the scene draws it copies, before the next clear | Same census as V1: correlate hook-thread submissions with context state markers |
-| V9 | **(Rev. 3 re-framed)** The game's immediate-context multithread-protection state. The documented default is **off** (G5b), so FALSE must be treated as an entirely plausible, expected observation — Rev. 2's premise that protection is on is retracted. **Branch consequences:** if FALSE — establish whether FC3 itself serializes immediate-context calls (its documented default contract is one thread at a time), and whether our hook can safely issue its extra command at that point; if TRUE — protection prevents simultaneous calls but does not make an arbitrary sequence of engine operations atomic, so the actual command ordering must still be established. Under either branch: our OM hook running on a given thread does not prove another thread is not issuing commands through the same immediate context. | Stage-1 prerequisite for any multi-thread issuance | `GetMultithreadProtected()` via QI from the game's immediate context at creation (read-only), combined with the E3 thread census |
-| V10 | Which threads actually invoke the OM thunks, and whether their command batches interleave in a way that preserves the capture-vs-clear ordering the current implementation relies on. | The issuance gate (§1.7): acquisition may issue from hooked threads only with V3/V9/V10 evidence | Thread-id + context-pointer census in the OM thunks (same run as E1/E3); compare against the phase evidence of s73/s74 |
+| V9 | The game's immediate-context multithread-protection state. The documented default is **off** (G5b), so FALSE must be treated as an entirely plausible, expected observation . **Branch consequences:** if FALSE — establish whether FC3 itself serializes immediate-context calls (its documented default contract is one thread at a time), and whether our hook can safely issue its extra command at that point; if TRUE — protection prevents simultaneous calls but does not make an arbitrary sequence of engine operations atomic, so the actual command ordering must still be established. Under either branch: our OM hook running on a given thread does not prove another thread is not issuing commands through the same immediate context. | Stage-1 prerequisite for any multi-thread issuance | `GetMultithreadProtected()` via QI from the game's immediate context at creation (read-only), combined with the E3 thread census |
+| V10 | Which threads issue immediate-context methods *generally* — not merely which enter OM hooks — and whether their command batches interleave in a way that preserves the capture-vs-clear ordering the current implementation relies on. Inconclusive is an expected possible outcome (the engine's primary submission path bypasses all hooks, F7), not a failure of the experiment | The issuance gate (§1.7): acquisition may issue from hooked threads only with V3/V9/V10 evidence establishing serialization; an inconclusive V10 keeps the gate in force | Thread-id + context-pointer census across all hooked context entry points (same run as E1/E3); compare against the phase evidence of s73/s74 |
 
 **Rule:** no stage of the migration may depend on an unverified V-item except stage 1 itself (whose deliverable is the verification) and stage 6 (whose design is contingent on V1/V2/V3/V6/V9 results). Stage 4 is permitted before the experiments **only if** it preserves the experimentally proven issuance point unchanged (§7, §12).
 
@@ -657,7 +708,7 @@ Order per the approved plan. (The review's three-stage proposal subsumes into th
 | **6** | Asynchronous validation: staging ring + EVENT queries on the stage-1-verified context policy, Present-time ingestion, sparse-sample stats, stale-result dropping, K3 diagnostics (`[vsrc]`/`[vcap]`/`[vslot]`/`[vsample]`). V4 investigated with user-run instrumentation. | Validate individual captured images without blocking | Zero blocking ops on hooked threads (frame-time proof); validation results attributed by (generation, capture frame); K3 counters independent |
 | **7** | Retire legacy: delete `DEPTH_VERDICT`, `CAPTURE_GOOD_RANK`, `CAP_WRITTEN_FRAME`, `CAPTURED`, dead `DEPTH_MODE==1` branch, `publish_depth_source`, tracker selection authority + `SELECTED` milestone (explicitly authorized, §5.2), old statics. | Remove obsolete infrastructure | Full test suite green; `git diff` scoped to depth system; all retained diagnostics still emitted |
 
-**Stage dependencies (Rev. 2 — blockers 1, 9).** The plan structure is unchanged; the corrected threading and ownership contracts add these dependencies:
+**Stage dependencies.** The plan structure is unchanged; the corrected threading and ownership contracts add these dependencies:
 
 - Stage 1's censuses (V1/V2/V3/V5/V9/V10) gate **stage 6 entirely** (async validation design is contingent on context identity, protection state, and issuance threads) and gate any *redesign* of the issuance point.
 - Stage 4 is safe before the experiments **only if** it preserves the current issuance point unchanged: same OM hook, same context (`this`), same enqueue-before-original ordering (thunks.rs:539-591), same thread behavior. Unifying the mechanism is not a threading change; moving issuance would be, and is blocked.
@@ -671,7 +722,7 @@ Order per the approved plan. (The review's three-stage proposal subsumes into th
 
 ---
 
-## 8. Unresolved items (recorded per the stop rule) — Rev. 1 list; superseded and expanded by §10–§12
+## 8. Unresolved items (recorded per the stop rule)
 
 1. **V4 — the s75/s76 slot-overwrite mechanism** (F10): static analysis cannot identify what rewrites a capture slot after capture. Needs a user-run instrumented session; per the goal's stop rule this is an ask-the-user item, not a launch-it item.
 2. **Deferred-context usage** (V2): `thunk_create_deferred` exists (thunks.rs:1303) but no evidence in source or logs shows whether FC3 uses deferred contexts for depth work. Stage-1 census answers it.
@@ -684,37 +735,9 @@ Order per the approved plan. (The review's three-stage proposal subsumes into th
 
 ---
 
-## 9. Rev. 2 correction record (blocker → correction)
-
-| # | Blocker | Correction | Where |
-|---|---|---|---|
-| 1 | D3D11 threading guarantees too broad (G5) | G5 split into G5a–G5d: device-call safety; `ID3D11Multithread` protection state and how to query it; API-call safety ≠ cross-thread command ordering; deferred-context single ownership. Stage-1 measurement list extended (V9/V10); acquisition issuance gated on measured evidence with an explicit blocked fallback | §6.1, §6.2, §1.7 (issuance gate), §7 dependencies |
-| 2 | Release ≠ retirement | `Release` observations mark `engine_released` soft state only; retirement exclusively by registry policy or device teardown; in-flight `CaptureRecord` pins its source reference; five lifetimes defined separately (lookup, identity, eviction, device teardown, outstanding refs); generation-per-device at registration, global epoch alone declared insufficient | §4.2 |
-| 3 | Validation operations undefined; EVENT treated as content proof | Four implementable measurement contracts (S/C/I/R): resources compared, operation, exact command-stream position, mechanism, what each proves and does not prove, blocking behavior. Explicit statement: EVENT = completion, never content. Source→slot equality gap closed via contract C (second staging copy + sampled comparison) | §1.3.1, §1.8, §5.2 |
-| 4 | Selector requires validation that stages 2–5 don't perform | `Trusted { mechanism }` provenance state separates experimentally trusted capture paths from per-capture validation; TrustedProvenance mode defined for stages 2–5; `Unknown` never upgraded implicitly; last-good retention within an explicit freshness window, publication fields state the older capture's truth | §1.3, §1.5 |
-| 5 | Capture freshness conflated with source-content freshness | Three independent fields (`capture_frame`, `source_update_frame`, `source_confidence`); source-update observability declared unestablishable with current hooks; 640x360 `StaleRisk` classification with conservative fallback-only policy; documented tension between taa.rs:1276-1285 comment and F5 surfaced as experiment E2 | §1.10, §1.4 (field), §11 |
-| 6 | OM hook sequence undocumented; global LAST_DSV | Exact sequence derived from thunk_omset_rt (thunks.rs:539-591) and the UAV variant (619-652), including the enqueue-before-original property; global `LAST_DSV` (lib.rs:338) deleted in favor of a bounded per-context map; binding-hazard analysis classified as established behavior, not documented guarantee; UAV-variant ordering unification declared as an A/B-tested deviation | §1.7 |
-| 7 | Slot budget internally inconsistent (K=4 vs 16 MiB vs 1440p) | Byte-cost table per size class; K per class (1440p:1, 720p:3, 360p:2 ≈ 26.4 MiB pool; 64 MiB configurable ceiling incl. staging ring); budget-exhaustion behavior (skip + log, never evict in-use); six-state slot machine with transitions and the never-overwrite-while-referenced invariant | §1.6 |
-| 8 | Device identity and removal undefined | Publication device-identity invariant (selector filters by resolve device; cross-device rejected absent verified mechanism); device removal as an explicit five-step state transition (block captures, invalidate validation, retire publication, release safely, clean re-init with fresh DeviceId) | §1.4, §4.3 |
-| 9 | Migration plan preserved | DepthSystem owner, CandidateId, ReShade-as-observation, one acquisition mechanism, one publication boundary, sync-readback removal, bounded slots, stages 0–7 with A/B acceptance — all retained; dependencies added, structure unchanged | §7 (dependencies), §12 |
-| 10 | Required output | This section (corrections), §10 (unknowns), §11 (experiments), §12 (stage safety); revised sections tagged `(Rev. 2)` | §9–§12 |
-
-Evidence-class discipline used throughout Rev. 2: claims are marked **[G]** documented D3D11 guarantee (§6.1), **[S]** source-code fact (file:line), **[E]** existing experimental finding (F-numbers from REVIEW.md), or **[H]** unverified hypothesis (V-numbers, §6.2). No runtime evidence was invented; no experiment was run.
-
-### 9.1 Rev. 3 corrections (post-Rev. 2 technical audit)
-
-| Area | Correction | Where |
-|---|---|---|
-| **ID3D11Multithread default (critical)** | Rev. 2's "multithread protection is enabled by default" was **incorrect** and is retracted. Microsoft's documentation (ID3D11Multithread, d3d11_4.h) states protection is **turned off by default** and that D3D11's default contract is one thread at a time with the immediate context; `GetMultithreadProtected()` reports state, not a default. FALSE is now treated as an entirely plausible, expected observation, with explicit branch consequences: FALSE → establish whether FC3 serializes immediate-context calls itself and whether hook-side issuance is safe under that serialization; TRUE → protection prevents simultaneous calls but not sequence atomicity, so ordering must still be measured. The hook-thread observation is explicitly noted as proving nothing about exclusivity. Documentation verified against learn.microsoft.com during this revision (no runtime evidence used). | §6.1 G5b/G5c, §6.2 V9, §1.7 gate, §11 E3 |
-| Contract C — same source snapshot | The three copies (capture, stagingA, stagingB) are enqueued back-to-back in one batch, so stagingB reflects the source at the same command-stream position as the capture copy — C isolates copy fidelity from content; caveat added that G2 is per-submission-stream and V10 interleaving would make equality probabilistic. | §1.3.1 |
-| Contract I — detection and non-perturbation | Repositioned to enqueue **after** the resolve's draws (end of Present), so the diagnostic never inserts commands into the frame it diagnoses (F6 lesson); detection window [fingerprint, post-sampling] stated with both mismatch interpretations; contract R disambiguates. | §1.3.1 |
-| Contract R — real shader, real sampling | Synthetic-quad approximation rejected; the pass now binds the published SRV into the **actual resolve pixel shader** (`PS_DEPTH`, taa.rs:251/576) with the resolve's sampler state, measuring what the shader really sees. Explicit: a successful sampling pass does **not** establish that values represent the current scene — freshness is orthogonal. | §1.3.1, §1.10 |
-| Source confidence — Trusted not a substitute | `Trusted` is a mechanism-history statement only: labeled in logs/HUD, never counted as validated in statistics, never upgradeable without contract S on that capture, carries no source-freshness claim. | §1.5, §1.10 |
-| COM lifetime — pin paths | `CaptureRecord` pin acquired before issue; four exhaustive release paths: supersession, validation ingest, failed submission (every failure exit releases, no partial pins), device-removal sweep. | §4.2 |
-| Slot pool — ceiling categories and exhaustion | 64 MiB ceiling now explicitly covers capture pool + S/C staging ring + contract I slot + contract R RTV (metadata objects tallied separately); exhaustion rules extended so no path can evict, recycle, or unreferenced a Published slot or active record — failures only skip+log. | §1.6 |
-| Stage 5 — device invariant hardening | Resolve device identity re-derived per Present from the resolve context's device (not cached); publish-time re-check added on top of selection-time filtering (defense in depth); mismatch rejects and resolves as no-depth. | §1.4 |
-
 ## 10. Remaining unknowns (not resolvable by static analysis)
+
+Evidence-class discipline: claims are marked **[G]** documented D3D11 guarantee (§6.1), **[S]** source-code fact (file:line), **[E]** existing experimental finding (F-numbers from REVIEW.md), or **[H]** unverified hypothesis (V-numbers, §6.2). No runtime evidence is invented; no experiment has been run.
 
 1. **V1/V8 — context identity and submission ordering:** whether the OM-hook context is the engine's scene-submission context, and whether hooked-thread submissions interleave safely with the engine's on that context. **[H]**
 2. **V2 — deferred contexts:** whether the engine creates/uses deferred contexts for depth work (`thunk_create_deferred` exists, thunks.rs:1303; usage unobserved). **[H]**
@@ -725,6 +748,7 @@ Evidence-class discipline used throughout Rev. 2: claims are marked **[G]** docu
 7. **V7 — 640x360 staleness boundary:** how far back the never-cleared half-res field's contents can predate the current scene. **[H]**
 8. **V5 — cross-device depth binds:** multi-device creation is established [S] (hooks.rs:342-346); whether depth resources ever cross devices is unobserved. **[H]**
 9. **The observability gap** (F2/F7 [E]): full-res scene depth is never observed written at any hooked moment at steady framerate. No design stage closes it.
+10. **Immediate-context serialization is not provable from within the proxy:** the engine's primary submission path bypasses all hooks (F7), so E3 can at best classify its result as conclusive-or-inconclusive; the inconclusive branch keeps the issuance gate (§1.7) in force permanently until new evidence exists.
 
 ## 11. Experiments required to resolve them
 
@@ -734,13 +758,13 @@ All experiments require the game running. Per the standing constraint, **each is
 |---|---|---|---|
 | E1 | Context identity census | V1, V8 | Log context pointer at every OM thunk entry + `GetImmediateContext` observation (thunks.rs:1281 hook exists); correlate hook context vs resolve context vs scene-submission markers |
 | E2 | Unbind-phase resolution | tension 6 | Re-run the s73/s74 capture configuration with capture-vs-readback phase markers; determine which GPU-timeline phase the proven async capture actually samples |
-| E3 | Protection state + issuance threads + FC3 serialization | V3, V9, V10 | `GetMultithreadProtected()` via QI from the immediate context (documented default is **off** — record the actual value, FALSE expected); thread-id census in OM thunks over a standard scene; if FALSE, determine whether FC3 serializes immediate-context calls on its own and whether hook-side issuance at the OM point is safe under that serialization; if TRUE, still measure actual command ordering (protection ≠ sequence atomicity) |
+| E3 | Protection state + issuance-thread census + FC3 serialization | V3, V9, V10 | Three distinct measurements, each separately reported. **(a)** `GetMultithreadProtected()` via QI from the immediate context — documented default is **off**, so FALSE is an expected observation, not an anomaly; record the actual value. **(b)** Thread-id census of threads *entering OM hooks* — necessary but not sufficient: other threads may issue draws/copies/method calls without entering any OM hook. **(c)** Census of threads issuing immediate-context methods *generally*, across all hooked context entry points (draw, copy, clear, dispatch, OM) — and acknowledge the engine's primary submission path bypasses all hooks (F7), so (c) is necessarily partial evidence. Serialization is established **only if** (c) shows a single issuing thread across every observable entry point *and* the unhooked gap is bridged by other evidence; otherwise the result is classified **inconclusive** and the §1.7 issuance gate stays in force. Absence of concurrent OM-hook execution is never treated as proof of immediate-context exclusivity. Under a TRUE reading of (a), the actual command ordering must still be measured: protection prevents simultaneous calls, it does not make an arbitrary sequence of engine operations atomic |
 | E4 | Source-change observability | blocker 5 / `source_update_frame` | Census `ClearDepthStencilView` (thunk exists, thunks.rs:1133) against registered candidates + periodic content fingerprints of the 640x360 field across scene transitions; determines whether any hook-visible signal of source updates exists |
 | E5 | Slot-overwrite mechanism | V4 | Instrumented run: fingerprint the published slot at capture and at resolve (contract I machinery, manually driven); identify the writer if mismatch reproduces |
 | E6 | Deferred-context census | V2 | Count/identity log from `thunk_create_deferred` (thunks.rs:1303) over a full run |
 | E7 | Half-res staleness boundary | V7 | Content-hash timeline of the 640x360 field across loads/transitions (subset of E4) |
 
-## 12. Stage-safety statement (Rev. 2 — blocker 10, item 5)
+## 12. Stage-safety statement
 
 **Safe to implement before any runtime experiment:**
 
@@ -760,4 +784,16 @@ All experiments require the game running. Per the standing constraint, **each is
 
 **Stage 7** (retire legacy) follows stage 6 acceptance as before; its only experiment dependency is the authorized deletion of the tracker `SELECTED` diagnostic (§5.2).
 
-*End of specification (Rev. 2). Implementation authorization is a separate decision; this document is the map, not the permission.*
+**Per-stage implementation readiness.**
+
+| Stage | Readiness | Condition |
+|---|---|---|
+| 0 | **Ready** | Measurement only; no dependencies |
+| 2 | **Ready** | Removes synchronous production issuance; introduces no new threading assumption; acceptance measurable against the frozen reference |
+| 3 | **Ready** | §4.2 ownership/release transitions fully specified, including the no-validation stages where a published capture may remain live indefinitely |
+| 4 | **Ready only with the preservation condition** | Issuance point preserved exactly (same OM hook, context, enqueue-before-original ordering, thread behavior, `RESOLVE_OM_ACTIVE` guard); the §1.7 issuance gate applies; an inconclusive E3/V10 result does **not** relax the gate |
+| 5 | **Ready** | CPU-side selection and unit publication; device identity re-derived per Present (§1.4) |
+| 6 | **Not ready** | Gated on E1/E3/E6; contracts S/C carry sampled-evidence qualifications and contract R carries its enumerated input state (§1.3.1); acceptance includes exact-byte budget enforcement against the 66 MiB ceiling (§1.6) |
+| 7 | **Follows stage-6 acceptance** | Authorized deletion of the tracker `SELECTED` diagnostic |
+
+*End of specification. Implementation authorization is a separate decision; this document is the map, not the permission.*
