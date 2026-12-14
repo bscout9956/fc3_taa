@@ -410,7 +410,7 @@ pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
 }
 
 // ---------------------------------------------------------------------------
-// Crashlog resource-destruction trace.
+// Resource-destruction trace + stage-3 soft-state observation.
 // ---------------------------------------------------------------------------
 //
 // Release (ID3D11Resource vtable slot 2) is hooked per resource class, not per
@@ -418,15 +418,17 @@ pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
 // first object the game creates covers all later ones, exactly like the
 // swapchain/OM hooks above. The two classes need separate orig statics and
 // thunks because their vtables hold different native Release implementations.
-// Installed only while the crashlog trace is enabled (callers gate on
-// cfg::crashlog()); hook_slot's already-hooked guard makes repeat calls cheap.
+// Stage 3 (§4.2): installed unconditionally — the registry records engine
+// reference decrements as soft state (`engine_released`); the crashlog trace
+// itself stays gated inside the thunks.
 
 pub(crate) static ORIG_RELEASE_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_RELEASE_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RELEASE_TEX_HOOKED: AtomicU32 = AtomicU32::new(0);
 static RELEASE_DSV_HOOKED: AtomicU32 = AtomicU32::new(0);
 
-/// Observe destruction of every `ID3D11Texture2D` instance (crashlog only).
+/// Observe destruction of every `ID3D11Texture2D` instance: stage-3 soft state
+/// (§4.2) plus the crashlog identity line while the trace is on.
 pub(crate) unsafe fn ensure_release_hook_tex(obj: *mut c_void) {
     if obj.is_null() || RELEASE_TEX_HOOKED.load(Ordering::Relaxed) != 0 {
         return;
@@ -442,7 +444,8 @@ pub(crate) unsafe fn ensure_release_hook_tex(obj: *mut c_void) {
     }
 }
 
-/// Observe destruction of every `ID3D11DepthStencilView` instance (crashlog only).
+/// Observe destruction of every `ID3D11DepthStencilView` instance: stage-3
+/// soft state (§4.2) plus the crashlog line while the trace is on.
 pub(crate) unsafe fn ensure_release_hook_dsv(obj: *mut c_void) {
     if obj.is_null() || RELEASE_DSV_HOOKED.load(Ordering::Relaxed) != 0 {
         return;

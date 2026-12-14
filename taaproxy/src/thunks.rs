@@ -545,6 +545,14 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
     note_om_event(this);
     crate::depthsys::note(crate::depthsys::site::OMSET_RT, this);
+    // Stage 3 (§7): binding-driven candidate discovery. The DSV bound here
+    // resolves to its texture through the registry regardless of how FC3
+    // created it — the hooked `CreateTexture2D` path provably never sees the
+    // game's depth resources (STAGE2_REPORT §5). Observation only: no GPU
+    // work, and the enqueue-before-original ordering below is untouched.
+    if !p_dsv.is_null() {
+        crate::depthsys::note_bound_dsv(this, p_dsv);
+    }
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
@@ -629,6 +637,12 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     p_uav_initial_counts: *const u32,
 ) {
     crate::depthsys::note(crate::depthsys::site::OMSET_RT_UAV, this);
+    // Stage 3 (§7): binding-driven candidate discovery — same observation role
+    // as `thunk_omset_rt`; covering both OM functions is what keeps a valid
+    // DSV binding from bypassing discovery (user decision 2026-12-14).
+    if !p_dsv.is_null() {
+        crate::depthsys::note_bound_dsv(this, p_dsv);
+    }
     let f: OmSetRtUavFn = std::mem::transmute(ORIG_OMSET_RTUAV.load(Ordering::Relaxed));
     let last = LAST_DSV.load(Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
@@ -898,9 +912,17 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
             if hr == 0 && !pp_texture.is_null() {
                 let tex = *pp_texture;
                 crate::reshade_depth::note_texture(tex, &orig);
-                if crashlog::enabled() {
-                    unsafe { ensure_release_hook_tex(tex) };
+                // Stage 3 auxiliary discovery path: single-sample depth-stencil
+                // textures flow through this branch (the reshade rewrite
+                // intercepts them before the BIND_DEPTH_STENCIL branch below),
+                // so the registry registration must happen here too.
+                if orig.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
+                    crate::depthsys::register_from_create(this, tex, &orig);
                 }
+                // Stage 3 (§4.2): the Release hook is installed unconditionally —
+                // the registry records engine reference decrements as soft
+                // state; the crashlog line stays gated inside the thunk.
+                unsafe { ensure_release_hook_tex(tex) };
             }
             clt!("exit CreateTexture2D hr={hr:#x} (reshade-depth)");
             return hr;
@@ -911,16 +933,15 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
         let desc = *p_desc;
         let tex = *pp_texture;
         if desc.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
-            taa::note_depth_texture(tex, &desc);
+            taa::note_depth_texture(this, tex, &desc);
         }
         // Crashlog: identity at creation pairs with the Release hook below to give
         // each texture a full create -> destroy lifetime in the trace.
         cl!("create tex={:p} {}x{} fmt={} usage={:#x} bind={:#x}",
             tex, desc.width, desc.height, desc.format, desc.usage, desc.bind_flags);
-        // Crashlog: observe this class's destruction (see thunk_release_tex).
-        if crashlog::enabled() {
-            unsafe { ensure_release_hook_tex(tex) };
-        }
+        // Stage 3 (§4.2): observe this class's destruction unconditionally —
+        // soft-state recording, not only the crashlog trace.
+        unsafe { ensure_release_hook_tex(tex) };
     }
     clt!("exit CreateTexture2D hr={hr:#x}");
     hr
@@ -1194,10 +1215,9 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     if hr == 0 && !pp_dsv.is_null() {
         note_dsv_tex(*pp_dsv, p_resource);
         crate::reshade_depth::note_dsv(*pp_dsv, p_resource);
-        // Crashlog: observe this class's destruction (see thunk_release_dsv).
-        if crashlog::enabled() {
-            unsafe { ensure_release_hook_dsv(*pp_dsv) };
-        }
+        // Stage 3 (§4.2): observe this class's destruction unconditionally —
+        // soft-state recording, not only the crashlog trace.
+        unsafe { ensure_release_hook_dsv(*pp_dsv) };
     }
     clt!("exit CreateDepthStencilView hr={:#x} dsv={:p}", hr,
         if pp_dsv.is_null() { std::ptr::null_mut() } else { *pp_dsv });
@@ -1232,18 +1252,25 @@ unsafe fn tex_identity(p: *mut c_void) -> String {
     )
 }
 
-/// Crashlog only (installed from `thunk_create_texture2d` while the trace is on):
-/// logs every `ID3D11Texture2D` destruction with its identity and thread, then
-/// forwards to the native Release.
+/// Texture release: stage-3 soft state first (§4.2 — a recorded engine
+/// reference decrement, never a retirement signal), then the crashlog identity
+/// line while the trace is on, then the native Release.
 pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) {
-    crashlog::line(format!("release tex={:p} {}", this, tex_identity(this)));
+    crate::depthsys::note_candidate_release(this as usize);
+    if crashlog::enabled() {
+        crashlog::line(format!("release tex={:p} {}", this, tex_identity(this)));
+    }
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_TEX.load(Ordering::Relaxed));
     f(this);
 }
 
-/// Crashlog only (installed from `thunk_create_dsv` while the trace is on).
+/// Stage 3 (§4.2): soft-state note for the engine's DSV reference decrement;
+/// the crashlog line stays gated inside.
 pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) {
-    crashlog::line(format!("release dsv={this:p}"));
+    crate::depthsys::note_view_release(this);
+    if crashlog::enabled() {
+        crashlog::line(format!("release dsv={this:p}"));
+    }
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_DSV.load(Ordering::Relaxed));
     f(this);
 }
@@ -1357,51 +1384,25 @@ static DSS_LOGGED: AtomicU32 = AtomicU32::new(0);
 // geometry lives on a context the hooks never saw.
 static DRAW_PER_CTX: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
     OnceLock::new();
-// DSV view -> source texture. The rebind snapshot needs the texture behind the
-// view that is about to be replaced; CreateDepthStencilView is the only place
-// that pairing is visible.
-static DSV_TEX: OnceLock<Mutex<std::collections::HashMap<usize, usize>>> = OnceLock::new();
+// Stage 3 (§2.3/§3.1): the raw-pointer `DSV_TEX`/`SRV_TEX` maps are deleted.
+// The pairings now live in the registry's owned-reference view maps
+// (`depthsys::DSV_VIEWS`/`SRV_VIEWS`): a lookup returns a texture the registry
+// keeps alive, and cap eviction is per-entry (releasing each reference once),
+// never wipe-by-cap. These forwarders keep the existing call sites unchanged.
 
 pub(crate) fn note_dsv_tex(view: *mut c_void, tex: *mut c_void) {
-    if view.is_null() || tex.is_null() {
-        return;
-    }
-    let mut m = DSV_TEX.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
-    if m.len() < 64 {
-        m.insert(view as usize, tex as usize);
-    }
+    unsafe { crate::depthsys::note_dsv_view(view, tex) };
 }
-
-static SRV_TEX: OnceLock<Mutex<std::collections::HashMap<usize, usize>>> = OnceLock::new();
 
 pub(crate) fn note_srv_tex(srv: *mut c_void, tex: *mut c_void) {
-    if srv.is_null() || tex.is_null() {
-        return;
-    }
-    let mut m = SRV_TEX.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
-    if m.len() < 512 {
-        m.insert(srv as usize, tex as usize);
-    }
+    unsafe { crate::depthsys::note_srv_view(srv, tex) };
 }
-
 pub(crate) fn srv_texture(srv: *mut c_void) -> *mut c_void {
-    match SRV_TEX.get() {
-        Some(m) => match m.lock().unwrap().get(&(srv as usize)) {
-            Some(t) => *t as *mut c_void,
-            None => std::ptr::null_mut(),
-        },
-        None => std::ptr::null_mut(),
-    }
+    crate::depthsys::srv_view_texture(srv)
 }
 
 pub(crate) fn dsv_texture(view: *mut c_void) -> *mut c_void {
-    match DSV_TEX.get() {
-        Some(m) => match m.lock().unwrap().get(&(view as usize)) {
-            Some(t) => *t as *mut c_void,
-            None => std::ptr::null_mut(),
-        },
-        None => std::ptr::null_mut(),
-    }
+    crate::depthsys::dsv_view_texture(view)
 }
 
 // Per-context OMSetRenderTargets event counts: which contexts actually issue

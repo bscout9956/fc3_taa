@@ -120,7 +120,7 @@ pub(crate) const TEX_GET_DESC: usize = 10;
 
 // ID3D11View (8 slots). ID3D11DepthStencilView inherits it, and GetResource is
 // how a clear target is traced back to the texture it belongs to.
-const DSV_GET_RESOURCE: usize = 7;
+pub(crate) const DSV_GET_RESOURCE: usize = 7;
 
 pub(crate) const OBJ_RELEASE: usize = 2;
 
@@ -647,12 +647,18 @@ static RING_H: AtomicU32 = AtomicU32::new(0);
 static RING_FMT: AtomicU32 = AtomicU32::new(0);
 /// Frame counter for the ring; incremented once per present after the resolve copy.
 static FRAME_N: AtomicU32 = AtomicU32::new(0);
+
+/// The single monotonic "now" the depth system stamps observations with (§3.1:
+/// `FRAME_N` becomes the frame counter the depth system reads).
+pub(crate) fn current_frame() -> u64 {
+    u64::from(FRAME_N.load(Ordering::Relaxed))
+}
 /// View-projections of frames k-1, k-2, k-3 (transposed, ready to upload), newest first.
-/// `OnceLock`<Mutex<..>> matches the `DEPTH_SEEN/ALL_TEX` pattern in this file; rustc 1.96
+/// `OnceLock`<Mutex<..>> matches the owned-static pattern used elsewhere in this file; rustc 1.96
 /// rejects a `LazyLock` static initializer for this nested-array type.
 static VP_HIST: OnceLock<Mutex<[[[f32; 4]; 4]; 3]>> = OnceLock::new();
 /// Whether this Present pushed a VP history entry (camera provider present).
-/// The ring copy consumes it so a camera-less Present cannot advance FRAME_N
+/// The ring copy consumes it so a camera-less Present cannot advance `FRAME_N`
 /// without pushing a matrix.
 static RING_VP_PUSHED: AtomicBool = AtomicBool::new(false);
 
@@ -718,25 +724,11 @@ static DEPTH_FMT: AtomicU32 = AtomicU32::new(0);
 // that already succeeded.
 static BACK_W: AtomicU32 = AtomicU32::new(0);
 static BACK_H: AtomicU32 = AtomicU32::new(0);
-// Texture pointers already logged, bounded so a game that recreates depth buffers
-// every resize cannot grow this forever.
-static DEPTH_SEEN: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
-const DEPTH_SEEN_CAP: usize = 64;
-// Every depth-bound texture the game creates, with the descriptor it was created
-// with: (pointer, format, width, height).
-//
-// This exists because "newest 1280x720 candidate wins" is a guess, not a measurement.
-// One in-world run created nine 1280x720 single-sample D24S8 textures and the held one
-// read 0xFFFFFF from both the SRV and the raw bytes, so the world's depth is either a
-// different candidate or nowhere in this list. The raw probe reports every candidate
-// rather than the one we happened to keep, which turns that guess into a measurement.
-// The second field is a reference WE hold, taken with QueryInterface. It has to be
-// there: the raw pointer from CreateTexture2D is borrowed, and the game frees these
-// textures. CopyResource from a freed resource is an access violation, and it took the
-// game down mid-probe — the log simply stops at "[rb] staging texture ... fmt=44".
-type DepthCand = (usize, SyncPtr, u32, u32, u32);
-static DEPTH_ALL: OnceLock<Mutex<Vec<DepthCand>>> = OnceLock::new();
-const DEPTH_ALL_CAP: usize = 32;
+// Stage 3: the candidate registry moved to `depthsys` (§2.1/§3.1): the old
+// `DEPTH_SEEN` vec, `DepthCand` tuple list and `DEPTH_ALL`/`DEPTH_ALL_CAP`
+// (with its wipe-at-cap drain — the mechanism that let recycled addresses
+// inherit stale state, REVIEW.md A1) are replaced by `Candidate` entries with
+// structural identities, owned references, and policy eviction.
 
 static DEPTH_REFUSE_LOGGED: AtomicU32 = AtomicU32::new(0);
 
@@ -969,8 +961,6 @@ fn note_validation_disabled() {
 // mistaken for "probe found nothing". The experimentally proven acquisition path
 // — the async GPU-to-GPU copy at the OM unbind moment (F5/s73–s74) — is the
 // capture this stage keeps, untouched.
-/// Cap for the depth-candidate registry drain logs.
-static DEPTH_REG_DRAIN_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// Call counters for the A-E trace cadence. A call counter keeps the trace at
 /// a stable every-120th-callback cadence regardless of which hook path advances
 /// the resolve counter.
@@ -1183,10 +1173,9 @@ pub unsafe fn psr_snapshot(ctx: *mut c_void, srv: *mut c_void) {
 }
 
 fn is_depth_candidate(tex: *mut c_void) -> bool {
-    match DEPTH_ALL.get() {
-        Some(m) => m.lock().unwrap().iter().any(|c| c.0 == tex as usize),
-        None => false,
-    }
+    // Stage 3: registry membership (§2.1) — the pointer scan over the deleted
+    // `DEPTH_ALL` vec is replaced by the owned-reference candidate registry.
+    crate::depthsys::is_candidate(tex as usize)
 }
 
 unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
@@ -1315,25 +1304,25 @@ pub unsafe fn note_clear_dsv(ctx: *mut c_void, dsv: *mut c_void) {
 /// # Safety
 /// `tex` must be a valid, live `ID3D11Texture2D` and `desc` must describe it;
 /// a null `tex` returns early.
-///
-/// # Panics
-/// if the `DEPTH_ALL` mutex is poisoned (a thread panicked while holding it).
-pub(crate) unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
+pub(crate) unsafe fn note_depth_texture(dev: *mut c_void, tex: *mut c_void, desc: &Tex2DDesc) {
+    // Stage 3: discovery and ownership belong to the registry (§2.1
+    // `note_depth_texture` REPLACED row): fresh identity per registration,
+    // owned reference, policy eviction at the cap — no wipe-at-cap, no
+    // pointer-keyed verdict state. The legacy `DEPTH_TEX` hold logic below is
+    // frozen until stage 5 replaces the publication boundary; the registry is
+    // the observation authority either way, and it now records every
+    // observation instead of only the non-refused ones.
+    crate::depthsys::register_from_create(dev, tex, desc);
+
     // Depth *availability* is not the same question as depth *resource validity*.
     // Returning early once DEPTH_MODE is decided used to mean three separate
     // failures: a resolution change kept the old depth SRV, a recreated depth buffer
     // never replaced it, and the 30-present fallback disabled discovery permanently.
     // A new single-sample candidate therefore always replaces the previous one.
-    if tex.is_null() {
-        return;
-    }
     if DEPTH_TEX.load(Ordering::Relaxed) == tex {
         // Same texture the game is still using; nothing to re-probe.
         return;
     }
-    // Dedup on the texture pointer, not on the format. Keying on format alone hid
-    // every later depth texture that shared a format with an earlier one, which made
-    // "was this texture ever seen?" unanswerable from the log.
     // Candidate selection is a preference, not a race. A texture the size of the
     // back buffer can reproject onto it; anything else cannot. So a held candidate
     // that already matches the back buffer is only evicted by another that also
@@ -1357,47 +1346,6 @@ pub(crate) unsafe fn note_depth_texture(tex: *mut c_void, desc: &Tex2DDesc) {
             }
             return;
         }
-    }
-
-    let mut all = DEPTH_ALL.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
-    let key = tex as usize;
-    if !all.iter().any(|c| c.0 == key) {
-        if all.len() >= DEPTH_ALL_CAP {
-            let k = DEPTH_REG_DRAIN_LOGGED.fetch_add(1, Ordering::Relaxed);
-            if k < 8 {
-                log::info!(
-                    "taa: [mdcapall] frame={} registry full at {}, draining oldest",
-                    RESOLVES.load(Ordering::Relaxed),
-                    DEPTH_ALL_CAP
-                );
-            }
-            for c in all.drain(..) {
-                release(c.1.0);
-            }
-        }
-        // Borrowed pointer for identity, owned reference for the probe to dereference.
-        all.push((key, SyncPtr(qi(tex, &IID_ID3D11_RESOURCE)), desc.format, desc.width, desc.height));
-        // Sample count is measured, not assumed: a multisampled depth attachment
-        // cannot be copied into a single-sample staging texture, and guessing that
-        // branch was wrong would hide the one buffer that holds the scene depth.
-        log::info!(
-            "taa: [depthcand] {:p} {}x{} fmt={} samples={} usage={:#x} bind={:#x}",
-            tex, desc.width, desc.height, desc.format, desc.sample_count, desc.usage, desc.bind_flags
-        );
-    }
-    drop(all);
-
-    let mut seen = DEPTH_SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
-    if !seen.contains(&key) {
-        if seen.len() >= DEPTH_SEEN_CAP {
-            seen.clear();
-        }
-        seen.push(key);
-        drop(seen);
-        log::info!(
-            "taa: depth-bound texture tex={:p} fmt={} {}x{} samples={} bind={:#x}",
-            tex, desc.format, desc.width, desc.height, desc.sample_count, desc.bind_flags
-        );
     }
     if desc.sample_count != 1 {
         // Multisampled depth cannot be SRV'd; keep looking.
