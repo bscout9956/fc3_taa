@@ -1040,7 +1040,7 @@ re-dump, compare `m00`) is the cheapest way to confirm the buffer tracks it.
 
 ### Session 24 addendum — the projection needs no hardcoding, and the view axis is settled
 
-Building `P` and `V` from the decoded buffer checks out offline (`tools/check_vp.py`), and
+Building `P` and `V` from the decoded buffer checks out offline (`tools/analysis/check_vp.py`), and
 two things came out stronger than expected.
 
 **The projection is readable off the data, not something to hardcode.** Because floats
@@ -1141,7 +1141,7 @@ cam res=0x4a167520 m00=0.804380 m11=1.430009 m22=-1.000013 m23=-0.100001
 ### The analytic inverse, and two bugs it caught
 
 `inv(VP)` is built as `inv(V)·inv(P)` rather than by cofactor inversion, because V is
-rigid and P keeps the projection's sparse shape. `tools/check_vp_inv.py` reproduces the
+rigid and P keeps the projection's sparse shape. `tools/analysis/check_vp_inv.py` reproduces the
 Rust loop exactly and compares against `numpy.linalg.inv`. It caught two real bugs before
 anything shipped:
 
@@ -1195,7 +1195,7 @@ The in-world figure still needs one run with dumps off to attribute it.
 
 ### What shipped
 
-`inv(V)` + `proj_cur` replaced `inv(VP)`. Verified offline: `tools/check_reproject.py`
+`inv(V)` + `proj_cur` replaced `inv(VP)`. Verified offline: `tools/analysis/check_reproject.py`
 round-trips to uv error 7.5e-08 against the archived in-world camera in
 `logs/proxy_s24_camera_found.log`. Shaders recompiled (4/4), proxy rebuilt clean, and
 all four DLL copies deployed at md5 `35e43220bcddd49c29e6731a49f2cf4a`.
@@ -1335,7 +1335,7 @@ row0[j] += A * R_row2[j]   ->   clip.x += -A*w   ->   ndc.x -= A
 ```
 
 The shader inverts `+jx`, so **`A` must be `-jx`**. This was derived twice and backwards
-once; `tools/jitter_check.py` now measures both signs instead of asserting either:
+once; `tools/probes/jitter_check.py` now measures both signs instead of asserting either:
 
 ```
 A=-jx (shipping)   ndc shift +3.906e-04 (want +3.906e-04)  reproj err 3.553e-15
@@ -1421,7 +1421,7 @@ I defended the `2d-1` line as correct for a while and the review was right to pu
 reusable rule: **a convention question about a normalized range is settled at the endpoint
 where the two conventions disagree, not where they agree.** Here that is `depth=0`.
 
-`tools/check_reproject.py` encoded the same conversion on *both* sides — `2d-1` in the
+`tools/analysis/check_reproject.py` encoded the same conversion on *both* sides — `2d-1` in the
 reconstruction and `ndc[2]*0.5+0.5` in its synthetic projection — so the two errors cancelled
 and its round-trip PASS proved nothing. Fixed both, and added a near-plane gate. It is now
 demonstrably non-vacuous: on the old convention it fails with error `5.000e-02` while the
@@ -1733,7 +1733,7 @@ Deployed build after this session: md5 `1855b95e9617e8d93291c558b51976aa`.### Ad
 The prediction in `DIAG_FOR_GPT6.md` §5 is **confirmed by measurement**.
 
 A `ClearDepthStencilView` hook was added at vtable slot 53, verified with the project's own
-`tools/vtslot.py` against the SDK header rather than counted by hand. Two further slots were
+`tools/input/vtslot.py` against the SDK header rather than counted by hand. Two further slots were
 verified the same way: `ID3D11View::GetResource` = 7 (which is how a DSV is traced back to its
 texture) and `ID3D11Texture2D::GetDesc` = 10. There is no `OMSetDepthStencilView` in D3D11, and
 `OMGetDepthStencilState` returns the state object rather than the view, so the clear's own DSV
@@ -2012,7 +2012,7 @@ What was deliberately kept, and why:
 - `compile_hlsl`, `launch_game.ps1`, `ui_click.py`, `smoketest.rs` — the build and run recipe.
 - `bin_backup_d3d11.dll` / `bin_backup_dxgi.dll` — the pristine game DLLs, the restore path.
 
-`tools/cap_rect.py` was added: the capture script had been living only in `%TEMP%` and would
+`tools/input/cap_rect.py` was added: the capture script had been living only in `%TEMP%` and would
 have been lost. It grabs the game window rect to a PNG; it needs the harness venv
 (`./harness/.venv/Scripts/python.exe`) because bare `python` has no `mss`.
 
@@ -2464,7 +2464,7 @@ is visible on that menu. SELECT is at screen (1037,683), CANCEL at (1162,681).
 `tools/camdecode.py` (decode port + CBREAD log parsing, `--selftest` reproduces 173 logged
 decodes exactly), `tools/cbfingerprint.py` (projection-signature search; on s24 it returned 0 hits, which
 correctly ruled out that buffer pair but would not rule out a view matrix — `camdecode.py` is the
-better instrument), and `tools/cap_rect.py` now defaults to the primary monitor rather than a
+better instrument), and `tools/input/cap_rect.py` now defaults to the primary monitor rather than a
 hardcoded rectangle, because the desktop geometry changed when a monitor was switched off.
 
 Built and verified: md5 `b41d697c8d2ab1445bc56f2df8526850` across all four DLL copies,
@@ -2548,7 +2548,7 @@ What this means, stated carefully:
   cur/prev across 153 samples is not proof that the matrix *values* belong to the right
   frames, but it removes the "the camera stopped updating" hypothesis that motivated CBREAD.
 - Gate 4 — whether reprojection is geometrically correct — is **not** established by this.
-  `tools/check_reproject.py` is the test for it: with the previous matrices equal to the
+  `tools/analysis/check_reproject.py` is the test for it: with the previous matrices equal to the
   current ones, a pixel must reproject onto exactly itself. It needs a `-Dump 1` payload log,
   which has not been generated for this build.
 - The CBREAD hang found earlier is a real defect and is still worth fixing, but it is a defect
@@ -2624,7 +2624,7 @@ working as written. **Nothing to fix.**
 ### CORRECTION — gate 4 was never verified, and the PASS above was vacuous
 
 Written later in the same session, after adding a sky round-trip test to
-`tools/check_reproject.py`. **This supersedes the gate-4 row and the claims built on it.**
+`tools/analysis/check_reproject.py`. **This supersedes the gate-4 row and the claims built on it.**
 
 The tool printed `PASS: round-trip stable to 0.000e+00` for `0x2f0af4c0` and `0x2f0af690`.
 It had tested **nothing**. Every accumulator in the script starts at `0.0`, and the loop body
@@ -2852,10 +2852,10 @@ processes, not a different buffer — the projection scalars are identical
 ### Session 39 — Ghidra targeted RE of FC3_d3d11.dll: Q1–Q4 answered
 
 Ran a structural (not signature-based) reverse-engineering session against `FC3_d3d11.dll`
-(40.9 MB, i386) per CURRENT-ISSUES.md §7. Ghidra 12.2 headless, project
+(40.9 MB, i386) per docs/CURRENT-ISSUES.md §7. Ghidra 12.2 headless, project
 `C:\vibedev\ghidra_fc3\fc3`; full analysis ~32 min on 6 cores, then phases E/F re-run against
 the saved program with `-noanalysis` (~12 s each). **All results, pseudocode, and verified-vs-
-inferred marks are in `GHIDRA_FINDINGS.md`** — this entry is the summary only.
+inferred marks are in `docs/GHIDRA_FINDINGS.md`** — this entry is the summary only.
 
 **Method that worked:** PE imports → IAT xrefs (phase A) → shader-parameter registry strings →
 manual `.text`/`.rdata` byte-scan for the string addresses (phase E) → block-base-global xrefs
@@ -2864,7 +2864,7 @@ pointer table), so the manual byte-scan was what actually found the code. PyGhid
 along the way: postScript `monitor` undefined → `ConsoleTaskMonitor`; `DecompiledFunction.getC()`
 not `.getCCode()`; `Memory.getBytes` needs a JPype `JArray`; `getReferencesTo` needs a real
 `Address`. Also corrected an earlier address bug: the first raw scan reported **file offsets as
-RVAs** (`.rdata` rva = file_off + 0x1a00); `tools/fix_rva.py` re-derives them from the section table.
+RVAs** (`.rdata` rva = file_off + 0x1a00); `tools/research/fix_rva.py` re-derives them from the section table.
 
 **Q1 — camera buffer: answered (structural).** The camera matrices live in the
 `CViewportShaderParameterProvider` block (ctor `FUN_11a20f80`, registration `FUN_101aa240`,
@@ -2896,18 +2896,18 @@ region-blur provider (ruled out as a camera). No TAA/temporal/jitter parameter s
 
 **Three-cameras (§4) explained:** scene VP + culling VP (+ Direct variant + water/reflection
 provider) exist by design; the widest runtime FOV (102.4°) is almost certainly the **culling**
-camera, not the scene camera. **Proxy recommendation (GHIDRA_FINDINGS.md §6, not implemented):**
+camera, not the scene camera. **Proxy recommendation (docs/GHIDRA_FINDINGS.md §6, not implemented):**
 jitter *every* decoded camera CB (harmless for culling/reflection), or select by gameplay FOV
 (~65°) and exclude the widest. Leading candidate explanation for §2a.
 
-**Tooling:** `tools/fix_rva.py`, `tools/ghidra_scan.py` (A–D), `tools/ghidra_phase_e.py`,
-`tools/ghidra_phase_f.py`, `tools/peimports.py`. REA (rea-agents MCP) validated as an alternative
+**Tooling:** `tools/research/fix_rva.py`, `tools/ghidra_scan.py` (A–D), `tools/ghidra_phase_e.py`,
+`tools/ghidra_phase_f.py`, `tools/research/peimports.py`. REA (rea-agents MCP) validated as an alternative
 interactive engine (warm session ~0 s/repeat query; heap honors `GHIDRA_HEADLESS_MAXMEM`) but it
 imports into a *temporary* project and cannot attach to the `fc3` DB, so the headless pipeline is
 cheaper for bulk work. Outputs: `logs/ghidra_{iat,decomp,strings,phase_e,phase_f}.txt`.
 ### Session 40 — gated camera-selection experiment built (`FC3_TAA_CAMSEL`)
 
-Following the Ghidra session, the one change GHIDRA_FINDINGS.md §6 calls for that was *not*
+Following the Ghidra session, the one change docs/GHIDRA_FINDINGS.md §6 calls for that was *not*
 already true of the proxy: **which camera the resolve reprojects against**. Jitter already covers
 every decoded camera CB (`patch_jitter` is per-resource), so selection was the only open question.
 
@@ -3099,7 +3099,7 @@ offset, not a coincidence. The 102.4° camera was never a culling camera; it was
 player's FOV set to 100.1.
 
 **Consequences:**
-- `GHIDRA_FINDINGS.md` §6's leading explanation for §2a — *"the widest runtime FOV (102.4°) is
+- `docs/GHIDRA_FINDINGS.md` §6's leading explanation for §2a — *"the widest runtime FOV (102.4°) is
   almost certainly the culling camera"* — is **wrong** and should not be used to justify FOV-based
   selection. The width was the user's own setting.
 - The 65.0° projection did **not** move when the setting changed, so it is a fixed-FOV camera:
@@ -3561,4 +3561,4 @@ name object: null at the main menu, filled once the world flow has run; `pause` 
 one-way latch, so it means "pause menu opened at least once", not "paused now". Verified on
 two separate game processes; `tools/fc3_ctl.py status` reads the section and the process
 memory independently and reports whether they agree. RE derivation: GHIDRA_FINDINGS §10;
-runtime evidence and the harness: INPUT_INVENTORY.md.
+runtime evidence and the harness: docs/INPUT_INVENTORY.md.

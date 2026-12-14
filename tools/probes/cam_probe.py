@@ -15,9 +15,11 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fc3_ctl  # noqa: E402
-import look_around as la  # noqa: E402
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+sys.path.insert(0, os.path.join(_HERE, ".."))
+import fc3_ctl  # noqa: E402  (tools/ root)
+import look_around as la  # noqa: E402  (sibling)
 
 
 def main() -> int:

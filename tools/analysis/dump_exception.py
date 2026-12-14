@@ -1,6 +1,6 @@
 """Minimal minidump reader: exception code/address + module list.
 
-Usage: python tools/dump_exception.py <dump.dmp> [--all]
+Usage: python tools/analysis/dump_exception.py <dump.dmp> [--all]
 
 Parses the MINIDUMP header, the module list stream (4) and the exception
 stream (6). Enough to answer "which module, which offset faulted, with what

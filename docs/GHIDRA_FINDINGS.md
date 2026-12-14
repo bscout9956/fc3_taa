@@ -12,13 +12,13 @@ phases E/F re-run against the saved program with `-noanalysis` (~12 s each).
 > **Address correction (verified):** the earlier raw string scan reported **file
 > offsets** as if they were RVAs. `.rdata` has `rva = file_offset + 0x1a00`
 > (rawptr 0x1bdf600 → vaddr 0x1be1000), so every address in the first draft of
-> this file was 0x1a00 too low. `tools/fix_rva.py` re-derives them from the real
+> this file was 0x1a00 too low. `tools/research/fix_rva.py` re-derives them from the real
 > PE section table; all addresses below are the corrected Ghidra addresses
 > (0x10000000 + rva), cross-checked against Ghidra's own defined-data listing.
 
 ---
 
-## 0. PE import surface (verified, tools/peimports.py)
+## 0. PE import surface (verified, tools/research/peimports.py)
 
 `farcry3_d3d11.exe` imports exactly one function: `RunGame(HINSTANCE, LPCSTR)`
 from `FC3_d3d11.dll`. The whole game is that DLL.
@@ -303,7 +303,7 @@ as flaky vs. environmental (per CURRENT-ISSUES §11.1). Not resolved here.
 
 ## 8. Tooling notes (for reproducibility)
 
-- `tools/fix_rva.py` — authoritative string→RVA map (correct PE section parse).
+- `tools/research/fix_rva.py` — authoritative string→RVA map (correct PE section parse).
 - `tools/ghidra_scan.py` — phases A–D (IAT xrefs, decompile callers, strings,
   float consts). Phase D (`getBytes`) hit a JPype overload bug; A/C landed.
 - `tools/ghidra_phase_e.py` — registry-string → code tracer (manual `.text`/`.rdata`
@@ -344,7 +344,7 @@ That assumption is wrong for the build we run. `farcry3_d3d11.exe` imports **exa
 plus MSVCR100 and nothing else. It never loads `FC3.dll`; that belongs to the DX9 `farcry3.exe`, which
 is also present in `bin/`. **So the input code that runs is in `FC3_d3d11.dll`.**
 
-Reproduce: `python tools/peimports.py <path>/farcry3_d3d11.exe`.
+Reproduce: `python tools/research/peimports.py <path>/farcry3_d3d11.exe`.
 
 The two modules are near-identical builds of the same engine — both import `DirectInput8Create` and
 XInput ordinals 2 and 3, and the input class strings occur with the same counts in each
@@ -381,7 +381,7 @@ Both call sites are the same shape — a single `FF 15` through the IAT, zero th
 | import thunk RVA | `0x208b064` |
 | IAT slot RVA | `0x1bcb020` |
 
-Reproduce: `python tools/peimports.py <path>/FC3.dll --dll dinput8`.
+Reproduce: `python tools/research/peimports.py <path>/FC3.dll --dll dinput8`.
 
 `XINPUT1_3.dll` contributes only ordinals 2 and 3 — `XInputGetState` and `XInputSetState`. So the
 split is: **keyboard and mouse are DirectInput, gamepad is XInput.** Any input suppression that covers
@@ -579,7 +579,7 @@ that a window-proc swallow could be enough — is dead. §9i below shows why.
 
 ### 9i. The input bypass is polling, not messages (verified 2026-12-08)
 
-`tools/peimports.py` (new — parses the PE import directory) enumerates all **622** imports of
+`tools/research/peimports.py` (new — parses the PE import directory) enumerates all **622** imports of
 `FC3_d3d11.dll`. The input-relevant ones, with the corrected IAT addresses:
 
 ```
@@ -758,7 +758,7 @@ exactly why parking the cursor froze the menu pointer and nothing else.
 
 The literals immediately after this vtable are WMI names (`root\cimv2`, `Win32_PnPEntity`), i.e.
 FC3 identifies the mouse by PnP entity rather than by a DirectInput RID — consistent with the
-zero-hit RID byte search in `tools/rid_search.py`.
+zero-hit RID byte search in `tools/research/rid_search.py`.
 
 **The patch** is identical in shape to the keyboard's, and both readings were confirmed before
 writing anything: entry bytes `55 8B EC` (3-byte prologue) and a **single** `ret` with operand

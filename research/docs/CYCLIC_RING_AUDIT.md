@@ -90,7 +90,7 @@ resets: stamps match `expect=[k-1,k-2,k-3]` newest-first and every sampled frame
   correctly excluded, zero `B FAIL` lines over ~7200 resolves.
 - Environment note (not a code defect): this driver rejects `Map` with write access on
   textures (`E_INVALIDARG` for every map type), so the pattern source is written with
-  `UpdateSubresource` (context slot 48, validated with `tools/vtslot.py` against the
+  `UpdateSubresource` (context slot 48, validated with `tools/input/vtslot.py` against the
   file's known anchors 8/14/47); read-side staging maps work, as the production readback
   path already proved.
 

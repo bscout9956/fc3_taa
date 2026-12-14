@@ -20,19 +20,20 @@ If they are comparable, the resolve is not changing the image and the user's
 Each sample is the mean of `--frames` captures rather than a single frame, which cuts
 capture noise so a systematic difference stands out.
 
-Toggling goes through tools/taa_toggle.py's section write, not the F9 key path, so no
+Toggling goes through research/taa_toggle.py's section write, not the F9 key path, so no
 `taa: runtime toggle` log line is emitted. The state is read back after every write.
 """
 
 import argparse
 import ctypes
 import ctypes.wintypes as wt
+import os
 import sys
 import time
 
 import numpy as np
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from taa_toggle import Section  # noqa: E402
 
 user32 = ctypes.windll.user32

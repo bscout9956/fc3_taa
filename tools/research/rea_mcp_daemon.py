@@ -23,7 +23,7 @@ import threading
 import time
 
 NPX = shutil.which("npx") or "npx.cmd"
-MBOX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rea_mbox")
+MBOX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "rea_mbox")
 MBOX = os.path.normpath(MBOX)
 LOG = os.path.join(MBOX, "daemon.log")
 

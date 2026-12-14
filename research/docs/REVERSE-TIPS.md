@@ -3,7 +3,7 @@
 Instructions for a new session that needs to learn something about the game by reading
 its binaries. General method, but aimed at what this project actually needs.
 
-Read `CURRENT-ISSUES.md` and `TAA_MOD_NOTES.md` first — most of the obvious questions
+Read `docs/CURRENT-ISSUES.md` and `TAA_MOD_NOTES.md` first — most of the obvious questions
 are already answered, and re-deriving them is the most common waste of a session.
 
 ---
@@ -35,7 +35,7 @@ started with "does the game jitter the projection before upload?" produced answe
 | `farcry3_d3d11.exe` | 200 KB | thin launcher. Imports only `FC3_d3d11.dll` (`RunGame`). Only strings. |
 
 **Verify the module before spending an analysis on it.** `farcry3_d3d11.exe` imports exactly one game
-module — `python tools/peimports.py <path>/farcry3_d3d11.exe`. A session that assumed "FC3.dll is game
+module — `python tools/research/peimports.py <path>/farcry3_d3d11.exe`. A session that assumed "FC3.dll is game
 logic, FC3_d3d11.dll is the renderer" analysed the wrong 40 MB binary. Both are near-identical engine
 builds, so conclusions transfer *structurally* but **RVAs never do** — they are per-module.
 
@@ -51,14 +51,14 @@ Use forward slashes in REA paths — the daemon passed `Y:/SteamLibrary/...` and
 ## 3. REA (preferred) — the warm daemon
 
 `rea-agents` is an MCP server wrapping Ghidra. The cost that matters is import +
-analysis, which is minutes. The CLI re-imports per command; `tools/rea_mcp_daemon.py`
+analysis, which is minutes. The CLI re-imports per command; `tools/research/rea_mcp_daemon.py`
 exists purely to amortize it — one import serves every query in the session.
 
 ### Starting it
 
 ```bash
 cd /c/vibedev/fc3_taa
-python tools/rea_mcp_daemon.py          # long-running; leave it alone
+python tools/research/rea_mcp_daemon.py          # long-running; leave it alone
 ```
 
 It spawns `npx -y rea-agents@latest --mcp` and talks over a file mailbox in
@@ -74,8 +74,8 @@ Numbering is sequential; the daemon unlinks a `cmd_` when it claims it.
 ### One-shot, for a single query
 
 ```bash
-python tools/rea_mcp_once.py list                    # discover tool names
-python tools/rea_mcp_once.py call <tool> '<json>'
+python tools/research/rea_mcp_once.py list                    # discover tool names
+python tools/research/rea_mcp_once.py call <tool> '<json>'
 ```
 
 The session dies with the process, so anything stateful must go through the daemon.
@@ -157,11 +157,11 @@ These cost real time the first time. Check here before debugging them again.
 **Byte-pattern signatures have already failed on this project.** Do not start there.
 What worked, in order:
 
-1. **Imports.** `python tools/peimports.py` lists the IAT. `UpdateSubresource`, `Map`,
+1. **Imports.** `python tools/research/peimports.py` lists the IAT. `UpdateSubresource`, `Map`,
    `CopyResource` and friends are the handles into the renderer.
 2. **Callers of those imports.** Who calls them is the upload path.
 3. **Strings in `.rdata`.** The engine has a shader-parameter registry with readable
-   names — `CViewportShaderParameterProvider` and friends. `tools/fix_rva.py` is the
+   names — `CViewportShaderParameterProvider` and friends. `tools/research/fix_rva.py` is the
    authoritative string→RVA map (it does a correct PE section parse).
 4. **Registry string → code.** `tools/ghidra_phase_e.py` traces a registry name to its
    constructor/vtable. This is how the camera CB was found.
@@ -193,7 +193,7 @@ with no runtime test is a hypothesis wearing a lab coat.
 
 ## 7. Already established — do not re-derive
 
-From `GHIDRA_FINDINGS.md`, all verified:
+From `docs/GHIDRA_FINDINGS.md`, all verified:
 
 - The camera constant buffer is `CViewportShaderParameterProvider` @ `0x11f698c4`.
 - There is no single camera. The viewport provider holds **scene VP + culling VP**, and
@@ -206,7 +206,7 @@ From `GHIDRA_FINDINGS.md`, all verified:
 - `FC3_d3d11.dll` has no reachable direct call to the CB fill function (§4 of the
   findings) — it goes through the registry/vtable path instead.
 
-### Superseded: do not trust `GHIDRA_FINDINGS.md` §6's FOV reasoning
+### Superseded: do not trust `docs/GHIDRA_FINDINGS.md` §6's FOV reasoning
 
 §6 originally said *"the widest FOV (102.4°) is almost certainly the culling camera"*. That
 inference was **tested and is wrong**, and is now struck through and marked superseded in §6

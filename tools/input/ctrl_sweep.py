@@ -6,15 +6,18 @@ needed: FLAGS_A bit B_TAA=0x1 gates the resolve, B_JITTER=0x400 gates jitter inj
 OFF_HW (f32) is the history weight the resolve reads every frame. Capture is the game window
 via ctrl.grab; the measurement crop is the static gazebo (see CURRENT-ISSUES §3/§4 note).
 
-Usage:  harness/.venv/Scripts/python.exe tools/ctrl_sweep.py --pid P [--crop x0,y0,x1,y1]
+Usage:  harness/.venv/Scripts/python.exe tools/input/ctrl_sweep.py --pid P [--crop x0,y0,x1,y1]
 """
 import argparse
 import ctypes
+import os
 import struct
 import sys
 import time
 
 import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import cfg_knobs
 import ctrl

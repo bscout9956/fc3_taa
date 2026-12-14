@@ -26,7 +26,7 @@ depth, frame pairing); divergence localises the mechanism. `misregister` injects
 constant offset to validate the instrument reproduces the symptom when registration is
 deliberately broken.
 
-Run:  harness/.venv/Scripts/python.exe tools/taa_sim.py
+Run:  harness/.venv/Scripts/python.exe tools/analysis/taa_sim.py
 """
 import sys
 

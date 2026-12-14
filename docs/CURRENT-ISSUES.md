@@ -16,7 +16,7 @@ only, and it supersedes older conclusions where they disagree.
 > Startup seed: `FC3_TAA_JPAT=rook|halton|0|1`. Runtime switch: the HUD's TAA tab
 > carries a "Jitter pattern" combo (next to the Jitter checkbox) and the status
 > strip shows `jpat <name>` on every tab. The `[summary]` line gained `jpat={}`.
-> `tools/cfg_set.py` learned `jpat <rook|halton>` and prints JPAT in `show`.
+> `tools/input/cfg_set.py` learned `jpat <rook|halton>` and prints JPAT in `show`.
 > The shader needed no change — jitter reaches it as the `gJitterCur` uniform.
 > Tests: 4 new unit tests (radical-inverse values, determinism + bounds over
 > 1024 frames, pair distinctness over 4096 frames, rook unchanged) plus a
@@ -539,7 +539,7 @@ only, and it supersedes older conclusions where they disagree.
 > to "does a per-frame full-res scene depth exist at all".** *(Interpretation (a) below
 > is superseded by part 3 — the depth does exist and is written continuously.)*
 >
-> 1. **Disassembly-accurate census of FC3_d3d11.dll** (`tools/ghidra_render2.java`,
+> 1. **Disassembly-accurate census of FC3_d3d11.dll** (`tools/research/ghidra_render2.java`,
 >    Ghidra 12.2, 8.69M instructions; the earlier byte-scan's operand parsing was
 >    broken by the `dword ptr ` prefix — fixed): the renderer calls D3D11 interface
 >    methods **via register-indirect calls** (`CALL EAX` ≈42.7k, `CALL EDX` ≈48.7k)
@@ -610,7 +610,7 @@ only, and it supersedes older conclusions where they disagree.
 >    `D3D11CreateDevice` (all returning already-seen devices); 23 CD detours = 23 proxy
 >    export calls. **No hidden device-creation caller exists.**
 > 4. **Present-time probe** (`[mdpres]`, already existed, marker-gated on
->    SHOWDEPTH>0.5; armed via `tools/cfg_showdepth.py 2`): every 1280x720 depth
+>    SHOWDEPTH>0.5; armed via `tools/input/cfg_showdepth.py 2`): every 1280x720 depth
 >    candidate reads back **uniform at Present time** (mean 0 or 255, distinct=1,
 >    good=false) — the old two-DLL architecture's capture timing is **not** the missing
 >    piece either. `[mdsnap]`/`[omic]` at the OM moment: same, all good=false.
@@ -625,7 +625,7 @@ only, and it supersedes older conclusions where they disagree.
 > slots fire ~0 process-wide (real counters: `note_draw`/`DRAWS_SEEN`), ECL=0.
 > Every usable context in the process is hooked and none of them draws.
 >
-> **Next:** `tools/ghidra_render.java` (headless, FC3_d3d11.dll, -noanalysis):
+> **Next:** `tools/research/ghidra_render.java` (headless, FC3_d3d11.dll, -noanalysis):
 > import xrefs for device acquisition + `.text` byte-scan for
 > `call dword ptr [reg+disp]` vtable calls at slot offsets 0x30/0x34/0x50/0x54/0x84/
 > 0x90/0x98/0x9C/0xA0/0xB0/0xC0/0xD4/0xE8, then decompile the hottest functions.
@@ -1111,7 +1111,7 @@ Two distinct symptoms, and the second one is new and unresolved.
 
 ### 2a (historical). The resolve was a visual no-op (verified, two instruments)
 
-`tools/ab_probe.py`, 10 interleaved on/off cycles, crop 460×270 at (690,390):
+`tools/probes/ab_probe.py`, 10 interleaved on/off cycles, crop 460×270 at (690,390):
 
 | comparison | median \|diff\| | n |
 |---|---|---|
@@ -1177,7 +1177,7 @@ structure that merely shares a size. Recorded as a lead, not a finding.
 | The published camera **is** the camera the scene is rendered with | **NOT established** — this is the open question |
 | The jitter reaches the CB the game draws with | **NOT established** — leading hypothesis for 2a |
 | Reprojection is geometrically correct in production | **NOT established** |
-| The resolved image does not translate | **verified** (0.0000 px on 197/197 pairs, `tools/stability.py`) |
+| The resolved image does not translate | **verified** (0.0000 px on 197/197 pairs, `tools/input/stability.py`) |
 | The user's "whole image jitters with TAA on" | **not reproduced** |
 | `check_reproject.py` validates the engine camera | **NO** — unit test only; its earlier PASS was vacuous and retracted |
 | Sky reprojection works | **unvalidated**, deliberately parked |
@@ -1266,7 +1266,7 @@ tagged `[d3d11.dll]`, resolve/camera lines `[dxgi.dll]`. So a successful patch i
   four offsets. **There is no env override for the amplitude.** If a fresh session wants to crank
   it as an experiment, that constant has to be edited.
 * The patch writes `row0[j] -= jx * r2[j]`, `row1[j] -= jy * r2[j]`, where `r2 = -R_row2`.
-  Sign is **settled, not arbitrary**: `tools/jitter_check.py` measures `-jx` reprojecting to
+  Sign is **settled, not arbitrary**: `tools/probes/jitter_check.py` measures `-jx` reprojecting to
   3.6e-15 and `+jx` to 2.3e-3 (≈ three pixels of smear at 1280 wide).
 * The resolve receives `jitter_cur` from `PresentMatrices`. **`gJitterPrev` stays zero** — the
   shader assumes the offset is already baked into the projection (`taa_resolve.hlsl:218`). So if
@@ -2210,7 +2210,7 @@ comment, not a defect. Game closed after the run.
 
 ## 2026-12-10 — §3/§4 mechanism: the accumulate is an inherent low-pass; misregistration is not the dominant cause
 
-**Offline simulator.** `tools/taa_sim.py` + `tools/taa_diag.py` reproduce the resolve's
+**Offline simulator.** `tools/analysis/taa_sim.py` + `tools/analysis/taa_diag.py` reproduce the resolve's
 recurrence exactly as the shader writes it (`taa_resolve.hlsl:486-524`): EMA blend
 `lerp(cur, clamp(hist), hw)`, 3x3 current-frame clamp, linear history sampling at
 `p + Δ_k`, `Δ_k = J_{k-1} - J_k` (the same reprojected position `ClassifyReason` produces for
@@ -2250,7 +2250,7 @@ hw sweep jitter-ON (total). Controls are the next step; the fix follows from the
 
 ### Control results (2026-12-10, in-game, pid 8108, gazebo crop 500,250,700,370)
 
-Night scene, single 27 s session (`tools/ctrl_sweep.py`), so all numbers are internally
+Night scene, single 27 s session (`tools/input/ctrl_sweep.py`), so all numbers are internally
 consistent. **Caveat: FC3 has a day/night cycle — absolute gradient energies are valid only
 within one short window; do not compare across runs separated by minutes.** The shape
 signatures below are scene-robust.
@@ -2411,7 +2411,7 @@ the environment — pre-existing label, not fixed.
 `cfg::cam_watch()` = `flag(B_CAM)`, seeded `env_ne0("FC3_TAA_CAM", false)`, so `note()` never runs:
 `taa: cam ... watch=false valid=0 decodes=0`, and the resolve logs `mode=off` with no VP to
 reproject through. The first ctrl_sweep of the session measured the raw frame (grad flat ~4.8,
-MAD ~0) — invalid. Enabling B_CAM live (`tools/cfg_knobs.py --flags 0x100` on section
+MAD ~0) — invalid. Enabling B_CAM live (`tools/input/cfg_knobs.py --flags 0x100` on section
 `Local\FC3TAA_Cfg`) starts the decode within a frame (`decodes` climbing 59k→297k,
 `camframe=822/821 cur/prev`, `stale=no`, `patch=ok:3369`, full pos/fwd/yaw/pitch), `upload_params`
 then sets `p.resolve[3]=1.0` and the temporal path is live. Session 54 armed decode via

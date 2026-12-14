@@ -49,14 +49,17 @@ your test run proved nothing.
 
 - `taaproxy/` — the mod itself, written in Rust.
 - `tools/` — build script, game launcher, and a small automation harness used
-  to drive the game for testing (`fc3_ctl.py`).
+  to drive the game for testing (`fc3_ctl.py`), plus purpose subfolders:
+  `probes/` (capture/measurement probes), `analysis/` (log and image analysis),
+  `input/` (input/cfg automation), `research/` (PE/Ghidra helpers).
+- `docs/` — technical notes from the reverse-engineering work (see "More detail").
 - `harness/` — the Python environment the tooling scripts run in.
-- `research/` — reverse-engineering notes from figuring out the game's
-  rendering pipeline.
-- `logs/` and `evidence/` — runtime logs and saved screenshots from testing.
+- `research/` — reverse-engineering notes and legacy Ghidra scripts.
+- `logs/` and `evidence/` — runtime logs and saved screenshots from testing
+  (`evidence/INDEX.md` indexes the saved artifacts).
 
 ## More detail
 
 - `AGENTS.md` — development rules and notes on the mod's internals.
-- `GHIDRA_FINDINGS.md`, `REFACTOR.md`, `CURRENT-ISSUES.md` — deeper technical
-  notes from the reverse-engineering work.
+- `docs/GHIDRA_FINDINGS.md`, `docs/REFACTOR.md`, `docs/CURRENT-ISSUES.md` — deeper
+  technical notes from the reverse-engineering work.
