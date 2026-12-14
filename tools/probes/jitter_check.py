@@ -12,7 +12,7 @@ to row 0 moves clip.x by A * (R_row2 . (world - pos)) = A * z_view = -A * w, whi
 ndc.x by -A. The shader inverts +jx, so A must be -jx. This script measures both signs
 rather than asserting either, because the derivation is easy to get backwards.
 
-Run:  harness/.venv/Scripts/python.exe tools/jitter_check.py
+Run:  harness/.venv/Scripts/python.exe tools/probes/jitter_check.py
 """
 import sys
 

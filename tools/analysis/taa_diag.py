@@ -5,7 +5,7 @@ Two questions the first run raised:
      ghosted copy (registration)?  -> frequency sweep + image diff.
   2. Does the feedback of the accumulated output cause it, or the sampling?  -> oracle.
 
-Run:  harness/.venv/Scripts/python.exe tools/taa_diag.py
+Run:  harness/.venv/Scripts/python.exe tools/analysis/taa_diag.py
 """
 import numpy as np
 

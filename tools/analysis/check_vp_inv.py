@@ -18,7 +18,7 @@ compares the result against numpy.linalg.inv(VP). If the two agree to float epsi
 real captured payloads, the shortcut is sound; a mismatch means the closed form is wrong
 and the general inverse is needed instead.
 
-Usage: python tools/check_vp_inv.py LOG 0xADDR [--m11-sign -1] [--limit N]
+Usage: python tools/analysis/check_vp_inv.py LOG 0xADDR [--m11-sign -1] [--limit N]
 """
 import sys
 

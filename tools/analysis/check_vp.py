@@ -18,7 +18,7 @@ decoded row is right, up and forward, and the sign of m11 -- because every sign 
 satisfies these invariants. That is settled by rendering: a wrong sign smears, a right
 one does not.
 
-Usage: python tools/check_vp.py LOG 0xADDR [--m11-sign -1] [--limit N]
+Usage: python tools/analysis/check_vp.py LOG 0xADDR [--m11-sign -1] [--limit N]
 """
 import math
 import re

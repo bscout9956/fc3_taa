@@ -8,7 +8,7 @@ Status: **complete** — code-level audit, in-game verification, and committed
 defaults all done. Rev 2 (2026-12-09): §3/§4 mechanism revised after operator
 evidence that the game's FXAA was already off. Rev 3 (2026-12-09, branch
 `reaudit-no-dxvk`): re-audit after DXVK removal — see §9. This file supersedes nothing; where it disagrees with
-`CURRENT-ISSUES.md`, the code citations here are current
+`docs/CURRENT-ISSUES.md`, the code citations here are current
 as of build `9387b0e182ece86cc30c51f792b0b8be` (deployed on all five paths:
 `smoketest_bin/d3d11.dll`, `smoketest_bin/dxgi.dll`, game `bin/d3d11.dll`,
 game `bin/dxgi.dll`, plus the build artifact — all five md5s verified equal).
@@ -51,7 +51,7 @@ Position-W slider read 0.000 regardless of the cfg default, verified in-game by
 - `inv(V)` is handed to the shader separately instead of `inv(VP)` because
   `cond(VP)` measures 4.4e7 (zn=0.1, zf≈7993) — float32 `inv(VP)` leaves a 0.26
   residual even computed in float64 (camera.rs:743-748, checked by
-  `tools/check_vp_inv.py`). Sound reasoning.
+  `tools/analysis/check_vp_inv.py`). Sound reasoning.
 - Live verification from the last run's log: `vp*pos=(0, ~0, -0.0998, 0)` — the
   camera origin lands on the principal point one near-plane unit down the axis,
   as the identity requires. Camera is live and fresh: `pubframe` tracks `nxt`,
@@ -120,7 +120,7 @@ Readings:
 
 **Revision (2026-12-09, operator evidence):** the original root-cause claim — that
 the frames being averaged are the game's *post-FXAA* output and FXAA's per-phase
-edge response supplies the phase variation (`GHIDRA_FINDINGS.md` Q3) — is refuted.
+edge response supplies the phase variation (`docs/GHIDRA_FINDINGS.md` Q3) — is refuted.
 The operator verified FXAA was already off in the game profile (PostFX low forces
 `FXAALevel="0"`; forcing it off again changed nothing visually, and the image looks
 sharp either way). The measurements above therefore stand as observations about the
@@ -162,7 +162,7 @@ removes `jitter_cur` and reprojects through jitter-baked `vp_prev`, so the maths
 self-consistent (verified in code: `build_vp` bakes jitter, `CAM_PREV` stores the
 jittered `cur`, decode reads pre-patch bytes). Yet jitter is visible all over.
 
-**Measurement (2026-12-09, static interior scene, 6-frame bursts via `tools/cap_rect.py`,
+**Measurement (2026-12-09, static interior scene, 6-frame bursts via `tools/input/cap_rect.py`,
 inter-frame mean absolute difference over consecutive pairs):**
 
 | region | jitter ON (`burst_jit1`) | jitter OFF (`burst_jit0`) |
@@ -517,7 +517,7 @@ The validity mask covers the far mountain ridges only sparsely above the horizon
 they ordinary geometry the captured attachment fails to carry, or a separate backdrop
 that needs its own reprojection domain? The vision API was down this session, so every
 image measurement is numeric (numpy/PIL over `cap_rect.py` captures); three night-spawn
-runs, horizon in view. TAA was armed mid-run with `tools/cfg_set.py setbits 1` — note
+runs, horizon in view. TAA was armed mid-run with `tools/input/cfg_set.py setbits 1` — note
 `cfg_knobs.py` fails with err 5 because it omits `restype=c_void_p` and truncates the
 64-bit section handle; `cfg_set.py` sets the signatures correctly.
 
@@ -589,4 +589,4 @@ mode 1 grayscale depth (achromatic 0.95); mode 2 validity mask (magenta sky 51% 
 geometry 41%); mode 4 linearised grayscale (blue 0); mode 5 reason map — **camera-dependent
 mix**, reproduced as red R_PREVW 51% + cyan R_PREVSKY 41% across two runs (a one-off manual
 capture showed green R_ACCEPT 39%). Pinned structurally, not by exact ratios; see
-CURRENT-ISSUES.md §17 for the stale-camera connection.
+docs/CURRENT-ISSUES.md §17 for the stale-camera connection.

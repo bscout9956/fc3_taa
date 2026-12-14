@@ -23,7 +23,7 @@
 `tools/fc3_ctl.py` is the one entry point for launching, inspecting and navigating the
 game. Do not reach for the older per-purpose scripts (`input.ps1`, `hold_key.ps1`,
 `click_at.ps1`, `ui_click.py`, `get_in_game.py`, `menu_probe.py`, `menu_sweep.py`,
-`taa_toggle.py`) — they are inventoried in `INPUT_INVENTORY.md` and `fc3_ctl.py`
+`taa_toggle.py`) — they are inventoried in `docs/INPUT_INVENTORY.md` and `fc3_ctl.py`
 supersedes them.
 
 Canonical run, from a clean process:

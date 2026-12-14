@@ -6,10 +6,10 @@ are MIDL output: each COM interface gets a `typedef struct IXxxVtbl { BEGIN_INTE
 <one function pointer per line> ... }` whose member order IS the vtable order.
 That is authoritative -- far better than recalling slot numbers.
 
-Usage: python tools/vtslot.py <header.d>... -- <InterfaceName>...
+Usage: python tools/input/vtslot.py <header.d>... -- <InterfaceName>...
        (interfaces default to all Vtbl structs whose name matches)
 
-Simpler form:  python tools/vtslot.py d3d11.h ID3D11DeviceContext ID3D11Device
+Simpler form:  python tools/input/vtslot.py d3d11.h ID3D11DeviceContext ID3D11Device
 """
 import re
 import sys

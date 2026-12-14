@@ -33,7 +33,7 @@ It is a **mathematical unit test**, not a verification of the game's camera. Thr
 A further trap this script once fell into: it prints PASS with every figure at 0.000e+00
 when no payload was examined at all. It now counts what it tested and fails on zero.
 
-Usage: python tools/check_reproject.py LOG 0xADDR [--m11-sign -1] [--limit N]
+Usage: python tools/analysis/check_reproject.py LOG 0xADDR [--m11-sign -1] [--limit N]
 """
 import struct
 import sys

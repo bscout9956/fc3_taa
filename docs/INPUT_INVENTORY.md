@@ -75,7 +75,7 @@ From `GHIDRA_FINDINGS.md` §9 and `CURRENT-ISSUES.md` §"input leak" (both verif
   both claims are recorded; menu_sweep.py exists to settle modes empirically. Treat
   mouse-as-click-path as *unresolved*, SendInput as *verified*.
 
-### tools/look_around.py — camera drive
+### tools/probes/look_around.py — camera drive
 - Relative (non-absolute) SendInput mouse moves — absolute coords are ignored by a
   captured mouse — plus held scancode keys (w/a/s/d/shift/ctrl/space) in batches.
 - Verified to change the view matrix (cbuffer contents differ frame to frame).

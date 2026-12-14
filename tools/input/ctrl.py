@@ -27,8 +27,8 @@ import time
 import numpy as np
 from PIL import Image, ImageGrab
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fc3_ctl  # noqa: E402  (sibling; get_hwnd/focus)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fc3_ctl  # noqa: E402  (tools/ root; get_hwnd/focus)
 
 user32 = fc3_ctl.user32
 
