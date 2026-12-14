@@ -23,7 +23,7 @@ use crate::hooks::{
 };
 use crate::{
     camera, cap_clear, cap_clear_set, cb_note_bind, cb_seen, cfg, cl, clt, crashlog, gamestate,
-    hud, Ptr, region_readable, res_byte_width, taa, LAST_DSV, HRESULT,
+    hud, vq_calls, Ptr, region_readable, res_byte_width, taa, LAST_DSV, HRESULT,
 };
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -43,6 +43,14 @@ pub(crate) fn stage_present_us() -> u64 { STAGE_PRESENT_US.load(Ordering::Relaxe
 /// Unmaps skipped because the recorded width exceeds the readable mapping (stale
 /// `res_byte_width` cache after resource-address reuse).
 static BADMAP_N: AtomicU32 = AtomicU32::new(0);
+
+// VirtualQuery measurement for docs/UNMAP_VQ_OPT.md §5: `region_readable`
+// invocations from `thunk_unmap`, and the VQ iterations those invocations
+// consumed (the delta of `vq_calls()` around the check). Reported by the
+// 20 000-Unmap heartbeat below; the counts are the before/after evidence that
+// the narrowing actually removed VirtualQuery work from the hot path.
+static UNMAP_VQ_CHECKS: AtomicU64 = AtomicU64::new(0);
+static UNMAP_VQ_CALLS: AtomicU64 = AtomicU64::new(0);
 
 static DSVCREATE_LOGGED: AtomicU32 = AtomicU32::new(0);
 static GETIMM_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -417,6 +425,16 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
         && PROBE_SCAN.fetch_add(1, Ordering::Relaxed).is_multiple_of(20000)
     {
         unsafe { probe_persistent() };
+        // docs/UNMAP_VQ_OPT.md §5 heartbeat: Unmap-path check count, the VQ
+        // iterations those checks consumed, and the process-wide total (which
+        // also includes probe_persistent and the taa.rs readback probes).
+        let checks = UNMAP_VQ_CHECKS.load(Ordering::Relaxed);
+        let vqs = UNMAP_VQ_CALLS.load(Ordering::Relaxed);
+        log::info!(
+            "vq: unmap_checks={checks} unmap_vq={vqs} total_vq={} avg_regions_per_check={:.2}",
+            vq_calls(),
+            if checks > 0 { vqs as f64 / checks as f64 } else { 0.0 }
+        );
     }
     if cfg::diag() && camera::watch_enabled() {
         unsafe { ml_unmap(p_resource as usize) };
@@ -453,7 +471,11 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // real mapping can be smaller than w. Reading off its end is
                     // a 0xc0000005, so check the pages before any read touches
                     // them (see region_readable).
-                    if region_readable(r.data.0 as usize, w) {
+                    let vq0 = vq_calls();
+                    let readable = region_readable(r.data.0 as usize, w);
+                    UNMAP_VQ_CHECKS.fetch_add(1, Ordering::Relaxed);
+                    UNMAP_VQ_CALLS.fetch_add(vq_calls().wrapping_sub(vq0), Ordering::Relaxed);
+                    if readable {
                     // The width histogram shows 896-byte shader-bound buffers mapped and
                     // unmapped in-world — the camera's own size — while the decode counter
                     // stays frozen. So they arrive and are rejected. `note()` logs a
