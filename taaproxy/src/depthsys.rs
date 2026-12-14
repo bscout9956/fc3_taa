@@ -2,16 +2,22 @@
 //! Stage 3 adds the `CandidateRegistry` (identity + ownership, §7 stage-3 row):
 //! structural `CandidateId`s with per-device generations, owned references,
 //! Release-as-soft-state, policy eviction, and binding-driven discovery.
+//! Stage 4 adds the `CaptureManager` (§7 stage-4 row, §1.6 budget, §1.7 K1):
+//! the one capture mechanism — async GPU-to-GPU copy at OM unbind into a
+//! budgeted slot pool, with `CaptureRecord` bookkeeping.
 //!
 //! Spec: `docs/depth_architecture_review/REDESIGN_SPEC.md` Rev. 4.3, §7 stage 1
 //! ("Device/context ownership + investigation ... no behavior change"), §1.2
 //! (central owner), §6.2 (V1/V2/V3/V5/V9/V10 agenda).
 //!
-//! Observation-only by construction: nothing in this module decides capture,
-//! selection, validation, or publication, and it issues no GPU commands except
-//! the one read-only `ID3D11Multithread::GetMultithreadProtected()` query at
-//! device creation (V9, §6.2). The census aggregates hook-site thread and
-//! context identities into log lines; it never feeds policy.
+//! Observation-only by construction outside the `CaptureManager`: nothing in
+//! this module decides selection, validation, or publication, and the census
+//! issues no GPU commands; the only GPU work is the `CaptureManager`'s proven
+//! OM-unbind copy (K1) and the read-only
+//! `ID3D11Multithread::GetMultithreadProtected()` query at device creation
+//! (V9, §6.2). The census
+//! aggregates hook-site thread and context identities into log lines; it never
+//! feeds policy.
 //!
 //! Census evidence classes per spec §10: V1/V8 context identity and V10
 //! issuance-thread facts are reported as measured-or-inconclusive; the engine's
@@ -21,11 +27,14 @@
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use crate::taa::{
-    qi, release, Guid, SyncPtr, Tex2DDesc, TexGetDescFn, IID_ID3D11_TEXTURE2D,
-    TEX_GET_DESC, DSV_GET_RESOURCE, BIND_DEPTH_STENCIL,
+    qi, release, vt, Guid, SyncPtr, Tex2DDesc, TexGetDescFn, IID_ID3D11_TEXTURE2D,
+    TEX_GET_DESC, DSV_GET_RESOURCE, BIND_DEPTH_STENCIL, CreateTexture2DFn, CreateSrvFn,
+    SrvDesc, CopyResourceFn, CTX_COPY_RESOURCE, DEV_CREATE_TEXTURE2D, DEV_CREATE_SRV,
+    SRV_DIM_TEXTURE2D, FMT_R24G8_TYPELESS, FMT_R24_UNORM_X8_TYPELESS, BIND_SHADER_RESOURCE,
+    USAGE_DEFAULT,
 };
 
 // ---------------------------------------------------------------------------
@@ -357,6 +366,17 @@ pub fn is_candidate(addr: usize) -> bool {
     match CANDIDATES.lock() {
         Ok(map) => map.contains_key(&addr),
         Err(_) => false,
+    }
+}
+
+/// The structural identity of the candidate registered at an address handle
+/// (§1.3), or `None` when the registry does not know the source. Stamped into
+/// every `CaptureRecord` so capture provenance is identity-based, not pointer-
+/// based (§1.3 adjustment C).
+pub fn candidate_id(addr: usize) -> Option<CandidateId> {
+    match CANDIDATES.lock() {
+        Ok(map) => map.get(&addr).map(|c| c.id),
+        Err(_) => None,
     }
 }
 
@@ -739,6 +759,294 @@ fn log_once_not_tex() {
 }
 
 // ---------------------------------------------------------------------------
+// CaptureManager (stage 4: spec §7 stage-4 row, §1.6 budget, §1.7 K1).
+//
+// The one capture mechanism: the async GPU-to-GPU copy at the OM-unbind
+// moment (K1, F5/s73–s74), issued on the hook's own context, enqueue-only,
+// outside every lock (§1.1 principle 6: nothing in the design blocks a hooked
+// thread on the GPU). Slots live in a budgeted pool (§1.6): allocated once
+// per size and never resized (kills the 377-recreation churn, REVIEW.md §5.2),
+// accounted in exact logical bytes against the 83,886,080-byte ceiling; a
+// request that would exceed it is skipped and logged, never partially
+// satisfied (§1.6 exhaustion rules).
+//
+// Stage-4 scope, documented deviations:
+// - The acquisition trigger stays marker-gated in `taa::snapshot_tex` (user
+//   decision 2026-12-14, mechanism-only reading of stage 4): normal mode
+//   stays no-depth until the stage-5 selector lands.
+// - One slot per exact (w,h) stands in for §1.6's per-class K counts: FC3
+//   captures a single size (the back buffer), and the byte ceiling enforces
+//   the budget across whatever sizes appear.
+// - Slot consumer refcounts and the §1.6 state machine (PendingValidation /
+//   Published) arrive with stages 5–6; slots here live for the process.
+// - `CaptureRecord.slot_tex` stands in for the spec's `CaptureSlotId` until
+//   the pool identity lands; `src_candidate` carries the §1.3
+//   `source_generation` provenance when the registry knows the source.
+// ---------------------------------------------------------------------------
+
+/// §1.6 enforcement ceiling for the proxy depth system's own logical GPU
+/// allocations (worst-case accounting 81,108,992 B → ceiling 80 MiB, leaving
+/// headroom for metadata-scale objects that are reported, not budgeted).
+pub const CAPTURE_BUDGET_BYTES: u64 = 83_886_080;
+
+/// §1.6 accounting basis: exact logical texture size at 4 bytes/pixel for the
+/// typeless capture format (D24S8/R24G8 stored as 32 bits/pixel).
+pub fn slot_bytes(w: u32, h: u32) -> u64 {
+    u64::from(w) * u64::from(h) * 4
+}
+
+/// §1.3 `CaptureRecord`: what was copied, when, into which slot, on which
+/// context. Recorded per capture; the freshness consumers read the record's
+/// own frame (§1.5 rule 5 — never a (w,h)-keyed stamp another resource can
+/// inherit).
+#[derive(Clone, Copy)]
+pub struct CaptureRecord {
+    pub frame: u64,
+    pub src: usize,
+    pub src_candidate: Option<CandidateId>,
+    pub slot_tex: usize,
+    pub size: (u32, u32),
+    pub ctx: usize,
+}
+
+struct CaptureSlot {
+    tex: SyncPtr,
+    srv: SyncPtr,
+}
+
+#[derive(Default)]
+struct CapturePool {
+    slots: std::collections::HashMap<(u32, u32), CaptureSlot>,
+    records: std::collections::HashMap<(u32, u32), CaptureRecord>,
+    /// Size of the most recent successful capture.
+    latest: Option<(u32, u32)>,
+    used_bytes: u64,
+    captures: u64,
+    skipped: u64,
+}
+
+static POOL: LazyLock<Mutex<CapturePool>> = LazyLock::new(|| Mutex::new(CapturePool::default()));
+
+static CAP_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static CAP_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static CAP_BUDGET_LOGGED: AtomicU32 = AtomicU32::new(0);
+static CAP_SRC_LAST: AtomicU64 = AtomicU64::new(0);
+static CAP_LOG_TICK: AtomicU32 = AtomicU32::new(0);
+
+fn pool_lock() -> std::sync::MutexGuard<'static, CapturePool> {
+    POOL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The single capture mechanism (§2.1 `capture_depth` REPLACED row): ensure
+/// the budgeted slot for (w,h), then issue the GPU-to-GPU copy on the hook's
+/// own context — enqueue-only, outside all locks, ordered ahead of any
+/// subsequent engine work on that context by G2 (§1.7's load-bearing
+/// property: all GPU work is enqueued before the original OM call executes).
+///
+/// Returns the `CaptureRecord` on success; `None` on a null device/context,
+/// a failed slot creation, or budget exhaustion (each logged per the §1.6
+/// skip rules — nothing here ever evicts or unreferences a live slot).
+///
+/// # Safety
+/// `ctx` must be a live device context and `tex` a valid, live
+/// `ID3D11Texture2D`; null arguments skip and log.
+pub unsafe fn capture(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) -> Option<CaptureRecord> {
+    let dev = crate::DEVICE.load(Ordering::Relaxed);
+    if dev.is_null() || ctx.is_null() {
+        if CAP_NULL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
+            log::info!("taa: [capture] skipped: dev={dev:p} ctx={ctx:p}");
+        }
+        return None;
+    }
+    let (slot_tex, slot_srv) = ensure_slot(dev, w, h)?;
+    let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
+    // Crashlog: the capture's source attachment and destination slot.
+    crate::cl!("capture src={:p} dst={:p} {}x{} ctx={:p}", tex, slot_tex as *mut c_void, w, h, ctx);
+    f_copy(ctx, slot_tex as *mut c_void, tex);
+    let record = CaptureRecord {
+        frame: crate::taa::resolves_now(),
+        src: tex as usize,
+        src_candidate: candidate_id(tex as usize),
+        slot_tex,
+        size: (w, h),
+        ctx: ctx as usize,
+    };
+    note_capture(record, slot_srv);
+    Some(record)
+}
+
+/// §1.6 pool allocation: one slot per size, allocated once and never resized.
+/// The budget gate runs before any allocation; device calls run outside the
+/// pool lock (they re-enter the hooked `CreateTexture2D`/`CreateSRV` thunks,
+/// which take other locks).
+unsafe fn ensure_slot(dev: *mut c_void, w: u32, h: u32) -> Option<(usize, usize)> {
+    if let Some(p) = slot_ptrs(w, h) {
+        return Some(p);
+    }
+    {
+        let mut pool = pool_lock();
+        let bytes = slot_bytes(w, h);
+        if pool.used_bytes + bytes > CAPTURE_BUDGET_BYTES {
+            pool.skipped += 1;
+            let k = CAP_BUDGET_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if k < 8 {
+                log::info!(
+                    "taa: [capstats] budget: {w}x{h} slot ({bytes} B) would exceed the {CAPTURE_BUDGET_BYTES} B ceiling — capture skipped (§1.6 exhaustion: skip, never partially satisfied)"
+                );
+            }
+            return None;
+        }
+    }
+    let (tex, srv) = create_slot(dev, w, h)?;
+    let mut pool = pool_lock();
+    if let Some(s) = pool.slots.get(&(w, h)) {
+        // Lost a race with another thread's slot for the same size: release
+        // ours (SyncPtr is a Copy holder — it never releases on drop) and use
+        // theirs.
+        release(tex);
+        release(srv);
+        return Some((s.tex.0 as usize, s.srv.0 as usize));
+    }
+    pool.used_bytes += slot_bytes(w, h);
+    pool.slots.insert((w, h), CaptureSlot { tex: SyncPtr(tex), srv: SyncPtr(srv) });
+    log::info!("taa: [capture] {w}x{h} depth capture ready");
+    Some((tex as usize, srv as usize))
+}
+
+/// The slot's texture/SRV pointers for a size, or `None` when no slot exists.
+pub fn slot_ptrs(w: u32, h: u32) -> Option<(usize, usize)> {
+    match POOL.lock() {
+        Ok(pool) => pool
+            .slots
+            .get(&(w, h))
+            .map(|s| (s.tex.0 as usize, s.srv.0 as usize)),
+        Err(_) => None,
+    }
+}
+
+/// Same typeless format as the source, so `CopyResource` is a same-format
+/// copy, with the SRV in the compatible view format (the arrangement the
+/// proven F5 path has used since the capture-PoC era).
+unsafe fn create_slot(dev: *mut c_void, w: u32, h: u32) -> Option<(*mut c_void, *mut c_void)> {
+    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+    let desc = Tex2DDesc {
+        width: w,
+        height: h,
+        mip_levels: 1,
+        array_size: 1,
+        format: FMT_R24G8_TYPELESS,
+        sample_count: 1,
+        sample_quality: 0,
+        usage: USAGE_DEFAULT,
+        bind_flags: BIND_SHADER_RESOURCE,
+        cpu_access_flags: 0,
+        misc_flags: 0,
+    };
+    let mut new_tex = std::ptr::null_mut();
+    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
+    crate::cl!("capture CreateTexture2D hr={:#x} tex={:p} {}x{} fmt={}", hr, new_tex, w, h, desc.format);
+    if hr != 0 || new_tex.is_null() {
+        log::info!("taa: [capture] CreateTexture2D hr={hr:#x}");
+        if CAP_FAIL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
+            log::info!("taa: [capture] setup failed; depth stays unavailable");
+        }
+        return None;
+    }
+
+    let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
+    let sdesc = SrvDesc {
+        format: FMT_R24_UNORM_X8_TYPELESS,
+        view_dimension: SRV_DIM_TEXTURE2D,
+        most_detailed_mip: 0,
+        mip_levels: u32::MAX,
+        ..Default::default()
+    };
+    let mut srv = std::ptr::null_mut();
+    let hr2 = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
+    crate::cl!("capture CreateSRV hr={:#x} srv={:p} tex={:p}", hr2, srv, new_tex);
+    if hr2 != 0 || srv.is_null() {
+        log::info!("taa: [capture] CreateSRV hr={hr2:#x}");
+        release(new_tex);
+        if CAP_FAIL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
+            log::info!("taa: [capture] setup failed; depth stays unavailable");
+        }
+        return None;
+    }
+    Some((new_tex, srv))
+}
+
+/// Record bookkeeping + the `[capture]`/`[capstats]` vocabulary (§5.2). The
+/// `[capture]` provenance line keeps the established rate limit: emitted on a
+/// source change (an attachment swap) or every 120th capture (a refresh
+/// heartbeat). `[capstats]` is the §5.2 pool-statistics census (stage 4:
+/// slots, logical bytes against the ceiling, capture/skip counts; slot
+/// refcounts arrive with the stage-5/6 pool state machine).
+fn note_capture(record: CaptureRecord, slot_srv: usize) {
+    let (ticks, slots, bytes, captures, skipped) = {
+        let mut pool = pool_lock();
+        pool.records.insert(record.size, record);
+        pool.latest = Some(record.size);
+        pool.captures += 1;
+        (pool.captures, pool.slots.len(), pool.used_bytes, pool.captures, pool.skipped)
+    };
+    let src_u64 = record.src as u64;
+    let prev = CAP_SRC_LAST.swap(src_u64, Ordering::Relaxed);
+    let n = CAP_LOG_TICK.fetch_add(1, Ordering::Relaxed);
+    if prev != src_u64 || n.is_multiple_of(120) {
+        // §5.2: the line carries the candidate identity and issuing context
+        // alongside the pointer provenance it replaces.
+        log::info!(
+            "taa: [capture] frame={} copy{} src={:p} -> slot dst={:p} srv={:p} {}x{} CAPTURE_SRC={:x} cand={} ctx={:p}",
+            record.frame,
+            if prev == src_u64 { "" } else { " (source change)" },
+            record.src as *mut c_void,
+            record.slot_tex as *mut c_void,
+            slot_srv as *mut c_void,
+            record.size.0,
+            record.size.1,
+            src_u64,
+            record.src_candidate.map_or_else(|| "-".to_string(), |c| c.key()),
+            record.ctx as *mut c_void,
+        );
+    }
+    if ticks.is_multiple_of(120) {
+        log::info!(
+            "taa: [capstats] frame={} slots={} bytes={}/{} budget captures={} skipped={}",
+            record.frame, slots, bytes, CAPTURE_BUDGET_BYTES, captures, skipped
+        );
+    }
+}
+
+/// The most recent capture's slot: (tex, srv, w, h), or `None` when nothing
+/// has been captured yet. The resolve consumers read this instead of the
+/// deleted `CAPTURE_TEX/SRV/W/H` borrowed-alias group (§2.1: the non-atomic
+/// alias group ceases to exist).
+pub fn latest_slot() -> Option<(usize, usize, u32, u32)> {
+    let pool = pool_lock();
+    let size = pool.latest?;
+    let s = pool.slots.get(&size)?;
+    Some((s.tex.0 as usize, s.srv.0 as usize, size.0, size.1))
+}
+
+/// The frame of the last capture recorded for a size — the per-capture
+/// freshness source (§1.5 rule 5), replacing the deleted (w,h)-keyed
+/// `CAP_WRITTEN_FRAME` stamp map.
+pub fn last_capture_frame(w: u32, h: u32) -> Option<u64> {
+    pool_lock().records.get(&(w, h)).map(|r| r.frame)
+}
+
+/// The full record for a size (provenance fields for the `[ndbind]` census).
+pub fn capture_record(w: u32, h: u32) -> Option<CaptureRecord> {
+    pool_lock().records.get(&(w, h)).copied()
+}
+
+/// §1.5 freshness semantics: the capture's own frame within a window of "now",
+/// with wrapping arithmetic (the resolve counter is a u32 that wraps).
+pub fn capture_fresh(frame: u64, now: u64, window: u32) -> bool {
+    now.wrapping_sub(frame) < u64::from(window)
+}
+
+// ---------------------------------------------------------------------------
 // Observation census (spec §6.2 V1/V3/V10; E1/E3).
 // ---------------------------------------------------------------------------
 
@@ -993,5 +1301,35 @@ mod tests {
         assert_eq!(store.map.len(), DSV_VIEW_CAP);
         assert_eq!(released.len(), 5, "the five oldest entries were evicted one at a time");
         assert!(!store.map.contains_key(&0), "FIFO order: oldest first");
+    }
+
+    // --- Stage 4 capture-pool mechanics (pure, no COM — the readiness rule) ---
+
+    #[test]
+    fn slot_bytes_match_the_spec_accounting() {
+        // §1.6: D24S8/R24G8 typeless stored at 32 bits/pixel.
+        assert_eq!(slot_bytes(2560, 1440), 14_745_600);
+        assert_eq!(slot_bytes(1280, 720), 3_686_400);
+        assert_eq!(slot_bytes(640, 360), 921_600);
+        assert_eq!(slot_bytes(0, 0), 0);
+    }
+
+    #[test]
+    fn budget_ceiling_is_the_spec_value_and_the_reference_pool_fits() {
+        assert_eq!(CAPTURE_BUDGET_BYTES, 83_886_080);
+        // §1.6 reference pool: 1x1440p + 3x720p + 2x360p = 27,648,000 B.
+        let pool = slot_bytes(2560, 1440) + 3 * slot_bytes(1280, 720) + 2 * slot_bytes(640, 360);
+        assert_eq!(pool, 27_648_000);
+        assert!(pool < CAPTURE_BUDGET_BYTES);
+        // A sixth full-res slot would blow the ceiling: the gate skips it.
+        assert!(6 * slot_bytes(2560, 1440) > CAPTURE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn freshness_uses_wrapping_arithmetic() {
+        assert!(capture_fresh(100, 150, 240));
+        assert!(!capture_fresh(100, 340, 240), "exactly at the window edge is stale");
+        assert!(capture_fresh(100, 339, 240));
+        assert!(capture_fresh(u64::MAX - 5, 4, 240), "the u32 counter wraps");
     }
 }

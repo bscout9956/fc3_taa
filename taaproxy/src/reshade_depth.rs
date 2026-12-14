@@ -27,17 +27,18 @@
 //     tracking per context pointer instead of per command queue, and
 //     `ExecuteCommandList` merges the recorded list's state into the context.
 //   - `DepthCopyBeforeClears` (ReShade's backup-copy feature, a config option
-//     there) is ON for this port: FC3 clears its scene depth a second time
-//     after the scene has written to it, so a live read at present time would
-//     see cleared depth. The backup texture is created when a resource is first
-//     selected and copied from at every depth-affecting clear, exactly like
-//     ReShade's `on_clear_depth_impl` copy path.
+//     there) is NOT ported: stage 4 of the depth rewrite (REDESIGN_SPEC §2.2
+//     `on_clear` row) deletes the per-clear backup copy — clears are recorded
+//     as observations only, and the proxy's own CaptureManager holds the one
+//     proven acquisition mechanism (K1, OM-unbind async copy). The tracker
+//     samples the live depth-stencil for its migration-period diagnostics.
 //   - Multisampled depth-stencils are recorded but never selected: this port
 //     has no depth-resolve capability path (ReShade gates on
 //     `device_caps::resolve_depth_stencil`).
 //   - The backup-reuse and delayed-destruction logic of
-//     `track_depth_stencil_for_backup` is reduced to create-once-per-resource;
-//     the proxy holds owned references and evicts bounded registries instead.
+//     `track_depth_stencil_for_backup` is not ported at all (stage 4 removed
+//     the backup copy; see above); the proxy holds owned references and evicts
+//     bounded registries instead.
 //   - The aspect-ratio heuristic is ReShade's default (`similar_aspect_ratio`);
 //     the resolution-multiples and exact-match variants and the clear-index
 //     override config are not ported.
@@ -55,7 +56,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::taa::{
     qi, release, vt, CreateSrvFn, IID_ID3D11_RESOURCE, SRV_DIM_TEXTURE2D, SrvDesc, SyncPtr,
-    Tex2DDesc, CTX_COPY_RESOURCE, DEV_CREATE_SRV, DEV_CREATE_TEXTURE2D,
+    Tex2DDesc, DEV_CREATE_SRV,
 };
 
 // ---------------------------------------------------------------------------
@@ -283,13 +284,6 @@ struct DepthStencilResource {
     held: SyncPtr,
 }
 
-/// Backup texture for `DepthCopyBeforeClears` (generic_depth_device_data's
-/// depth_stencil_backups entry, reduced to create-once-per-resource).
-struct Backup {
-    depth: usize,
-    backup_tex: SyncPtr,
-}
-
 #[derive(Clone)]
 struct StateTracking {
     current_viewport: Viewport,
@@ -356,7 +350,6 @@ struct DeviceData {
     /// capacity are reused; entries not used in the current frame are evicted
     /// at commit time.
     agg: HashMap<usize, DepthStencilFrameStats>,
-    backups: Vec<Backup>,
     /// Currently selected depth-stencil resource (0 = none) and its SRV.
     selected: usize,
     selected_srv: SyncPtr,
@@ -385,7 +378,6 @@ fn device_data() -> &'static Mutex<DeviceData> {
             dsv_to_resource: HashMap::new(),
             contexts: HashMap::new(),
             agg: HashMap::new(),
-            backups: Vec::new(),
             selected: 0,
             selected_srv: SyncPtr(std::ptr::null_mut()),
             selected_sample: SyncPtr(std::ptr::null_mut()),
@@ -395,11 +387,6 @@ fn device_data() -> &'static Mutex<DeviceData> {
         })
     })
 }
-
-type CreateTex2DFn = unsafe extern "system" fn(
-    *mut c_void, *const Tex2DDesc, *const c_void, *mut *mut c_void,
-) -> i32;
-type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
 
 // ---------------------------------------------------------------------------
 // Event entry points. Every one is gated on the switch by its caller in
@@ -604,11 +591,10 @@ pub unsafe fn on_viewport(ctx: *mut c_void, width: u32, height: u32) {
         .current_viewport = Viewport { width, height };
 }
 
-/// ReShade's `on_clear_depth_stencil` plus the `on_clear_depth_impl` backup
-/// copy (`DepthCopyBeforeClears`, enabled for this FC3 port): queue a copy of
-/// the depth-stencil into its backup texture before the clear executes. The
-/// copy is queued on the context before the native clear call, so GPU order is
-/// copy-then-clear and the backup holds the written depth.
+/// ReShade's `on_clear_depth_stencil`, demoted to observation (stage 4,
+/// REDESIGN_SPEC §2.2 `on_clear` row): the per-clear backup copy is deleted —
+/// clears are recorded as clear observations only. The proxy's capture
+/// mechanism (K1, OM-unbind) is the sole acquisition path.
 ///
 /// # Safety
 /// `ctx` and `dsv` must be valid, live objects; `dsv` may be null.
@@ -639,22 +625,10 @@ pub unsafe fn on_clear(ctx: *mut c_void, dsv: *mut c_void, clear_flags: u32, dep
     let current_stats = stats.current;
     stats.current = DrawStats::default();
 
-    let backup_idx = d.backups.iter().position(|b| b.depth == tex);
-    let do_copy = backup_idx.is_some();
-    if do_copy {
-        let info = &d.resources[&tex];
-        let backup = d.backups[backup_idx.unwrap()].backup_tex.0;
-        let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-        f_copy(ctx, backup, info.held.0);
-        stats.copied_during_frame = true;
-        if current_stats.better_than(&state.best_copy_stats) {
-            state.best_copy_stats = current_stats;
-        }
-    }
     stats.clears.push(ClearStats {
         stats: current_stats,
         op: ClearOp::ClearDepthStencilView,
-        copied_during_frame: do_copy,
+        copied_during_frame: false,
     });
     // Reversed-depth detection (ReShade: a clear value other than 1.0).
     if depth != 1.0 {
@@ -697,7 +671,7 @@ pub unsafe fn on_execute_command_list(dst: *mut c_void, src: *mut c_void) {
 /// # Safety
 /// `dev`, `ctx` and the swapchain-derived `bw`/`bh` must be valid as used by the
 /// caller's resolve path.
-pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
+pub unsafe fn run(dev: *mut c_void, _ctx: *mut c_void, bw: u32, bh: u32) {
     if dev.is_null() {
         return;
     }
@@ -835,15 +809,14 @@ pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
         let info = &d.resources[&tex];
         let stats = &info.last_frame_stats;
         let changed = d.selected != tex;
-        let need_backup = !d.backups.iter().any(|b| b.depth == tex);
         let srv_pubbed = !changed && !d.selected_srv.0.is_null();
         // What the selection needs outside the lock: the live texture (owned
-        // reference kept valid by the registry), its descriptor, and the
-        // existing backup texture when there is one.
+        // reference kept valid by the registry) and its descriptor. Stage 4:
+        // the backup texture is gone (§2.2 `on_clear` row) — the tracker
+        // samples the live depth-stencil.
         let plan = SelectionPlan {
             tex,
             live: info.held.0,
-            backup: d.backups.iter().find(|b| b.depth == tex).map(|b| b.backup_tex.0),
             width: info.desc.width,
             height: info.desc.height,
             typeless_format: info.desc.typeless_format,
@@ -856,7 +829,6 @@ pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
             reversed: stats.reversed_clear_value,
             frame: d.frame_index,
             changed,
-            need_backup,
             srv_pubbed,
         };
         d.selected = tex;
@@ -864,9 +836,9 @@ pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
     };
 
     let SelectionPlan {
-        tex, live, mut backup, width, height, typeless_format, orig_format,
+        tex, live, width, height, typeless_format, orig_format,
         draws, drawcalls_indirect, vertices, binds, copied_during_frame, reversed,
-        frame, changed, need_backup, srv_pubbed,
+        frame, changed, srv_pubbed,
     } = plan;
 
     if changed {
@@ -882,37 +854,10 @@ pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
     // Phase 2 (unlocked): device calls. The tracker lock must not be held here —
     // the native CreateTexture2D/CreateShaderResourceView re-enter the hooked
     // thunks, which take the same lock.
-    if need_backup {
-        let info_desc = BackupDesc { width, height, format: typeless_format };
-        match create_backup(dev, &info_desc) {
-            Some(b) => {
-                let held = qi(b, &IID_ID3D11_RESOURCE);
-                device_data().lock().unwrap().backups.push(Backup {
-                    depth: tex,
-                    backup_tex: SyncPtr(if held.is_null() { b } else { held }),
-                });
-                backup = Some(b);
-            }
-            None => log::info!("reshade-depth: failed to create backup depth texture"),
-        }
-    }
-
-    // Sample source: the backup texture when one exists (it holds the
-    // pre-clear copy), otherwise the live depth-stencil.
-    let sample = backup.unwrap_or(live);
+    // Sample source: the live depth-stencil (stage 4: the backup texture and
+    // its copies are deleted — REDESIGN_SPEC §2.2 `on_clear` row).
+    let sample = live;
     let srv_format = format_to_default_typed(typeless_format);
-
-    // Fallback copy when this frame had no clear-time copy yet (ReShade's
-    // `copied_during_frame` check in `on_begin_render_effects`): copy the live
-    // depth-stencil into the backup. At present time the live depth is already
-    // cleared in FC3, so this mostly matters for the bootstrap frame before any
-    // backup existed.
-    if let Some(b) = backup {
-        if !copied_during_frame && !ctx.is_null() && b != live {
-            let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-            f_copy(ctx, b, live);
-        }
-    }
 
     if srv_pubbed {
         return; // SRV already published for this selection.
@@ -964,7 +909,6 @@ pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
 struct SelectionPlan {
     tex: usize,
     live: *mut c_void,
-    backup: Option<*mut c_void>,
     width: u32,
     height: u32,
     typeless_format: u32,
@@ -978,42 +922,5 @@ struct SelectionPlan {
     reversed: bool,
     frame: u64,
     changed: bool,
-    need_backup: bool,
     srv_pubbed: bool,
-}
-
-struct BackupDesc {
-    width: u32,
-    height: u32,
-    format: u32,
-}
-
-/// `track_depth_stencil_for_backup`, D3D11 branch: a single-sample, typeless,
-/// shader-resource texture matching the depth-stencil's dimensions, used as the
-/// copy target for pre-clear backups.
-///
-/// # Safety
-/// `dev` must be a valid, live `ID3D11Device`.
-unsafe fn create_backup(dev: *mut c_void, d: &BackupDesc) -> Option<*mut c_void> {
-    let desc = Tex2DDesc {
-        width: d.width,
-        height: d.height,
-        mip_levels: 1,
-        array_size: 1,
-        format: d.format,
-        sample_count: 1,
-        sample_quality: 0,
-        usage: 0, // D3D11_USAGE_DEFAULT: copyable, no CPU access needed.
-        bind_flags: BIND_SHADER_RESOURCE,
-        cpu_access_flags: 0,
-        misc_flags: 0,
-    };
-    let f: CreateTex2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
-    let mut tex = std::ptr::null_mut();
-    let hr = f(dev, &raw const desc, std::ptr::null(), &raw mut tex);
-    if hr != 0 || tex.is_null() {
-        None
-    } else {
-        Some(tex)
-    }
 }

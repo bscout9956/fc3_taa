@@ -25,8 +25,6 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use crate::{cl};
-
 // Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
 #[allow(clippy::upper_case_acronyms)]
 type HRESULT = i32;
@@ -143,19 +141,19 @@ const FMT_UNKNOWN: u32 = 0;
 // The SRV-compatible view format for a typeless D24S8 resource. D24_UNORM_S8_UINT
 // itself is *not* a shader-resource format, so probing it never works; this is the
 // one that does when the game created the buffer typeless.
-const FMT_R24_UNORM_X8_TYPELESS: u32 = 46;
+pub(crate) const FMT_R24_UNORM_X8_TYPELESS: u32 = 46;
 /// The typeless shape the game's depth-stencil textures are actually created in.
-const FMT_R24G8_TYPELESS: u32 = 44;
+pub(crate) const FMT_R24G8_TYPELESS: u32 = 44;
 // shared/dxgiformat.h:29 — 16, not 10 (10 is R16G16B16A16_FLOAT).
 
 // um/d3d11.h:1226 enum D3D11_BIND_FLAG
-const BIND_SHADER_RESOURCE: u32 = 0x8;
+pub(crate) const BIND_SHADER_RESOURCE: u32 = 0x8;
 pub(crate) const BIND_RENDER_TARGET: u32 = 0x20;
 pub(crate) const BIND_DEPTH_STENCIL: u32 = 0x40;
 const BIND_CONSTANT_BUFFER: u32 = 0x4;
 
 // um/d3d11.h:1217 enum D3D11_USAGE
-const USAGE_DEFAULT: u32 = 0;
+pub(crate) const USAGE_DEFAULT: u32 = 0;
 const USAGE_DYNAMIC: u32 = 2;
 const USAGE_STAGING: u32 = 3;
 
@@ -653,6 +651,12 @@ static FRAME_N: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn current_frame() -> u64 {
     u64::from(FRAME_N.load(Ordering::Relaxed))
 }
+
+/// The resolve counter the depth system's capture records and freshness checks
+/// stamp with (§3.1: the frame counter the depth system reads, never writes).
+pub(crate) fn resolves_now() -> u64 {
+    u64::from(RESOLVES.load(Ordering::Relaxed))
+}
 /// View-projections of frames k-1, k-2, k-3 (transposed, ready to upload), newest first.
 /// `OnceLock`<Mutex<..>> matches the owned-static pattern used elsewhere in this file; rustc 1.96
 /// rejects a `LazyLock` static initializer for this nested-array type.
@@ -739,201 +743,15 @@ static DEV_CTX_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CLEAR_NO_RES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CLEAR_NOT_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-// The persistent depth capture the resolve actually reads.
-//
-// The engine clears the scene depth twice per frame and only the second clear's
-// pre-state holds it, so the copy has to be issued inside the clear hook — by the
-// time Present runs the buffer has been wiped. Same typeless format as the source,
-// so CopyResource is a same-format copy, with an SRV in the compatible view format.
-static CAPTURE_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static CAPTURE_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static CAPTURE_W: AtomicU32 = AtomicU32::new(0);
-static CAPTURE_H: AtomicU32 = AtomicU32::new(0);
-static CAPTURE_SRC: AtomicU64 = AtomicU64::new(0);
-static CAPTURE_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
-static CAPTURE_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
-static CAPTURE_LOGGED: AtomicU32 = AtomicU32::new(0);
-static CAP_SRC_LAST: AtomicU64 = AtomicU64::new(0);
+// Stage 4 (§2.1 `CAPTURE_TEX/SRV/W/H/SRC` REPLACED row): the borrowed-alias
+// capture group, the per-(w,h) `CAPTURES` slot map, the write-only `CAPTURED`
+// flag and the (w,h)-keyed `CAP_WRITTEN_FRAME` stamp are gone. The capture
+// state lives in `depthsys::CaptureManager` — budgeted slot pool, per-capture
+// `CaptureRecord`s (§1.3), and the consumers below read it directly.
 
-/// One capture slot per attachment size. The rebind snapshots alternate between
-/// sizes constantly, and a single capture texture was released and recreated on
-/// every change: the log filled with "capture ready" lines and each copy chased a
-/// target the next snapshot was about to throw away. The map owns the references
-/// for the lifetime of the process; `CAPTURE_TEX/SRV/W/H` describe the slot that was
-/// captured most recently and are borrowed aliases into it.
-struct CaptureSlot {
-    tex: SyncPtr,
-    srv: SyncPtr,
-}
-static CAPTURES: OnceLock<Mutex<std::collections::HashMap<(u32, u32), CaptureSlot>>> =
-    OnceLock::new();
 /// Diagnostic cap for the unconditional per-clear log in `note_clear_dsv`: a silent
 /// gate miss and a hook that never fires must be distinguishable from the log alone.
 static CLEAR_CALL_LOGGED: AtomicU32 = AtomicU32::new(0);
-/// Set once a capture has been issued for the frame now being presented, and cleared
-/// by `on_present`. Without it the resolve would quietly consume the previous frame's
-/// depth, which reprojects against the wrong camera and presents as a subtle
-/// smearing bug rather than as a missing capture.
-static CAPTURED: AtomicU32 = AtomicU32::new(0);
-
-/// Record a texture the game created with the depth-stencil bind flag. Called from
-/// the `ID3D11Device::CreateTexture2D` thunk in the parent module.
-///
-/// A depth texture is only readable as an SRV if it was created TYPELESS, so the
-/// format is logged rather than assumed; we keep the most recent single-sample
-/// candidate and let the depth gate find out whether it works.
-/// Snapshot depth immediately before the game clears it.
-///
-/// Every present-time probe found the depth resources uniform. That establishes the
-/// depth is gone by the time Present runs; it does not establish that it was never
-/// alive. On the immediate context a copy issued here is ordered ahead of the clear,
-/// so the staging copy keeps whatever the scene draws wrote even after the original
-/// is cleared.
-///
-/// The DSV arrives as the clear's own argument, so the target is known without a
-/// binding hook — there is no `OMSetDepthStencilView` in D3D11 to hook, and
-/// `OMGetDepthStencilState` returns the state object rather than the view.
-///
-/// `GetResource` and `QueryInterface` each `AddRef`, so both owned references are held by
-/// guards and released on every path out of this function.
-/// Create the GPU-resident depth capture and its SRV, once, at back-buffer size.
-unsafe fn ensure_capture(dev: *mut c_void, w: u32, h: u32) -> bool {
-    {
-        let slots = CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-        if slots.lock().unwrap().contains_key(&(w, h)) {
-            return true;
-        }
-    }
-
-    let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
-    let desc = Tex2DDesc {
-        width: w,
-        height: h,
-        mip_levels: 1,
-        array_size: 1,
-        format: FMT_R24G8_TYPELESS,
-        sample_count: 1,
-        sample_quality: 0,
-        usage: USAGE_DEFAULT,
-        bind_flags: BIND_SHADER_RESOURCE,
-        cpu_access_flags: 0,
-        misc_flags: 0,
-    };
-    let mut new_tex = std::ptr::null_mut();
-    let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
-    cl!("capture CreateTexture2D hr={:#x} tex={:p} {}x{} fmt={}", hr, new_tex, w, h, desc.format);
-    if hr != 0 || new_tex.is_null() {
-        log::info!("taa: [capture] CreateTexture2D hr={}", hr_name(hr));
-        return false;
-    }
-
-    let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
-    let sdesc = SrvDesc {
-        format: FMT_R24_UNORM_X8_TYPELESS,
-        view_dimension: SRV_DIM_TEXTURE2D,
-        most_detailed_mip: 0,
-        mip_levels: u32::MAX,
-        ..Default::default()
-    };
-    let mut srv = std::ptr::null_mut();
-    let hr2 = fsrv(dev, new_tex, &raw const sdesc, &raw mut srv);
-    cl!("capture CreateSRV hr={:#x} srv={:p} tex={:p}", hr2, srv, new_tex);
-    if hr2 != 0 || srv.is_null() {
-        log::info!("taa: [capture] CreateSRV hr={}", hr_name(hr2));
-        release(new_tex);
-        return false;
-    }
-
-    {
-        let mut slots =
-            CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
-        slots.insert((w, h), CaptureSlot { tex: SyncPtr(new_tex), srv: SyncPtr(srv) });
-    }
-    // Borrowed aliases for the slot captured most recently; the map owns both.
-    CAPTURE_TEX.store(new_tex, Ordering::Relaxed);
-    CAPTURE_SRV.store(srv, Ordering::Relaxed);
-    CAPTURE_W.store(w, Ordering::Relaxed);
-    CAPTURE_H.store(h, Ordering::Relaxed);
-    log::info!("taa: [capture] {w}x{h} depth capture ready");
-    true
-}
-
-/// Copy the scene depth into the capture, ordered ahead of the clear that is about
-/// to destroy it. No mapping, no readback, no CPU work: the copy is queued on the
-/// same immediate context and therefore lands before the clear.
-unsafe fn capture_depth(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) {
-    let dev = crate::DEVICE.load(Ordering::Relaxed);
-    if dev.is_null() || ctx.is_null() {
-        if CAPTURE_NULL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
-            log::info!(
-                "taa: [capture] skipped: dev={dev:p} ctx={ctx:p}"
-            );
-        }
-        return;
-    }
-    if !ensure_capture(dev, w, h) {
-        if CAPTURE_FAIL_LOGGED.swap(1, Ordering::Relaxed) == 0 {
-            log::info!("taa: [capture] setup failed; depth stays unavailable");
-        }
-        return;
-    }
-    // The slot for this size, not whichever size was created last: with a per-size
-    // cache those diverge, and copying into the wrong one silently mislabels the
-    // capture the resolve goes on to read.
-    let (slot_tex, slot_srv) = {
-        let slots = CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-        match slots.lock().unwrap().get(&(w, h)) {
-            Some(s) => (s.tex.0, s.srv.0),
-            None => return,
-        }
-    };
-    let f_copy: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
-    // Crashlog: the capture's source attachment and destination slot.
-    cl!("capture src={:p} dst={:p} {}x{} ctx={:p}", tex, slot_tex, w, h, ctx);
-    f_copy(ctx, slot_tex, tex);
-    CAPTURE_TEX.store(slot_tex, Ordering::Relaxed);
-    // A-E trace: capture executions while a depth marker is up, so "the marker
-    // refreshes the snapshot" is observable rather than inferred.
-    if marker_depth_mode() {
-        let t = MDCAP_TICK.fetch_add(1, Ordering::Relaxed);
-        if t.is_multiple_of(120) {
-            let n = RESOLVES.load(Ordering::Relaxed);
-            log::info!(
-                "taa: [mdcap] frame={n} src={tex:p} dst={slot_tex:p} {w}x{h}"
-            );
-        }
-    }
-    // Keep the borrowed SRV alias in step with the copied texture. ensure_capture only
-    // stores CAPTURE_SRV when the slot is first created, so a later re-copy of a
-    // different size would otherwise leave CAPTURE_SRV viewing a stale slot.
-    CAPTURE_SRV.store(slot_srv, Ordering::Relaxed);
-    CAPTURE_W.store(w, Ordering::Relaxed);
-    CAPTURE_H.store(h, Ordering::Relaxed);
-    CAPTURE_SRC.store(tex as usize as u64, Ordering::Relaxed);
-    // Per-capture provenance: the source pointer, the slot it was copied into,
-    // the slot's SRV, and the frame the copy landed on. Captures fire on every
-    // proven acquisition event, so the line is rate-limited:
-    // emitted on a source change (an attachment swap) or every 120th capture
-    // (a refresh heartbeat). Replaces the old one-shot "first copy issued" line,
-    // which could not show refreshes or source swaps.
-    let src_u64 = tex as usize as u64;
-    let prev = CAP_SRC_LAST.swap(src_u64, Ordering::Relaxed);
-    let tick = CAPTURE_LOGGED.fetch_add(1, Ordering::Relaxed);
-    if prev != src_u64 || tick.is_multiple_of(120) {
-        log::info!(
-            "taa: [capture] frame={} copy{} src={:p} -> slot dst={:p} srv={:p} {}x{} CAPTURE_SRC={:x}",
-            RESOLVES.load(Ordering::Relaxed),
-            if prev != src_u64 { " (source change)" } else { "" },
-            tex,
-            slot_tex,
-            slot_srv,
-            w,
-            h,
-            src_u64
-        );
-    }
-    CAPTURED.store(1, Ordering::Relaxed);
-}
 
 #[allow(dead_code)]  // stage 2: capture-attempt path removed; [snap] vocabulary kept for stage 4/6 observation
 static SNAP_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -979,12 +797,11 @@ const OMIC_FRAME_SPACING: u32 = 2;
 /// texture -> frame of its last [omic] census line.
 static OMIC_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 
-/// Per-size frame stamp of the last *written* capture, used by the marker bind
-/// to prefer a fresh full-res depth view over a stale one.
-static CAP_WRITTEN_FRAME: OnceLock<Mutex<std::collections::HashMap<(u32, u32), u32>>> =
-    OnceLock::new();
+/// Stage 4 (§3.1 `CAP_WRITTEN_FRAME` DELETE row): the (w,h)-keyed freshness
+/// stamp map is gone — freshness is the capture record's own frame
+/// (§1.5 rule 5), read from `depthsys::last_capture_frame`.
 /// A back-buffer-sized capture counts as fresh for the marker bind this many
-/// resolved frames after its last written capture.
+/// resolved frames after its last capture.
 const CAP_FRESH_FRAMES: u32 = 240;
 
 #[allow(dead_code)]  // stage 2: verdict input removed; rank mechanism retained until stage 5
@@ -1188,31 +1005,36 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     if d.width == 0 || d.height == 0 {
         return;
     }
-    // Marker-mode full-res capture (integrated from the earlier capture-PoC run s73): copy
-    // the back-buffer-sized depth candidate at EVERY unbind, persistent, with no
-    // content verdict and no sync on this path. The s73 run proved the unbind
-    // moment is the phase that lands inside the engine's written window — the
-    // async CopyResource queued here reads fresh scene depth continuously in-world
-    // (distinct ~77k, full-scene range), while the synchronous probes read cleared. The
-    // stamp marks the capture fresh for the marker bind, which then prefers the
-    // full-res slot ("capture_full") over the half-res fallback. This is the
-    // experimentally proven acquisition path (K1, F5/s73–s74) and the only
-    // capture that remains after stage 2 removed the verdict-gated path;
-    // marker mode is HUD-gated (showdepth), so normal resolves pay nothing.
+    // The one capture mechanism (stage 4, §2.1 `capture_depth` REPLACED row):
+    // the async GPU-to-GPU copy at the OM-unbind moment (K1, F5/s73–s74) runs
+    // through `depthsys::CaptureManager` — budgeted slot pool (§1.6),
+    // `CaptureRecord` bookkeeping (§1.3), single `[capture]`/`[capstats]`
+    // vocabulary (§5.2). The trigger stays marker-gated per the stage-4
+    // mechanism-only decision (user decision 2026-12-14); normal mode stays
+    // no-depth until the stage-5 selector lands. The freshness stamp that
+    // lived here is gone: freshness is the record's own frame (§1.5 rule 5),
+    // read back through `depthsys::last_capture_frame`.
     if marker_depth_mode() && src == "om" {
         let bw = BACK_W.load(Ordering::Relaxed);
         let bh = BACK_H.load(Ordering::Relaxed);
         if bw != 0 && d.width == bw && d.height == bh && is_depth_candidate(tex) {
-            capture_depth(ctx, tex, d.width, d.height);
-            let now = RESOLVES.load(Ordering::Relaxed);
-            let mut m = CAP_WRITTEN_FRAME
-                .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-                .lock()
-                .unwrap();
-            if m.len() < 16 {
-                m.insert((d.width, d.height), now);
+            if let Some(record) = crate::depthsys::capture(ctx, tex, d.width, d.height) {
+                // A-E trace: capture executions while a depth marker is up, so
+                // "the marker refreshes the snapshot" is observable rather than
+                // inferred.
+                let t = MDCAP_TICK.fetch_add(1, Ordering::Relaxed);
+                if t.is_multiple_of(120) {
+                    let n = RESOLVES.load(Ordering::Relaxed);
+                    log::info!(
+                        "taa: [mdcap] frame={} src={:p} dst={:p} {}x{}",
+                        n,
+                        tex,
+                        record.slot_tex as *mut c_void,
+                        d.width,
+                        d.height
+                    );
+                }
             }
-            drop(m);
             return;
         }
     }
@@ -1220,9 +1042,9 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     // readbacks (`REDESIGN_SPEC` §7). Without content validation there is no
     // decide-before-copy input, and capturing every unbind would restore the
     // cleared-overwrites defect the verdict gate existed to prevent — so the
-    // proven async capture above is the only capture until stage 4 unifies the
-    // mechanism. What remains here is observation: the per-context activity
-    // census, marker-gated.
+    // proven async capture above is the only capture until stage 5's selector
+    // decides issuance policy. What remains here is observation: the per-context
+    // activity census, marker-gated.
     if marker_depth_mode() {
         let t = MDSNAP_TICK.fetch_add(1, Ordering::Relaxed);
         // Per-context activity summary: which contexts issue OM state changes and
@@ -1288,16 +1110,10 @@ pub unsafe fn note_clear_dsv(ctx: *mut c_void, dsv: *mut c_void) {
         );
     }
 
-    // Production path. Only a typeless, single-sample, back-buffer-sized depth
-    // texture can serve as a reprojection source, so everything else is ignored
-    // rather than copied into the capture.
-    if desc.sample_count == 1
-        && desc.format == FMT_R24G8_TYPELESS
-        && desc.width == BACK_W.load(Ordering::Relaxed)
-        && desc.height == BACK_H.load(Ordering::Relaxed)
-    {
-        capture_depth(ctx, tex, desc.width, desc.height);
-    }
+    // Stage 4 (§2.1 `note_clear_dsv` KEEP-AS-OBSERVATION row): the clear hook
+    // records clear observations only — its capture trigger is gone. The one
+    // capture mechanism fires at the OM-unbind moment (K1), and the phase model
+    // this hook feeds stays observation data.
 }
 
 ///
@@ -2875,29 +2691,23 @@ unsafe fn bind_resolve_shaders(ctx: *mut c_void, vs: *mut c_void, ps: *mut c_voi
 
 static NDBIND_TICK: AtomicU32 = AtomicU32::new(0);
 
-/// The normal-mode depth input: the most recent proxy capture, returned only
-/// while its size carries a written-validation stamp inside CAP_FRESH_FRAMES.
-/// Null when no validated capture is fresh — the caller then runs the no-depth
-/// permutation instead of binding anything at t2. The stamp is written only on
-/// captures whose source was proven written, so a cleared or undecided capture
-/// can never pass as validated, and freshness is the capture's own refresh
-/// history (the stamp moves with every re-copy), not the age of the source
-/// verdict. The slot's source identity travels with it: CAPTURE_SRC/CAPTURES
-/// are updated by the same capture_depth call that refreshes the slot.
+/// The normal-mode depth input: the most recent proxy capture from the
+/// `CaptureManager`'s pool, returned only while its own capture record is fresh
+/// within `CAP_FRESH_FRAMES` (§1.5 rule 5: freshness is the capture's frame,
+/// never a (w,h)-keyed stamp another resource can inherit). Null when no
+/// capture is fresh — the caller then runs the no-depth permutation instead of
+/// binding anything at t2. Stage 4: the source is `depthsys`' pool + records;
+/// the deleted `CAPTURE_SRV`/`CAPTURE_W/H` alias group and `CAP_WRITTEN_FRAME`
+/// stamp are replaced by `latest_slot`/`last_capture_frame`.
 fn fresh_capture_srv() -> *mut c_void {
-    let cap = CAPTURE_SRV.load(Ordering::Relaxed);
-    if cap.is_null() {
+    let Some((_, srv, w, h)) = crate::depthsys::latest_slot() else {
         return std::ptr::null_mut();
-    }
-    let w = CAPTURE_W.load(Ordering::Relaxed);
-    let h = CAPTURE_H.load(Ordering::Relaxed);
-    let now = RESOLVES.load(Ordering::Relaxed);
-    let fresh = CAP_WRITTEN_FRAME
-        .get()
-        .and_then(|m| m.lock().unwrap().get(&(w, h)).copied())
-        .is_some_and(|s| now.wrapping_sub(s) < CAP_FRESH_FRAMES);
+    };
+    let now = resolves_now();
+    let fresh = crate::depthsys::last_capture_frame(w, h)
+        .is_some_and(|s| crate::depthsys::capture_fresh(s, now, CAP_FRESH_FRAMES));
     if fresh {
-        cap
+        srv as *mut c_void
     } else {
         std::ptr::null_mut()
     }
@@ -2941,51 +2751,49 @@ unsafe fn bind_resolve_srvs(
     if use_depth {
         // Marker modes present a live depth view. DEPTH_SRV is a one-time probe and can
         // hold a stale attachment (the probe ran before any capture existed); the
-        // per-frame capture - refreshed by the marker-mode capture gate - is the fresh
-        // source and wins at any size while a marker is up. Normal resolves keep
+        // capture-manager slot - refreshed by the marker-mode capture gate - is the
+        // fresh source and wins at any size while a marker is up. Normal resolves keep
         // DEPTH_SRV untouched.
         let mut depth = DEPTH_SRV.load(Ordering::Relaxed);
         let mut origin = "depthsrv";
         let mut full_fresh = false;
+        // Stage 4: the pool's most recent capture replaces the deleted
+        // CAPTURE_SRV/CAPTURE_W/H borrowed-alias group (§2.1).
+        let latest = crate::depthsys::latest_slot();
         if marker_depth_mode() {
             // The live capture beats the one-time probe whenever it exists, at any
             // size: in the merged build the probe latches an attachment the engine
             // leaves cleared in-world, while the written scene depth is a half-res
             // field. Back-buffer-sized captures still win by the rank gate upstream,
             // so this only relaxes the size veto for the diagnostic.
-            let cap = CAPTURE_SRV.load(Ordering::Relaxed);
-            if !cap.is_null() {
-                depth = cap;
+            if let Some((_, srv, _, _)) = latest {
+                depth = srv as *mut c_void;
                 origin = "capture";
             }
-            // Prefer a freshly written back-buffer-sized capture: the marker view
+            // Prefer a freshly captured back-buffer-sized view: the marker view
             // should show the full-res scene depth while it is live, and fall back
             // to the most recent capture (e.g. the half-res field) when the
-            // full-res one has gone stale. The stamp is written only on captures
-            // whose source was proven written, so a cleared first capture can never
-            // pose as fresh.
+            // full-res one has gone stale. Freshness is the capture record's own
+            // frame (§1.5 rule 5) — the deleted stamp could not be inherited by a
+            // (w,h) match from another source.
             let bw = BACK_W.load(Ordering::Relaxed);
             let bh = BACK_H.load(Ordering::Relaxed);
             if bw != 0 {
-                let now = RESOLVES.load(Ordering::Relaxed);
-                full_fresh = CAP_WRITTEN_FRAME
-                    .get()
-                    .and_then(|m| m.lock().unwrap().get(&(bw, bh)).copied())
-                    .is_some_and(|s| now.wrapping_sub(s) < CAP_FRESH_FRAMES);
+                let now = resolves_now();
+                full_fresh = crate::depthsys::last_capture_frame(bw, bh)
+                    .is_some_and(|s| crate::depthsys::capture_fresh(s, now, CAP_FRESH_FRAMES));
                 if full_fresh {
-                    if let Some(slots) = CAPTURES.get() {
-                        if let Some(slot) = slots.lock().unwrap().get(&(bw, bh)) {
-                            depth = slot.srv.0;
-                            origin = "capture_full";
-                        }
+                    if let Some((_, srv)) = crate::depthsys::slot_ptrs(bw, bh) {
+                        depth = srv as *mut c_void;
+                        origin = "capture_full";
                     }
                 }
             }
         } else {
-            // Normal mode: bind only the freshly validated capture the caller
-            // picked. The tracker's DEPTH_SRV is never a depth input here. The
-            // caller gated use_depth on this same pick (fresh_capture_srv), so
-            // it is non-null whenever the depth variant is active.
+            // Normal mode: bind only the fresh capture the caller picked. The
+            // tracker's DEPTH_SRV is never a depth input here. The caller gated
+            // use_depth on this same pick (fresh_capture_srv), so it is non-null
+            // whenever the depth variant is active.
             depth = normal_depth;
             origin = "capture";
         }
@@ -2996,14 +2804,15 @@ unsafe fn bind_resolve_srvs(
         if marker_depth_mode() {
             let n = RESOLVES.load(Ordering::Relaxed);
             if n.is_multiple_of(120) {
-                let cap = CAPTURE_SRV.load(Ordering::Relaxed);
+                let (cap, cw, ch) =
+                    latest.map_or((0usize, 0u32, 0u32), |(_t, s, w, h)| (s, w, h));
                 log::info!(
                     "taa: [mdbind] frame={n} bound={:p} origin={} cap={:p} ({}x{}) depsrv={:p} back={}x{} full_fresh={}",
                     depth,
                     origin,
-                    cap,
-                    CAPTURE_W.load(Ordering::Relaxed),
-                    CAPTURE_H.load(Ordering::Relaxed),
+                    cap as *mut c_void,
+                    cw,
+                    ch,
                     DEPTH_SRV.load(Ordering::Relaxed),
                     BACK_W.load(Ordering::Relaxed),
                     BACK_H.load(Ordering::Relaxed),
@@ -3013,26 +2822,22 @@ unsafe fn bind_resolve_srvs(
         } else {
             // Normal-mode proof of what the depth variant actually binds: every
             // 120 resolved frames, the slot SRV, its size, the capture source
-            // pointer and the validation stamp's age. DEPTH_SRV is logged only
+            // provenance and the capture record's age. DEPTH_SRV is logged only
             // to show it is NOT the bound input.
             let t = NDBIND_TICK.fetch_add(1, Ordering::Relaxed);
             if t.is_multiple_of(120) {
                 let n = RESOLVES.load(Ordering::Relaxed);
-                let (cw, ch) = (
-                    CAPTURE_W.load(Ordering::Relaxed),
-                    CAPTURE_H.load(Ordering::Relaxed),
-                );
-                let age = CAP_WRITTEN_FRAME
-                    .get()
-                    .and_then(|m| m.lock().unwrap().get(&(cw, ch)).copied())
-                    .map(|s| n.wrapping_sub(s));
+                let (cw, ch) = latest.map_or((0, 0), |(_, _, w, h)| (w, h));
+                let rec = crate::depthsys::capture_record(cw, ch);
+                let src = rec.map_or(0u64, |r| r.src as u64);
+                let age = rec.map(|r| u64::from(n).wrapping_sub(r.frame));
                 log::info!(
                     "taa: [ndbind] frame={n} bound={:p} origin={} cap={}x{} CAPTURE_SRC={:x} stamp_age={:?} depsrv_not_bound={:p}",
                     depth,
                     origin,
                     cw,
                     ch,
-                    CAPTURE_SRC.load(Ordering::Relaxed),
+                    src,
                     age,
                     DEPTH_SRV.load(Ordering::Relaxed),
                 );
@@ -3337,9 +3142,6 @@ unsafe fn report_camera(n: u32) {
 ///
 /// # Safety
 /// `swapchain` must be a valid, live `IDXGISwapChain`.
-///
-/// # Panics
-/// if the CAPTURES mutex is poisoned (a thread panicked while holding it).
 #[allow(clippy::cast_possible_truncation)]  // i686 target: index fits u32
 #[allow(clippy::too_many_lines)]  // per-present pipeline orchestration; splitting it would be a restructure (out of scope)
 pub unsafe fn on_present(swapchain: *mut c_void) {
@@ -3404,10 +3206,6 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // The ported tracker commits the frame's statistics, selects the scene
     // depth-stencil and publishes its SRV.
     crate::reshade_depth::run(dev, ctx, desc.width, desc.height);
-    // The capture described this frame and has now been consumed. Clearing it here
-    // rather than at the end keeps every early return below from leaving a stale
-    // frame's depth available to the next present.
-    CAPTURED.store(0, Ordering::Relaxed);
 
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;
