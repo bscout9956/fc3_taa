@@ -167,9 +167,15 @@ lock: builds a `used` Vec (`reshade_depth.rs:711-715`), a fresh `HashMap` aggreg
 inside the comparison (`reshade_depth.rs:789`). All of it is per-frame allocation churn
 on the render thread while holding the lock every draw/bind path also takes.
 
-**Suggestion (depth code — NOT edited):** reuse the aggregate HashMap across frames
-(clear instead of re-create); keep the best candidate's stats in a local during the loop
-instead of re-indexing. Selection semantics unchanged; needs depth-selection validation.
+**Suggestion (depth code):** ~~reuse the aggregate HashMap across frames
+(clear instead of re-create)~~ **Fix applied 2026-12-13:** the aggregate is now a
+persistent `DeviceData::agg` buffer reset in place each frame (`reshade_depth.rs`
+`DepthStencilFrameStats::reset` keeps the `clears` Vec capacities; entries not used
+in the current frame are evicted via `retain` before commit so a stale entry can
+never refresh `last_used_in_frame`). Merge is commutative (sums/ORs/appends), so
+selection semantics are unchanged; verified by `cargo check`/`clippy` parity and the
+test suite. Still open: keep the best candidate's stats in a local during the
+selection loop instead of re-indexing `d.resources[&b]`.
 
 ### 10. `readback_stats` logs unconditionally on every probe — depth machinery
 

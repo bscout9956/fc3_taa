@@ -247,6 +247,18 @@ struct DepthStencilFrameStats {
     reversed_clear_value: bool,
 }
 
+impl DepthStencilFrameStats {
+    /// In-place reset for reuse across frames: keeps the `clears` vector's
+    /// allocated capacity instead of dropping and reallocating it.
+    fn reset(&mut self) {
+        self.total = DrawStats::default();
+        self.current = DrawStats::default();
+        self.clears.clear();
+        self.copied_during_frame = false;
+        self.reversed_clear_value = false;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tracked state (generic_depth_device_data / state_tracking).
 // ---------------------------------------------------------------------------
@@ -339,6 +351,11 @@ struct DeviceData {
     order: Vec<usize>,
     dsv_to_resource: HashMap<usize, usize>,
     contexts: HashMap<usize, StateTracking>,
+    /// Per-frame merge buffer (ReShade: queue merge -> `depth_stencil_resources`).
+    /// Persisted across frames so its buckets and each entry's `clears`
+    /// capacity are reused; entries not used in the current frame are evicted
+    /// at commit time.
+    agg: HashMap<usize, DepthStencilFrameStats>,
     backups: Vec<Backup>,
     /// Currently selected depth-stencil resource (0 = none) and its SRV.
     selected: usize,
@@ -367,6 +384,7 @@ fn device_data() -> &'static Mutex<DeviceData> {
             order: Vec::new(),
             dsv_to_resource: HashMap::new(),
             contexts: HashMap::new(),
+            agg: HashMap::new(),
             backups: Vec::new(),
             selected: 0,
             selected_srv: SyncPtr(std::ptr::null_mut()),
@@ -739,19 +757,29 @@ pub unsafe fn run(dev: *mut c_void, ctx: *mut c_void, bw: u32, bh: u32) {
         d.frame_index += 1;
         // Merge every context's statistics into the frame aggregate, then commit
         // into the resource list (ReShade: queue merge -> `depth_stencil_resources`).
-        let mut agg: HashMap<usize, DepthStencilFrameStats> = HashMap::new();
+        // The aggregate is a persistent buffer: reset in place so buckets and
+        // `clears` capacities survive across frames (merge is commutative — sums,
+        // ORs and appends — so reuse changes nothing observable).
+        for st in d.agg.values_mut() {
+            st.reset();
+        }
+        let mut touched: Vec<usize> = Vec::new();
         for s in d.contexts.values_mut() {
             for (&tex, st) in &s.stats_per_used_depth_stencil {
-                let e = agg.entry(tex).or_insert_with(DepthStencilFrameStats::default);
+                let e = d.agg.entry(tex).or_default();
                 e.total.merge(&st.total);
                 e.current.merge(&st.current);
                 e.clears.extend_from_slice(&st.clears);
                 e.copied_during_frame |= st.copied_during_frame;
                 e.reversed_clear_value |= st.reversed_clear_value;
+                touched.push(tex);
             }
             s.reset_on_present();
         }
-        for (&tex, st) in &agg {
+        // Drop entries not used this frame before committing, so a stale entry
+        // can never refresh `last_used_in_frame`.
+        d.agg.retain(|k, _| touched.contains(k));
+        for (&tex, st) in &d.agg {
             if let Some(info) = d.resources.get_mut(&tex) {
                 info.last_frame_stats = st.clone();
                 info.last_used_in_frame = d.frame_index;
