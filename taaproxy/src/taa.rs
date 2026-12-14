@@ -652,6 +652,38 @@ static FRAME_N: AtomicU32 = AtomicU32::new(0);
 /// `OnceLock`<Mutex<..>> matches the `DEPTH_SEEN/ALL_TEX` pattern in this file; rustc 1.96
 /// rejects a `LazyLock` static initializer for this nested-array type.
 static VP_HIST: OnceLock<Mutex<[[[f32; 4]; 4]; 3]>> = OnceLock::new();
+/// Whether this Present pushed a VP history entry (camera provider present).
+/// The ring copy consumes it so a camera-less Present cannot advance FRAME_N
+/// without pushing a matrix.
+static RING_VP_PUSHED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a camera-presented Present skipped the ring copy (logged capped).
+static RING_SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
+/// Ring frames that actually hold copied content, capped at three. The shader's
+/// cyclic branch has no per-slot validity input, so the enable flag stays off
+/// until the ring is full: the first resolves after any (re)creation or
+/// re-enable run the EMA path instead of sampling uninitialized textures.
+fn ring_valid_count() -> u32 {
+    FRAME_N.load(Ordering::Relaxed).min(3)
+}
+
+/// Release the ring and restart its bookkeeping together: textures, SRVs,
+/// FRAME_N and VP_HIST. Called when cyclic mode is off, so re-enabling the
+/// mode cannot consume stale history.
+unsafe fn invalidate_ring() {
+    for i in 0..3 {
+        release(RING_SRV[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
+        release(RING_TEX[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
+    }
+    RING_W.store(0, Ordering::Relaxed);
+    RING_H.store(0, Ordering::Relaxed);
+    RING_FMT.store(0, Ordering::Relaxed);
+    FRAME_N.store(0, Ordering::Relaxed);
+    if let Some(h) = VP_HIST.get() {
+        *h.lock().unwrap() = [identity(), identity(), identity()];
+    }
+    log::info!("taa: cyclic ring invalidated (counter and VP history reset)");
+}
 
 // Readback only: a USAGE_STAGING texture we copy a resource into so we can look
 // at its bytes. Created on demand and sized to whatever is read back, because
@@ -2380,6 +2412,13 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     RING_W.store(w, Ordering::Relaxed);
     RING_H.store(h, Ordering::Relaxed);
     RING_FMT.store(fmt, Ordering::Relaxed);
+    // The fresh textures hold no valid frames: restart the frame counter and the
+    // VP history with them. A resize or format change used to leave a stale
+    // FRAME_N declaring uninitialized textures valid history (audit fix).
+    FRAME_N.store(0, Ordering::Relaxed);
+    if let Some(h) = VP_HIST.get() {
+        *h.lock().unwrap() = [identity(), identity(), identity()];
+    }
     log::info!("taa: cyclic ring {w}x{h} fmt={fmt}");
     true
 }
@@ -3269,6 +3308,10 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         return false;
     }
     let mut p = TaaParams::new(w, h);
+    // A VP history entry is pushed only when a camera provider is present this
+    // Present; the ring copy below consumes this flag so a camera-less Present
+    // cannot advance FRAME_N without pushing a matrix (audit fix).
+    RING_VP_PUSHED.store(false, Ordering::Relaxed);
     // The render size travels through the shared section so every reader sees the
     // same value. It is what turns a pixel offset into the NDC offset the
     // projection matrix works in.
@@ -3300,11 +3343,20 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         p.inv_view_cur = transpose_for_hlsl(m.inv_view_cur);
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
         push_vp_hist(&m.vp_prev);
+        RING_VP_PUSHED.store(true, Ordering::Relaxed);
         p.proj_cur = m.proj_cur;
         p.jitter_cur = m.jitter_cur;
         // Cyclic accumulation: upload the ring's view-projections (frames k-1..k-3) and the
         // enable flag. VP_HIST was just pushed, so [0..3] describes k-1..k-3.
-        p.cyclic[0] = if cyclic_enabled() { 1.0 } else { 0.0 };
+        // The shader has no per-slot validity input, so the enable flag stays off
+        // until the ring holds three copied frames: the first resolves after any
+        // (re)creation or re-enable run the EMA path instead of sampling
+        // uninitialized textures (audit fix).
+        p.cyclic[0] = if cyclic_enabled() && ring_valid_count() == 3 {
+            1.0
+        } else {
+            0.0
+        };
         {
             let h = VP_HIST
                 .get_or_init(|| Mutex::new([identity(), identity(), identity()]))
@@ -4138,8 +4190,16 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if !ensure_source(dev, desc.width, desc.height, desc.format) {
         return;
     }
-    if cyclic_enabled() && !ensure_ring(dev, desc.width, desc.height, desc.format) {
-        return;
+    if cyclic_enabled() {
+        if !ensure_ring(dev, desc.width, desc.height, desc.format) {
+            return;
+        }
+    } else if RING_W.load(Ordering::Relaxed) != 0 {
+        // Cyclic disabled mid-session: drop the ring so re-enabling cannot
+        // consume stale history (audit fix). ensure_ring recreates it fresh on
+        // re-enable, and the valid-history gate keeps the first three resolves
+        // on the EMA path.
+        invalidate_ring();
     }
 
     let tracker_depth = DEPTH_MODE.load(Ordering::Relaxed) == 2;
@@ -4226,10 +4286,26 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // the frame counter. Done after the draw so the ring still held k-1..k-3 while this
     // frame's resolve read it.
     if cyclic_enabled() {
-        let slot = FRAME_N.load(Ordering::Relaxed) as usize % 3;
-        let f_copy_ring: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
-        f_copy_ring(ctx, RING_TEX[slot].load(Ordering::Relaxed), r.src_tex);
-        FRAME_N.store(FRAME_N.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+        if RING_VP_PUSHED.swap(false, Ordering::Relaxed) {
+            let n = FRAME_N.load(Ordering::Relaxed);
+            let slot = n as usize % 3;
+            let f_copy_ring: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
+            f_copy_ring(ctx, RING_TEX[slot].load(Ordering::Relaxed), r.src_tex);
+            FRAME_N.store(n + 1, Ordering::Relaxed);
+        } else {
+            // No camera this Present: no VP history entry was pushed, and the
+            // shader's temporal path is off for this frame anyway (gResolve.w=0).
+            // Leave the ring untouched: copies and pushes both happen once per
+            // camera-presented Present, so slot/VP correspondence survives
+            // camera gaps without invalidation (an earlier version invalidated
+            // here and churned create/destroy every frame during the menu).
+            let c = RING_SKIP_LOGGED.fetch_add(1, Ordering::Relaxed);
+            if c < 5 {
+                log::info!("taa: ring copy skipped - camera absent this Present (#{})", c + 1);
+            } else {
+                log::debug!("taa: ring copy skipped - camera absent (#{}), ring untouched", c + 1);
+            }
+        }
     }
 
     restore_state(ctx, &saved);
