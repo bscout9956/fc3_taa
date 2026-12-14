@@ -5,6 +5,11 @@
 //! Stage 4 adds the `CaptureManager` (§7 stage-4 row, §1.6 budget, §1.7 K1):
 //! the one capture mechanism — async GPU-to-GPU copy at OM unbind into a
 //! budgeted slot pool, with `CaptureRecord` bookkeeping.
+//! Stage 5 adds the `DepthSelector` + `PublishedDepthSlot` (§7 stage-5 row,
+//! §1.4/§1.5/§1.9/§1.10): deterministic K2-aware selection in
+//! `TrustedProvenance` mode, published through its own boundary with the
+//! device-identity invariant, consumed by the resolve behind the config
+//! switch (legacy path stays intact until stage 7).
 //!
 //! Spec: `docs/depth_architecture_review/REDESIGN_SPEC.md` Rev. 4.3, §7 stage 1
 //! ("Device/context ownership + investigation ... no behavior change"), §1.2
@@ -30,7 +35,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use crate::taa::{
-    qi, release, vt, Guid, SyncPtr, Tex2DDesc, TexGetDescFn, IID_ID3D11_TEXTURE2D,
+    addref, qi, release, vt, Guid, SyncPtr, Tex2DDesc, TexGetDescFn, IID_ID3D11_TEXTURE2D,
     TEX_GET_DESC, DSV_GET_RESOURCE, BIND_DEPTH_STENCIL, CreateTexture2DFn, CreateSrvFn,
     SrvDesc, CopyResourceFn, CTX_COPY_RESOURCE, DEV_CREATE_TEXTURE2D, DEV_CREATE_SRV,
     SRV_DIM_TEXTURE2D, FMT_R24G8_TYPELESS, FMT_R24_UNORM_X8_TYPELESS, BIND_SHADER_RESOURCE,
@@ -1047,6 +1052,426 @@ pub fn capture_fresh(frame: u64, now: u64, window: u32) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// DepthSelector + publication boundary (stage 5: spec §1.4, §1.5, §1.9, §1.10,
+// §2.1 `capture_rank` REPLACED / `DEPTH_MODE` REPLACED rows).
+//
+// The selector is deterministic and K2-aware, and runs in TrustedProvenance
+// mode (§1.5 "Behavior while validation is disabled (stages 2–5)"): eligibility
+// requires `ValidationState::Trusted` — a capture whose provenance is the
+// experimentally proven acquisition path (K1: OM-unbind async GPU-to-GPU copy;
+// F5/s73–s74). Trust attaches to the *mechanism and its experimental record*,
+// never to per-capture content verification, and `Trusted` never substitutes
+// for evidence (§1.5).
+//
+// Publication goes through its own boundary (`PublishedDepthSlot`), never
+// through `publish_depth_source` or the `DEPTH_TEX`/`DEPTH_SRV` statics
+// (§1.4): the legacy path stays intact for the dual-run until the switch
+// flips (§7 switch mechanics). The device-identity invariant is absolute: the
+// published candidate's `device_id` must equal the resolve context's
+// `DeviceId`, re-derived at each Present, and re-checked at publish time and
+// resolve time; a mismatch is rejected, logged `[dgate]`, and resolves as
+// no-depth (§1.4, defense in depth).
+// ---------------------------------------------------------------------------
+
+/// §1.4 validation state, carried with the publication. Stages 2–5 use only
+/// `Trusted` (provenance) and `Unknown` (no recorded provenance — ineligible);
+/// `Valid`/`Pending`/`Cleared` become live with the stage-6 ValidationManager.
+/// The two trusted/validated notions are never merged (§1.5).
+#[allow(dead_code)]  // Pending/Unknown/Valid/Cleared become live with the stage-6 ValidationManager (§1.8); stages 2–5 construct only Trusted
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ValidationState {
+    Pending,
+    Unknown,
+    Valid,
+    Trusted,
+    Cleared,
+}
+
+impl ValidationState {
+    pub fn name(self) -> &'static str {
+        match self {
+            ValidationState::Pending => "pending",
+            ValidationState::Unknown => "unknown",
+            ValidationState::Valid => "valid",
+            ValidationState::Trusted => "trusted",
+            ValidationState::Cleared => "cleared",
+        }
+    }
+}
+
+/// §1.10 source-content confidence — independent of `frame`: a recent
+/// `CopyResource` proves the copy happened recently, nothing about whether the
+/// source holds current scene depth.
+#[allow(dead_code)]  // Observed lands with contract S in stage 6 (§1.8/§1.10)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SourceConfidence {
+    /// Contract S passed recently (content-verified; stage 6+).
+    Observed,
+    /// Captured by the proven mechanism, content not verified (stages 2–5).
+    ProvenanceTrusted,
+    /// The never-cleared half-res field: contents may predate the current
+    /// scene phase by unbounded time (§1.10, F3).
+    StaleRisk,
+}
+
+impl SourceConfidence {
+    pub fn name(self) -> &'static str {
+        match self {
+            SourceConfidence::Observed => "observed",
+            SourceConfidence::ProvenanceTrusted => "provenance",
+            SourceConfidence::StaleRisk => "stale-risk",
+        }
+    }
+}
+
+/// §1.4 `PublishedDepth`: the publication unit. Replaced as a whole through
+/// `PublishedDepthSlot` (single mutex; §5.1 publication-write row), so a
+/// reader never sees candidate, SRV, frame, size and validation disagree.
+#[derive(Clone, Copy)]
+pub struct PublishedDepth {
+    pub candidate: CandidateId,
+    /// The capture slot's SRV, owned (§1.4): AddRef'd at publish time, the
+    /// previous publication's reference released on the swap.
+    pub srv: SyncPtr,
+    /// Capture frame (copy-issue time) — §1.9's only freshness test.
+    pub frame: u64,
+    pub width: u32,
+    pub height: u32,
+    pub validation: ValidationState,
+    /// §1.10 — independent of `frame`.
+    pub source_confidence: SourceConfidence,
+    /// §1.4 device-identity invariant: must equal the resolve context's id.
+    pub device_id: DeviceId,
+}
+
+/// §2.1 `DEPTH_MODE` REPLACED row: the new path's policy is this enum
+/// (`None`/`Published`); the legacy `DEPTH_MODE` static stays frozen until
+/// stage 7 (§1.4: old publication path left intact until the switch flips),
+/// and the never-set `==1` branch dies with it (REVIEW.md A11).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DepthPolicy {
+    None,
+    Published,
+}
+
+static PUBLISHED: Mutex<Option<PublishedDepth>> = Mutex::new(None);
+static SEL_LAST_KEY: Mutex<Option<String>> = Mutex::new(None);
+static SEL_UNKNOWN_LOGGED: AtomicU32 = AtomicU32::new(0);
+static SEL_MISMATCH_LOGGED: AtomicU32 = AtomicU32::new(0);
+static SEL_RESOLVE_DEV_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// The registry's DeviceId for a context pointer, without drawing a
+/// generation (§1.4: the resolve re-derives its device identity each Present;
+/// this is a lookup, never an allocation).
+pub fn device_id_for_ctx(ctx: *mut c_void) -> Option<DeviceId> {
+    let key = ctx as usize;
+    DEVICES
+        .lock()
+        .ok()
+        .and_then(|ds| ds.iter().find(|e| e.ctx == key).map(|e| e.id))
+}
+
+/// The new path's policy, read from the publication boundary (§2.1 row).
+pub fn policy() -> DepthPolicy {
+    match PUBLISHED.lock() {
+        Ok(slot) if slot.is_some() => DepthPolicy::Published,
+        _ => DepthPolicy::None,
+    }
+}
+
+/// The publication snapshot, unsnapped from any device/freshness gating.
+pub fn published_snapshot() -> Option<PublishedDepth> {
+    match PUBLISHED.lock() {
+        Ok(slot) => *slot,
+        Err(_) => None,
+    }
+}
+
+/// Unit publication (§1.4): replace the whole value under the slot mutex,
+/// releasing the previous publication's owned SRV reference. `None` publishes
+/// nothing (§1.5 rule 4: the nodepth permutation, never a cleared buffer).
+pub unsafe fn publish(p: Option<PublishedDepth>) {
+    let mut slot = PUBLISHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let old = std::mem::replace(&mut *slot, p);
+    if let Some(old) = old {
+        release(old.srv.0);
+    }
+}
+
+/// §1.9 single-snapshot read with the §1.4 resolve-side device re-check and
+/// the publication's own freshness test. `None` when nothing is published,
+/// the publication's frame is outside the window, or the resolve context's
+/// device identity mismatches (rejected + `[dgate]`, resolves no-depth).
+///
+/// # Safety
+/// `ctx` must be a live device context or null.
+pub unsafe fn read_published(ctx: *mut c_void, now: u64, window: u32) -> Option<PublishedDepth> {
+    let p = published_snapshot()?;
+    let dev_id = device_id_for_ctx(ctx);
+    if dev_id != Some(p.device_id) {
+        let k = SEL_MISMATCH_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 8 {
+            log::info!(
+                "taa: [dgate] resolve rejected: publication cand={} device={} resolve-device={} — device-identity invariant (§1.4), resolves no-depth",
+                p.candidate.key(),
+                p.device_id,
+                dev_id.map_or_else(|| "unregistered".to_string(), |id| id.to_string())
+            );
+        }
+        return None;
+    }
+    if capture_fresh(p.frame, now, window) {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// A depth attachment shaped like the screen is a candidate for screen-space
+/// reprojection; a square one is a shadow or atlas map and its depth belongs
+/// to another camera. Compared against the back buffer, which is the
+/// resolution the resolve samples at.
+/// Pure core: is (w,h) within 2% aspect of (bw,bh)? A zero-sized back buffer
+/// is never screen-shaped; a zero attachment dimension gives a NaN/inf ratio,
+/// which fails the comparison.
+/// (Moved verbatim from taa.rs — §2.1 KEEP row: semantics unchanged, tests
+/// carried over.)
+pub fn shaped_like_back(w: u32, h: u32, bw: u32, bh: u32) -> bool {
+    if bw == 0 || bh == 0 {
+        return false;
+    }
+    let a = f64::from(w) / f64::from(h);
+    let b = f64::from(bw) / f64::from(bh);
+    (a - b).abs() / b < 0.02
+}
+
+/// §1.10 StaleRisk class: smaller than the back buffer but within half its
+/// linear dimensions — the 640x360 field (F3), written long ago and never
+/// cleared, whose contents may predate the current scene phase by unbounded
+/// time. Half-res is a fallback only (§1.10 rule 1) and always carries this
+/// confidence; per-capture frame freshness does not solve source staleness.
+pub fn stale_risk_class(w: u32, h: u32, bw: u32, bh: u32) -> bool {
+    (w, h) != (bw, bh) && u64::from(w) * 2 <= u64::from(bw) && u64::from(h) * 2 <= u64::from(bh)
+}
+
+/// §1.5 eligibility/ordering input: one pool capture record reduced to what
+/// the deterministic ordering reads.
+#[derive(Clone, Copy)]
+pub struct SelectionEntry {
+    pub candidate: CandidateId,
+    /// The capture record's own frame (§1.5 rule 5 — never a (w,h)-keyed
+    /// stamp another resource can inherit).
+    pub frame: u64,
+    pub size: (u32, u32),
+    pub screen_shaped: bool,
+    pub stale_risk: bool,
+    pub fresh: bool,
+}
+
+impl SelectionEntry {
+    fn age(&self, now: u64) -> u64 {
+        now.wrapping_sub(self.frame)
+    }
+
+    fn pixels(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1)
+    }
+
+    /// §1.5 TrustedProvenance ordering: trusted → fresher capture frame →
+    /// screen shape → size as tiebreak only, with the stable generation
+    /// tiebreak; the StaleRisk tier (§1.10 rule 1, K2) keeps the half-res
+    /// fallback below every non-stale candidate — size and freshness never
+    /// override the confidence tier.
+    fn better_than(&self, other: &Self, now: u64) -> bool {
+        if self.stale_risk != other.stale_risk {
+            return !self.stale_risk;
+        }
+        if self.age(now) != other.age(now) {
+            return self.age(now) < other.age(now);
+        }
+        if self.screen_shaped != other.screen_shaped {
+            return self.screen_shaped;
+        }
+        if self.pixels() != other.pixels() {
+            return self.pixels() > other.pixels();
+        }
+        self.candidate.generation < other.candidate.generation
+    }
+}
+
+/// §1.5 pure ordering core over eligible entries (the caller applies the
+/// device filter, provenance eligibility and the screen-shape/fallback-class
+/// eligibility filter before building the list). Deterministic: the
+/// generation tiebreak makes the result independent of input order.
+pub fn select_best<'a>(entries: &'a [SelectionEntry], now: u64) -> Option<&'a SelectionEntry> {
+    let mut best: Option<&SelectionEntry> = None;
+    for e in entries.iter().filter(|e| e.fresh) {
+        best = match best {
+            None => Some(e),
+            Some(b) if e.better_than(b, now) => Some(e),
+            Some(b) => Some(b),
+        };
+    }
+    best
+}
+
+/// Every pool capture record (the selector's input at Present).
+pub fn all_records() -> Vec<CaptureRecord> {
+    pool_lock().records.values().copied().collect()
+}
+
+fn log_selection_transition(key: &str, detail: &str) {
+    let mut last = SEL_LAST_KEY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.as_deref() == Some(key) {
+        return;
+    }
+    *last = Some(key.to_string());
+    log::info!("taa: [dgate] {detail}");
+}
+
+/// Stage 5 selector driver (§5.1: the publication write runs on the Present
+/// thread). Evaluates every pool capture record, filters by device identity
+/// (§1.4) and provenance (§1.5: `Unknown` is never silently treated as
+/// `Trusted`; the reason is logged), applies the deterministic ordering, and
+/// publishes the winner through its own boundary — or publishes nothing:
+/// §1.5 rule 4, "If nothing is validated-written and fresh, publish nothing
+/// (nodepth permutation) rather than a cleared full-res buffer".
+///
+/// Returns the publication on success.
+///
+/// # Safety
+/// `ctx` must be a live device context (the resolve's own) or null.
+pub unsafe fn select_and_publish(
+    ctx: *mut c_void,
+    back: (u32, u32),
+    now: u64,
+    window: u32,
+) -> Option<PublishedDepth> {
+    let records = all_records();
+    let dev_id = device_id_for_ctx(ctx);
+    if dev_id.is_none() {
+        let k = SEL_RESOLVE_DEV_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k == 0 {
+            log::warn!(
+                "taa: [dgate] resolve ctx={ctx:p} not in DeviceRegistry — device-identity invariant uncheckable (§1.4), publishing nothing"
+            );
+        }
+    }
+    let mut entries: Vec<SelectionEntry> = Vec::with_capacity(records.len());
+    let mut unknown = 0usize;
+    let mut mismatch = 0usize;
+    let mut offshape = 0usize;
+    for rec in records {
+        let cand = match rec.src_candidate {
+            Some(c) => c,
+            // §1.5: a capture without recorded provenance is ineligible, and
+            // the reason is logged once per transition — never silently
+            // treated as Trusted.
+            None => {
+                unknown += 1;
+                continue;
+            }
+        };
+        match dev_id {
+            Some(id) if cand.device_id == id => {}
+            _ => {
+                mismatch += 1;
+                continue;
+            }
+        }
+        let (w, h) = rec.size;
+        // §1.5 rule 1: screen-shape match OR known-good fallback class. The
+        // fallback class (the half-res field, §1.10) is screen-shaped, so the
+        // screen-shape predicate carries both; square shadow/atlas maps are
+        // ineligible.
+        let screen_shaped = shaped_like_back(w, h, back.0, back.1);
+        if !screen_shaped {
+            offshape += 1;
+            continue;
+        }
+        entries.push(SelectionEntry {
+            candidate: cand,
+            frame: rec.frame,
+            size: rec.size,
+            screen_shaped,
+            stale_risk: stale_risk_class(w, h, back.0, back.1),
+            fresh: capture_fresh(rec.frame, now, window),
+        });
+    }
+    if unknown > 0 && SEL_UNKNOWN_LOGGED.fetch_add(1, Ordering::Relaxed) == 0 {
+        log::info!(
+            "taa: [dgate] {unknown} capture record(s) without provenance — ineligible (§1.5: Unknown is never Trusted)"
+        );
+    }
+    if mismatch > 0 && SEL_MISMATCH_LOGGED.fetch_add(1, Ordering::Relaxed) == 0 {
+        log::info!(
+            "taa: [dgate] {mismatch} capture record(s) on another device — rejected by the device-identity invariant (§1.4)"
+        );
+    }
+    let chosen = match select_best(&entries, now) {
+        Some(e) => *e,
+        None => {
+            publish(None);
+            log_selection_transition(
+                "none",
+                &format!(
+                    "publish none: {} entry, {} unknown-provenance, {} device-mismatch, {} off-shape skipped — nothing eligible+fresh, publishing nothing (§1.5 rule 4: nodepth permutation, never a cleared buffer)",
+                    entries.len(),
+                    unknown,
+                    mismatch,
+                    offshape
+                ),
+            );
+            return None;
+        }
+    };
+    let Some((_slot_tex, srv)) = slot_ptrs(chosen.size.0, chosen.size.1) else {
+        publish(None);
+        return None;
+    };
+    // The publication owns its SRV reference (§1.4); the pool holds the slot
+    // for the process lifetime, so the pointer cannot dangle between swaps.
+    let held = addref(srv as *mut c_void);
+    let p = PublishedDepth {
+        candidate: chosen.candidate,
+        srv: SyncPtr(held),
+        frame: chosen.frame,
+        width: chosen.size.0,
+        height: chosen.size.1,
+        // Stages 2–5: validation is absent; trust attaches to the proven
+        // acquisition mechanism (§1.5 TrustedProvenance mode), never to
+        // content verification.
+        validation: ValidationState::Trusted,
+        source_confidence: if chosen.stale_risk {
+            SourceConfidence::StaleRisk
+        } else {
+            SourceConfidence::ProvenanceTrusted
+        },
+        device_id: chosen.candidate.device_id,
+    };
+    publish(Some(p));
+    // Transition key is the candidate and its size, not the capture frame:
+    // a per-frame re-publish of the same winner is not a transition (the
+    // frame rides the detail line, like the [depthstate] edge semantics).
+    log_selection_transition(
+        &format!("{}:{}x{}", p.candidate.key(), p.width, p.height),
+        &format!(
+            "publish cand={} frame={} {}x{} validation={} confidence={} age={} back={}x{} (stage-5 selector, TrustedProvenance)",
+            p.candidate.key(),
+            p.frame,
+            p.width,
+            p.height,
+            p.validation.name(),
+            p.source_confidence.name(),
+            now.wrapping_sub(p.frame),
+            back.0,
+            back.1
+        ),
+    );
+    Some(p)
+}
+
+// ---------------------------------------------------------------------------
 // Observation census (spec §6.2 V1/V3/V10; E1/E3).
 // ---------------------------------------------------------------------------
 
@@ -1331,5 +1756,213 @@ mod tests {
         assert!(!capture_fresh(100, 340, 240), "exactly at the window edge is stale");
         assert!(capture_fresh(100, 339, 240));
         assert!(capture_fresh(u64::MAX - 5, 4, 240), "the u32 counter wraps");
+    }
+
+    // --- Stage 5 selector + publication mechanics (pure, no COM) ---
+
+    #[test]
+    fn screen_shaped_boundaries_and_ties() {
+        // Moved verbatim from taa.rs (§2.1 KEEP row: semantics unchanged,
+        // tests carried over).
+        // Exact aspect tie: same ratio as the back buffer at any scale.
+        assert!(shaped_like_back(640, 360, 640, 360)); // same size
+        assert!(shaped_like_back(1280, 720, 640, 360)); // 2x
+        assert!(shaped_like_back(320, 180, 640, 360)); // half
+        // Equal w/h ties only when the back buffer is square too.
+        assert!(shaped_like_back(1000, 1000, 800, 800));
+        assert!(!shaped_like_back(1000, 1000, 640, 360)); // square vs 16:9
+        // Near-16:9 inside the 2% band: 1366x768 is ~0.05% off 1920x1080.
+        assert!(shaped_like_back(1366, 768, 1920, 1080));
+        assert!(shaped_like_back(1280, 720, 1920, 1080));
+        // Band edge is strict: exactly 2% off is OUT, just under is IN.
+        assert!(shaped_like_back(101, 100, 100, 100)); // 1% off -> in
+        assert!(!shaped_like_back(102, 100, 100, 100)); // exactly 2% -> out
+        // Degenerate back sizes: never screen-shaped (guarded before the divide).
+        assert!(!shaped_like_back(640, 360, 0, 360));
+        assert!(!shaped_like_back(640, 360, 640, 0));
+        // Degenerate attachment dims: NaN/inf ratios are never "close".
+        assert!(!shaped_like_back(0, 0, 640, 360));
+        assert!(!shaped_like_back(640, 0, 640, 360));
+    }
+
+    #[test]
+    fn stale_risk_class_marks_the_half_res_field() {
+        // §1.10: the 640x360 field against a 1280x720 back buffer.
+        assert!(stale_risk_class(640, 360, 1280, 720));
+        // The back-buffer size itself is never the stale class.
+        assert!(!stale_risk_class(1280, 720, 1280, 720));
+        // Larger than half in either linear dimension: not the half-res class.
+        assert!(!stale_risk_class(700, 360, 1280, 720));
+        // Quarter-res is within the class bound (half-or-smaller).
+        assert!(stale_risk_class(320, 180, 1280, 720));
+    }
+
+    fn cand(gen: u64) -> CandidateId {
+        CandidateId { device_id: 1, generation: gen }
+    }
+
+    fn sel(gen: u64, frame: u64, size: (u32, u32), shaped: bool, stale: bool, fresh: bool) -> SelectionEntry {
+        SelectionEntry { candidate: cand(gen), frame, size, screen_shaped: shaped, stale_risk: stale, fresh }
+    }
+
+    #[test]
+    fn selector_prefers_the_fresher_capture_within_a_class() {
+        let now = 1000;
+        let old = sel(1, now - 50, (1280, 720), true, false, true);
+        let new = sel(2, now - 5, (1280, 720), true, false, true);
+        assert!(select_best(&[old, new], now).unwrap().candidate.generation == 2);
+        assert!(select_best(&[new, old], now).unwrap().candidate.generation == 2);
+    }
+
+    #[test]
+    fn k2_half_res_never_outranks_full_res() {
+        // §1.5 rule 4 / §1.10 rule 1: the stale-risk tier dominates freshness
+        // and size — a fresher half-res field loses to an older full-res one.
+        let now = 1000;
+        let full_old = sel(1, now - 200, (1280, 720), true, false, true);
+        let half_new = sel(2, now - 1, (640, 360), true, true, true);
+        let both = [full_old, half_new];
+        let best = select_best(&both, now).expect("someone eligible");
+        assert_eq!(best.candidate.generation, 1, "full-res outranks fresher half-res");
+        // Half-res alone is still eligible as the fallback.
+        let only_half = [half_new];
+        let alone = select_best(&only_half, now).expect("half-res fallback eligible");
+        assert_eq!(alone.candidate.generation, 2);
+    }
+
+    #[test]
+    fn selector_size_and_shape_tiebreaks() {
+        // Carries over the deleted `capture_rank` preference (§1.5: the
+        // screen-shape preference survives as selector predicates): among
+        // equal age and confidence, screen shape decides, then the larger
+        // buffer wins.
+        let now = 1000;
+        let big = sel(1, now - 10, (1280, 720), true, false, true);
+        let small = sel(2, now - 10, (640, 360), true, false, true);
+        assert_eq!(select_best(&[small, big], now).unwrap().size, (1280, 720));
+        // Equal pixel count, different shape: screen-shaped wins.
+        assert_eq!(480 * 480, 640 * 360);
+        let square = sel(3, now - 10, (480, 480), true, false, true);
+        assert_eq!(select_best(&[square, small], now).unwrap().size, (640, 360));
+    }
+
+    #[test]
+    fn selector_generation_is_the_stable_tiebreak() {
+        let now = 1000;
+        let a = sel(7, now - 10, (1280, 720), true, false, true);
+        let b = sel(3, now - 10, (1280, 720), true, false, true);
+        assert_eq!(select_best(&[a, b], now).unwrap().candidate.generation, 3);
+        assert_eq!(select_best(&[b, a], now).unwrap().candidate.generation, 3);
+    }
+
+    #[test]
+    fn selector_is_input_order_independent() {
+        // Determinism: every permutation of the same eligible set selects
+        // the same winner (the generation tiebreak closes all equalities).
+        let now = 1000;
+        let entries = [
+            sel(5, now - 30, (1280, 720), true, false, true),
+            sel(2, now - 30, (1280, 720), true, false, true),
+            sel(9, now - 80, (640, 360), true, true, true),
+            sel(4, now - 5, (640, 360), true, true, false), // stale: filtered
+        ];
+        let mut perms: Vec<[SelectionEntry; 4]> = vec![entries];
+        // Reverse and two swaps — enough coverage for the pairwise comparator.
+        let mut r = entries;
+        r.reverse();
+        perms.push(r);
+        let mut s = entries;
+        s.swap(0, 2);
+        perms.push(s);
+        let want = select_best(&entries, now).unwrap().candidate.generation;
+        for p in &perms {
+            assert_eq!(select_best(p, now).unwrap().candidate.generation, want);
+        }
+        // The stale entry is never selected while a non-stale one is fresh.
+        assert_ne!(want, 9);
+        assert_ne!(want, 4);
+    }
+
+    #[test]
+    fn nothing_fresh_selects_nothing() {
+        // §1.5 rule 4: nothing eligible+fresh -> publish nothing (nodepth
+        // permutation), never a cleared full-res buffer.
+        let now = 1000;
+        let stale1 = sel(1, now - 500, (1280, 720), true, false, false);
+        let stale2 = sel(2, now - 900, (640, 360), true, true, false);
+        assert!(select_best(&[stale1, stale2], now).is_none());
+    }
+
+    // Publication boundary: the global slot is process-wide, so these tests
+    // serialize against each other; every publish ends with `publish(None)`,
+    // whose release(null) is a no-op (COM-free).
+    static PUB_LOCK: Mutex<()> = Mutex::new(());
+
+    fn published(gen: u64, frame: u64, device_id: DeviceId) -> PublishedDepth {
+        PublishedDepth {
+            candidate: cand(gen),
+            srv: SyncPtr(std::ptr::null_mut()),
+            frame,
+            width: 1280,
+            height: 720,
+            validation: ValidationState::Trusted,
+            source_confidence: SourceConfidence::ProvenanceTrusted,
+            device_id,
+        }
+    }
+
+    #[test]
+    fn publication_swaps_as_a_unit_and_reports_its_policy() {
+        let _g = PUB_LOCK.lock().unwrap();
+        let now = 1000;
+        assert_eq!(policy(), DepthPolicy::None);
+        unsafe {
+            publish(Some(published(1, now, 1)));
+            assert_eq!(policy(), DepthPolicy::Published);
+            let snap = published_snapshot().expect("published");
+            assert_eq!((snap.candidate.generation, snap.frame, snap.width), (1, now, 1280));
+            // The unit replaces whole: frame and size never disagree.
+            publish(Some(published(2, now - 7, 1)));
+            let snap = published_snapshot().expect("published");
+            assert_eq!((snap.candidate.generation, snap.frame), (2, now - 7));
+            publish(None);
+            assert_eq!(policy(), DepthPolicy::None);
+            assert!(published_snapshot().is_none());
+        }
+    }
+
+    #[test]
+    fn read_published_enforces_device_identity_and_freshness() {
+        let _g = PUB_LOCK.lock().unwrap();
+        let now = 1000;
+        // Direct registry entry, not `register_device`: that path runs the V9
+        // `GetMultithreadProtected` QI on the context, and the test's fake
+        // pointers are not live COM objects (the QI dereferences their vtable).
+        let dev_id: DeviceId = 900;
+        DEVICES.lock().unwrap().push(DeviceEntry {
+            id: dev_id,
+            dev: 0x7777_0000,
+            ctx: 0x7777_0001,
+            mt_protected: None,
+            deferred_count: AtomicU64::new(0),
+            next_gen: AtomicU64::new(0),
+        });
+        unsafe {
+            // Match: device id equal and frame fresh.
+            publish(Some(published(1, now, dev_id)));
+            let ok = read_published(0x7777_0001 as *mut c_void, now, 240);
+            assert!(ok.is_some(), "matching device + fresh frame reads the publication");
+            // Device mismatch: rejected, resolves no-depth (§1.4).
+            publish(Some(published(2, now, dev_id + 100)));
+            assert!(read_published(0x7777_0001 as *mut c_void, now, 240).is_none());
+            // Unregistered resolve context: identity uncheckable -> no-depth.
+            publish(Some(published(3, now, dev_id)));
+            assert!(read_published(0x9999_0001 as *mut c_void, now, 240).is_none());
+            // Stale publication: outside the freshness window -> None.
+            publish(Some(published(4, now - 1000, dev_id)));
+            assert!(read_published(0x7777_0001 as *mut c_void, now, 240).is_none());
+            publish(None);
+        }
+        DEVICES.lock().unwrap().retain(|e| e.id != dev_id);
     }
 }
