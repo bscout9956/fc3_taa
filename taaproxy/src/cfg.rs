@@ -341,6 +341,7 @@ pub fn taa_enabled() -> bool { flag(B_TAA) }
 /// Motion-correct cyclic accumulation on/off (`B_CYCLIC`).
 #[must_use]
 pub fn cyclic() -> bool { flag(B_CYCLIC) }
+
 /// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
