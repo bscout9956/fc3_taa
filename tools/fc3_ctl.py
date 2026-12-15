@@ -216,22 +216,25 @@ def click_at(hwnd: int, x: int, y: int, settle_ms: int = 250) -> None:
     # The capture is the client area, so window-relative means client-relative:
     # map from the client origin, not GetWindowRect (which includes the frame and
     # title bar, and would land every click ~26px high).
+    # SetCursorPos places the hardware cursor in exact screen pixels; the old
+    # MOUSEEVENTF_ABSOLUTE|VIRTUALDESK path normalized against the virtual-desktop
+    # metrics, which land the cursor at the wrong client point on multi-monitor
+    # layouts (verified 2026-12-15: a click meant for client (51,369) arrived at
+    # (33,171)). Relative button events then click exactly where the cursor is.
     pt = wt.POINT(0, 0)
     user32.ClientToScreen(hwnd, ctypes.byref(pt))
-    vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
-    vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
-    sx, sy = pt.x + x, pt.y + y
-    nx = int(((sx - vx) * 65535) / max(vw - 1, 1))
-    ny = int(((sy - vy) * 65535) / max(vh - 1, 1))
-
-    def mv(flags):
-        return _INPUT(0, _INPUT._U(mi=_MOUSEINPUT(
-            nx, ny, 0, flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, 0)))
-
-    user32.SendInput(1, (_INPUT * 1)(mv(MOUSEEVENTF_MOVE)), ctypes.sizeof(_INPUT))
+    user32.SetCursorPos(pt.x + x, pt.y + y)
     time.sleep(settle_ms / 1000.0)
-    user32.SendInput(2, (_INPUT * 2)(mv(MOUSEEVENTF_LEFTDOWN), mv(MOUSEEVENTF_LEFTUP)),
-                     ctypes.sizeof(_INPUT))
+    # ImGui's Win32 backend samples button state inside NewFrame (GetAsyncKeyState
+    # poll in ImGui_ImplWin32_UpdateMouseData), so a DOWN+UP pair sent back-to-back
+    # is never observed and no widget ever activates. Hold the button between the
+    # two SendInput calls, same rule as the keyboard holds.
+    def mv(flags):
+        return _INPUT(0, _INPUT._U(mi=_MOUSEINPUT(0, 0, 0, flags, 0, 0)))
+
+    user32.SendInput(1, (_INPUT * 1)(mv(MOUSEEVENTF_LEFTDOWN)), ctypes.sizeof(_INPUT))
+    time.sleep(0.15)
+    user32.SendInput(1, (_INPUT * 1)(mv(MOUSEEVENTF_LEFTUP)), ctypes.sizeof(_INPUT))
 
 
 # ---------------------------------------------------------------- shared section
