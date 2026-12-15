@@ -8,8 +8,11 @@
 //! Stage 5 adds the `DepthSelector` + `PublishedDepthSlot` (§7 stage-5 row,
 //! §1.4/§1.5/§1.9/§1.10): deterministic K2-aware selection in
 //! `TrustedProvenance` mode, published through its own boundary with the
-//! device-identity invariant, consumed by the resolve behind the config
-//! switch (legacy path stays intact until stage 7).
+//! device-identity invariant.
+//! Stage 7 retires the legacy path (§7 stage-7 row): `publish_depth_source`,
+//! the `DEPTH_*` statics, the tracker's selection authority and the
+//! `FC3_TAA_DEPTHSEL` switch are deleted — `depthsys` is the sole depth
+//! authority, consumed by the resolve unconditionally.
 //! Stage 6 adds the `ValidationManager` (§7 stage-6 row, §1.8, §1.3.1):
 //! asynchronous validation of individual captures — staging ring + EVENT
 //! queries enqueued enqueue-only after each K1 capture copy, Present-time
@@ -774,6 +777,222 @@ fn log_once_not_tex() {
 }
 
 // ---------------------------------------------------------------------------
+// [ddiag] Unknown-DSV census (diagnostic only, added 2026-12-14).
+//
+// The depth-death run of 2026-12-14 (paragliding, terrain streaming into view)
+// left the log unable to answer one question: were the post-death OM calls
+// carrying DSV pointers the registry does not know (a mapping/discovery hole),
+// or null (the scene rendering without a hooked depth bind)? The per-bind DSV
+// census (`omset_rt#k dsv=`) is `cfg::diag`-gated and was off in that run, and
+// the discovery-failure logs are once/bounded and were spent before the death.
+// This census is unconditional but bounded: the first UNK_DSV_LOG_CAP distinct
+// unknown DSV addresses are logged with their site and frame, a 30 s aggregate
+// report runs while binds flow, and one line marks the distinct-address cap.
+// Observation only: no selection input, no capture side effects, no GPU work.
+// ---------------------------------------------------------------------------
+
+const UNK_DSV_CAP: usize = 16;
+const UNK_DSV_LOG_CAP: u32 = 8;
+const UNK_DSV_REPORT_MS: u64 = 30_000;
+const UNK_DSV_REPORT_CAP: u32 = 120;
+
+static UNK_TOTAL: AtomicU64 = AtomicU64::new(0);
+static UNK_NULL_TOTAL: AtomicU64 = AtomicU64::new(0);
+static UNK_SEEN: std::sync::LazyLock<Mutex<std::collections::HashMap<usize, u64>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+static UNK_LOGGED: AtomicU32 = AtomicU32::new(0);
+static UNK_CAP_LOGGED: AtomicU32 = AtomicU32::new(0);
+static UNK_REPORT_LAST: AtomicU64 = AtomicU64::new(0);
+static UNK_REPORTS: AtomicU32 = AtomicU32::new(0);
+static UNK_LAST_ADDR: AtomicU64 = AtomicU64::new(0);
+// Interval counters for the periodic report; swapped to zero on each report.
+static UNK_INTERVAL_UNKNOWN: AtomicU64 = AtomicU64::new(0);
+static UNK_INTERVAL_NULL: AtomicU64 = AtomicU64::new(0);
+static UNK_INTERVAL_DISTINCT: AtomicU32 = AtomicU32::new(0);
+
+/// Pure bounded-insert step of the census (testable): returns `(fresh, capped)`
+/// — `fresh` when `addr` was newly recorded, `capped` when the distinct-address
+/// map is full and `addr` was not recorded.
+fn unknown_census_note(seen: &mut std::collections::HashMap<usize, u64>, cap: usize, addr: usize) -> (bool, bool) {
+    if seen.len() >= cap {
+        return (false, true);
+    }
+    match seen.get_mut(&addr) {
+        Some(c) => {
+            *c += 1;
+            (false, false)
+        }
+        None => {
+            seen.insert(addr, 1);
+            (true, false)
+        }
+    }
+}
+
+/// Census call for a non-null DSV bound through an OM hook that the view map
+/// does not know after `note_bound_dsv` ran. `site` tags the call site.
+pub fn note_unknown_dsv(dsv: *mut c_void, site: u32) {
+    UNK_TOTAL.fetch_add(1, Ordering::Relaxed);
+    UNK_INTERVAL_UNKNOWN.fetch_add(1, Ordering::Relaxed);
+    UNK_LAST_ADDR.store(dsv as u64, Ordering::Relaxed);
+    let mut fresh = false;
+    let mut capped = false;
+    if let Ok(mut seen) = UNK_SEEN.lock() {
+        let (f, c) = unknown_census_note(&mut seen, UNK_DSV_CAP, dsv as usize);
+        fresh = f;
+        capped = c;
+    }
+    if fresh {
+        UNK_INTERVAL_DISTINCT.fetch_add(1, Ordering::Relaxed);
+        if UNK_LOGGED.fetch_add(1, Ordering::Relaxed) < UNK_DSV_LOG_CAP {
+            log::info!(
+                "[ddiag] unknown-dsv dsv={dsv:p} site={site} frame={} — bound but absent from the registry view map (discovery did not register it)",
+                crate::taa::current_frame()
+            );
+        }
+    }
+    if capped && UNK_CAP_LOGGED.fetch_add(1, Ordering::Relaxed) == 0 {
+        log::info!(
+            "[ddiag] unknown-dsv census cap reached ({UNK_DSV_CAP} distinct addresses); later unknown binds counted in totals only"
+        );
+    }
+    maybe_report_unknown_dsv();
+}
+
+/// Census call for a null DSV bound through an OM hook.
+pub fn note_null_dsv() {
+    UNK_NULL_TOTAL.fetch_add(1, Ordering::Relaxed);
+    UNK_INTERVAL_NULL.fetch_add(1, Ordering::Relaxed);
+    maybe_report_unknown_dsv();
+}
+
+/// 30 s aggregate report while binds flow; quiet intervals and reports past
+/// UNK_DSV_REPORT_CAP are silent (the run's interesting window stays legible).
+fn maybe_report_unknown_dsv() {
+    let now = crate::now_ms();
+    let last = UNK_REPORT_LAST.load(Ordering::Relaxed);
+    if last == 0 {
+        UNK_REPORT_LAST.store(now, Ordering::Relaxed);
+        return;
+    }
+    if now.saturating_sub(last) < UNK_DSV_REPORT_MS {
+        return;
+    }
+    UNK_REPORT_LAST.store(now, Ordering::Relaxed);
+    let unk = UNK_INTERVAL_UNKNOWN.swap(0, Ordering::Relaxed);
+    let nul = UNK_INTERVAL_NULL.swap(0, Ordering::Relaxed);
+    if unk == 0 && nul == 0 {
+        return;
+    }
+    if UNK_REPORTS.fetch_add(1, Ordering::Relaxed) >= UNK_DSV_REPORT_CAP {
+        return;
+    }
+    let distinct = UNK_INTERVAL_DISTINCT.swap(0, Ordering::Relaxed);
+    log::info!(
+        "[ddiag] unknown-dsv 30s: unknown={unk} null={nul} distinct_new={distinct} distinct_total={}/{} total_unknown={} total_null={} last_unknown={:p}",
+        UNK_SEEN.lock().map_or(0, |s| s.len()), UNK_DSV_CAP,
+        UNK_TOTAL.load(Ordering::Relaxed), UNK_NULL_TOTAL.load(Ordering::Relaxed),
+        UNK_LAST_ADDR.load(Ordering::Relaxed) as *mut c_void
+    );
+}
+
+// ---------------------------------------------------------------------------
+// [ddiag] Bind-sequence ring + capture-source thrash detector (diagnostic only,
+// added 2026-12-14).
+//
+// The "stuck depth" run of 2026-12-14 showed the engine binding TWO 2560x1440
+// depth textures alternately every frame (one of them engine_released), each
+// flip forcing a "(source change)" capture into the single pool slot — the
+// marker view then presented alternating (plausibly static) content. The bind
+// order that produces this was unknowable from the log: a bounded ring of the
+// last BIND_RING_LEN non-null DSV binds (pointer, frame, site, resolved
+// texture/candidate) is dumped once per thrash burst — THRASH_STREAK
+// consecutive source changes each within THRASH_GAP_FRAMES of the previous —
+// capped at THRASH_DUMP_CAP dumps per run. Observation only: no selection
+// input, no capture side effects, no GPU work.
+// ---------------------------------------------------------------------------
+
+const BIND_RING_LEN: usize = 24;
+const THRASH_GAP_FRAMES: u64 = 30;
+const THRASH_STREAK: u32 = 6;
+const THRASH_DUMP_CAP: u32 = 3;
+
+/// Ring entries: `[dsv_ptr, frame, site]`.
+static BIND_RING: Mutex<std::collections::VecDeque<[u64; 3]>> =
+    Mutex::new(std::collections::VecDeque::new());
+static THRASH_DUMPS: AtomicU32 = AtomicU32::new(0);
+static THRASH_STREAK_STATE: AtomicU32 = AtomicU32::new(0);
+static THRASH_LAST_FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// Record one non-null DSV bind for the ring (drop-oldest at the cap).
+///
+/// # Safety
+/// `dsv` must be a valid, live `ID3D11DepthStencilView` or null (null returns).
+pub fn note_bind_ring(dsv: *mut c_void, site: u32) {
+    if dsv.is_null() {
+        return;
+    }
+    if let Ok(mut ring) = BIND_RING.lock() {
+        ring.push_back([dsv as u64, crate::taa::current_frame(), site as u64]);
+        while ring.len() > BIND_RING_LEN {
+            ring.pop_front();
+        }
+    }
+}
+
+/// Pure streak step: a source change `frame` within `gap` of `prev_frame`
+/// extends the streak, anything slower resets it to 1 (testable, no COM).
+fn thrash_step(prev_frame: u64, prev_streak: u32, frame: u64, gap: u64) -> u32 {
+    if frame.saturating_sub(prev_frame) <= gap {
+        prev_streak + 1
+    } else {
+        1
+    }
+}
+
+/// Thrash detector, called on every capture source change: maintains the
+/// fast-change streak and dumps the ring on each multiple of THRASH_STREAK.
+fn note_thrash(frame: u64, src: u64, prev_src: u64) {
+    let last = THRASH_LAST_FRAME.load(Ordering::Relaxed);
+    let prev_streak = THRASH_STREAK_STATE.load(Ordering::Relaxed);
+    let streak = thrash_step(last, prev_streak, frame, THRASH_GAP_FRAMES);
+    THRASH_STREAK_STATE.store(streak, Ordering::Relaxed);
+    THRASH_LAST_FRAME.store(frame, Ordering::Relaxed);
+    if streak < THRASH_STREAK || !streak.is_multiple_of(THRASH_STREAK) {
+        return;
+    }
+    let d = THRASH_DUMPS.fetch_add(1, Ordering::Relaxed);
+    if d < THRASH_DUMP_CAP {
+        dump_bind_ring(d + 1, frame, streak, src, prev_src);
+    } else if d == THRASH_DUMP_CAP {
+        log::info!("[ddiag] thrash dump budget exhausted ({THRASH_DUMP_CAP}); further bursts not dumped");
+    }
+}
+
+fn dump_bind_ring(n: u32, frame: u64, streak: u32, src: u64, prev_src: u64) {
+    let entries: Vec<String> = match BIND_RING.lock() {
+        Ok(ring) => ring
+            .iter()
+            .map(|[dsv, f, site]| {
+                let dsvp = *dsv as *mut c_void;
+                let tex = dsv_view_texture(dsvp);
+                let cand = if tex.is_null() {
+                    "-".to_string()
+                } else {
+                    candidate_id(tex as usize).map_or_else(|| "-".to_string(), |c| c.key())
+                };
+                format!("[f{f} dsv={dsvp:p} tex={tex:p} cand={cand} s{site}]")
+            })
+            .collect(),
+        Err(_) => vec!["<ring poisoned>".to_string()],
+    };
+    log::info!(
+        "[ddiag] thrash dump #{n} frame={frame} streak={streak} srcchange {:p}->{:p} ring={}",
+        prev_src as *mut c_void, src as *mut c_void, entries.join(" ")
+    );
+}
+
+// ---------------------------------------------------------------------------
 // CaptureManager (stage 4: spec §7 stage-4 row, §1.6 budget, §1.7 K1).
 //
 // The one capture mechanism: the async GPU-to-GPU copy at the OM-unbind
@@ -1014,6 +1233,11 @@ fn note_capture(record: CaptureRecord, slot_srv: usize) {
     let src_u64 = record.src as u64;
     let prev = CAP_SRC_LAST.swap(src_u64, Ordering::Relaxed);
     let n = CAP_LOG_TICK.fetch_add(1, Ordering::Relaxed);
+    if prev != src_u64 {
+        // [ddiag] thrash detector: source changes feed the streak that dumps
+        // the bind-sequence ring (see the ring section above).
+        note_thrash(record.frame, src_u64, prev);
+    }
     if prev != src_u64 || n.is_multiple_of(120) {
         // §5.2: the line carries the candidate identity and issuing context
         // alongside the pointer provenance it replaces.
@@ -1080,10 +1304,11 @@ pub fn capture_fresh(frame: u64, now: u64, window: u32) -> bool {
 // never to per-capture content verification, and `Trusted` never substitutes
 // for evidence (§1.5).
 //
-// Publication goes through its own boundary (`PublishedDepthSlot`), never
-// through `publish_depth_source` or the `DEPTH_TEX`/`DEPTH_SRV` statics
-// (§1.4): the legacy path stays intact for the dual-run until the switch
-// flips (§7 switch mechanics). The device-identity invariant is absolute: the
+// Publication goes through `PublishedDepthSlot` — the sole boundary. Stage 7
+// deleted the legacy publication path (`publish_depth_source`, the
+// `DEPTH_TEX`/`DEPTH_SRV` statics) and the `FC3_TAA_DEPTHSEL` switch together
+// (§7 stage-7 row, §7 switch mechanics). The device-identity invariant is
+// absolute: the
 // published candidate's `device_id` must equal the resolve context's
 // `DeviceId`, re-derived at each Present, and re-checked at publish time and
 // resolve time; a mismatch is rejected, logged `[dgate]`, and resolves as
@@ -1169,10 +1394,10 @@ pub struct PublishedDepth {
     pub device_id: DeviceId,
 }
 
-/// §2.1 `DEPTH_MODE` REPLACED row: the new path's policy is this enum
-/// (`None`/`Published`); the legacy `DEPTH_MODE` static stays frozen until
-/// stage 7 (§1.4: old publication path left intact until the switch flips),
-/// and the never-set `==1` branch dies with it (REVIEW.md A11).
+/// §2.1 `DEPTH_MODE` REPLACED row: the policy is this enum (`None`/
+/// `Published`). Stage 7 deleted the legacy `DEPTH_MODE` static and the
+/// never-set `==1` branch with it (REVIEW.md A11); this enum is the only
+/// depth-availability state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DepthPolicy {
     None,
@@ -2602,6 +2827,53 @@ mod tests {
             assert_ne!(site::name(s), "unknown");
         }
         assert_eq!(site::name(99), "unknown");
+    }
+
+    // --- [ddiag] Unknown-DSV census (pure bounded-insert step) ---
+
+    #[test]
+    fn unknown_census_notes_fresh_once_then_counts() {
+        let mut seen = std::collections::HashMap::new();
+        let (fresh, capped) = unknown_census_note(&mut seen, 16, 0x5000);
+        assert!(fresh && !capped, "first sight of an address is fresh");
+        let (fresh, capped) = unknown_census_note(&mut seen, 16, 0x5000);
+        assert!(!fresh && !capped, "rebinds count, not fresh");
+        assert_eq!(seen[&0x5000], 2);
+        assert_eq!(seen.len(), 1, "no duplicate entries");
+    }
+
+    #[test]
+    fn unknown_census_stops_recording_at_the_cap() {
+        let mut seen = std::collections::HashMap::new();
+        for i in 0..16 {
+            let (fresh, capped) = unknown_census_note(&mut seen, 16, i);
+            assert!(fresh && !capped);
+        }
+        let (fresh, capped) = unknown_census_note(&mut seen, 16, 16);
+        assert!(!fresh && capped, "cap holds; later addresses are dropped");
+        assert_eq!(seen.len(), 16);
+        // Past the cap even known addresses are not counted any more; the
+        // caller's totals still carry them ("counted in totals only").
+        let (fresh, capped) = unknown_census_note(&mut seen, 16, 0);
+        assert!(!fresh && capped);
+        assert_eq!(seen[&0], 1);
+    }
+
+    // --- [ddiag] Thrash streak (pure step, no COM) ---
+
+    #[test]
+    fn thrash_streak_counts_fast_changes_and_resets_on_slow() {
+        // First change: frame 100 vs prev_frame 0 is slower than the gap -> 1.
+        let mut streak = thrash_step(0, 0, 100, THRASH_GAP_FRAMES);
+        assert_eq!(streak, 1);
+        // Five consecutive fast changes (gap <= 30) build the streak to 6.
+        for f in [105, 110, 115, 120, 125] {
+            streak = thrash_step(f - 5, streak, f, THRASH_GAP_FRAMES);
+        }
+        assert_eq!(streak, 6, "six fast source changes form a burst");
+        // A slow change resets the streak.
+        let streak = thrash_step(125, streak, 200, THRASH_GAP_FRAMES);
+        assert_eq!(streak, 1, "a change slower than the gap resets the burst");
     }
 
     // --- Stage 3 identity mechanics (pure, no COM — the readiness rule) ---

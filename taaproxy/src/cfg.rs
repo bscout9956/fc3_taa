@@ -74,13 +74,9 @@ pub const B_JITTER: u32 = 1 << 10;
 /// Motion-correct cyclic accumulation (box over the jitter cycle, each ring slot
 /// reprojected). Off by default so the EMA resolve is untouched until verified.
 pub const B_CYCLIC: u32 = 1 << 17;
-/// Stage-5 depth-selector switch (`REDESIGN_SPEC` §7 switch mechanics): with it
-/// on, the resolve consumer binds the selector's `PublishedDepthSlot`
-/// (new publication boundary) instead of the legacy tracker path, and normal
-/// mode issues the proven K1 capture to feed the selector. Off by default: the
-/// legacy path stays fully functional (dual-run) until the switch flips and
-/// stage 7 retires the legacy path. `FC3_TAA_DEPTHSEL=1` seeds it at startup.
-pub const B_DEPTHSEL: u32 = 1 << 12;
+// Stage 7 (§7 switch mechanics: "the switch and the legacy path are deleted
+// together"): the stage-5 `B_DEPTHSEL` / `FC3_TAA_DEPTHSEL` switch is gone.
+// `depthsys` is the sole depth authority, unconditionally. Bit 12 is free.
 /// Stage-6 async validation switch (`REDESIGN_SPEC` §7 stage-6 row, §1.8):
 /// with it on, each K1 capture enqueues its contract-S/C validation copies +
 /// EVENT query on the issuing context (enqueue-only, off every lock), results
@@ -147,7 +143,6 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_ne0("FC3_TAA_JITTER", true) { flags |= B_JITTER; }
     if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
     if env_ne0("FC3_TAA_DIAG", false) { flags |= B_DIAG; }
-    if env_ne0("FC3_TAA_DEPTHSEL", false) { flags |= B_DEPTHSEL; }
     if env_ne0("FC3_TAA_VALIDATE", false) { flags |= B_VALIDATE; }
     if env_ne0("FC3_TAA_VSAMPLE", false) { flags |= B_VSAMPLE; }
     if env_eq1("FC3_TAA_CRASHLOG") { flags |= B_CRASHLOG; }
@@ -338,7 +333,6 @@ fn log_defaults_line() {
     if !flag(B_JITTER) { parts.push("jitter=0".into()); }
     if word(OFF_JPAT) != JPAT_ROOK { parts.push("jpat=halton".into()); }
     if flag(B_CYCLIC) { parts.push("cyclic=1".into()); }
-    if flag(B_DEPTHSEL) { parts.push("depthsel=1".into()); }
     if flag(B_VALIDATE) { parts.push("validate=1".into()); }
     if flag(B_VSAMPLE) { parts.push("vsample=1".into()); }
     if flag(B_CRASHLOG) { parts.push("crashlog=1".into()); }
@@ -372,10 +366,6 @@ pub fn cyclic() -> bool { flag(B_CYCLIC) }
 /// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
-/// Stage-5 depth selector on/off (`B_DEPTHSEL`): the resolve consumes the new
-/// `PublishedDepthSlot` boundary instead of the legacy tracker path.
-#[must_use]
-pub fn depth_selector() -> bool { flag(B_DEPTHSEL) }
 /// Stage-6 async validation on/off (`B_VALIDATE`): staging ring + EVENT
 /// queries + Present-time ingestion + contract I (§1.8, §1.3.1).
 #[must_use]
@@ -455,10 +445,6 @@ pub fn set_jitter_pattern(v: u32) {
 }
 pub fn set_cyclic(v: bool) { set_flag(B_CYCLIC, v); log::info!("cfg: cyclic = {v}"); }
 pub fn set_diag_enabled(v: bool) { set_flag(B_DIAG, v); log::info!("cfg: diag = {v}"); }
-pub fn set_depth_selector(v: bool) {
-    set_flag(B_DEPTHSEL, v);
-    log::info!("cfg: depthsel = {v} (stage-5 publication boundary {}) ", if v { "active" } else { "inactive; legacy tracker path" });
-}
 pub fn set_validation(v: bool) {
     set_flag(B_VALIDATE, v);
     log::info!("cfg: validate = {v} (stage-6 async validation {}) ", if v { "active" } else { "inactive; TrustedProvenance selection" });
@@ -670,7 +656,7 @@ mod tests {
         // Every B_* bit lands in the same FLAGS_A word; a duplicate allocation
         // would make two toggles flip each other. B_DIAG (1<<11) was checked
         // free against every existing bit when it was added.
-        let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_DEPTHSEL, B_VALIDATE, B_VSAMPLE, B_CRASHLOG];
+        let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE, B_CRASHLOG];
         for (i, a) in bits.iter().enumerate() {
             for b in &bits[i + 1..] {
                 assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");

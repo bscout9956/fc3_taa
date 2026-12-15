@@ -742,27 +742,13 @@ static STAGING_W: AtomicU32 = AtomicU32::new(0);
 static STAGING_H: AtomicU32 = AtomicU32::new(0);
 static STAGING_FMT: AtomicU32 = AtomicU32::new(0);
 
-// Depth: the game's depth-stencil texture, if we ever see one that can be read
-// back as an SRV. DEPTH_MODE: 0 = not decided yet, 2 = usable. The never-set
-// `1 = no usable depth` state is deleted per §2.1/REVIEW.md A11; the new path's
-// policy is `depthsys::DepthPolicy` (`None`/`Published`, §2.1 `DEPTH_MODE` row)
-// and these legacy statics stay frozen until stage 7 (§1.4: the old publication
-// path is left intact until the switch flips).
-// DEPTH_TEX holds a reference WE own (taken with QueryInterface), so the pointer
-// stays valid even if the game releases its own reference on a resize.
-static DEPTH_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static DEPTH_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static DEPTH_MODE: AtomicU32 = AtomicU32::new(0);
-// Dimensions of the texture DEPTH_TEX currently points at. Depth *availability*
-// (DEPTH_MODE) and depth *resource validity* are separate questions: a resize or a
-// recreated buffer invalidates the resource without changing whether the idea is
-// possible at all, so the candidate must be checked against the back buffer rather
-// than trusted once.
-static DEPTH_W: AtomicU32 = AtomicU32::new(0);
-static DEPTH_H: AtomicU32 = AtomicU32::new(0);
-// The depth candidate's format, for the raw-byte probe: CopyResource requires an
-// identical format, so the staging copy has to be made with whatever the game used.
-static DEPTH_FMT: AtomicU32 = AtomicU32::new(0);
+// Stage 7 (§7 stage-7 row, §1.4): the legacy depth publication statics
+// (DEPTH_TEX/DEPTH_SRV/DEPTH_MODE/DEPTH_W/DEPTH_H/DEPTH_FMT), the tracker's
+// hold logic and `publish_depth_source` are deleted. `depthsys` is the sole
+// depth authority: `DepthSelector` publishes through `PublishedDepthSlot`, and
+// the policy is `depthsys::DepthPolicy` (`None`/`Published`, §2.1 `DEPTH_MODE`
+// REPLACED row; the never-set `1` state died with the policy enum, REVIEW.md
+// A11).
 // Back-buffer size, refreshed every present. Depth candidate selection needs it:
 // FC3 creates a 640x360 helper depth buffer *after* the real 1280x720 one, so a
 // "newest candidate wins" policy latches the wrong texture and throws away a probe
@@ -774,8 +760,6 @@ static BACK_H: AtomicU32 = AtomicU32::new(0);
 // (with its wipe-at-cap drain — the mechanism that let recycled addresses
 // inherit stale state, REVIEW.md A1) are replaced by `Candidate` entries with
 // structural identities, owned references, and policy eviction.
-
-static DEPTH_REFUSE_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 static RESOLVES: AtomicU32 = AtomicU32::new(0);
 static SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -1031,15 +1015,13 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     // the async GPU-to-GPU copy at the OM-unbind moment (K1, F5/s73–s74) runs
     // through `depthsys::CaptureManager` — budgeted slot pool (§1.6),
     // `CaptureRecord` bookkeeping (§1.3), single `[capture]`/`[capstats]`
-    // vocabulary (§5.2). Stage 5 (§2.1: "until stage 5's selector decides
-    // issuance policy"): the trigger is marker-gated as before, or armed by
-    // the `FC3_TAA_DEPTHSEL` switch — with the switch on, normal mode issues
-    // the same proven K1 capture (same gate, same context, same ordering, §1.7)
-    // to feed the `depthsys` selector, which publishes through its own
-    // boundary. The freshness stamp that lived here is gone: freshness is the
-    // record's own frame (§1.5 rule 5), read back through
+    // vocabulary (§5.2). Stage 7: the `FC3_TAA_DEPTHSEL` switch is deleted
+    // together with the legacy path (§7 switch mechanics) — `depthsys` is the
+    // sole authority, so normal mode always issues the proven K1 capture
+    // (same gate, same context, same ordering, §1.7) to feed the selector.
+    // Freshness is the record's own frame (§1.5 rule 5), read back through
     // `depthsys::last_capture_frame`.
-    if (marker_depth_mode() || crate::cfg::depth_selector()) && src == "om" {
+    if src == "om" {
         let bw = BACK_W.load(Ordering::Relaxed);
         let bh = BACK_H.load(Ordering::Relaxed);
         if bw != 0 && d.width == bw && d.height == bh && is_depth_candidate(tex) {
@@ -1066,10 +1048,10 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     // Stage 2: the verdict-gated capture path is removed with the synchronous
     // readbacks (`REDESIGN_SPEC` §7). Without content validation there is no
     // decide-before-copy input, and capturing every unbind would restore the
-    // cleared-overwrites defect the verdict gate existed to prevent — so the
-    // proven async capture above is the only capture until stage 5's selector
-    // decides issuance policy. What remains here is observation: the per-context
-    // activity census, marker-gated.
+    // cleared-overwrites defect the verdict gate existed to prevent — the
+    // proven async capture above is the only capture, and stage 5's selector
+    // (§1.7 issuance gate) owns the issuance policy. What remains here is
+    // observation: the per-context activity census, marker-gated.
     if marker_depth_mode() {
         let t = MDSNAP_TICK.fetch_add(1, Ordering::Relaxed);
         // Per-context activity summary: which contexts issue OM state changes and
@@ -1149,78 +1131,11 @@ pub(crate) unsafe fn note_depth_texture(dev: *mut c_void, tex: *mut c_void, desc
     // Stage 3: discovery and ownership belong to the registry (§2.1
     // `note_depth_texture` REPLACED row): fresh identity per registration,
     // owned reference, policy eviction at the cap — no wipe-at-cap, no
-    // pointer-keyed verdict state. The legacy `DEPTH_TEX` hold logic below is
-    // frozen until stage 5 replaces the publication boundary; the registry is
-    // the observation authority either way, and it now records every
-    // observation instead of only the non-refused ones.
+    // pointer-keyed verdict state. Stage 7 deleted the legacy `DEPTH_TEX` hold
+    // logic and `publish_depth_source` that used to sit beside it (§7 stage-7
+    // row): the registry is the only observation authority and `depthsys` the
+    // only publication boundary.
     crate::depthsys::register_from_create(dev, tex, desc);
-
-    // Depth *availability* is not the same question as depth *resource validity*.
-    // Returning early once DEPTH_MODE is decided used to mean three separate
-    // failures: a resolution change kept the old depth SRV, a recreated depth buffer
-    // never replaced it, and the 30-present fallback disabled discovery permanently.
-    // A new single-sample candidate therefore always replaces the previous one.
-    if DEPTH_TEX.load(Ordering::Relaxed) == tex {
-        // Same texture the game is still using; nothing to re-probe.
-        return;
-    }
-    // Candidate selection is a preference, not a race. A texture the size of the
-    // back buffer can reproject onto it; anything else cannot. So a held candidate
-    // that already matches the back buffer is only evicted by another that also
-    // matches. FC3's half-resolution helper depth is created last, and under a
-    // plain "newest wins" rule it displaced the real buffer and discarded an SRV
-    // probe that had already succeeded.
-    let bw = BACK_W.load(Ordering::Relaxed);
-    let bh = BACK_H.load(Ordering::Relaxed);
-    if bw != 0 {
-        let held_matches = !DEPTH_TEX.load(Ordering::Relaxed).is_null()
-            && DEPTH_W.load(Ordering::Relaxed) == bw
-            && DEPTH_H.load(Ordering::Relaxed) == bh;
-        let new_matches = desc.width == bw && desc.height == bh;
-        if held_matches && !new_matches {
-            if DEPTH_REFUSE_LOGGED.fetch_add(1, Ordering::Relaxed) < 3 {
-                log::info!(
-                    "taa: keeping {}x{} depth over new {}x{} (back buffer {}x{})",
-                    DEPTH_W.load(Ordering::Relaxed), DEPTH_H.load(Ordering::Relaxed),
-                    desc.width, desc.height, bw, bh
-                );
-            }
-            return;
-        }
-    }
-    if desc.sample_count != 1 {
-        // Multisampled depth cannot be SRV'd; keep looking.
-        return;
-    }
-    let held = qi(tex, &IID_ID3D11_RESOURCE);
-    if held.is_null() {
-        log::info!("taa: depth texture QI(ID3D11Resource) failed");
-        return;
-    }
-    release(DEPTH_TEX.swap(held, Ordering::Relaxed));
-    // The SRV belongs to the texture being replaced, so it goes with it.
-    release(DEPTH_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
-    DEPTH_W.store(desc.width, Ordering::Relaxed);
-    DEPTH_H.store(desc.height, Ordering::Relaxed);
-    DEPTH_FMT.store(desc.format, Ordering::Relaxed);
-    // A fresh texture means the old probe result no longer applies.
-    DEPTH_MODE.store(0, Ordering::Relaxed);
-}
-
-/// Publish a depth source for the resolve: the sample texture, its SRV, its
-/// dimensions and format. Used by `reshade_depth.rs`, which selects the
-/// depth-stencil statistically. `tex` gets an owned
-/// reference here, so the resolve can dereference it after the game releases it.
-///
-/// # Safety
-/// `tex` and `srv` must be valid, live COM objects.
-pub(crate) unsafe fn publish_depth_source(tex: *mut c_void, srv: *mut c_void, w: u32, h: u32, fmt: u32) {
-    release(DEPTH_TEX.swap(qi(tex, &IID_ID3D11_RESOURCE), Ordering::Relaxed));
-    release(DEPTH_SRV.swap(srv, Ordering::Relaxed));
-    DEPTH_W.store(w, Ordering::Relaxed);
-    DEPTH_H.store(h, Ordering::Relaxed);
-    DEPTH_FMT.store(fmt, Ordering::Relaxed);
-    DEPTH_MODE.store(2, Ordering::Relaxed);
 }
 
 /// Depth-rejection threshold, `gResolve.y`. The shader rejects history whose depth
@@ -1286,19 +1201,14 @@ pub fn history_valid() -> bool {
     HIST_VALID.load(Ordering::Relaxed)
 }
 
-/// Legacy `DEPTH_MODE`: 0 undecided, 2 usable (the tracker's publication state;
-/// the never-set `1` is deleted, REVIEW.md A11). Kept as the raw number plus a
-/// name so the HUD can show both without re-deriving the mapping. The new path's
-/// policy enum is `depthsys::DepthPolicy`.
-pub fn depth_mode() -> u32 {
-    DEPTH_MODE.load(Ordering::Relaxed)
-}
-
+/// Stage 7 (§2.1 `DEPTH_MODE` REPLACED row): the depth-availability readout is
+/// the selector's policy — `depthsys::policy()` (`None`/`Published`), not the
+/// deleted legacy `DEPTH_MODE` static.
 #[must_use]
 pub fn depth_mode_name() -> &'static str {
-    match depth_mode() {
-        2 => "usable",
-        _ => "undecided",
+    match crate::depthsys::policy() {
+        crate::depthsys::DepthPolicy::Published => "published",
+        crate::depthsys::DepthPolicy::None => "none",
     }
 }
 
@@ -2729,29 +2639,6 @@ unsafe fn bind_resolve_shaders(ctx: *mut c_void, vs: *mut c_void, ps: *mut c_voi
 
 static NDBIND_TICK: AtomicU32 = AtomicU32::new(0);
 
-/// The legacy normal-mode depth input: the most recent proxy capture from the
-/// `CaptureManager`'s pool, returned only while its own capture record is fresh
-/// within `CAP_FRESH_FRAMES` (§1.5 rule 5: freshness is the capture's frame,
-/// never a (w,h)-keyed stamp another resource can inherit). Null when no
-/// capture is fresh — the caller then runs the no-depth permutation instead of
-/// binding anything at t2. Stage 5: with the `FC3_TAA_DEPTHSEL` switch on the
-/// resolve reads `depthsys::read_published` instead (§2.1 `fresh_capture_srv`
-/// REPLACED row); this pick stays for the legacy dual-run path until stage 7
-/// deletes it (§7 switch mechanics: the legacy path remains fully functional).
-fn fresh_capture_srv() -> *mut c_void {
-    let Some((_, srv, w, h)) = crate::depthsys::latest_slot() else {
-        return std::ptr::null_mut();
-    };
-    let now = resolves_now();
-    let fresh = crate::depthsys::last_capture_frame(w, h)
-        .is_some_and(|s| crate::depthsys::capture_fresh(s, now, CAP_FRESH_FRAMES));
-    if fresh {
-        srv as *mut c_void
-    } else {
-        std::ptr::null_mut()
-    }
-}
-
 /// Edge-triggered transition log for the normal-mode depth state, so a run can
 /// see exactly when validation became unavailable and came back.
 fn log_depth_state(capture_bound: bool) {
@@ -2777,7 +2664,6 @@ unsafe fn bind_resolve_srvs(
     r: &ResolveRes,
     use_depth: bool,
     n_srvs: usize,
-    normal_depth: *mut c_void,
     published: Option<crate::depthsys::PublishedDepth>,
 ) {
     let v = vt(ctx);
@@ -2789,23 +2675,19 @@ unsafe fn bind_resolve_srvs(
         std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
     ];
     if use_depth {
-        // Marker modes present a live depth view. DEPTH_SRV is a one-time probe and can
-        // hold a stale attachment (the probe ran before any capture existed); the
-        // capture-manager slot - refreshed by the marker-mode capture gate - is the
-        // fresh source and wins at any size while a marker is up. Normal resolves keep
-        // DEPTH_SRV untouched.
-        let mut depth = DEPTH_SRV.load(Ordering::Relaxed);
-        let mut origin = "depthsrv";
+        // Marker modes present a live depth view sourced from the capture pool
+        // (stage 7: the legacy DEPTH_SRV probe static is deleted). Normal
+        // resolves bind the selector's publication snapshot.
+        let mut depth = std::ptr::null_mut();
+        let mut origin = "none";
         let mut full_fresh = false;
         // Stage 4: the pool's most recent capture replaces the deleted
         // CAPTURE_SRV/CAPTURE_W/H borrowed-alias group (§2.1).
         let latest = crate::depthsys::latest_slot();
         if marker_depth_mode() {
-            // The live capture beats the one-time probe whenever it exists, at any
-            // size: in the merged build the probe latches an attachment the engine
-            // leaves cleared in-world, while the written scene depth is a half-res
-            // field. Back-buffer-sized captures still win by the rank gate upstream,
-            // so this only relaxes the size veto for the diagnostic.
+            // The most recent capture is the marker's depth source at any size:
+            // in the merged build the engine leaves the attachment cleared
+            // in-world, while the written scene depth is a half-res field.
             if let Some((_, srv, _, _)) = latest {
                 depth = srv as *mut c_void;
                 origin = "capture";
@@ -2829,22 +2711,15 @@ unsafe fn bind_resolve_srvs(
                     }
                 }
             }
-        } else {
-            // Normal mode: bind only what the caller picked. Stage 5: with the
-            // switch on the input is the selector's publication (§2.1
+        } else if let Some(p) = published {
+            // Normal mode binds the selector's publication (§2.1
             // `bind_resolve_srvs` KEEP-adapted row: the resolve consumer binds
             // `PublishedDepth.srv`; depth-variant selection logic — the nodepth
-            // permutation fallback — is preserved), with it off the legacy
-            // fresh-capture pick is unchanged. The tracker's DEPTH_SRV is never
-            // a depth input here. The caller gated use_depth on this same pick,
-            // so it is non-null whenever the depth variant is active.
-            if let Some(p) = published {
-                depth = p.srv.0;
-                origin = "published";
-            } else {
-                depth = normal_depth;
-                origin = "capture";
-            }
+            // permutation fallback — is preserved). The caller gated use_depth
+            // on this same snapshot, so it is non-null whenever the depth
+            // variant is active.
+            depth = p.srv.0;
+            origin = "published";
         }
         srvs[2] = depth;
         // A-E trace: which depth resource the diagnostic shader actually binds and
@@ -2856,13 +2731,12 @@ unsafe fn bind_resolve_srvs(
                 let (cap, cw, ch) =
                     latest.map_or((0usize, 0u32, 0u32), |(_t, s, w, h)| (s, w, h));
                 log::info!(
-                    "taa: [mdbind] frame={n} bound={:p} origin={} cap={:p} ({}x{}) depsrv={:p} back={}x{} full_fresh={}",
+                    "taa: [mdbind] frame={n} bound={:p} origin={} cap={:p} ({}x{}) back={}x{} full_fresh={}",
                     depth,
                     origin,
                     cap as *mut c_void,
                     cw,
                     ch,
-                    DEPTH_SRV.load(Ordering::Relaxed),
                     BACK_W.load(Ordering::Relaxed),
                     BACK_H.load(Ordering::Relaxed),
                     full_fresh,
@@ -2871,8 +2745,7 @@ unsafe fn bind_resolve_srvs(
         } else {
             // Normal-mode proof of what the depth variant actually binds: every
             // 120 resolved frames, the slot SRV, its size, the capture source
-            // provenance and the capture record's age. DEPTH_SRV is logged only
-            // to show it is NOT the bound input.
+            // provenance and the capture record's age.
             let t = NDBIND_TICK.fetch_add(1, Ordering::Relaxed);
             if t.is_multiple_of(120) {
                 let n = RESOLVES.load(Ordering::Relaxed);
@@ -2891,14 +2764,13 @@ unsafe fn bind_resolve_srvs(
                     p.frame
                 ));
                 log::info!(
-                    "taa: [ndbind] frame={n} bound={:p} origin={} cap={}x{} CAPTURE_SRC={:x} stamp_age={:?} depsrv_not_bound={:p} {}",
+                    "taa: [ndbind] frame={n} bound={:p} origin={} cap={}x{} CAPTURE_SRC={:x} stamp_age={:?} {}",
                     depth,
                     origin,
                     cw,
                     ch,
                     src,
                     age,
-                    DEPTH_SRV.load(Ordering::Relaxed),
                     prov.unwrap_or_default(),
                 );
             }
@@ -3263,17 +3135,12 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // buffer dimensions to reject a depth texture that belongs to another size.
     BACK_W.store(desc.width, Ordering::Relaxed);
     BACK_H.store(desc.height, Ordering::Relaxed);
-    // The ported tracker commits the frame's statistics, selects the scene
-    // depth-stencil and publishes its SRV (legacy path, frozen until stage 7;
-    // §7 switch mechanics keeps it fully functional beside the new one).
-    crate::reshade_depth::run(dev, ctx, desc.width, desc.height);
-    // Stage 5 (§5.1: the selector runs at Present, publication write on the
+    // Stage 7 (§5.1: the selector runs at Present, publication write on the
     // Present thread): evaluate the capture records and publish the winner
-    // through `depthsys::PublishedDepthSlot` — the new path's own boundary
-    // (§1.4), never into the legacy `DEPTH_*` statics.
-    if crate::cfg::depth_selector() {
-        crate::depthsys::select_and_publish(ctx, (desc.width, desc.height), resolves_now(), CAP_FRESH_FRAMES);
-    }
+    // through `depthsys::PublishedDepthSlot` — the sole publication boundary
+    // (§1.4). The tracker's selection authority and its `run` call site are
+    // deleted with the legacy path (§7 stage-7 row).
+    crate::depthsys::select_and_publish(ctx, (desc.width, desc.height), resolves_now(), CAP_FRESH_FRAMES);
 
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;
@@ -3299,42 +3166,39 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         invalidate_ring();
     }
 
-    let tracker_depth = DEPTH_MODE.load(Ordering::Relaxed) == 2;
-    // Normal-mode depth input. Stage 5 (§7 switch mechanics — one consumer,
-    // two sources, deliberately): with the `FC3_TAA_DEPTHSEL` switch on, the
-    // resolve consumes the selector's publication — one coherent snapshot
+    // Normal-mode depth input. Stage 7 (§7 switch mechanics: the switch and
+    // the legacy path are deleted together — one consumer, one source): the
+    // resolve consumes the selector's publication, one coherent snapshot
     // (§1.9: `read_published` re-checks the resolve context's device identity
-    // per §1.4 and the publication's own freshness) — and the tracker's
-    // DEPTH_SRV is never the depth input; with the switch off, the legacy
-    // pick is untouched. Marker mode keeps its existing binding logic inside
-    // bind_resolve_srvs (the stage-4 marker view stays live). With nothing
-    // eligible and fresh the resolve runs the no-depth permutation (nodepth
-    // shader, t2 unbound) instead of binding a null or stale SRV (§1.5 rule
-    // 4). Verified against taa_resolve.hlsl: the DEPTH_REJECTION=0
-    // permutation declares no t2 at all and blends history through
-    // jitter-only reprojection plus the 3x3 neighbourhood clamp, so stale
-    // temporal history never depends on unavailable depth.
-    let depthsel = crate::cfg::depth_selector();
-    let published = if depthsel && !marker_depth_mode() {
-        crate::depthsys::read_published(ctx, resolves_now(), CAP_FRESH_FRAMES)
-    } else {
+    // per §1.4 and the publication's own freshness). Marker mode keeps its
+    // capture-pool binding logic inside bind_resolve_srvs (the stage-4 marker
+    // view stays live). With nothing eligible and fresh the resolve runs the
+    // no-depth permutation (nodepth shader, t2 unbound) instead of binding a
+    // null or stale SRV (§1.5 rule 4). Verified against taa_resolve.hlsl: the
+    // DEPTH_REJECTION=0 permutation declares no t2 at all and blends history
+    // through jitter-only reprojection plus the 3x3 neighbourhood clamp, so
+    // stale temporal history never depends on unavailable depth.
+    let published = if marker_depth_mode() {
         None
-    };
-    let normal_depth = if depthsel {
-        published.map_or(std::ptr::null_mut(), |p| p.srv.0)
-    } else if tracker_depth && !marker_depth_mode() {
-        fresh_capture_srv()
     } else {
-        std::ptr::null_mut()
+        crate::depthsys::read_published(ctx, resolves_now(), CAP_FRESH_FRAMES)
     };
+    // Marker view gate: the capture pool must hold a slot for the marker to
+    // present (stage 7: the legacy `DEPTH_MODE == 2` tracker publication state
+    // is gone; the pool's own contents are the honest gate).
     let use_depth = if marker_depth_mode() {
-        tracker_depth
-    } else if depthsel {
-        !normal_depth.is_null()
+        crate::depthsys::latest_slot().is_some()
     } else {
-        tracker_depth && !normal_depth.is_null()
+        published.is_some()
     };
-    log_depth_state(use_depth && !marker_depth_mode());
+    // Edge semantics belong to normal mode only: with the marker up,
+    // `use_depth` describes the marker view, not the normal-mode publication,
+    // and logging the conjunction here made every SHOWDEPTH toggle print a
+    // spurious "no-depth" edge (2026-12-14 "stuck depth" run: the transition
+    // fired 15 ms after the toggle with fresh depth and no `publish none`).
+    if !marker_depth_mode() {
+        log_depth_state(use_depth);
+    }
 
     let (vs, ps, n_srvs) = pick_resolve_shaders(use_depth);
     if vs.is_null() || ps.is_null() {
@@ -3375,7 +3239,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
 
     bind_resolve_shaders(ctx, vs, ps, &saved);
 
-    bind_resolve_srvs(ctx, &r, use_depth, n_srvs, normal_depth, published);
+    bind_resolve_srvs(ctx, &r, use_depth, n_srvs, published);
 
     if n < 3 {
         trace_srv_bind(ctx, &r, use_depth, n_srvs);
@@ -3458,18 +3322,13 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     // per process, so no extra latch is needed.
     if n == 0 {
         log::info!(
-            "taa: [summary] depth_src={} depth_mode={} resolve=FULL jitter={} jpat={} cyclic={} hw={} dt={} posw={} showdepth={}",
-            if crate::cfg::depth_selector() {
-                // The new path's policy (§2.1 DEPTH_MODE row): whether the
-                // selector's boundary actually published at this Present.
-                match crate::depthsys::policy() {
-                    crate::depthsys::DepthPolicy::Published => "published",
-                    crate::depthsys::DepthPolicy::None => "published-none",
-                }
-            } else {
-                "reshade"
+            "taa: [summary] depth_src={} resolve=FULL jitter={} jpat={} cyclic={} hw={} dt={} posw={} showdepth={}",
+            // The selector's policy (§2.1 DEPTH_MODE REPLACED row): whether the
+            // publication boundary actually holds a published slot.
+            match crate::depthsys::policy() {
+                crate::depthsys::DepthPolicy::Published => "published",
+                crate::depthsys::DepthPolicy::None => "published-none",
             },
-            DEPTH_MODE.load(Ordering::Relaxed),
             crate::cfg::jitter(),
             crate::cfg::jitter_pattern_name(),
             crate::cfg::cyclic(),

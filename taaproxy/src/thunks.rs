@@ -553,6 +553,16 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     if !p_dsv.is_null() {
         crate::depthsys::note_bound_dsv(this, p_dsv);
     }
+    // [ddiag] Unknown-DSV census: after discovery ran, a non-null DSV the view
+    // map still does not know is the discovery-hole signal; a null bind is the
+    // depth-less-scene signal. Bounded, observation only (depthsys.rs).
+    if p_dsv.is_null() {
+        crate::depthsys::note_null_dsv();
+    } else if crate::depthsys::dsv_view_texture(p_dsv).is_null() {
+        crate::depthsys::note_unknown_dsv(p_dsv, crate::depthsys::site::OMSET_RT);
+    }
+    // [ddiag] Bind-sequence ring for the thrash detector (all non-null binds).
+    crate::depthsys::note_bind_ring(p_dsv, crate::depthsys::site::OMSET_RT);
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
@@ -643,6 +653,14 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     if !p_dsv.is_null() {
         crate::depthsys::note_bound_dsv(this, p_dsv);
     }
+    // [ddiag] Unknown-DSV census, same role as in `thunk_omset_rt`.
+    if p_dsv.is_null() {
+        crate::depthsys::note_null_dsv();
+    } else if crate::depthsys::dsv_view_texture(p_dsv).is_null() {
+        crate::depthsys::note_unknown_dsv(p_dsv, crate::depthsys::site::OMSET_RT_UAV);
+    }
+    // [ddiag] Bind-sequence ring for the thrash detector (all non-null binds).
+    crate::depthsys::note_bind_ring(p_dsv, crate::depthsys::site::OMSET_RT_UAV);
     let f: OmSetRtUavFn = std::mem::transmute(ORIG_OMSET_RTUAV.load(Ordering::Relaxed));
     let last = LAST_DSV.load(Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.

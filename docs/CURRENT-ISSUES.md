@@ -7,7 +7,60 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
-> **2026-12-14 update (latest) — depth rewrite stage 2 implemented, acceptance blocked (uncommitted).**
+> **2026-12-14 update (latest) — mid-run depth death (paragliding/terrain streaming); `[ddiag]` unknown-DSV census added (uncommitted).**
+>
+> A long in-game run on the stage-7 build lost depth mid-flight while paragliding as
+> terrain streamed into view (not a level transition). The engine created 5 new depth
+> textures via the hook (`cand=1:8713`–`8717`, ts 1797295916625) and no registry-known
+> DSV was ever bound again; OM calls continued at full rate; the last capture aged past
+> `CAP_FRESH_FRAMES` → `[dgate] publish none` → `normal mode -> no-depth`. The log
+> cannot distinguish a discovery/mapping hole (unknown non-null DSVs) from a null-DSV
+> scene: both per-bind censuses are `cfg::diag`-gated (off in that run) and the
+> discovery-failure logs are once/bounded, spent before the death.
+> Added: the `[ddiag]` unknown-DSV census in `taaproxy/src/depthsys.rs`
+> (`note_unknown_dsv`/`note_null_dsv`, called from both OM thunks after
+> `note_bound_dsv`): first 8 distinct unknown addresses logged with site+frame,
+> 30 s aggregate report (unknown/null/distinct/last), observation-only and bounded.
+> Rust tier SUITE PASSED (82 tests); build md5 `EF1C7F7CA72D4EF476A151994917B18F`
+> deployed. Next: live paragliding repro; if inconclusive, A/B against a stashed
+> stage-6 baseline. Full write-up: `docs/depth_architecture_review/STAGE7_REPORT.md` §7.
+>
+> **Census run outcome (22:10–22:20 local):** the depth death did **not** reproduce;
+> the run instead ended in a sudden crash. The census captured a healthy baseline
+> first: capture alive every frame (`cand=1:15872`), steady ~1,800 unknown + ~170,000
+> null binds/30 s, exactly one persistent unknown DSV (`0x23d61980`, site=omset_rt,
+> ~60 binds/s, never registered — likely a resolve/post DSV). Crash facts: Windows
+> Application Error 1000 at 22:20:57 — faulting module `bin\d3d11.dll` (the proxy; PE
+> timestamp matches the deployed build), `c0000005` at offset `0x48ba0`; proxy log
+> clean to the last moment (no WARN/ERROR, no panic-hook line, no churn signature —
+> last depth regen 155 s prior); no WER dump and no `crash.log` (gate not armed).
+> This matches **neither** documented 2026-12-12 crash mode (the readback-AV path was
+> deleted in stage 2; the device-removed mode faulted in game code). Symbolizing
+> `0x48ba0` needs a PDB for this exact binary — next crash-prone run should use
+> `build.ps1 -DeployGame -Diagnostic` + `FC3_TAA_CRASHLOG=1` to get a symbolized
+> stack and the crash trace.
+
+> **2026-12-14 update — depth rewrite stage 7 implemented: legacy path retired, `depthsys` is the sole depth authority (uncommitted).**
+>
+> Stage 7 of `docs/depth_architecture_review/REDESIGN_SPEC.md` §7 is implemented in the
+> working tree (`taaproxy/src/{taa,reshade_depth,cfg,depthsys}.rs`,
+> `tools/launch_game.ps1`): `publish_depth_source`, the `DEPTH_*` publication statics,
+> the tracker hold logic, `fresh_capture_srv`, the tracker selection authority
+> (`reshade_depth::run`, `better_than`, the `SELECTED` milestone) and the
+> `FC3_TAA_DEPTHSEL` switch (bit 12, env seed, launcher `-Depthsel`) are deleted.
+> `reshade_depth.rs` keeps only its observation entry points and the typeless-rewrite
+> helpers. Rust tier: `run_tests.ps1 -Part rust` SUITE PASSED (80 tests). Build:
+> `build.ps1 -DeployGame` md5 chain OK (final `DC77ED5C14BBFDD8A1E29EBE68F43A5B`).
+> Live: in-game run with SHOWDEPTH=4 linearised-depth evidence
+> (`evidence/stage7/showdepth_linearised.png`) and retained diagnostics
+> (`evidence/stage7/proxy_excerpt.log`); deleted vocabulary absent from logs.
+> **Live-tier caveat:** `run_tests.ps1 -Part live` areas `cfg`/`depthgate`/`showdepth`
+> fail identically on a stashed stage-6 baseline build — pre-existing, not a stage-7
+> regression (`depthgate` asserts stage-2-era vocabulary; `cfg` races the Ubisoft
+> launcher's ~68 s process restart; showdepth modes 2/5 baselines predate the rewrite).
+> Full diagnosis in `docs/depth_architecture_review/STAGE7_REPORT.md` §4.
+
+> **2026-12-14 update — depth rewrite stage 2 implemented, acceptance blocked (uncommitted).**
 >
 > Stage 2 of `docs/depth_architecture_review/REDESIGN_SPEC.md` §7 (remove synchronous
 > production readbacks: `depth_verdict`, `readback_stats`, `STAGING_TEX` depth consumers,
