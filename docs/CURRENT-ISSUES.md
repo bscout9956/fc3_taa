@@ -7,6 +7,23 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+## 2026-12-15 fullscreen startup crash
+
+The failing launch reached the swap-chain hook with a 2560×1440 fullscreen
+request. Both DXGI creation calls returned `0x087A0001` (`DXGI_STATUS_OCCLUDED`).
+DXGI can return this status with a usable windowed swap chain. The proxy only
+forwarded the swap-chain pointer for `S_OK`, so the caller could receive success
+and dereference an unset output pointer. Windows reported the access violation
+at `FC3_d3d11.dll+0x014F033B`.
+
+The hook now forwards a valid swap chain on any successful result. If the
+fallback reports success without a chain, the proxy returns a failure code.
+The final clean build opened the menu and loaded the existing save. That
+verification launch received `S_OK` from legacy swap-chain creation.
+
+[Startup capture](../evidence/fxaa_switch_verified/menu/f00.png) and
+[DXGI swap-chain creation documentation](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgifactory-createswapchain).
+
 ## 2026-12-15 depth diagnostic setup
 
 Clean i686 diagnostic build deployed to `smoketest_bin` and the game bin with

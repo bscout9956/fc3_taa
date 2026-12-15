@@ -11,6 +11,15 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
     LPARAM lParam
 );
 
+// Not in the public header; declared exactly as imgui_impl_win32.cpp declares it.
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandlerEx(
+    HWND hWnd,
+    UINT msg,
+    WPARAM wParam,
+    LPARAM lParam,
+    ImGuiIO& io
+);
+
 extern "C" {
 
 bool dear_imgui_backend_win32_init(void* hwnd) {
@@ -40,6 +49,26 @@ intptr_t dear_imgui_backend_win32_wnd_proc_handler(
         static_cast<UINT>(msg),
         static_cast<WPARAM>(wparam),
         static_cast<LPARAM>(lparam)
+    ));
+}
+
+// Same as above but takes the io explicitly: upstream's WndProcHandler bails out
+// when ImGui::GetCurrentContext() is null on the calling thread, which silently
+// drops every queued message (including button presses) on threads where the
+// context is only bound inside the frame helpers.
+intptr_t dear_imgui_backend_win32_wnd_proc_handler_ex(
+    void* hwnd,
+    unsigned int msg,
+    uintptr_t wparam,
+    intptr_t lparam,
+    ImGuiIO* io
+) {
+    return static_cast<intptr_t>(ImGui_ImplWin32_WndProcHandlerEx(
+        static_cast<HWND>(hwnd),
+        static_cast<UINT>(msg),
+        static_cast<WPARAM>(wparam),
+        static_cast<LPARAM>(lparam),
+        *io
     ));
 }
 

@@ -332,6 +332,9 @@ pub(crate) fn init(first_call: &str) {
         // before). The budget atomics below are remaining-count counters; they seed
         // from the cfg values and re-arm when the HUD bumps the budget generation.
         cfg::ensure_initialised();
+        // Apply the default override before the first game frame. Later
+        // changes from the HUD or shared config are synchronized in Present.
+        unsafe { gamepatch::sync_fxaa() };
         // F10 (HUD) and F9 (resolve pause) key polling, and the HUDTEST open-at-load
         // hook, live in hud.rs.
         hud::spawn_key_thread();

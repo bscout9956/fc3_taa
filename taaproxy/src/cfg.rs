@@ -76,7 +76,10 @@ pub const B_JITTER: u32 = 1 << 10;
 pub const B_CYCLIC: u32 = 1 << 17;
 // Stage 7 (§7 switch mechanics: "the switch and the legacy path are deleted
 // together"): the stage-5 `B_DEPTHSEL` / `FC3_TAA_DEPTHSEL` switch is gone.
-// `depthsys` is the sole depth authority, unconditionally. Bit 12 is free.
+// `depthsys` is the sole depth authority, unconditionally.
+/// Request the FXAA-off override. Enabled by default.
+/// The HUD can toggle the override, and `FC3_TAA_FXAA=0` seeds it off.
+pub const B_FXAA_OFF: u32 = 1 << 12;
 /// Stage-6 async validation switch (`REDESIGN_SPEC` §7 stage-6 row, §1.8):
 /// with it on, each K1 capture enqueues its contract-S/C validation copies +
 /// EVENT query on the issuing context (enqueue-only, off every lock), results
@@ -146,6 +149,9 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_ne0("FC3_TAA_CAM", true) { flags |= B_CAM; }
     if env_ne0("FC3_TAA_JITTER", true) { flags |= B_JITTER; }
     if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
+    // FXAA-off override defaults ON (B_FXAA_OFF): the game's FXAA competes with
+    // the TAA resolve, so the override is armed unless FC3_TAA_FXAA=0 says otherwise.
+    if env_ne0("FC3_TAA_FXAA", true) { flags |= B_FXAA_OFF; }
     if env_ne0("FC3_TAA_DIAG", false) { flags |= B_DIAG; }
     if env_ne0("FC3_TAA_VALIDATE", false) { flags |= B_VALIDATE; }
     if env_ne0("FC3_TAA_VSAMPLE", false) { flags |= B_VSAMPLE; }
@@ -336,6 +342,7 @@ fn log_defaults_line() {
     if !flag(B_TAA) { parts.push("taa=0".into()); }
     if !flag(B_CAM) { parts.push("cam=0".into()); }
     if !flag(B_JITTER) { parts.push("jitter=0".into()); }
+    if !flag(B_FXAA_OFF) { parts.push("fxaa=game".into()); }
     if word(OFF_JPAT) != JPAT_ROOK { parts.push("jpat=halton".into()); }
     if flag(B_CYCLIC) { parts.push("cyclic=1".into()); }
     if flag(B_VALIDATE) { parts.push("validate=1".into()); }
@@ -367,6 +374,10 @@ pub fn taa_enabled() -> bool { flag(B_TAA) }
 /// Motion-correct cyclic accumulation on/off (`B_CYCLIC`).
 #[must_use]
 pub fn cyclic() -> bool { flag(B_CYCLIC) }
+
+/// Whether the FXAA-off override is requested.
+#[must_use]
+pub fn fxaa_off() -> bool { flag(B_FXAA_OFF) }
 
 /// In-process crash dump writer on/off (`B_DUMP`, diagnostic).
 #[must_use]
@@ -453,6 +464,7 @@ pub fn set_jitter_pattern(v: u32) {
     log::info!("cfg: jpat = {}", if v == JPAT_HALTON { "halton" } else { "rook" });
 }
 pub fn set_cyclic(v: bool) { set_flag(B_CYCLIC, v); log::info!("cfg: cyclic = {v}"); }
+pub fn set_fxaa_off(v: bool) { set_flag(B_FXAA_OFF, v); log::info!("cfg: fxaa_off = {v}"); }
 pub fn set_diag_enabled(v: bool) { set_flag(B_DIAG, v); log::info!("cfg: diag = {v}"); }
 pub fn set_validation(v: bool) {
     set_flag(B_VALIDATE, v);

@@ -894,6 +894,9 @@ pub(crate) unsafe extern "system" fn thunk_present(
     // on top of the resolved output rather than under it.
     let t1 = if perf { crate::now_us() } else { 0 };
     unsafe { hud::render_frame(this) };
+    // The game finished issuing this frame's draw calls. Apply any FXAA setting
+    // change here, including changes made while the HUD is hidden.
+    unsafe { crate::gamepatch::sync_fxaa() };
     let t2 = if perf { crate::now_us() } else { 0 };
     let hr = f(this, sync_interval, flags);
     // [ddiag] 2026-12-14 run-4 follow-up: a non-zero Present HRESULT would let the
@@ -1078,6 +1081,7 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         clt!("exit CreateSwapChain hr=E_INVALIDARG");
         return 0x8007_0057_u32 as i32; // E_INVALIDARG
     }
+    *pp_swap_chain = std::ptr::null_mut();
     // The creation description is the only place the game window is guaranteed to
     // appear: IDXGISwapChain has no GetWindow. The HUD needs it to subclass.
     unsafe { hud::note_hwnd(p_desc) };
@@ -1114,15 +1118,17 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         let f: CreateScFn = std::mem::transmute(orig);
         let mut sc: *mut c_void = std::ptr::null_mut();
         let hr = f(this, p_device, p_desc, &raw mut sc);
-        if hr == 0 && !sc.is_null() {
-            log::info!("thunk CreateSwapChain legacy-orig hr=0x0");
+        // DXGI can create a windowed chain and return DXGI_STATUS_OCCLUDED
+        // when the requested fullscreen mode is unavailable.
+        if hr >= 0 && !sc.is_null() {
+            log::info!("thunk CreateSwapChain legacy-orig hr={hr:#x}");
             *(pp_swap_chain) = sc;
             unsafe { adopt_swapchain(sc) };
             clt!("exit CreateSwapChain hr={hr:#x} sc={:p}", sc);
             return hr;
         }
         log::info!(
-            "thunk CreateSwapChain legacy-orig hr={hr:#x}; falling back to slot15"
+            "thunk CreateSwapChain legacy-orig hr={hr:#x} sc={sc:p}; falling back to slot15"
         );
     }
     let legacy: LegacySwapChainDesc =
@@ -1173,11 +1179,16 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         "thunk CreateSwapChain legacy({}x{} fmt={} win={} eff={}) -> factory2.CreateSwapChainForHwnd hr={hr:#x}",
         desc1.width, desc1.height, desc1.format, desc_fs.windowed, desc1.swap_effect
     );
-    if hr == 0 && !sc1.is_null() {
-        *(pp_swap_chain) = sc1;
+    taa::release(fac2);
+    if hr >= 0 {
+        if sc1.is_null() {
+            log::warn!("thunk CreateSwapChain: successful fallback returned no swap chain");
+            clt!("exit CreateSwapChain hr=E_FAIL");
+            return 0x8000_4005_u32 as HRESULT; // E_FAIL
+        }
+        *pp_swap_chain = sc1;
         unsafe { adopt_swapchain(sc1) };
     }
-    taa::release(fac2);
     clt!("exit CreateSwapChain hr={hr:#x} sc={:p}", sc1);
     hr
 }
