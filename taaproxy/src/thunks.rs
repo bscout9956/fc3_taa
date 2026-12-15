@@ -57,6 +57,7 @@ static GETIMM_LOGGED: AtomicU32 = AtomicU32::new(0);
 static DEFERRED_LOGGED: AtomicU32 = AtomicU32::new(0);
 static OMSET_NONULL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static OMSET_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
+static PRESENT_ERR_LOGGED: AtomicU32 = AtomicU32::new(0);
 // Budget for the OMSetRTUAV change line — same rationale as thunk_omset_rt's
 // 4000-line cap: OM state changes churn thousands of times per second, and an
 // uncapped line per change floods the log from the render thread.
@@ -895,6 +896,17 @@ pub(crate) unsafe extern "system" fn thunk_present(
     unsafe { hud::render_frame(this) };
     let t2 = if perf { crate::now_us() } else { 0 };
     let hr = f(this, sync_interval, flags);
+    // [ddiag] 2026-12-14 run-4 follow-up: a non-zero Present HRESULT would let the
+    // game retry-spin (frozen image, spinning loop) — the one proxy-adjacent way the
+    // freeze signature could be ours. Capped log, observation only.
+    if hr != 0 {
+        let k = PRESENT_ERR_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 8 {
+            log::info!(
+                "taa: [present] non-zero hr={hr:#x} frame={n} sc={this:p} sync={sync_interval} flags={flags:#x}"
+            );
+        }
+    }
     if perf {
         let end = crate::now_us();
         STAGE_TAA_US.store(t1.saturating_sub(t0), Ordering::Relaxed);
@@ -1249,7 +1261,7 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     hr
 }
 
-type ReleaseFn = unsafe extern "system" fn(*mut c_void);
+type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
 
 /// Crashlog identity for a texture being released. `GetDesc` is read-only and safe
 /// while the object is still alive inside its own Release call; a null vtable —
@@ -1273,24 +1285,24 @@ unsafe fn tex_identity(p: *mut c_void) -> String {
 /// Texture release: stage-3 soft state first (§4.2 — a recorded engine
 /// reference decrement, never a retirement signal), then the crashlog identity
 /// line while the trace is on, then the native Release.
-pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) {
+pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) -> u32 {
     crate::depthsys::note_candidate_release(this as usize);
     if crashlog::enabled() {
         crashlog::line(format!("release tex={:p} {}", this, tex_identity(this)));
     }
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_TEX.load(Ordering::Relaxed));
-    f(this);
+    f(this)
 }
 
 /// Stage 3 (§4.2): soft-state note for the engine's DSV reference decrement;
 /// the crashlog line stays gated inside.
-pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) {
+pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) -> u32 {
     crate::depthsys::note_view_release(this);
     if crashlog::enabled() {
         crashlog::line(format!("release dsv={this:p}"));
     }
     let f: ReleaseFn = std::mem::transmute(ORIG_RELEASE_DSV.load(Ordering::Relaxed));
-    f(this);
+    f(this)
 }
 
 /// [dsv2] Log every context the device hands out via `GetImmediateContext` and

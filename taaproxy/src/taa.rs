@@ -686,7 +686,7 @@ static FRAME_N: AtomicU32 = AtomicU32::new(0);
 /// The single monotonic "now" the depth system stamps observations with (§3.1:
 /// `FRAME_N` becomes the frame counter the depth system reads).
 pub(crate) fn current_frame() -> u64 {
-    u64::from(FRAME_N.load(Ordering::Relaxed))
+    resolves_now()
 }
 
 /// The resolve counter the depth system's capture records and freshness checks
@@ -839,6 +839,9 @@ static OMIC_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceL
 /// §1.5 freshness test for selector eligibility and the §1.9 freshness test
 /// for the publication read.
 const CAP_FRESH_FRAMES: u32 = 240;
+static FULL_DEPTH_OM_BIND: AtomicU32 = AtomicU32::new(0);
+static FULL_DEPTH_OM_UNBIND: AtomicU32 = AtomicU32::new(0);
+static FULL_DEPTH_PS_READ: AtomicU32 = AtomicU32::new(0);
 
 // Stage 5 (§2.1 `capture_rank` REPLACED / `CAPTURE_GOOD_RANK` DELETE rows):
 // the rank accumulator and its screen-shape-then-size ordering are deleted.
@@ -899,6 +902,37 @@ pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
         return;
     }
     snapshot_tex(ctx, crate::thunks::dsv_texture(dsv), "om");
+}
+
+// Compare the actual context state against the OM hooks when full-size copies stop.
+unsafe fn trace_depth_sources(ctx: *mut c_void, native_dsv: *mut c_void, frame: u32, size: (u32, u32)) {
+    let tracked_dsv = crate::LAST_DSV.load(Ordering::Relaxed);
+    let cached_resource = crate::depthsys::dsv_view_texture(native_dsv);
+    let mut resource = std::ptr::null_mut();
+    if !native_dsv.is_null() {
+        let get_resource: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
+            std::mem::transmute(*vt(native_dsv).add(DSV_GET_RESOURCE));
+        get_resource(native_dsv, &raw mut resource);
+    }
+    let _resource = OwnedRef(resource);
+    let mut desc = Tex2DDesc::default();
+    if !resource.is_null() {
+        let texture = qi(resource, &IID_ID3D11_TEXTURE2D);
+        let _texture = OwnedRef(texture);
+        if !texture.is_null() {
+            let get_desc: TexGetDescFn = std::mem::transmute(*vt(texture).add(TEX_GET_DESC));
+            get_desc(texture, &raw mut desc);
+        }
+    }
+    log::info!(
+        "taa: [depth-sources] frame={frame} ctx={ctx:p} native_dsv={native_dsv:p} native_resource={resource:p} native_size={}x{} tracked_dsv={tracked_dsv:p} cached_resource={cached_resource:p} full_bind={} full_unbind={} full_ps_read={} full_capture={:?}",
+        desc.width,
+        desc.height,
+        FULL_DEPTH_OM_BIND.load(Ordering::Relaxed),
+        FULL_DEPTH_OM_UNBIND.load(Ordering::Relaxed),
+        FULL_DEPTH_PS_READ.load(Ordering::Relaxed),
+        crate::depthsys::last_capture_frame(size.0, size.1),
+    );
 }
 
 /// Second, phase-shifted observation moment: snapshot the depth-candidate DSV on
@@ -1021,10 +1055,19 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     // (same gate, same context, same ordering, §1.7) to feed the selector.
     // Freshness is the record's own frame (§1.5 rule 5), read back through
     // `depthsys::last_capture_frame`.
+    let bw = BACK_W.load(Ordering::Relaxed);
+    let bh = BACK_H.load(Ordering::Relaxed);
+    let full_size = bw != 0 && d.width == bw && d.height == bh;
+    if full_size && crate::cfg::diag() {
+        let stamp = match src {
+            "om" => &FULL_DEPTH_OM_UNBIND,
+            "omi" => &FULL_DEPTH_OM_BIND,
+            _ => &FULL_DEPTH_PS_READ,
+        };
+        stamp.store(RESOLVES.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
     if src == "om" {
-        let bw = BACK_W.load(Ordering::Relaxed);
-        let bh = BACK_H.load(Ordering::Relaxed);
-        if bw != 0 && d.width == bw && d.height == bh && is_depth_candidate(tex) {
+        if full_size && is_depth_candidate(tex) {
             if let Some(record) = crate::depthsys::capture(ctx, tex, d.width, d.height) {
                 // A-E trace: capture executions while a depth marker is up, so
                 // "the marker refreshes the snapshot" is observable rather than
@@ -3224,6 +3267,9 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
 
     let saved = save_state(ctx, n < 3);
+    if crate::cfg::diag() && n.is_multiple_of(120) {
+        trace_depth_sources(ctx, saved.dsv, n, (desc.width, desc.height));
+    }
     if n < 3 {
         log::debug!("taa: [trace] state saved");
     }

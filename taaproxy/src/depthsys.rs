@@ -309,7 +309,8 @@ static FALLBACK_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// lives (the owned reference makes the address unique to this resource), fresh
 /// generation per new registration, policy eviction at the cap. Returns the
 /// candidate's identity and whether this call created the entry (`false` =
-/// dedup, so the caller must release the reference it passed in).
+/// dedup, so the caller must release the reference it passed in), plus any
+/// retired entry whose reference must be released after unlocking the registry.
 fn insert_candidate(
     map: &mut BTreeMap<usize, Candidate>,
     addr: usize,
@@ -318,31 +319,21 @@ fn insert_candidate(
     frame: u64,
     origin: Origin,
     resource: SyncPtr,
-) -> (CandidateId, bool) {
+) -> (CandidateId, bool, Option<Candidate>) {
     if let Some(c) = map.get_mut(&addr) {
         c.last_observed_frame = frame;
-        return (c.id, false);
+        return (c.id, false, None);
     }
-    if map.len() >= CANDIDATE_CAP {
-        // Least recently observed first; ties broken by generation so the
-        // ordering is deterministic. The evicted reference is released here —
-        // this is the only retirement path besides device teardown (§4.2).
+    let retired = if map.len() >= CANDIDATE_CAP {
+        // Least recently observed first, with generation as the stable tie-break.
         let victim = map
             .iter()
             .min_by_key(|(_, c)| (c.last_observed_frame, c.id.generation))
-            .map(|(a, c)| (*a, c.resource.0, c.id, c.last_observed_frame));
-        if let Some((vaddr, vres, vid, vframe)) = victim {
-            let k = EVICT_LOGGED.fetch_add(1, Ordering::Relaxed);
-            if k < 8 {
-                log::info!(
-                    "taa: [mdcapall] registry full at {CANDIDATE_CAP}, retiring cand={id} addr={vres:p} last_observed={vframe} (policy eviction; owned ref released)",
-                    id = vid.key()
-                );
-            }
-            unsafe { release(vres) };
-            map.remove(&vaddr);
-        }
-    }
+            .map(|(&addr, _)| addr);
+        victim.and_then(|addr| map.remove(&addr))
+    } else {
+        None
+    };
     map.insert(
         addr,
         Candidate {
@@ -361,7 +352,7 @@ fn insert_candidate(
             origin,
         },
     );
-    (id, true)
+    (id, true, retired)
 }
 
 fn insert_candidate_locked(
@@ -372,10 +363,21 @@ fn insert_candidate_locked(
     origin: Origin,
     resource: SyncPtr,
 ) -> Option<(CandidateId, bool)> {
-    match CANDIDATES.lock() {
-        Ok(mut map) => Some(insert_candidate(&mut map, addr, id, desc, frame, origin, resource)),
-        Err(_) => None,
+    let (id, inserted, retired) = {
+        let mut map = CANDIDATES.lock().ok()?;
+        insert_candidate(&mut map, addr, id, desc, frame, origin, resource)
+    };
+    if let Some(old) = retired {
+        // Release may re-enter note_candidate_release, which takes CANDIDATES.
+        unsafe { release(old.resource.0) };
+        if EVICT_LOGGED.fetch_add(1, Ordering::Relaxed) < 8 {
+            log::info!(
+                "taa: [mdcapall] registry full at {CANDIDATE_CAP}, retired cand={} addr={:p} last_observed={} (policy eviction; owned ref released)",
+                old.id.key(), old.resource.0, old.last_observed_frame
+            );
+        }
     }
+    Some((id, inserted))
 }
 
 /// Whether a texture address belongs to a registered candidate. Replaces the
@@ -505,6 +507,12 @@ pub unsafe fn note_bound_dsv(ctx: *mut c_void, dsv: *mut c_void) {
     let f_desc: TexGetDescFn = std::mem::transmute(*crate::taa::vt(tex).add(TEX_GET_DESC));
     f_desc(tex, &raw mut d);
     if d.width == 0 || d.height == 0 {
+        let k = ZERO_DESC_LOGGED.fetch_add(1, Ordering::Relaxed);
+        if k < 8 {
+            log::info!(
+                "[depthcand] DSV-bound texture GetDesc returned 0x0 dsv={dsv:p} tex={tex:p} — not registered"
+            );
+        }
         release(tex);
         return;
     }
@@ -546,12 +554,47 @@ pub unsafe fn note_bound_dsv(ctx: *mut c_void, dsv: *mut c_void) {
             // simply skipped — the registry reference stands.
             let extra = qi(tex, &IID_ID3D11_TEXTURE2D);
             if !extra.is_null() {
-                record_dsv_view(dsv as usize, extra);
+                record_dsv_view(dsv, extra);
             }
         }
         // Dedup or poisoned registry: the entry keeps its original reference;
         // this one is released.
-        Some((_, false)) | None => release(tex),
+        Some((_, false)) => {
+            // Run-5 (2026-12-14) confirmed: the texture is a registered candidate
+            // but the view map is blind to this DSV (evicted at DSV_VIEW_CAP while
+            // the engine still used it, or created off-hook), and the capture path
+            // resolves DSV→texture through the view map only. Repair by re-recording
+            // the view with an owned reference so later binds take the fast path
+            // again; per-distinct-DSV log cap (run-5 burned its 8-line budget on one
+            // churning DSV).
+            let known = dsv_view_texture(dsv);
+            if known.is_null() {
+                DEDUP_MISS_TOTAL.fetch_add(1, Ordering::Relaxed);
+                DEDUP_MISS_INTERVAL.fetch_add(1, Ordering::Relaxed);
+                let cand = candidate_id(tex as usize);
+                let extra = qi(tex, &IID_ID3D11_TEXTURE2D);
+                if extra.is_null() {
+                    log_once_not_tex();
+                } else {
+                    record_dsv_view(dsv, extra);
+                    REPAIR_TOTAL.fetch_add(1, Ordering::Relaxed);
+                    REPAIR_INTERVAL.fetch_add(1, Ordering::Relaxed);
+                    let mut fresh = false;
+                    if let Ok(mut seen) = REPAIR_SEEN.lock() {
+                        let (f, _) = unknown_census_note(&mut seen, REPAIR_SEEN_CAP, dsv as usize);
+                        fresh = f;
+                    }
+                    if fresh && REPAIR_LOGGED.fetch_add(1, Ordering::Relaxed) < 8 {
+                        log::info!(
+                            "taa: [dsvviews] repair re-recorded view dsv={dsv:p} tex={:p} cand={} — view map was blind (evicted at cap or off-hook creation); capture path re-enabled",
+                            tex, cand.map_or_else(|| "-".to_string(), |c| c.key())
+                        );
+                    }
+                }
+            }
+            release(tex);
+        }
+        None => release(tex),
     }
 }
 
@@ -562,9 +605,11 @@ const DSV_VIEW_CAP: usize = 64;
 const SRV_VIEW_CAP: usize = 512;
 
 struct DsvView {
+    // Keep the address used as the cache key alive until eviction.
+    view: SyncPtr,
     tex: SyncPtr,
     /// Soft state (§4.2), diagnostic only: the engine released its DSV
-    /// reference. The view entry and its texture reference are retained.
+    /// reference. The entry retains ownership of both view and texture.
     engine_released: bool,
 }
 
@@ -590,6 +635,26 @@ static VIEW_REL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static NULL_RES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static NOT_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 static INELIGIBLE_LOGGED: AtomicU32 = AtomicU32::new(0);
+// [ddiag] 2026-12-14 run-4 follow-up: view-eviction and dedup view-miss counters
+// (insert_view eviction log, note_bound_dsv dedup arm) plus the zero-desc bail.
+// The dedup view-miss is the repair-needed signal: texture registered, view map
+// blind, capture path therefore blind to that bind.
+static VIEW_EVICT_TOTAL: AtomicU64 = AtomicU64::new(0);
+static VIEW_EVICT_INTERVAL: AtomicU64 = AtomicU64::new(0);
+static VIEW_EVICT_LOGGED: AtomicU32 = AtomicU32::new(0);
+static DEDUP_MISS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static DEDUP_MISS_INTERVAL: AtomicU64 = AtomicU64::new(0);
+// Run-5 (2026-12-14) confirmed the miss is real (unknown == dedup_view_miss 1:1,
+// evicts>0, an in-use view evicted at the cap), so the miss arm now repairs it:
+// re-record the view with an owned reference. Per-distinct-DSV log cap so one
+// churning DSV cannot spend the budget (run-5 burned all 8 lines on one DSV).
+static REPAIR_TOTAL: AtomicU64 = AtomicU64::new(0);
+static REPAIR_INTERVAL: AtomicU64 = AtomicU64::new(0);
+static REPAIR_LOGGED: AtomicU32 = AtomicU32::new(0);
+const REPAIR_SEEN_CAP: usize = 16;
+static REPAIR_SEEN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<usize, u64>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static ZERO_DESC_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 /// Per-entry eviction at the cap — never wipe-by-cap: each dropped entry's
 /// owned reference is released exactly once (the F13-class guard).
@@ -599,6 +664,8 @@ fn insert_view<V, R: FnMut(V)>(
     addr: usize,
     val: V,
     mut release_val: R,
+    name: &str,
+    describe: impl Fn(&V) -> String,
 ) -> bool {
     if store.map.contains_key(&addr) {
         return false;
@@ -609,6 +676,23 @@ fn insert_view<V, R: FnMut(V)>(
         match store.order.pop_front() {
             Some(old) => {
                 if let Some(v) = store.map.remove(&old) {
+                    // [ddiag] Eviction was silent before 2026-12-14: an evicted
+                    // DSV view stays invisible to the capture path (which resolves
+                    // DSV→texture through the view map only) for the rest of the
+                    // process. Counted, capped-logged, and folded into the 30 s
+                    // census report. Observation only.
+                    VIEW_EVICT_TOTAL.fetch_add(1, Ordering::Relaxed);
+                    VIEW_EVICT_INTERVAL.fetch_add(1, Ordering::Relaxed);
+                    let k = VIEW_EVICT_LOGGED.fetch_add(1, Ordering::Relaxed);
+                    if k < 16 {
+                        log::info!(
+                            "taa: [dsvviews] evict {name} addr={:p} {} store={}/{} (cap; owned ref released)",
+                            old as *mut c_void,
+                            describe(&v),
+                            store.map.len() + 1,
+                            cap
+                        );
+                    }
                     release_val(v);
                 }
             }
@@ -618,14 +702,36 @@ fn insert_view<V, R: FnMut(V)>(
     true
 }
 
-fn record_dsv_view(view_addr: usize, tex: *mut c_void) {
-    match DSV_VIEWS.lock() {
-        Ok(mut store) => {
-            insert_view(&mut store, DSV_VIEW_CAP, view_addr, DsvView { tex: SyncPtr(tex), engine_released: false }, |v| {
-                unsafe { release(v.tex.0) };
-            });
-        }
-        Err(_) => unsafe { release(tex) },
+// The caller lends a live view and transfers an owned texture reference.
+unsafe fn record_dsv_view(view: *mut c_void, tex: *mut c_void) {
+    let entry = DsvView {
+        view: SyncPtr(addref(view)),
+        tex: SyncPtr(tex),
+        engine_released: false,
+    };
+    let mut evicted = None;
+    let inserted = if let Ok(mut store) = DSV_VIEWS.lock() {
+        insert_view(
+            &mut store,
+            DSV_VIEW_CAP,
+            view as usize,
+            entry,
+            |old| evicted = Some(old),
+            "dsv_view",
+            |v: &DsvView| format!("tex={:p} released={}", v.tex.0, v.engine_released),
+        )
+    } else {
+        false
+    };
+
+    // Release outside the mutex: the DSV Release hook also takes this lock.
+    if let Some(old) = evicted {
+        release(old.view.0);
+        release(old.tex.0);
+    }
+    if !inserted {
+        release(view);
+        release(tex);
     }
 }
 
@@ -660,7 +766,7 @@ pub unsafe fn note_dsv_view(view: *mut c_void, resource: *mut c_void) {
         log_once_not_tex();
         return;
     }
-    record_dsv_view(view as usize, tex);
+    record_dsv_view(view, tex);
 }
 
 /// §4.2 soft state for a released DSV view: flag only, entry retained.
@@ -706,7 +812,15 @@ pub unsafe fn note_srv_view(srv: *mut c_void, resource: *mut c_void) {
     }
     match SRV_VIEWS.lock() {
         Ok(mut store) => {
-            insert_view(&mut store, SRV_VIEW_CAP, srv as usize, SyncPtr(tex), |v| release(v.0));
+            insert_view(
+            &mut store,
+            SRV_VIEW_CAP,
+            srv as usize,
+            SyncPtr(tex),
+            |v| release(v.0),
+            "srv_view",
+            |v: &SyncPtr| format!("tex={:p}", v.0),
+        );
         }
         Err(_) => release(tex),
     }
@@ -888,11 +1002,16 @@ fn maybe_report_unknown_dsv() {
         return;
     }
     let distinct = UNK_INTERVAL_DISTINCT.swap(0, Ordering::Relaxed);
+    let evicts = VIEW_EVICT_INTERVAL.swap(0, Ordering::Relaxed);
+    let miss = DEDUP_MISS_INTERVAL.swap(0, Ordering::Relaxed);
+    let repairs = REPAIR_INTERVAL.swap(0, Ordering::Relaxed);
     log::info!(
-        "[ddiag] unknown-dsv 30s: unknown={unk} null={nul} distinct_new={distinct} distinct_total={}/{} total_unknown={} total_null={} last_unknown={:p}",
+        "[ddiag] unknown-dsv 30s: unknown={unk} null={nul} distinct_new={distinct} distinct_total={}/{} total_unknown={} total_null={} last_unknown={:p} evicts={evicts} evicts_total={} dedup_view_miss={miss} dedup_view_miss_total={} repairs={repairs} repairs_total={}",
         UNK_SEEN.lock().map_or(0, |s| s.len()), UNK_DSV_CAP,
         UNK_TOTAL.load(Ordering::Relaxed), UNK_NULL_TOTAL.load(Ordering::Relaxed),
-        UNK_LAST_ADDR.load(Ordering::Relaxed) as *mut c_void
+        UNK_LAST_ADDR.load(Ordering::Relaxed) as *mut c_void,
+        VIEW_EVICT_TOTAL.load(Ordering::Relaxed), DEDUP_MISS_TOTAL.load(Ordering::Relaxed),
+        REPAIR_TOTAL.load(Ordering::Relaxed)
     );
 }
 
@@ -2921,7 +3040,7 @@ mod tests {
         }
     }
 
-    fn cand_into(map: &mut BTreeMap<usize, Candidate>, addr: usize, gen: u64, frame: u64) -> (CandidateId, bool) {
+    fn cand_into(map: &mut BTreeMap<usize, Candidate>, addr: usize, gen: u64, frame: u64) -> (CandidateId, bool, Option<Candidate>) {
         insert_candidate(
             map,
             addr,
@@ -2956,7 +3075,8 @@ mod tests {
         }
         assert_eq!(map.len(), CANDIDATE_CAP);
         // One over the cap: exactly one entry is retired, the map keeps the rest.
-        cand_into(&mut map, 0x20_0000, CANDIDATE_CAP as u64 + 1, 0);
+        let (_, _, retired) = cand_into(&mut map, 0x20_0000, CANDIDATE_CAP as u64 + 1, 0);
+        assert_eq!(retired.expect("caller receives the retired entry").addr, 0x10_0000);
         assert_eq!(map.len(), CANDIDATE_CAP, "cap holds; nothing is wiped");
         assert!(!map.contains_key(&0x10_0000), "the least recently observed entry was retired");
         assert!(map.contains_key(&0x10_0100), "only the victim was retired");
@@ -2999,11 +3119,24 @@ mod tests {
         let mut store: ViewStore<SyncPtr> = ViewStore::new();
         let mut released = Vec::new();
         for i in 0..(DSV_VIEW_CAP + 5) {
-            insert_view(&mut store, DSV_VIEW_CAP, i, SyncPtr(std::ptr::null_mut()), |v| released.push(v.0 as usize));
+            insert_view(
+                &mut store,
+                DSV_VIEW_CAP,
+                i,
+                SyncPtr(std::ptr::null_mut()),
+                |v| released.push(v.0 as usize),
+                "dsv_view",
+                |v: &SyncPtr| format!("tex={:p}", v.0),
+            );
         }
         assert_eq!(store.map.len(), DSV_VIEW_CAP);
         assert_eq!(released.len(), 5, "the five oldest entries were evicted one at a time");
         assert!(!store.map.contains_key(&0), "FIFO order: oldest first");
+        assert_eq!(
+            VIEW_EVICT_TOTAL.load(Ordering::Relaxed),
+            5,
+            "every eviction is counted (run-4 follow-up diagnostic)"
+        );
     }
 
     // --- Stage 4 capture-pool mechanics (pure, no COM — the readiness rule) ---
