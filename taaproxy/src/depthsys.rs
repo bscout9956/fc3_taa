@@ -916,6 +916,11 @@ const BIND_RING_LEN: usize = 24;
 const THRASH_GAP_FRAMES: u64 = 30;
 const THRASH_STREAK: u32 = 6;
 const THRASH_DUMP_CAP: u32 = 3;
+/// Thrash detection arms only from this frame on: the menu/loading churn binds
+/// two DSVs alternately at frames 0–9 (2026-12-14 run) and burned the whole
+/// dump budget before the world existed.
+const THRASH_ARM_FRAME: u64 = 240;
+const DEATH_DUMP_CAP: u32 = 2;
 
 /// Ring entries: `[dsv_ptr, frame, site]`.
 static BIND_RING: Mutex<std::collections::VecDeque<[u64; 3]>> =
@@ -923,6 +928,7 @@ static BIND_RING: Mutex<std::collections::VecDeque<[u64; 3]>> =
 static THRASH_DUMPS: AtomicU32 = AtomicU32::new(0);
 static THRASH_STREAK_STATE: AtomicU32 = AtomicU32::new(0);
 static THRASH_LAST_FRAME: AtomicU64 = AtomicU64::new(0);
+static DEATH_DUMPS: AtomicU32 = AtomicU32::new(0);
 
 /// Record one non-null DSV bind for the ring (drop-oldest at the cap).
 ///
@@ -969,8 +975,8 @@ fn note_thrash(frame: u64, src: u64, prev_src: u64) {
     }
 }
 
-fn dump_bind_ring(n: u32, frame: u64, streak: u32, src: u64, prev_src: u64) {
-    let entries: Vec<String> = match BIND_RING.lock() {
+fn format_bind_ring() -> String {
+    match BIND_RING.lock() {
         Ok(ring) => ring
             .iter()
             .map(|[dsv, f, site]| {
@@ -983,12 +989,31 @@ fn dump_bind_ring(n: u32, frame: u64, streak: u32, src: u64, prev_src: u64) {
                 };
                 format!("[f{f} dsv={dsvp:p} tex={tex:p} cand={cand} s{site}]")
             })
-            .collect(),
-        Err(_) => vec!["<ring poisoned>".to_string()],
-    };
+            .collect::<Vec<String>>()
+            .join(" "),
+        Err(_) => "<ring poisoned>".to_string(),
+    }
+}
+
+fn dump_bind_ring(n: u32, frame: u64, streak: u32, src: u64, prev_src: u64) {
     log::info!(
         "[ddiag] thrash dump #{n} frame={frame} streak={streak} srcchange {:p}->{:p} ring={}",
-        prev_src as *mut c_void, src as *mut c_void, entries.join(" ")
+        prev_src as *mut c_void, src as *mut c_void, format_bind_ring()
+    );
+}
+
+/// Death dump: the bind ring at the depth-death moment (the selector publishing
+/// nothing), bounded by DEATH_DUMP_CAP. The ring's `cand=-` entries are the
+/// view-map-known, registry-non-candidate DSVs — the "known binds that never
+/// capture" signal the 2026-12-14 census run left unresolved.
+fn dump_death_ring(now: u64, records: usize) {
+    let d = DEATH_DUMPS.fetch_add(1, Ordering::Relaxed);
+    if d >= DEATH_DUMP_CAP {
+        return;
+    }
+    log::info!(
+        "[ddiag] death dump #{d} now={now} records={records} ring={}",
+        format_bind_ring()
     );
 }
 
@@ -1233,7 +1258,7 @@ fn note_capture(record: CaptureRecord, slot_srv: usize) {
     let src_u64 = record.src as u64;
     let prev = CAP_SRC_LAST.swap(src_u64, Ordering::Relaxed);
     let n = CAP_LOG_TICK.fetch_add(1, Ordering::Relaxed);
-    if prev != src_u64 {
+    if prev != src_u64 && record.frame >= THRASH_ARM_FRAME {
         // [ddiag] thrash detector: source changes feed the streak that dumps
         // the bind-sequence ring (see the ring section above).
         note_thrash(record.frame, src_u64, prev);
@@ -1581,13 +1606,14 @@ pub fn all_records() -> Vec<CaptureRecord> {
     pool_lock().records.values().copied().collect()
 }
 
-fn log_selection_transition(key: &str, detail: &str) {
+fn log_selection_transition(key: &str, detail: &str) -> bool {
     let mut last = SEL_LAST_KEY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if last.as_deref() == Some(key) {
-        return;
+        return false;
     }
     *last = Some(key.to_string());
     log::info!("taa: [dgate] {detail}");
+    true
 }
 
 /// Stage 5 selector driver (§5.1: the publication write runs on the Present
@@ -1694,7 +1720,7 @@ pub unsafe fn select_and_publish(
         Some(e) => *e,
         None => {
             publish(None);
-            log_selection_transition(
+            let transitioned = log_selection_transition(
                 "none",
                 &format!(
                     "publish none: {} entry, {} unknown-provenance, {} device-mismatch, {} off-shape skipped — nothing eligible+fresh, publishing nothing (§1.5 rule 4: nodepth permutation, never a cleared buffer)",
@@ -1704,6 +1730,12 @@ pub unsafe fn select_and_publish(
                     offshape
                 ),
             );
+            // [ddiag] Death dump: the bind ring at the depth-death moment.
+            // Transition-gated (a dead run re-evaluates the None arm every
+            // resolve) and skipped for the empty startup case (0 records).
+            if transitioned && !entries.is_empty() {
+                dump_death_ring(now, entries.len());
+            }
             return None;
         }
     };

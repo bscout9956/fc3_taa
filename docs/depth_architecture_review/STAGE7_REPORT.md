@@ -256,3 +256,34 @@ Rust suite SUITE PASSED, 83 tests):
    change within 30 frames of the previous — the run-2/run-crash thrash signature. Each
    dump resolves the ring's DSVs to texture + candidate, so the bind order and the
    identity of the thrashing attachments land in one log line. Observation only.
+
+### Run 3 (22:37–22:40 local, thrash-build): flapping death, census answers, game-code crash
+
+First run on the thrash build. Three findings:
+
+1. **The thrash detector misfired during loading** — dumps #1–#3 all fired at frames
+   0–9 (menu buffers `cand=1:3`/`1:4`, two DSVs `0x42adc400`/`0x42adc200` alternating),
+   exhausting the 3-dump budget before the world existed; the in-world thrash
+   (frames 1065–1066, `1:12`↔`1:8`) went undumped. Fixed: `THRASH_ARM_FRAME=240` —
+   source changes only feed the streak detector from frame 240 on.
+2. **The census answered the run-1 question for this death — and killed the
+   discovery-hole hypothesis:** during the 65 s dead window (publish-none at
+   8689920 → recovery at 8754862 → publish-none again at 8757949; exactly **one**
+   capture in the whole window) the 30 s reports read **`unknown=0`** throughout —
+   every non-null DSV bind was registry-known — while OM calls ran at full rate
+   (~7.1k/s, census still climbing) and null binds *rose* (2.2k→5.3k/s). So the death
+   is **not** unknown pointers and not missing OM calls: the engine binds *known*
+   DSVs repeatedly without producing bind-change captures (bind changes are the only
+   capture trigger). Which DSVs, and why no unbinds, is exactly what the ring now
+   dumps.
+3. **Crash at 22:39:41 faulted in `FC3_d3d11.dll` (the game binary), offset
+   `0x201560`, `c0000005`** — the same module class as the documented device-removed
+   crash mode (dump 10380), ~24 s after the second publish-none. No `hr=0x887` lines
+   (crashlog not armed), so device removal is unconfirmed; the proxy log ends
+   mid-stream at the crash instant.
+
+Added with the fix: **death dump** — the bind ring at the `publish none` transition
+(transition-gated via `log_selection_transition`'s new bool return, skipped for the
+empty startup case, budget 2/run). Ring entries render `cand=-` for view-map-known
+but registry-non-candidate DSVs — the "known binds that never capture" signal.
+Deployed md5 `2D5B786B9126DE79E2B53CFD136892C1`, Rust suite SUITE PASSED (83 tests).
