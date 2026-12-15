@@ -167,9 +167,9 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
         if mbi.protect & PAGE_READABLE_MASK == 0 {
             return false;
         }
-        // A region reported by VirtualQuery cannot span the address-space wrap,
-        // but the guard is free and keeps the loop's termination unconditional.
-        p = match p.checked_add(mbi.region_size) {
+        // RegionSize starts at the page-aligned BaseAddress returned by VirtualQuery.
+        // An unaligned query address would advance past the next page boundary.
+        p = match mbi.base_address.checked_add(mbi.region_size) {
             Some(next) => next,
             None => return false,
         };
@@ -210,7 +210,7 @@ pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
                 mbi.base_address as usize, mbi.region_size, mbi.state, mbi.protect, len
             );
         }
-        p = match p.checked_add(mbi.region_size) {
+        p = match mbi.base_address.checked_add(mbi.region_size) {
             Some(next) => next,
             None => return format!("region-overflow at {:x}", p),
         };
@@ -391,6 +391,48 @@ mod region_readable_tests {
         // on i686 (checked_add -> None -> false) but is representable on
         // 64-bit, so this case pins the rejection to the 32-bit path.
         assert!(!unsafe { region_readable(0x8000_0000, 0x8000_0000) });
+    }
+
+    #[test]
+    fn unaligned_range_crossing_into_a_reserved_page_is_rejected() {
+        const PAGE_SIZE: usize = 4096; // Windows x86 and x64.
+        const MEM_RESERVE: u32 = 0x2000;
+        const MEM_RELEASE: u32 = 0x8000;
+        const PAGE_READWRITE: u32 = 0x04;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn VirtualAlloc(
+                address: *mut c_void,
+                size: usize,
+                allocation_type: u32,
+                protect: u32,
+            ) -> *mut c_void;
+            fn VirtualFree(address: *mut c_void, size: usize, free_type: u32) -> i32;
+        }
+
+        struct Reservation(*mut c_void);
+
+        impl Drop for Reservation {
+            fn drop(&mut self) {
+                unsafe { VirtualFree(self.0, 0, MEM_RELEASE) };
+            }
+        }
+
+        let base = unsafe {
+            VirtualAlloc(std::ptr::null_mut(), 2 * PAGE_SIZE, MEM_RESERVE, PAGE_NOACCESS)
+        };
+        assert!(!base.is_null(), "reserve two virtual pages");
+        let reservation = Reservation(base);
+        let committed = unsafe { VirtualAlloc(reservation.0, PAGE_SIZE, MEM_COMMIT, PAGE_READWRITE) };
+        assert_eq!(committed, reservation.0, "commit only the first page");
+
+        // Match the crash: the buffer starts 512 bytes before the boundary.
+        let ptr = reservation.0 as usize + PAGE_SIZE - 0x200;
+        assert!(unsafe { region_readable(ptr, 0x200) });
+        assert!(!unsafe { region_readable(ptr, 0x900) });
+        let diagnostic = unsafe { describe_unreadable(ptr, 0x900) };
+        assert!(diagnostic.contains("state=0x2000"), "{diagnostic}");
     }
 
     #[test]
