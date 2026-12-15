@@ -82,7 +82,7 @@ for _i, _c in enumerate("ASDFGHJKL"):
 for _i, _c in enumerate("ZXCVBNM"):
     SCANS[ord(_c)] = 0x2C + _i
 for _i in range(1, 13):  # F1..F12
-    SCANS[0x6F + _i] = 0x3B + _i if _i <= 10 else 0x57 + (_i - 10)
+    SCANS[0x6F + _i] = 0x3A + _i if _i <= 10 else 0x56 + (_i - 10)
 
 
 class _MOUSEINPUT(ctypes.Structure):

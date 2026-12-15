@@ -7,7 +7,275 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
-> **2026-12-13 update (latest) — Halton jitter pattern implemented on `feature/halton-jitter` (branch off `perf-static`).**
+## 2026-12-15 depth diagnostic setup
+
+Clean i686 diagnostic build deployed to `smoketest_bin` and the game bin with
+matching `d3d11.pdb` symbols. DLL MD5 is `1FE811C27110FBA7CADE79CA32646AAF`.
+With diagnostics and crash tracing enabled, the first live run produced no
+fresh log entries. A second launch with `RUST_LOG=info` produced fresh startup
+lines, and a manual reload reproduced missing depth.
+
+The last logged full-size copy was candidate **1:22** at frame **6734**.
+The marker still had a fresh full-size capture at frame **6960**, then the
+selector dropped its only record at frame **6975** with nothing eligible and
+fresh. By frame **7080** the marker was binding the old capture with
+`full_fresh=false`. The screenshot at resolve **10131** shows white output and
+the HUD reporting `depth none`.
+
+An evicted view was repaired before publication dropped. The bind census
+reported zero unknown DSVs and one dedup miss matched by one repair. The
+death ring mostly showed registered **512x512** candidate **1:24**. Why the
+full-size capture stopped refreshing remains open. The crash trace reached
+its line cap before the loss.
+
+[Reload screenshot](../evidence/depth_hunt/reload_missing_depth_20261215.png)
+and [proxy log excerpt](../evidence/depth_hunt/reload_missing_depth_20261215.log).
+
+Use the same existing save and route in both runs. Close the game between launches.
+
+```powershell
+# Baseline: reproduce the white marker or publication loss with validation off.
+pwsh -NoProfile -File tools/launch_game.ps1 -Showdepth 1 -Diag 1 -Crashlog 1
+# Comparison: collect per-capture content and copy verdicts.
+pwsh -NoProfile -File tools/launch_game.ps1 -Showdepth 1 -Diag 1 -Crashlog 1 -Validate 1
+```
+
+If the marker goes white, save a screenshot under `evidence/depth_hunt/` and
+record the run and frame. In `logs/proxy.log`, compare capture source IDs,
+`full_fresh`, `[ddiag]` and `[dsvviews]` around the transition. The validation
+run also emits `[vslot]` fingerprints and copy results. For the eviction case,
+look for an in-use view eviction followed by a repair and continued publication,
+or a `publish none` transition. `logs/crash.log` records the crash trace.
+
+### F11 depth loss and registry freeze fixed
+
+During in-world quickload with linearised depth and HUD interaction, DSV
+`0x438f4880` still mapped to 512x512 candidate `1:39` in the cache, while
+`GetResource` returned 2560x1440 candidate `1:44` for the same address.
+The cache retained the texture but let the view object die, so D3D11 reused
+the view address. Full-size binds and captures stopped at frame 6689 while
+pixel-shader depth reads continued. Publication expired at frame 6929.
+
+DSV cache entries now retain the view and texture together and release both
+outside the view-map mutex. Duplicate insertions release their incoming COM
+references. Candidate eviction also removes the entry under lock and then
+calls `Release` after unlocking, since the texture's Release hook re-enters
+the candidate registry. The pre-fix freeze stopped rendering at frame 10602
+while the HUD thread still logged F9 and F10.
+
+Clean i686 diagnostic DLL MD5 `673C898B26A7EEEAFB76D235F1546E17`. All 71 unit
+tests passed. The live run completed the 64-entry texture registry evictions
+and published fresh 2560x1440 captures after further quickloads.
+
+[Address reuse trace](../evidence/depth_hunt/quickload_dsv_address_reuse.log),
+[freeze trace](../evidence/depth_hunt/quickload_registry_freeze.log),
+[fixed-run trace](../evidence/depth_hunt/quickload_fixes_verified.log), and
+[post-reload linearised depth](../evidence/depth_hunt/quickload_fixes_verified.png).
+
+> **2026-12-15 run 10 crash — proxy camera jitter read crossed a page boundary.**
+>
+> WER PID 25448 and the matching diagnostic `taaproxy.pdb` resolve
+> `d3d11.dll+0x368a0` to `camera::patch_jitter` (camera.rs:1289),
+> called by `thunk_unmap` (thunks.rs:511). The 156-float scan faulted at
+> byte `0x200` of a mapping at `0x7dcf9e00`, reading `0x7dcfa000`.
+> The call used a cached width of 2304 bytes. Depth capture and validation
+> were still running at frame 20491. This is distinct from the earlier
+> stock-game staging allocation failure at `FC3_d3d11.dll+0x18a14ae`.
+>
+> A controlled Windows memory test reproduced the guard failure with
+> the same pointer offset and length. `VirtualQuery` returns a page-aligned
+> `BaseAddress`, but `region_readable` advances from the unaligned input
+> plus `RegionSize`. This skips checking the page boundary in this layout.
+> Both the guard and its diagnostic helper now advance from
+> `BaseAddress + RegionSize`. The 32-bit regression test spans a committed
+> page and a reserved page with the crash's offset and width. It failed
+> before the fix and passed afterward with all 71 proxy unit tests and a
+> clean i686 release build. The crash minidump lacks the full page map, so
+> the exact mapping lifetime and width provenance remain unverified.
+
+
+> **2026-12-15 runs 9–10 (post-LAA) — depth alive end-to-end; the white SHOWDEPTH frame was a stale/uniform capture source, not dead depth (uncommitted).**
+>
+> Run 9 (validation off): pure-white marker frame, captures trickling from rotating
+> engine-released sources, `full_fresh=false`, census clean (no evicts/dedup misses —
+> the registration repair held). Run 10 (`-Validate 1`): captures every frame from a
+> stable source, live contract-S verdict = **written depth field** (`distinct:16384`
+> cap, ~66% off-mode; contract C `0/57600`), `origin=capture_full`, `full_fresh=true`,
+> marker shows real content. The stage-6 "uniform field" caveat is stale for this
+> build. Open: why capture sources rotate in some runs and stay stable in others
+> (all candidates report `first=0 last=0` — binds never recorded through the hook's
+> view path). Details: `STAGE7_REPORT.md` §7 runs 9–10.
+>
+> **2026-12-15 Large Address Aware control — responsive through four minutes in-world.**
+>
+> A stock proxy-free trace repeated the index-buffer crash after reaching
+> 1,981 MiB of virtual address space. A temporary Large Address Aware copy
+> stayed responsive for 241 in-world seconds with a 1,522 MiB sampled peak.
+> The run ended deliberately. This was a proxy-free control, so the live
+> TAA churn validation is still open. See the
+> [address-space control](depth_architecture_review/STAGE7_REPORT.md#address-space-follow-up-and-large-address-aware-control).
+
+
+> **2026-12-15 live trace — staging allocation failure causes the index-buffer crash.**
+>
+> The game requested staging for the exact wrapper that later faulted.
+> The primary allocation succeeded, but the staging call returned
+> `E_OUTOFMEMORY` and left the pointer null. The readback then dereferenced
+> that field. The trace ran without the TAA proxy. See the
+> [matching allocation and fault](depth_architecture_review/STAGE7_REPORT.md#live-trace-matched-the-failed-allocation-to-the-fault).
+
+
+> **2026-12-15 RTSS-off control — the same access violation reproduced without the TAA proxy.**
+>
+> Windows event 1000 recorded `0xc0000005` at `FC3_d3d11.dll+0x18a14ae`
+> about 52 seconds after launch with the proxy DLL moved aside and RTSS
+> closed. The process exited before the in-world monitoring window, so
+> this run did not settle RTSS's role in the earlier freeze. See the
+> [RTSS-off rerun](depth_architecture_review/STAGE7_REPORT.md#rtss-off-proxy-free-rerun).
+
+
+> **2026-12-14 proxy-free control — the game froze without the TAA proxy.**
+>
+> The game was in-world and Windows marked it Not Responding. The loader and
+> debugger both showed the system D3D11 DLL with no game-directory proxy.
+> RTSS was still loaded. No new access-violation dump was produced, so the
+> index-buffer crash remains unattributed. See the
+> [control and stacks](depth_architecture_review/STAGE7_REPORT.md#proxy-free-control-and-attribution).
+
+
+> **2026-12-14 Ghidra follow-up — the repeat crash is an index-buffer readback with a missing staging buffer.**
+>
+> At `FC3_d3d11.dll+0x18a14ae`, the readback helper dereferences the null
+> `ID3D11Buffer*` stored at wrapper offset `+0x20`. All three matching WER dumps
+> describe an immutable index buffer and took the branch that skips `CopyResource`.
+> The buffer setup code clears the field on staging creation failure and only attempts
+> creation when setup flag `0x8` is set. The dumps cannot distinguish skipped creation,
+> failed creation, or a later change to the field. The reported glider-exit correlation
+> remains unverified. See [Ghidra follow-up](depth_architecture_review/STAGE7_REPORT.md#ghidra-follow-up).
+
+
+> **2026-12-14 update — run 8 + WER dump forensics.**
+>
+> The same game offset faulted with depth fully alive (`origin=published`,
+> `stamp_age=0`, `unknown=0`, `repairs_total=2` up to 1 s before the crash).
+> The instruction and stack match dumps .14964/.20464/.11872 (runs 5, 6, 8),
+> with no proxy frames at the fault. The dump inventory includes the earlier
+> NVIDIA-driver crash (.21460) and two system-D3D11 crashes from an older proxy.
+> The fixed dump writer was deployed after run 8 (md5
+> `266acf51089f48cbe598b19c27764cd3`, Rust suite green).
+>
+
+> **2026-12-14 update — runs 5–7: registration gap confirmed and repaired; crashes shown orthogonal to depth (uncommitted).**
+>
+> Run 5 confirmed the chain end to end: `[dsvviews] evict` fired during churn (51 in
+> 30 s, including an in-use view evicted at the 64 cap), and the 30 s report showed
+> `unknown=9623 == dedup_view_miss=9623` — every unknown bind was a registered texture
+> behind a blind view; death followed (`publish none`), crash 1 s later in
+> `FC3_d3d11.dll 0x18a14ae`. The dedup arm now **repairs** (re-records the view with an
+> owned reference when its texture is a candidate), deployed md5
+> `F95A891DA8E7F58DEB776CC9B62A66AD`. Run 7 proved it live (1 miss → 1 repair → depth
+> held through churn). Runs 6–7 crashed with depth alive (`FC3_d3d11.dll 0x18a14ae`
+> again; then `MSVCR100.dll 0x0`) — four crash events across three modules with
+> varying depth state make them game-side, orthogonal to the depth work. Crash
+> inventory and run write-ups: `STAGE7_REPORT.md` §7 (runs 4–7). Open for the depth
+> feature: a run that survives long enough to churn *in-use* views without the game
+> dying first.
+>
+> **2026-12-14 update — run-4 diagnosis: the registration gap is view-map eviction without repair; run-5 diagnostics added (uncommitted).**
+>
+> Run 4 (22:45–22:52 local) died at `publish none`/`no-depth` with four actively bound
+> DSVs absent from the view map (`0x4288a800`, `0x66a87480`, `0x66a877c0`,
+> `0x66ac6c00`, ring `tex=0x0`), then froze (camera publish + decode counters frozen
+> 4+ min while the render loop spun and GPU idled). Diagnosis from logs + code:
+> `DSV_VIEWS` (cap 64, FIFO) is the **only** DSV→texture resolver the capture path has
+> (`thunks.rs` `dsv_texture` → `depthsys.rs` `dsv_view_texture`, no `GetResource`
+> fallback); eviction is silent; the `note_bound_dsv` dedup arm (texture already a
+> candidate) releases and returns **without re-recording the view**, so an evicted or
+> off-hook-created DSV is permanently uncapturable → captures stop → freshness expires
+> → death. Log proof: zero `src=bind` lines and zero discovery-failure lines in runs
+> 3–4 (dedup is the only silent path left), first-patch install line for `0x4288a800`
+> (created through the hook, then lost the view). `cand=1:17` producing no captures is
+> **by design** (512x512; the single capture mechanism is backbuffer-shape gated,
+> `taa.rs` `snapshot_tex`). Freeze causality undemonstrated (correlation only); proxy
+> audit found no blocking path for the game thread.
+> Added (diagnostics only, uncommitted, deployed md5 `273E49FCAB7B2DB52E93E023C7DA21D4`,
+> Rust tier SUITE PASSED): `[dsvviews] evict` log + totals in `insert_view`;
+> `dedup view-miss` counter + capped log in the `note_bound_dsv` dedup arm; capped
+> zero-desc log; `[present] non-zero hr` capped log in `thunk_present`; the 30 s census
+> report now carries `evicts`/`dedup_view_miss` fields. Next: one run to separate
+> eviction from off-hook creation; the re-record-on-dedup repair becomes justified only
+> after that confirmation. Full write-up: `STAGE7_REPORT.md` §7 run-4.
+>
+> **2026-12-14 update — mid-run depth death (paragliding/terrain streaming); `[ddiag]` unknown-DSV census added (uncommitted).**
+>
+> A long in-game run on the stage-7 build lost depth mid-flight while paragliding as
+> terrain streamed into view (not a level transition). The engine created 5 new depth
+> textures via the hook (`cand=1:8713`–`8717`, ts 1797295916625) and no registry-known
+> DSV was ever bound again; OM calls continued at full rate; the last capture aged past
+> `CAP_FRESH_FRAMES` → `[dgate] publish none` → `normal mode -> no-depth`. The log
+> cannot distinguish a discovery/mapping hole (unknown non-null DSVs) from a null-DSV
+> scene: both per-bind censuses are `cfg::diag`-gated (off in that run) and the
+> discovery-failure logs are once/bounded, spent before the death.
+> Added: the `[ddiag]` unknown-DSV census in `taaproxy/src/depthsys.rs`
+> (`note_unknown_dsv`/`note_null_dsv`, called from both OM thunks after
+> `note_bound_dsv`): first 8 distinct unknown addresses logged with site+frame,
+> 30 s aggregate report (unknown/null/distinct/last), observation-only and bounded.
+> Rust tier SUITE PASSED (82 tests); build md5 `EF1C7F7CA72D4EF476A151994917B18F`
+> deployed. Next: live paragliding repro; if inconclusive, A/B against a stashed
+> stage-6 baseline. Full write-up: `docs/depth_architecture_review/STAGE7_REPORT.md` §7.
+>
+> **Census run outcome (22:10–22:20 local):** the depth death did **not** reproduce;
+> the run instead ended in a sudden crash. The census captured a healthy baseline
+> first: capture alive every frame (`cand=1:15872`), steady ~1,800 unknown + ~170,000
+> null binds/30 s, exactly one persistent unknown DSV (`0x23d61980`, site=omset_rt,
+> ~60 binds/s, never registered — likely a resolve/post DSV). Crash facts: Windows
+> Application Error 1000 at 22:20:57 — faulting module `bin\d3d11.dll` (the proxy; PE
+> timestamp matches the deployed build), `c0000005` at offset `0x48ba0`; proxy log
+> clean to the last moment (no WARN/ERROR, no panic-hook line, no churn signature —
+> last depth regen 155 s prior); no WER dump and no `crash.log` (gate not armed).
+> This matches **neither** documented 2026-12-12 crash mode (the readback-AV path was
+> deleted in stage 2; the device-removed mode faulted in game code). Symbolizing
+> `0x48ba0` needs a PDB for this exact binary — next crash-prone run should use
+> `build.ps1 -DeployGame -Diagnostic` + `FC3_TAA_CRASHLOG=1` to get a symbolized
+> stack and the crash trace.
+
+> **2026-12-14 update — depth rewrite stage 7 implemented: legacy path retired, `depthsys` is the sole depth authority (uncommitted).**
+>
+> Stage 7 of `docs/depth_architecture_review/REDESIGN_SPEC.md` §7 is implemented in the
+> working tree (`taaproxy/src/{taa,reshade_depth,cfg,depthsys}.rs`,
+> `tools/launch_game.ps1`): `publish_depth_source`, the `DEPTH_*` publication statics,
+> the tracker hold logic, `fresh_capture_srv`, the tracker selection authority
+> (`reshade_depth::run`, `better_than`, the `SELECTED` milestone) and the
+> `FC3_TAA_DEPTHSEL` switch (bit 12, env seed, launcher `-Depthsel`) are deleted.
+> `reshade_depth.rs` keeps only its observation entry points and the typeless-rewrite
+> helpers. Rust tier: `run_tests.ps1 -Part rust` SUITE PASSED (80 tests). Build:
+> `build.ps1 -DeployGame` md5 chain OK (final `DC77ED5C14BBFDD8A1E29EBE68F43A5B`).
+> Live: in-game run with SHOWDEPTH=4 linearised-depth evidence
+> (`evidence/stage7/showdepth_linearised.png`) and retained diagnostics
+> (`evidence/stage7/proxy_excerpt.log`); deleted vocabulary absent from logs.
+> **Live-tier caveat:** `run_tests.ps1 -Part live` areas `cfg`/`depthgate`/`showdepth`
+> fail identically on a stashed stage-6 baseline build — pre-existing, not a stage-7
+> regression (`depthgate` asserts stage-2-era vocabulary; `cfg` races the Ubisoft
+> launcher's ~68 s process restart; showdepth modes 2/5 baselines predate the rewrite).
+> Full diagnosis in `docs/depth_architecture_review/STAGE7_REPORT.md` §4.
+
+> **2026-12-14 update — depth rewrite stage 2 implemented, acceptance blocked (uncommitted).**
+>
+> Stage 2 of `docs/depth_architecture_review/REDESIGN_SPEC.md` §7 (remove synchronous
+> production readbacks: `depth_verdict`, `readback_stats`, `STAGING_TEX` depth consumers,
+> `PROBE_ATTEMPT`/`MDPROBE_*`) is implemented in the working tree (`taaproxy/src/taa.rs`,
+> `lib.rs`), builds clean, tests/clippy green, deployed md5
+> `382E3924B6CE5420CC64770898075D17`. Frame-time A/B passed (median 8.57 ms, no ~200 ms
+> spike signature). The capture-cadence acceptance is **unreachable in stage-2 scope**:
+> every reference build has zero `[depthcand]` lines, so DEPTH_ALL was never populated and
+> the F5/marker capture never fired — all reference captures came from the verdict-gated
+> path stage 2 deletes. SHOWDEPTH now renders flat and normal mode resolves no-depth.
+> Stop rule fired; full diagnosis in `docs/depth_architecture_review/STAGE2_REPORT.md` and
+> `evidence/stage2_reference/`. **Closed (user decision 2026-12-14): committed as an isolated
+> checkpoint on `14a2c10` with the deviation documented — SHOWDEPTH acceptance is explicitly
+> not claimed.** Registry integration (`DEPTH_ALL` population) is left for stage 3.
+
+> **2026-12-13 update — Halton jitter pattern implemented on `feature/halton-jitter` (branch off `perf-static`).**
 >
 > **What was built.** `jitter_px()` keeps the 2x2 rook grid as the default; a new
 > `halton_px()` maps the Halton(2,3) van der Corput sequence to [-0.5, 0.5) px and
@@ -275,6 +543,24 @@ only, and it supersedes older conclusions where they disagree.
 >   whether the guard's `region_readable` check is correct.
 > - Future crash runs need `RUST_LOG=info` + `FC3_TAA_CRASHLOG=1` (trace level exhausts the 4M-line
 >   crashlog cap in ~1–2 min due to texture create/release spam).
+
+> **2026-12-15 follow-up — WER-independent full crash dumps.**
+>
+> Arm with `tools/launch_game.ps1 -Dump 1` or `FC3_TAA_DUMP=1`. For symbols,
+> deploy a `tools/build.ps1 -DeployGame -Diagnostic` build. The proxy writes one
+> PID-and-timestamp-named full dump per process under `logs/crashdumps/` and
+> reports the write result in `proxy.log`.
+>
+> The handler captures the first matching hardware exception, including one the
+> game later handles, then resumes normal exception dispatch. A dedicated
+> in-process writer preserves the faulting thread ID and register context.
+> In-process capture can still stall if the fault leaves the process holding
+> a lock needed by DbgHelp.
+>
+> A standalone 32-bit probe generated two full dumps. CDB recovered the original
+> access violation, faulting thread, and instruction from each. The disabled
+> control produced no dump. The clean i686 release build and all 71 proxy
+> unit tests passed.
 
 > **2026-12-11 update — crash-investigation tooling added: `diagnostic` cargo
 > profile + `FC3_TAA_CRASHLOG=1` trace.**

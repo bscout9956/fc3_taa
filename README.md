@@ -11,10 +11,16 @@ anti-aliasing stable and is available for debugging.
 
 ## Installing
 
-1. Build or download the mod (see [Building](#building) below).
-2. Copy the resulting `d3d11.dll` into the game's `bin` folder:
-   `<Steam>\steamapps\common\Far Cry 3\bin`
-3. Launch the game normally. There is nothing else to configure.
+**Requirement on 64-bit Windows:** Enable Large Address Aware (LAA) on the
+game's `bin/farcry3_d3d11.exe` before launching the mod. Back up the executable,
+then apply the [Large Address Aware workaround](https://www.pcgamingwiki.com/wiki/Far_Cry_3).
+This gives the 32-bit game up to 4 GiB of virtual address space and helps prevent
+the index-buffer allocation crash seen near the stock 2 GiB limit.
+
+1. Build or download the mod (see [Building from source](#building-from-source)).
+2. Copy the resulting `d3d11.dll` into the game's `bin` folder
+   (`<Steam>\steamapps\common\Far Cry 3\bin`).
+3. Launch Far Cry 3 in DirectX 11 mode.
 
 The mod ships as a single file named `d3d11.dll`. The game loads it instead of
 the system's DirectX library, and it passes everything through while adding the

@@ -36,9 +36,11 @@ pub mod taa;
 pub mod camera;
 pub mod cfg;
 pub(crate) mod crashlog;
+pub(crate) mod depthsys;
 pub(crate) mod hud;
 mod gamepatch;
 pub mod gamestate;
+mod crashdump;
 pub(crate) mod logger;
 pub(crate) mod proxy;
 pub(crate) mod dxgi_patch;
@@ -166,9 +168,9 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
         if mbi.protect & PAGE_READABLE_MASK == 0 {
             return false;
         }
-        // A region reported by VirtualQuery cannot span the address-space wrap,
-        // but the guard is free and keeps the loop's termination unconditional.
-        p = match p.checked_add(mbi.region_size) {
+        // RegionSize starts at the page-aligned BaseAddress returned by VirtualQuery.
+        // An unaligned query address would advance past the next page boundary.
+        p = match mbi.base_address.checked_add(mbi.region_size) {
             Some(next) => next,
             None => return false,
         };
@@ -179,6 +181,9 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
 /// Diagnostic companion to `region_readable`: describe the first region in
 /// [ptr, ptr+len) that fails the check (VAD state/protect/size *at the failure
 /// moment*, not after the fact). Callers rate-limit it — it allocates.
+/// Stage 2 removed its only caller (the synchronous readback); kept for the
+/// stage-6 ValidationManager, which guards staging-ring reads with it.
+#[allow(dead_code)]  // stage 2: caller removed; kept for stage-6 validation per spec §2.4
 pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
     let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
     // Same overflow guard as `region_readable`: a wrapped end would report
@@ -206,7 +211,7 @@ pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
                 mbi.base_address as usize, mbi.region_size, mbi.state, mbi.protect, len
             );
         }
-        p = match p.checked_add(mbi.region_size) {
+        p = match mbi.base_address.checked_add(mbi.region_size) {
             Some(next) => next,
             None => return format!("region-overflow at {:x}", p),
         };
@@ -286,6 +291,12 @@ pub(crate) fn init(first_call: &str) {
         // The logger must be registered before anything can log: from here on
         // every module uses the log crate's macros (see logger.rs).
         logger::init();
+        // Crash hunt (2026-12-14): WER-independent full dumps on the first
+        // hardware-class exception, gated on FC3_TAA_DUMP=1 (crashdump.rs).
+        if crate::cfg::dump() {
+            let dump_dir = std::path::Path::new(logger::LOG_PATH).with_file_name("crashdumps");
+            crashdump::install(dump_dir);
+        }
         // Panic evidence: the abort class documented at RES_MAP_CAP (rust_oom /
         // int 29h, ~3.5 min into a session) dies with its message on stderr,
         // which a GUI process does not have. Route panics through the logger so
@@ -387,6 +398,48 @@ mod region_readable_tests {
         // on i686 (checked_add -> None -> false) but is representable on
         // 64-bit, so this case pins the rejection to the 32-bit path.
         assert!(!unsafe { region_readable(0x8000_0000, 0x8000_0000) });
+    }
+
+    #[test]
+    fn unaligned_range_crossing_into_a_reserved_page_is_rejected() {
+        const PAGE_SIZE: usize = 4096; // Windows x86 and x64.
+        const MEM_RESERVE: u32 = 0x2000;
+        const MEM_RELEASE: u32 = 0x8000;
+        const PAGE_READWRITE: u32 = 0x04;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn VirtualAlloc(
+                address: *mut c_void,
+                size: usize,
+                allocation_type: u32,
+                protect: u32,
+            ) -> *mut c_void;
+            fn VirtualFree(address: *mut c_void, size: usize, free_type: u32) -> i32;
+        }
+
+        struct Reservation(*mut c_void);
+
+        impl Drop for Reservation {
+            fn drop(&mut self) {
+                unsafe { VirtualFree(self.0, 0, MEM_RELEASE) };
+            }
+        }
+
+        let base = unsafe {
+            VirtualAlloc(std::ptr::null_mut(), 2 * PAGE_SIZE, MEM_RESERVE, PAGE_NOACCESS)
+        };
+        assert!(!base.is_null(), "reserve two virtual pages");
+        let reservation = Reservation(base);
+        let committed = unsafe { VirtualAlloc(reservation.0, PAGE_SIZE, MEM_COMMIT, PAGE_READWRITE) };
+        assert_eq!(committed, reservation.0, "commit only the first page");
+
+        // Match the crash: the buffer starts 512 bytes before the boundary.
+        let ptr = reservation.0 as usize + PAGE_SIZE - 0x200;
+        assert!(unsafe { region_readable(ptr, 0x200) });
+        assert!(!unsafe { region_readable(ptr, 0x900) });
+        let diagnostic = unsafe { describe_unreadable(ptr, 0x900) };
+        assert!(diagnostic.contains("state=0x2000"), "{diagnostic}");
     }
 
     #[test]
