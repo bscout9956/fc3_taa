@@ -40,6 +40,7 @@ pub(crate) mod depthsys;
 pub(crate) mod hud;
 mod gamepatch;
 pub mod gamestate;
+mod crashdump;
 pub(crate) mod logger;
 pub(crate) mod proxy;
 pub(crate) mod dxgi_patch;
@@ -290,6 +291,12 @@ pub(crate) fn init(first_call: &str) {
         // The logger must be registered before anything can log: from here on
         // every module uses the log crate's macros (see logger.rs).
         logger::init();
+        // Crash hunt (2026-12-14): WER-independent full dumps on the first
+        // hardware-class exception, gated on FC3_TAA_DUMP=1 (crashdump.rs).
+        if crate::cfg::dump() {
+            let dump_dir = std::path::Path::new(logger::LOG_PATH).with_file_name("crashdumps");
+            crashdump::install(dump_dir);
+        }
         // Panic evidence: the abort class documented at RES_MAP_CAP (rust_oom /
         // int 29h, ~3.5 min into a session) dies with its message on stderr,
         // which a GUI process does not have. Route panics through the logger so

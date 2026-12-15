@@ -17,6 +17,8 @@
 #   -Showdepth              show-depth mode for the run (enables resolve)
 #   -Hudtest                force the diagnostics HUD open at load
 #   -Crashlog               FC3_TAA_CRASHLOG=1 crash trace (pair with a -Diagnostic build)
+#   -Dump                   FC3_TAA_DUMP=1 in-process full dump on first hardware
+#                           exception (logs/crashdumps), WER-independent
 #   -Diag                   FC3_TAA_DIAG=1 diagnostics logging (B_DIAG-gated bookkeeping)
 #   -Validate               FC3_TAA_VALIDATE=1 stage-6 async validation (staging ring +
 #                           contract S/C/I ingestion at Present; enables resolve)
@@ -58,6 +60,9 @@ param(
     # each stamped with the thread id — to logs/crash.log. Off by default; pair with a
     # build.ps1 -Diagnostic deploy.
     [string]$Crashlog = '0',
+    # First-chance full dump, independent of WER. A handled hardware exception can
+    # consume the process's single capture. Use -Dump 1 to arm it.
+    [string]$Dump = '0',
     # Diagnostics logging (FC3_TAA_DIAG=1): the B_DIAG flag the lifecycle bookkeeping,
     # the ml_* lines and the vq: measurement heartbeat are gated on. Off by default;
     # env is the only reproducible path for an unattended run (the HUD ignores
@@ -92,6 +97,7 @@ if ($NoHooks -ne '0') { $env:FC3_TAA_NOHOOKS = $NoHooks }
 if ($SkipHooks -ne '') { $env:FC3_TAA_SKIP_HOOKS = $SkipHooks }
 if ($Hudtest -ne '0') { $env:FC3_TAA_HUDTEST = $Hudtest }
 if ($Crashlog -ne '0') { $env:FC3_TAA_CRASHLOG = $Crashlog }
+if ($Dump -eq '1') { $env:FC3_TAA_DUMP = '1' }
 if ($Diag -ne '0') { $env:FC3_TAA_DIAG = $Diag }
 if ($Validate -ne '0') {
     $env:FC3_TAA_VALIDATE = $Validate
@@ -119,6 +125,7 @@ if ($Crashlog -ne '0') { Write-Host "launch: CRASHLOG=$Crashlog -> crash trace a
 if ($Diag -ne '0') { Write-Host "launch: DIAG=$Diag -> diagnostics logging armed (B_DIAG)" }
 if ($Validate -ne '0') { Write-Host "launch: VALIDATE=$Validate -> stage-6 async validation armed (resolve enabled)" }
 if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter armed via env" }
+if ($Dump -eq '1') { Write-Host "launch: DUMP=1 -> first-chance full dump armed via env" }
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 Write-Host "launch: the log records the startup defaults and every later HUD change."
 

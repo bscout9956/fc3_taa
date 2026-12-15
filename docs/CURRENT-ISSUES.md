@@ -345,6 +345,24 @@ only, and it supersedes older conclusions where they disagree.
 > - Future crash runs need `RUST_LOG=info` + `FC3_TAA_CRASHLOG=1` (trace level exhausts the 4M-line
 >   crashlog cap in ~1–2 min due to texture create/release spam).
 
+> **2026-12-15 follow-up — WER-independent full crash dumps.**
+>
+> Arm with `tools/launch_game.ps1 -Dump 1` or `FC3_TAA_DUMP=1`. For symbols,
+> deploy a `tools/build.ps1 -DeployGame -Diagnostic` build. The proxy writes one
+> PID-and-timestamp-named full dump per process under `logs/crashdumps/` and
+> reports the write result in `proxy.log`.
+>
+> The handler captures the first matching hardware exception, including one the
+> game later handles, then resumes normal exception dispatch. A dedicated
+> in-process writer preserves the faulting thread ID and register context.
+> In-process capture can still stall if the fault leaves the process holding
+> a lock needed by DbgHelp.
+>
+> A standalone 32-bit probe generated two full dumps. CDB recovered the original
+> access violation, faulting thread, and instruction from each. The disabled
+> control produced no dump. The clean i686 release build and all 71 proxy
+> unit tests passed.
+
 > **2026-12-11 update — crash-investigation tooling added: `diagnostic` cargo
 > profile + `FC3_TAA_CRASHLOG=1` trace.**
 >

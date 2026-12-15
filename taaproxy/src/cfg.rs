@@ -98,6 +98,10 @@ pub const B_VSAMPLE: u32 = 1 << 14;
 /// Off by default; `FC3_TAA_CRASHLOG=1` enables it. Intended for the
 /// `diagnostic` cargo profile (release + debug info), see Cargo.toml.
 pub const B_CRASHLOG: u32 = 1 << 20;
+/// In-process crash dump writer (`FC3_TAA_DUMP=1`, `crashdump.rs`): a vectored
+/// exception handler writes a full process dump on the first hardware exception,
+/// independent of WER LocalDumps policy.
+pub const B_DUMP: u32 = 1 << 21;
 /// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, the persistent-map
 /// and UpdateSubresource probes, and the per-hook discovery lines (`omset_rt#`,
 /// `dsvcreate#`, …). Pure observability — gating it off removes the periodic
@@ -146,6 +150,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_ne0("FC3_TAA_VALIDATE", false) { flags |= B_VALIDATE; }
     if env_ne0("FC3_TAA_VSAMPLE", false) { flags |= B_VSAMPLE; }
     if env_eq1("FC3_TAA_CRASHLOG") { flags |= B_CRASHLOG; }
+    if env_eq1("FC3_TAA_DUMP") { flags |= B_DUMP; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
@@ -362,6 +367,10 @@ pub fn taa_enabled() -> bool { flag(B_TAA) }
 /// Motion-correct cyclic accumulation on/off (`B_CYCLIC`).
 #[must_use]
 pub fn cyclic() -> bool { flag(B_CYCLIC) }
+
+/// In-process crash dump writer on/off (`B_DUMP`, diagnostic).
+#[must_use]
+pub fn dump() -> bool { flag(B_DUMP) }
 
 /// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
@@ -656,7 +665,7 @@ mod tests {
         // Every B_* bit lands in the same FLAGS_A word; a duplicate allocation
         // would make two toggles flip each other. B_DIAG (1<<11) was checked
         // free against every existing bit when it was added.
-        let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE, B_CRASHLOG];
+        let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE, B_CRASHLOG, B_DUMP];
         for (i, a) in bits.iter().enumerate() {
             for b in &bits[i + 1..] {
                 assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");

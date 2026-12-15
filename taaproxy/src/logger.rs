@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Once, OnceLock};
 
-const LOG_PATH: &str = "C:/vibedev/fc3_taa/logs/proxy.log";
+pub(crate) const LOG_PATH: &str = "C:/vibedev/fc3_taa/logs/proxy.log";
 /// Rotate once the active file passes this size; keep this many generations
 /// (`proxy.log.1` newest ... `proxy.log.4` oldest, then dropped).
 const ROTATE_BYTES: u64 = 16 * 1024 * 1024;
