@@ -362,7 +362,7 @@ FXAA-off path — which is exactly the state the §4a hook stub forces.
   untouched by this investigation; no taaproxy source edits (`git status` shows only
   the new untracked findings file and Ghidra scripts).
 
-## 4. taaproxy hook plan (plan only — no implementation in this goal)
+## 4. taaproxy hook plan (plan only — no implementation in this goal; **implemented and corrected in §5, 2026-12-15**)
 
 Goal: FXAA always off, no GamerProfile.xml edit, no binary patch shipped to disk.
 The proxy already has the exact mechanism: `gamepatch.rs` saves/restores prologue
@@ -415,3 +415,136 @@ pinned (§2e), so a stub of the factory (§4a) is the single-point fix.
 - `ret 0x14` vs `ret`: wrong stack cleanup crashes minutes later, not immediately
   (§9k's exact warning). Verify arg count at the `FF D2` site before deploying.
 - The stub disables FXAA for *all* quality presets — intended.
+
+## 5. CORRECTION + implementation record (2026-12-15, goal `fxaa-removal`)
+
+The override is implemented in `taaproxy/src/gamepatch.rs` and verified in-game.
+Several §4a claims were wrong; the corrected facts below come from disassembly of
+the deployed `FC3_d3d11.dll` and A/B runtime runs.
+
+### 5a. §4a corrections (verified)
+
+- **Not indirect-only.** There is exactly ONE direct `E8` call site to the factory
+  `FUN_115bc9a0`, at VA `0x115c14a5` (file offset `0x15c08a5`, inside `FUN_115bfc00`),
+  with two stack pushes. The factory is thiscall (`ecx`) and its own epilogue is
+  `ret 8` — not the `ret 0x14` §4a guessed. (§4d's "verify at the FF D2 site" advice
+  was right in spirit; the FF D2 site is a second, indirect path.)
+- **The stub crashes.** A `ret 8` stub over the factory prologue crashed the game
+  twice (WER: `FC3_d3d11.dll` + `0x18a5bf0`, `0xC0000005`, ~frame 350, events
+  2026-12-15 03:28:37 and 03:32:16). The identical run with the stub disarmed
+  (`FC3_TAA_FXAA=0`) passed frame 16016. Skipping the ctor is NOT the engine's
+  FXAA-off state: when the engine disables AA the factory still runs and its ctor
+  `FUN_118a5c20` still executes — later release/draw paths depend on that
+  initialization.
+- **The crash cluster this doc's §3e-era notes blamed on pre-existing instability
+  was an LAA issue**, fixed independently; it is not related to the FXAA paths.
+  (User confirmation, 2026-12-15.)
+
+### 5b. Lever history — three candidate sites, two of them dead
+
+| # | site | what it does | verdict |
+| --- | --- | --- | --- |
+| 1 | factory prologue `0x115bc9ad` (`0F B6 52 20` → `31 D2 90 90`) | forces the ctor's enabled byte to 0 | **redundant**: the ctor's own branch re-derives the flag downstream, so the pixel result did not move (measured 2026-12-15: ON-vs-OFF mean abs diff 6.86/6.34, *below* the same-state repeat pairs 10.5/10.1) |
+| 2 | draw-side gate `0x115be99f` (`80 79 1F 00 75 64`) | first read of the AA byte in `FUN_115be8b0` | **dead by construction**: `tools/ghidra_fxaa13.java` (`logs/ghidra_fxaa13.txt`) shows the first gate only loads provisional locals that the *second* branch overwrites wholesale |
+| 3 | **second read `0x115bea38`** (`80 7A 1F 00` → `31 D2 90 90`) | `cmp byte ptr [edx+0x1f],0` / `jz 0x115bea5f` | the shipped lever: forcing ZF=1 always takes the FXAA-off buffer set. EDX is reloaded at `0x115bea5f`, so the clobber is safe |
+
+Constants in `taaproxy/src/gamepatch.rs`: `AA_GATE_RVA = 0x015B_EA38`,
+`AA_GATE_EXPECT = [0x80,0x7A,0x1F,0x00]`, `AA_GATE_FORCE_OFF = [0x31,0xD2,0x90,0x90]`.
+PE image base is `0x10000000`, so the `.text` file offset of RVA `0x15bea38` is
+`0x15bde38` (file offset ≠ RVA — do not re-verify with raw file offsets). Save/restore
+on teardown; applied at startup when the `B_FXAA_OFF` cfg flag is set.
+
+### 5c. Runtime switch — mechanism works, pixel effect does not
+
+- cfg flag `B_FXAA_OFF` (`1 << 12`) in the shared section `Local\FC3TAA_Cfg`,
+  default ON. `gamepatch::sync_fxaa()` runs from the HUD key-poll loop (20 ms), so the
+  HUD checkbox — or any external writer to the section — flips the lever.
+- **Mechanism verified in-game** (2026-12-15, pid 26944, TAA resolve off, PostFX high,
+  profile resolution 1280x720, captures 1920x1080): log shows
+  `[patch] FXAA override active at 0x54b9ea38 … (was 80 7A 1F 00, now 31 D2 90 90)` on
+  toggle-on and `FXAA override removed at 0x54b9ea38 … restored (80 7A 1F 00)` on
+  toggle-off; the engine's AA flag was confirmed out-of-band (`0x1500` → `0x0500` →
+  `0x1500`, `tools/input/cfg_set.py show`). No crash.
+- **Pixel result: null.** Full-frame gradient energy on 4.032/4.024 vs off 4.033/4.021;
+  the best 160 px tile shows |on−off| 0.038 against a same-state noise floor of 0.002
+  and `|d|` mean 0.045 vs noise mean 0.075 — the ON/OFF difference is smaller than the
+  repeat-capture noise. Visual check on a foliage crop (`cmp_onoff_zoom.png`) agrees.
+  So the HUD switch flips the flag and the code patch verifiably, but FXAA-on vs
+  FXAA-off is **below the measurement floor** in this configuration; the four-way
+  composite `evidence/fxaa_notaa/composite_fourway.png` shows no visible difference.
+  Metrics and the geometry caveat (run1/run2 are 1286x749, run3 is 1920x1080) are in
+  `evidence/fxaa_notaa/RESULTS.md`.
+
+### 5d. Override lifetime
+
+HUD teardown restored the game's AA branch even with the override enabled. The
+20 ms key poller reapplied it on its next tick, so closing or rebuilding the HUD
+could briefly restore the game's branch. HUD input now updates only the shared
+flag. Present synchronizes the patch after HUD rendering, including when the HUD
+is hidden. This keeps the selected override active across HUD close and rebuild.
+The draw-side patch site is the same as in the pixel-null test above.
+
+The clean i686 build logged an override removal and reapply when the shared flag
+changed. Closing the HUD left the override applied. With TAA and jitter off at
+Ultra High, the full-frame mean absolute difference was 2.656 across the FXAA
+toggle and 4.716 between repeats of the forced-off state. See the
+[same-scene captures](../../evidence/fxaa_present_toggle/).
+
+### 5e. Shader branch experiments
+
+At RVA `0x0156A814`, the composite tests the mode byte before binding the FXAA
+target and adding the `COPY_TO_FXAA` shader flags. At RVA `0x018A60E6`, the AA
+renderer tests the mode before enabling its own FXAA shader flags. Reversible
+short jumps to the existing off branches were tested at the composite alone and
+at both sites together.
+
+| Experiment | Native request | Toggle mean absolute difference | Native-repeat mean absolute difference |
+| --- | --- | ---: | ---: |
+| Composite only | Ultra High with `FXAALevel=2` | 2.176 | 4.029 |
+| Composite and AA renderer | High with `FXAALevel=2` | 2.934 | 2.960 |
+
+Each comparison uses the middle screenshot in each burst. TAA and jitter were
+off and the saved scene was fully visible. The two native captures bookend the
+forced-off capture. Neither experiment separated the toggle from ordinary
+variation in the scene. Both experimental patch sites were removed. The
+temporary game-profile edits were restored byte for byte (MD5
+`DF9B6AE0C7058813EA269F36AB95C7B7`). An earlier explicit-Ultra attempt captured
+the loading screen and was excluded.
+
+[Composite captures](../../evidence/fxaa_composite/) and
+[combined shader captures](../../evidence/fxaa_renderer/).
+
+### 5f. Verified override at the level check
+
+A live debugger sample on the Ultra High preset read `FXAALevel=2` at
+`FC3_d3d11.dll+0x015C1987` (`cmp dword ptr [edi+0x390],0`). The post state
+received `+0x1f=1`, `+0x20=0`. The composite sample also had its
+`COPY_TO_FXAA` flag clear, which explains why skipping that branch did not
+change the sample.
+
+In a stable indoor view with TAA and jitter off, temporarily changing the live
+level to zero increased edge energy. Restoring level 2 returned it to baseline.
+A second test changed `seta al` to `setb al` at RVA `0x015C198E`. An unsigned
+level cannot be below zero, so the comparison always generates the level-zero
+post flags when the condition is patched. The game keeps its selected level.
+
+| Experiment | Game FXAA before | Forced off | Game FXAA restored |
+| --- | ---: | ---: | ---: |
+| Temporary live setting 2 → 0 → 2 | 4.5272 | 4.7972 | 4.5317 |
+| Condition byte 97 → 92 → 97 | 4.4772 | 4.8382 | 4.5119 |
+
+Values are the median whole-frame RGB gradient energy over three captures per
+state. The runtime override now verifies the compare and condition bytes,
+changes only the condition opcode at RVA `0x015C198F`, and applies or restores
+it at the existing Present boundary. It supersedes the draw-side patch in §5b.
+
+[Live level captures](../../evidence/fxaa_live_setting/) and
+[condition-byte captures](../../evidence/fxaa_producer/).
+
+The clean deployed build (`84D2117033156C3DD1E0CEE88435A0C6`) opened the
+main menu and loaded the existing save. Clicking the HUD checkbox restored the
+game's FXAA, and clicking it again forced FXAA off. The screenshots were taken
+with the HUD closed and TAA and jitter disabled. The median full-frame gradient
+was 5.0822 with the override, 4.5098 with native FXAA, and 4.8500 after
+re-enabling the override. The mesh and sign edges show the change in the
+[side-by-side capture](../../evidence/fxaa_switch_verified/comparison.png).
