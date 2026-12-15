@@ -1,4 +1,5 @@
-//! Runtime patches to `FC3_d3d11.dll` that stop gameplay input while the HUD is up.
+//! Runtime patches to `FC3_d3d11.dll`: they stop gameplay input while the HUD is
+//! up, and force the game's FXAA off by default.
 //!
 //! Why patching rather than hooking. `GHIDRA_FINDINGS.md` §9i established that gameplay
 //! input is polled below the message layer. §9l then located both readers precisely:
@@ -36,6 +37,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------
 // Win32. Hand-declared; the project links no winapi dependency.
@@ -50,6 +52,8 @@ extern "system" {
         old_prot: *mut u32,
     ) -> i32;
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn FlushInstructionCache(process: *mut c_void, address: *const c_void, size: usize) -> i32;
 }
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
@@ -65,10 +69,23 @@ const KB_FUNC_RVA: usize = 0x0160_e140;
 const MOUSE_FUNC_RVA: usize = 0x0160_94c0;
 const PATCH_LEN: usize = RET4.len();
 
+// ---------------------------------------------------------------------------
+// The game reads FXAALevel before building the post state for the frame:
+// cmp dword ptr [edi+0x390], 0; seta al. Comparing an unsigned value with zero
+// never sets CF, so setb al always produces the engine's level-zero AA flags.
+// Change only the condition byte. The preset value stays available to the game.
+const AA_GATE_RVA: usize = 0x015C_1987;
+const AA_GATE_EXPECT: [u8; 10] = [0x83, 0xBF, 0x90, 0x03, 0x00, 0x00, 0x00, 0x0F, 0x97, 0xC0];
+const AA_CONDITION_OFFSET: usize = 8;
+const AA_FORCE_OFF: u8 = 0x92;
+
 static KB_PATCHED: AtomicBool = AtomicBool::new(false);
 static KB_SAVED: AtomicU32 = AtomicU32::new(0);
 static MOUSE_PATCHED: AtomicBool = AtomicBool::new(false);
 static MOUSE_SAVED: AtomicU32 = AtomicU32::new(0);
+static AA_PATCHED: AtomicBool = AtomicBool::new(false);
+static AA_SITE_MISMATCH: AtomicBool = AtomicBool::new(false);
+static AA_PATCH_LOCK: Mutex<()> = Mutex::new(());
 /// Separate from `MOUSE_PATCHED`: cursor parking and the mouse code patch are
 /// independent, reversible operations and must not share one flag.
 static CURSOR_PATCHED: AtomicBool = AtomicBool::new(false);
@@ -86,14 +103,14 @@ fn module_base() -> Option<usize> {
     Some(base as usize)
 }
 
-/// Overwrite `PATCH_LEN` bytes at `base + rva` with `patch`, returning the originals.
-unsafe fn write_code(base: usize, rva: usize, patch: &[u8]) -> Option<[u8; PATCH_LEN]> {
+/// Overwrite `patch.len()` bytes at `base + rva` with `patch`, returning the originals.
+unsafe fn write_code<const N: usize>(base: usize, rva: usize, patch: &[u8; N]) -> Option<[u8; N]> {
     let addr = (base + rva) as *mut c_void;
     let mut old = 0u32;
     if unsafe { VirtualProtect(addr, patch.len(), PAGE_EXECUTE_READWRITE, &raw mut old) } == 0 {
         return None;
     }
-    let mut saved = [0u8; PATCH_LEN];
+    let mut saved = [0u8; N];
     std::ptr::copy_nonoverlapping(addr as *const u8, saved.as_mut_ptr(), patch.len());
     std::ptr::copy_nonoverlapping(patch.as_ptr(), addr.cast::<u8>(), patch.len());
     let mut ignore = 0u32;
@@ -104,7 +121,7 @@ unsafe fn write_code(base: usize, rva: usize, patch: &[u8]) -> Option<[u8; PATCH
 }
 
 /// Put previously saved bytes back and restore the section protection.
-unsafe fn restore_code(base: usize, rva: usize, saved: &[u8; PATCH_LEN]) -> bool {
+unsafe fn restore_code<const N: usize>(base: usize, rva: usize, saved: &[u8; N]) -> bool {
     let addr = (base + rva) as *mut c_void;
     let mut old = 0u32;
     if unsafe { VirtualProtect(addr, saved.len(), PAGE_EXECUTE_READWRITE, &raw mut old) } == 0 {
@@ -128,6 +145,14 @@ fn unpack(packed: u32) -> [u8; PATCH_LEN] {
         ((packed >> 8) & 0xFF) as u8,
         ((packed >> 16) & 0xFF) as u8,
     ]
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{:02X}", b))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn log_once(msg: impl AsRef<str>) {
@@ -218,6 +243,59 @@ pub unsafe fn revert_mouse_reader() {
             (base + MOUSE_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
         );
     }
+}
+
+/// Synchronize the FXAA override at initialization and at the Present boundary.
+pub unsafe fn sync_fxaa() {
+    if AA_SITE_MISMATCH.load(Ordering::Relaxed)
+        || crate::cfg::fxaa_off() == AA_PATCHED.load(Ordering::Relaxed)
+    {
+        return;
+    }
+
+    let Ok(_lock) = AA_PATCH_LOCK.lock() else {
+        return;
+    };
+    let want = crate::cfg::fxaa_off();
+    let patched = AA_PATCHED.load(Ordering::Relaxed);
+    if want == patched || AA_SITE_MISMATCH.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(base) = module_base() else {
+        log_once("FC3_d3d11.dll not found; FXAA override unavailable");
+        return;
+    };
+
+    let addr = (base + AA_GATE_RVA) as *const u8;
+    let mut expected = AA_GATE_EXPECT;
+    if patched {
+        expected[AA_CONDITION_OFFSET] = AA_FORCE_OFF;
+    }
+    let found = unsafe { std::slice::from_raw_parts(addr, expected.len()) };
+    if found != expected {
+        AA_SITE_MISMATCH.store(true, Ordering::Relaxed);
+        log::error!(
+            "taa: [patch] FXAA level gate check failed at {addr:p}: found {}, expected {}",
+            hex(found),
+            hex(&expected)
+        );
+        return;
+    }
+
+    let condition = if want { AA_FORCE_OFF } else { AA_GATE_EXPECT[AA_CONDITION_OFFSET] };
+    let condition_rva = AA_GATE_RVA + AA_CONDITION_OFFSET;
+    if !unsafe { restore_code(base, condition_rva, &[condition]) } {
+        log_once("VirtualProtect failed on the FXAA level gate");
+        return;
+    }
+
+    let changed = (base + condition_rva) as *const c_void;
+    if unsafe { FlushInstructionCache(GetCurrentProcess(), changed, 1) } == 0 {
+        log_once("FlushInstructionCache failed on the FXAA level gate");
+    }
+    AA_PATCHED.store(want, Ordering::Relaxed);
+    let state = if want { "active" } else { "removed" };
+    log::info!("taa: [patch] FXAA override {state} at level gate {addr:p}");
 }
 
 // ---------------------------------------------------------------------------
@@ -364,6 +442,14 @@ mod tests {
         ] {
             assert_eq!(unpack(pack(bytes)), bytes);
         }
+    }
+
+    #[test]
+    fn fxaa_level_gate_changes_only_the_setcc_condition() {
+        let mut forced = AA_GATE_EXPECT;
+        forced[AA_CONDITION_OFFSET] = AA_FORCE_OFF;
+        assert_eq!(AA_GATE_EXPECT, [0x83, 0xBF, 0x90, 0x03, 0, 0, 0, 0x0F, 0x97, 0xC0]);
+        assert_eq!(forced, [0x83, 0xBF, 0x90, 0x03, 0, 0, 0, 0x0F, 0x92, 0xC0]);
     }
 
     #[test]
