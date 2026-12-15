@@ -1,4 +1,4 @@
-//! ReShade-style D3D11 depth detection, ported to Rust for the FC3 TAA proxy.
+//! ReShade-style D3D11 depth detection, ported to Rust and modified for the FC3 TAA proxy.
 //!
 // Copyright (C) 2014 Patrick Mours (ReShade D3D11 state tracking)
 // Copyright (C) 2021 Patrick Mours (ReShade generic depth addon)
