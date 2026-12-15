@@ -1153,10 +1153,18 @@ fn imgui_takes(msg: u32) -> bool {
 /// publish what `ImGui` wants for the next frame's swallow decision.
 unsafe fn drain_messages() {
     let hwnd = HUD_HWND.load(Ordering::Relaxed);
+    // The io pointer goes through `..._ex`: the plain handler needs a current
+    // context on this thread, and the HUD thread only binds one inside the frame
+    // helpers, which silently dropped every queued message before it.
+    let io_ptr = sys::igGetIO_Nil();
     let mut count = 0usize;
     if let Ok(mut q) = MSG_QUEUE.lock() {
         while let Some(m) = q.pop_front() {
-            win32::dear_imgui_backend_win32_wnd_proc_handler(hwnd, m.msg, m.wp, m.lp);
+            if io_ptr.is_null() {
+                win32::dear_imgui_backend_win32_wnd_proc_handler(hwnd, m.msg, m.wp, m.lp);
+            } else {
+                win32::dear_imgui_backend_win32_wnd_proc_handler_ex(hwnd, m.msg, m.wp, m.lp, io_ptr);
+            }
             count += 1;
         }
     }
@@ -1816,6 +1824,13 @@ fn taa_section(ui: &Ui) {
         cfg::set_cyclic(cyclic);
     }
     tip(ui, "Keep a ring of raw frames for the cyclic capture tool. The box average covers one 4-frame rook cycle; with the halton pattern it averages a partial cycle.");
+
+    section(ui, "FXAA override");
+    let mut fxaa_off = cfg::fxaa_off();
+    if ui.checkbox("FXAA off (force engine's AA-disabled state)", &mut fxaa_off) {
+        cfg::set_fxaa_off(fxaa_off);
+    }
+    tip(ui, "On (default): the game's FXAA pass runs disabled, whatever the PostFX preset says — it would compete with the TAA resolve. Off: FXAA follows the game's own PostFX setting.");
 
     section(ui, "Camera decode");
     let mut cam = cfg::cam_watch();

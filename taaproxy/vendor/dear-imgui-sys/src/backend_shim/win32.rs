@@ -31,6 +31,15 @@ unsafe extern "C" {
         wparam: Wparam,
         lparam: Lparam,
     ) -> Lresult;
+    /// Like `..._wnd_proc_handler` but takes the `ImGuiIO` explicitly, so queued
+    /// messages are processed even when the calling thread has no current context.
+    pub fn dear_imgui_backend_win32_wnd_proc_handler_ex(
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: Wparam,
+        lparam: Lparam,
+        io: *mut crate::ImGuiIO,
+    ) -> Lresult;
     pub fn dear_imgui_backend_win32_enable_dpi_awareness();
     pub fn dear_imgui_backend_win32_get_dpi_scale_for_hwnd(hwnd: Hwnd) -> f32;
     pub fn dear_imgui_backend_win32_get_dpi_scale_for_monitor(monitor: *mut c_void) -> f32;
