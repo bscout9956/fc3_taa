@@ -208,6 +208,7 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     );
     // Chain the capture observer first so the slot order ends up rt -> cap -> native.
     chain_capture_observer(ctx);
+    crate::taa::ui_boundary::install_context(ctx);
     hook_slot("obs OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
     hook_slot("obs OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
     hook_slot("obs ClearDepthStencilView", ctx, 53, thunk_clear_dsv as *mut c_void, &ORIG_CLEAR_DSV);
@@ -336,6 +337,7 @@ pub(crate) unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
 }
 
 pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
+    crate::taa::ui_boundary::install(dev);
     // Stage-1 DeviceRegistry skeleton (REDESIGN_SPEC §1.2/§7): structural
     // identity + the read-only V9 multithread-protection reading. Observation
     // only; the legacy DEVICE/CTX statics below are untouched.

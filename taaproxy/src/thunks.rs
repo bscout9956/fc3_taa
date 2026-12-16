@@ -543,6 +543,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     pp_rtvs: *const *mut c_void,
     p_dsv: *mut c_void,
 ) {
+    let incoming = if num_views != 0 && !pp_rtvs.is_null() { *pp_rtvs } else { std::ptr::null_mut() };
+    crate::taa::ui_boundary::before_om(this, incoming, p_dsv);
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
     note_om_event(this);
     crate::depthsys::note(crate::depthsys::site::OMSET_RT, this);
@@ -792,6 +794,7 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
     num_buffers: u32,
     pp_cbs: *const *mut c_void,
 ) {
+    crate::taa::ui_boundary::before_ps_constants(this, start_slot);
     crate::depthsys::note(crate::depthsys::site::PS_CB, this);
     let f: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
     clt!("enter PSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
@@ -882,7 +885,7 @@ pub(crate) unsafe extern "system" fn thunk_present(
     // while the HUD is open — a closed present pays one relaxed load.
     let perf = hud::HUD_VISIBLE.load(Ordering::Relaxed);
     let t0 = if perf { crate::now_us() } else { 0 };
-    taa::on_present(this);
+    taa::on_present(this, n);
     // Publish where the game is (main menu vs world) into the shared section, so an
     // external automation harness can read it without opening the game. Throttled:
     // five volatile reads per present is needless, and the words only change a
@@ -1488,6 +1491,7 @@ static DRAWS_WITH_DSV: AtomicU64 = AtomicU64::new(0);
 static DRAW_CTXS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
 
 unsafe fn note_draw(this: *mut c_void, dsv: *mut c_void, n: u64) {
+    crate::taa::ui_boundary::before_draw(this, n);
     DRAWS_SEEN.fetch_add(1, Ordering::Relaxed);
     let mut seen = DRAW_CTXS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
     let k = this as usize;

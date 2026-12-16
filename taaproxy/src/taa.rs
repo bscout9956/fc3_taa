@@ -25,6 +25,21 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+#[path = "static_capture.rs"]
+pub(crate) mod static_capture;
+
+#[path = "depth_probe.rs"]
+mod depth_probe;
+
+#[path = "fixed_grid.rs"]
+mod fixed_grid;
+
+#[path = "motion_grid.rs"]
+mod motion_grid;
+
+#[path = "ui_boundary.rs"]
+pub(crate) mod ui_boundary;
+
 // Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
 #[allow(clippy::upper_case_acronyms)]
 type HRESULT = i32;
@@ -435,6 +450,7 @@ struct TaaParams {
     view_proj_m2: [[[f32; 4]; 4]; 3],
     /// x = 1 enables the cyclic accumulation; 0 keeps the EMA.
     cyclic: [f32; 4],
+    motion_static: [f32; 4],
 }
 
 impl TaaParams {
@@ -455,6 +471,7 @@ impl TaaParams {
             inv_res: [1.0 / w as f32, 1.0 / h as f32, 0.0, 0.0],
             view_proj_m2: [identity(), identity(), identity()],
             cyclic: [0.0; 4],
+            motion_static: [0.0; 4],
         }
     }
 }
@@ -2354,7 +2371,16 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
 // The resolve itself.
 // ---------------------------------------------------------------------------
 
-unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -> bool {
+unsafe fn upload_params(
+    ctx: *mut c_void,
+    w: u32,
+    h: u32,
+    history_weight: f32,
+    capture: Option<&mut TaaParams>,
+    fixed_grid_eligible: Option<bool>,
+    motion: Option<bool>,
+    present: u32,
+) -> bool {
     // History feedback pulse (mode 3). The flag rides in jitter_cur.z, which the shader
     // never reads — only .xy reach the jitter maths.
     //
@@ -2418,8 +2444,10 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
     if let Some(ref m) = prov {
         p.inv_view_cur = transpose_for_hlsl(m.inv_view_cur);
         p.view_proj_prev = transpose_for_hlsl(m.vp_prev);
-        push_vp_hist(&m.vp_prev);
-        RING_VP_PUSHED.store(true, Ordering::Relaxed);
+        if fixed_grid_eligible.is_none() && motion.is_none() {
+            push_vp_hist(&m.vp_prev);
+            RING_VP_PUSHED.store(true, Ordering::Relaxed);
+        }
         p.proj_cur = m.proj_cur;
         p.jitter_cur = m.jitter_cur;
         // Cyclic accumulation: upload the ring's view-projections (frames k-1..k-3) and the
@@ -2428,7 +2456,7 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
         // until the ring holds three copied frames: the first resolves after any
         // (re)creation or re-enable run the EMA path instead of sampling
         // uninitialized textures (audit fix).
-        p.cyclic[0] = if cyclic_enabled() && ring_valid_count() == 3 {
+        p.cyclic[0] = if fixed_grid_eligible.is_none() && motion.is_none() && cyclic_enabled() && ring_valid_count() == 3 {
             1.0
         } else {
             0.0
@@ -2461,12 +2489,30 @@ unsafe fn upload_params(ctx: *mut c_void, w: u32, h: u32, history_weight: f32) -
             HIST_VALID.store(false, Ordering::Relaxed);
         }
     }
+    if let Some(eligible) = fixed_grid_eligible {
+        let decision = fixed_grid::advance(prov.as_ref(), present, eligible);
+        RING_VP_PUSHED.store(decision.record, Ordering::Relaxed);
+        p.cyclic[1] = if decision.ready { 1.0 } else { 0.0 };
+        if decision.drop_feedback {
+            p.resolve[0] = 0.0;
+            if marker_depth_mode() {
+                HIST_VALID.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+    if let Some(eligible) = motion {
+        let record = motion_grid::advance(prov.as_ref(), present, eligible, &mut p);
+        RING_VP_PUSHED.store(record, Ordering::Relaxed);
+    }
     if p.resolve[2] > 2.5 {
         let n = PULSE_N.fetch_add(1, Ordering::Relaxed);
         p.jitter_cur[2] = if n.is_multiple_of(PULSE_PERIOD) { 1.0 } else { 0.0 };
     }
     // One element: copy_nonoverlapping's count is in elements of T, not bytes.
     std::ptr::copy_nonoverlapping(&raw const p, data.cast::<TaaParams>(), 1);
+    if let Some(capture) = capture {
+        *capture = p;
+    }
 
     f_unmap(ctx, cb, 0);
     true
@@ -2708,13 +2754,15 @@ unsafe fn bind_resolve_srvs(
     use_depth: bool,
     n_srvs: usize,
     published: Option<crate::depthsys::PublishedDepth>,
+    ring: bool,
+    motion_depth: bool,
 ) {
     let v = vt(ctx);
     // t0=current, t1=history, t2=depth; the cyclic ring adds t3..t5 (raw frames k-1..k-3,
     // bound newest-first). Only when the cyclic branch will actually run.
-    let cyclic = cyclic_enabled() && use_depth;
-    let mut srvs: [*mut c_void; 6] = [
+    let mut srvs: [*mut c_void; 9] = [
         r.cur_srv, r.history_srv, std::ptr::null_mut(),
+        std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
         std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
     ];
     if use_depth {
@@ -2819,12 +2867,16 @@ unsafe fn bind_resolve_srvs(
             }
         }
     }
-    let n = if cyclic { 6 } else { n_srvs };
-    if cyclic {
+    let n = if motion_depth { 9 } else if ring { 6 } else { n_srvs };
+    if ring {
         let k = FRAME_N.load(Ordering::Relaxed);
+        let depth_views = motion_grid::views();
         for j in 0..3usize {
-            srvs[3 + j] = RING_SRV[(k.wrapping_sub(1).wrapping_sub(j as u32) as usize) % 3]
-                .load(Ordering::Relaxed);
+            let slot = (k.wrapping_sub(1).wrapping_sub(j as u32) as usize) % 3;
+            srvs[3 + j] = RING_SRV[slot].load(Ordering::Relaxed);
+            if motion_depth {
+                srvs[6 + j] = depth_views[slot].0;
+            }
         }
     }
     if n > 0 {
@@ -3119,7 +3171,18 @@ unsafe fn report_camera(n: u32) {
 /// `swapchain` must be a valid, live `IDXGISwapChain`.
 #[allow(clippy::cast_possible_truncation)]  // i686 target: index fits u32
 #[allow(clippy::too_many_lines)]  // per-present pipeline orchestration; splitting it would be a restructure (out of scope)
-pub unsafe fn on_present(swapchain: *mut c_void) {
+pub unsafe fn on_present(swapchain: *mut c_void, present: u32) {
+    if ui_boundary::at_present(swapchain, present) {
+        return;
+    }
+    if static_capture::present(swapchain) {
+        return;
+    }
+    resolve(swapchain, present, false);
+}
+
+#[allow(clippy::too_many_lines)]
+unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if !enabled() {
         return;
     }
@@ -3197,9 +3260,23 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if !ensure_source(dev, desc.width, desc.height, desc.format) {
         return;
     }
-    if cyclic_enabled() {
+    let motion_mode = motion_grid::requested();
+    let fixed_mode = !motion_mode && fixed_grid::requested() && static_capture::fixed_grid_active();
+    let cyclic = !motion_mode && !fixed_mode && cyclic_enabled();
+    let mut grid_eligible = (fixed_mode || motion_mode)
+        && matches!(desc.format, 28 | 87 | 88)
+        && crate::cfg::showdepth() == 0.0
+        && crate::cfg::jitter_pattern() == crate::cfg::JPAT_ROOK
+        && crate::camera::jitter_enabled()
+        && crate::gamestate::poll() == Some(crate::gamestate::STATE_IN_GAME);
+    if cyclic || grid_eligible {
         if !ensure_ring(dev, desc.width, desc.height, desc.format) {
-            return;
+            if fixed_mode || motion_mode {
+                invalidate_ring();
+                grid_eligible = false;
+            } else {
+                return;
+            }
         }
     } else if RING_W.load(Ordering::Relaxed) != 0 {
         // Cyclic disabled mid-session: drop the ring so re-enabling cannot
@@ -3234,6 +3311,14 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     } else {
         published.is_some()
     };
+    let motion_source = if motion_mode && grid_eligible {
+        motion_grid::source(dev, &desc, published)
+    } else {
+        None
+    };
+    if motion_mode && !grid_eligible {
+        motion_grid::release_ring();
+    }
     // Edge semantics belong to normal mode only: with the marker up,
     // `use_depth` describes the marker view, not the normal-mode publication,
     // and logging the conjunction here made every SHOWDEPTH toggle print a
@@ -3262,7 +3347,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     log_resource_identity(&r);
 
     let history_weight = history_weight();
-    if !upload_params(ctx, desc.width, desc.height, history_weight) {
+    let comparison = static_capture::comparison_start();
+    let mut captured_params = comparison.as_ref().map(|_| TaaParams::new(desc.width, desc.height));
+    if !upload_params(ctx, desc.width, desc.height, history_weight, captured_params.as_mut(),
+                      fixed_mode.then_some(grid_eligible), motion_mode.then_some(motion_source.is_some()), present) {
         return;
     }
 
@@ -3285,7 +3373,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
 
     bind_resolve_shaders(ctx, vs, ps, &saved);
 
-    bind_resolve_srvs(ctx, &r, use_depth, n_srvs, published);
+    bind_resolve_srvs(ctx, &r, use_depth, n_srvs, published,
+                      grid_eligible || (cyclic && use_depth), motion_source.is_some());
 
     if n < 3 {
         trace_srv_bind(ctx, &r, use_depth, n_srvs);
@@ -3306,18 +3395,27 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     draw_resolve(ctx, trace);
 
     copy_resolve_out(ctx, surface, r.render_tex, trace);
+    let probe = match (comparison.as_ref(), captured_params.as_ref()) {
+        (Some(comparison), Some(params)) if !pre_ui && comparison.depth_probe_enabled(params.cyclic[2] > 0.5) => {
+            Some(depth_probe::draw(dev, ctx, &desc, use_depth, published, params))
+        }
+        _ => None,
+    };
     // Cyclic ring: store this frame's RAW pixels (the mirror, not the resolved output that
     // copy_resolve_out just wrote over `surface`) for the next three resolves, then advance
     // the frame counter. Done after the draw so the ring still held k-1..k-3 while this
     // frame's resolve read it.
-    if cyclic_enabled() {
+    if cyclic || grid_eligible {
         if RING_VP_PUSHED.swap(false, Ordering::Relaxed) {
             let n = FRAME_N.load(Ordering::Relaxed);
             let slot = n as usize % 3;
             let f_copy_ring: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
             f_copy_ring(ctx, RING_TEX[slot].load(Ordering::Relaxed), r.src_tex);
+            if let Some(depth) = motion_source {
+                f_copy_ring(ctx, motion_grid::texture(slot).0, depth.0);
+            }
             FRAME_N.store(n + 1, Ordering::Relaxed);
-        } else {
+        } else if cyclic {
             // No camera this Present: no VP history entry was pushed, and the
             // shader's temporal path is off for this frame anyway (gResolve.w=0).
             // Leave the ring untouched: copies and pushes both happen once per
@@ -3334,6 +3432,15 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
 
     restore_state(ctx, &saved);
+    if let (Some(comparison), Some(params)) = (comparison, captured_params) {
+        if pre_ui {
+            ui_boundary::queue_comparison(comparison, r.src_tex, r.render_tex, params, present,
+                                          n, r.idx, use_depth, published);
+        } else {
+            comparison.save(dev, ctx, r.src_tex, surface, &desc, n, r.idx, use_depth, published,
+                            &params, probe, None);
+        }
+    }
     if trace {
         log::debug!("taa: [trace] state restored");
     }

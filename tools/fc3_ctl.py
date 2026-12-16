@@ -23,12 +23,17 @@ Usage
   fc3_ctl.py enter   <pid> [--wait S]           # focus -> Enter x2 -> wait -> confirm
   fc3_ctl.py key     <pid> <hex-vk> [--hold MS] # one held key press (SendInput)
   fc3_ctl.py click   <pid> <x> <y>              # parked SendInput click
+  fc3_ctl.py turn-capture <pid> <directory> [dx] # paced relative mouse turn during capture
+  fc3_ctl.py geometry <pid>                    # read the game window's DPI and client size
+  fc3_ctl.py wait-idle <pid> [seconds]         # wait for a short desktop input gap
 
 Exit codes: 0 ok, 2 state unavailable, 3 window not found / focus failed.
 """
 
 import ctypes
 import ctypes.wintypes as wt
+import json
+from pathlib import Path
 import sys
 import time
 
@@ -159,6 +164,56 @@ def is_focused(h: int) -> bool:
     return user32.GetForegroundWindow() == h
 
 
+def window_geometry(pid: int) -> int:
+    """Measure physical client size without changing the game's DPI mode."""
+    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    hwnd = get_hwnd(pid)
+    if not hwnd:
+        return 3
+
+    user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
+    user32.GetWindowDpiAwarenessContext.argtypes = [wt.HWND]
+    user32.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+    user32.MonitorFromWindow.restype = wt.HANDLE
+    monitor = user32.MonitorFromWindow(hwnd, 2)
+    scale = ctypes.c_int()
+    shcore = ctypes.windll.shcore
+    shcore.GetScaleFactorForMonitor.argtypes = [wt.HANDLE, ctypes.POINTER(ctypes.c_int)]
+    scale_result = shcore.GetScaleFactorForMonitor(monitor, ctypes.byref(scale))
+    client = wt.RECT()
+    origin = wt.POINT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(client)) or not user32.ClientToScreen(hwnd, ctypes.byref(origin)):
+        return 3
+    print(json.dumps({
+        "pid": pid, "window_dpi": user32.GetDpiForWindow(hwnd),
+        "window_awareness": user32.GetAwarenessFromDpiAwarenessContext(user32.GetWindowDpiAwarenessContext(hwnd)),
+        "monitor_scale_percent": scale.value if scale_result == 0 else None,
+        "client_px": [client.right - client.left, client.bottom - client.top],
+        "client_origin_px": [origin.x, origin.y],
+    }))
+    return 0
+
+
+def wait_idle(seconds: float) -> int:
+    """Find a quiet period before a test takes keyboard or mouse focus."""
+    class LastInput(ctypes.Structure):
+        _fields_ = [("size", wt.UINT), ("tick", wt.DWORD)]
+
+    now = ctypes.windll.kernel32.GetTickCount
+    now.restype = wt.DWORD
+    deadline = time.monotonic() + 90.0
+    stamp = LastInput(ctypes.sizeof(LastInput), 0)
+    while time.monotonic() < deadline:
+        if not user32.GetLastInputInfo(ctypes.byref(stamp)):
+            return 2
+        if (now() - stamp.tick) & 0xffffffff >= seconds * 1000:
+            return 0
+        time.sleep(0.2)
+    print("FAIL: no quiet desktop input period")
+    return 2
+
+
 def pid_running(pid: int) -> bool:
     """True iff a process with this pid exists. CreateFileMappingW *creates* a named
     section when none exists, so without this check `status` would happily report
@@ -206,6 +261,62 @@ def press_key(vk: int, scancode: int, hold_ms: int = 120) -> None:
 
 def enter_press(hold_ms: int = 120) -> None:
     press_key(VK_ENTER, SCAN_ENTER, hold_ms)
+
+
+def turn_capture(pid: int, directory: Path, dx: int) -> int:
+    """Drive the same turn against completed-pair counts, then leave the camera alone."""
+    hwnd = focus(pid)
+    if not hwnd:
+        print("FAIL: focus")
+        return 3
+    if section_state() != STATE_IN_GAME:
+        print("FAIL: game state is not in-game")
+        return 2
+    progress = directory / "progress"
+    error = directory / "error"
+    done = directory / "done"
+    if any(path.exists() for path in (directory / "start", progress, error, done)):
+        print("FAIL: use a fresh capture directory")
+        return 2
+    (directory / "start").write_text("turn capture\n")
+    deadline = time.monotonic() + 30
+
+    def wait_for_pairs(count: int) -> int:
+        while time.monotonic() < deadline:
+            if error.exists():
+                raise RuntimeError(error.read_text())
+            try:
+                observed = int(progress.read_text())
+            except (OSError, ValueError):
+                observed = 0
+            if observed >= count:
+                return observed
+            if done.exists():
+                raise RuntimeError(f"capture finished before pair count {count}")
+            time.sleep(0.002)
+        raise RuntimeError(f"timed out waiting for pair count {count}")
+
+    pulse = _INPUT(0, _INPUT._U(mi=_MOUSEINPUT(dx, 0, 0, MOUSEEVENTF_MOVE, 0, 0)))
+    try:
+        target = 8
+        with (directory / "input.csv").open("w") as log:
+            log.write("pulse,completed_pairs,dx,dy\n")
+            for index in range(12):
+                observed = wait_for_pairs(target)
+                if not is_focused(hwnd):
+                    print("FAIL: focus lost during turn")
+                    return 3
+                if user32.SendInput(1, (_INPUT * 1)(pulse), ctypes.sizeof(_INPUT)) != 1:
+                    raise RuntimeError("SendInput did not queue the relative mouse event")
+                log.write(f"{index},{observed},{dx},0\n")
+                log.flush()
+                target = observed + 2
+        wait_for_pairs(64)
+    except RuntimeError as err:
+        print(f"FAIL: {err}")
+        return 2
+    print(f"captured 12 mouse pulses of dx={dx} and the camera settling period")
+    return 0
 
 
 def click_at(hwnd: int, x: int, y: int, settle_ms: int = 250) -> None:
@@ -346,11 +457,17 @@ def main() -> int:
     PID_GLOBAL = pid
     if cmd == "status":
         return cmd_status(pid)
+    if cmd == "geometry":
+        return window_geometry(pid)
+    if cmd == "wait-idle":
+        return wait_idle(float(sys.argv[3]) if len(sys.argv) > 3 else 3.0)
     if cmd == "enter":
         wait_s = 90.0
         if "--wait" in sys.argv:
             wait_s = float(sys.argv[sys.argv.index("--wait") + 1])
         return cmd_enter(pid, wait_s)
+    if cmd == "turn-capture":
+        return turn_capture(pid, Path(sys.argv[3]), int(sys.argv[4]) if len(sys.argv) > 4 else 16)
     if cmd == "key":
         vk = int(sys.argv[3], 16)
         hold = 120

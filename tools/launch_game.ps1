@@ -22,6 +22,13 @@
 #   -Diag                   FC3_TAA_DIAG=1 diagnostics logging (B_DIAG-gated bookkeeping)
 #   -Validate               FC3_TAA_VALIDATE=1 stage-6 async validation (staging ring +
 #                           contract S/C/I ingestion at Present; enables resolve)
+#   -StaticCapture          capture directory for the raw 1280x720 static test
+#   -ResolveComparison      capture directory for the paired 1280x720 resolve test
+#   -DepthProbe             add bound depth, previous UV, and reason to the paired test
+#   -FixedGrid              opt in to the stationary four-phase resolve
+#   -MotionGrid             opt in to the depth-checked moving four-phase resolve
+#   -MotionComparison       capture one longer trial in the selected resolve mode
+#   -UiTrace                capture one frame's back-buffer draw boundaries
 #
 # Stage 7 note: the -Depthsel switch (FC3_TAA_DEPTHSEL) is gone — the depth
 # rewrite's legacy path and its config switch were deleted together, and the
@@ -72,8 +79,31 @@ param(
     # enqueues EVENT queries after each capture copy and ingests contract S/C results at
     # Present. Off by default. Also enables resolve, like -Showdepth, because on_present
     # returns early unless it is on.
-    [string]$Validate = '0'
+    [string]$Validate = '0',
+    [string]$StaticCapture = '',
+    [string]$ResolveComparison = '',
+    [switch]$DepthProbe,
+    [switch]$FixedGrid,
+    [switch]$MotionGrid,
+    [switch]$MotionComparison,
+    [string]$UiTrace = ''
 )
+
+if ($StaticCapture -ne '' -and $ResolveComparison -ne '') {
+    throw 'Choose either StaticCapture or ResolveComparison.'
+}
+if ($DepthProbe -and $ResolveComparison -eq '') {
+    throw 'DepthProbe requires a ResolveComparison directory.'
+}
+if ($FixedGrid -and ($DepthProbe -or $StaticCapture -ne '')) {
+    throw 'FixedGrid supports the paired color comparison.'
+}
+if ($MotionGrid -and ($FixedGrid -or $DepthProbe -or $StaticCapture -ne '')) {
+    throw 'Choose one grid mode. MotionGrid supports the paired color comparison.'
+}
+if ($MotionComparison -and ($ResolveComparison -eq '' -or $DepthProbe)) {
+    throw 'MotionComparison requires a paired color comparison directory.'
+}
 
 if ($Help) {
     # The header comment block IS the usage text; print it verbatim.
@@ -99,6 +129,22 @@ if ($Hudtest -ne '0') { $env:FC3_TAA_HUDTEST = $Hudtest }
 if ($Crashlog -ne '0') { $env:FC3_TAA_CRASHLOG = $Crashlog }
 if ($Dump -eq '1') { $env:FC3_TAA_DUMP = '1' }
 if ($Diag -ne '0') { $env:FC3_TAA_DIAG = $Diag }
+if ($StaticCapture -ne '') {
+    $env:FC3_TAA_STATIC_CAPTURE = [IO.Path]::GetFullPath($StaticCapture)
+    $env:FC3_TAA_LOG = 'info'
+}
+if ($ResolveComparison -ne '') {
+    $env:FC3_TAA_RESOLVE_COMPARISON = [IO.Path]::GetFullPath($ResolveComparison)
+    $env:FC3_TAA_LOG = 'info'
+}
+if ($DepthProbe) { $env:FC3_TAA_DEPTH_PROBE = '1' }
+if ($FixedGrid) { $env:FC3_TAA_FIXED_GRID = '1' }
+if ($MotionGrid) { $env:FC3_TAA_MOTION_GRID = '1' }
+if ($MotionComparison) { $env:FC3_TAA_MOTION_COMPARISON = '1' }
+if ($UiTrace -ne '') {
+    $env:FC3_TAA_UI_TRACE = [IO.Path]::GetFullPath($UiTrace)
+    $env:FC3_TAA_LOG = 'info'
+}
 if ($Validate -ne '0') {
     $env:FC3_TAA_VALIDATE = $Validate
     # Validation ingestion lives inside on_present, which returns early unless resolve

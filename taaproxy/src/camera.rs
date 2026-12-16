@@ -833,6 +833,7 @@ pub struct PresentMatrices {
     pub inv_view_cur: M4,
     /// World space -> clip space of the frame history was drawn with.
     pub vp_prev: M4,
+    pub vp_cur: M4,
     /// The current projection's own entries (m00, m11, m22, m23). The shader needs them
     /// to recover `w` from the depth buffer: `z_view = -m23 / (z_ndc + m22)`, and
     /// `w = -z_view`. Without them an unprojection has no way to scale the clip vector.
@@ -966,6 +967,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     );
 
     Some(PresentMatrices {
+        vp_cur: cur,
         inv_view_cur: inv,
         vp_prev: prev.unwrap_or(cur),
         proj_cur: [cam.m00, cam.m11, cam.m22, cam.m23],
@@ -1066,6 +1068,9 @@ pub fn jitter_px_sel(k: u32) -> (f32, f32) {
 
 #[must_use]
 pub fn jitter_enabled() -> bool {
+    if let Some(jitter) = crate::taa::static_capture::jitter_override() {
+        return jitter;
+    }
     // Jitter follows the TAA pause. An "off" segment has to be the plain game image:
     // leave the offset in and the raw frames stay sub-pixel shifted with nothing to
     // resolve them, so there is no stable baseline to compare the resolved ones to.

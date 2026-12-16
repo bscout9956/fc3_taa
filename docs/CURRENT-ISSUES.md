@@ -7,6 +7,291 @@ without re-opening leads that are closed.
 This file is the *current* picture
 only, and it supersedes older conclusions where they disagree.
 
+## 2026-12-15 jitter path and static coverage audit
+
+The implemented jitter injection is **before rasterization**. The Present resolve point-samples current
+color at the original UV and uses jitter for history reprojection. Current source and the existing
+2560×1440 proxy log establish successful projection-buffer writes and multiple camera-like signatures.
+They leave draw-level attribution open. A successful patch counter or a resolving depth SRV cannot
+establish which upload version the main depth and color draws consumed.
+
+- The default rook sequence uses four ±0.25-pixel offsets. Halton(2,3) is also available.
+  `camera::patch_jitter` converts the phase to NDC as `(2*px/W, 2*py/H)`. On a writable
+  `Map`/`Unmap` path, the hook decodes base camera data first, then patches the x/y rows of
+  FC3's position-relative projection data before forwarding Unmap. The effective clip displacement
+  is `clip.xy += jitterNdc * clip.w`, with z and w unchanged. The
+  `UpdateSubresource` camera probe can publish a camera and forwards the upload unchanged.
+  The existing viewport hook forwards its arguments unchanged. Game vertex shaders have no jitter patch.
+- The patcher deduplicates by resource pointer and camera frame index before decode. A fresh
+  `WRITE_DISCARD` upload of the same resource in that frame can therefore bypass the patch.
+  Other hazards to verify at draws are multiple cameras or projections, retained constant buffers,
+  skipped uploads or Presents, and deferred recording or reuse. The resolve reconstructs the intended
+  phase from shared flags, size and frame index. It lacks a record of the actual phase used by a draw.
+- D3D UVs and target pixels have y down. NDC has y up. The stored phase in the current code moves
+  geometry by `(+px,-py)` screen pixels if the scene viewport matches the shared size. The
+  shared dimensions are published from the back-buffer descriptor at Present. Log the actual
+  scene viewport origin and extent, color RTV and depth DSV sizes, sample counts, and the mapping
+  through post/upscale to the back buffer. A first frame, resize or scene/back-buffer size
+  mismatch can make an already-rendered phase disagree with the phase removed at resolve.
+- Trace the main depth prepass, opaque world color, and any alpha-tested geometry that shares
+  that depth. Use the same phase on corresponding depth and color draws. Identify alternate
+  viewports, shadow maps, reflections, sky, full-screen post passes, and HUD/composite draws
+  by bindings and draw order. Keep the first experiment to stable opaque geometry. Present
+  reads the final game back buffer after game post/UI and before the proxy HUD. Verify the FXAA
+  override or capture upstream of it. Depth publication and back-buffer size alone establish
+  neither coverage nor correct reprojection.
+- Depth reprojection removes the current NDC offset, reconstructs from current depth and base
+  camera, and projects through the previous jittered VP. The cyclic path uses a VP for each
+  raw texture but also resamples each through a linear sampler onto the current jittered grid.
+  The no-depth fallback has a concrete contract gap. It uses `(jPrev-jCur)*invRes`, leaves
+  `jPrev` at zero, and omits the NDC-to-UV Y flip for this code's phase convention. For static
+  jittered grids the mapping is `uv + (prevScreenPx-curScreenPx)/size`, with
+  `screenPx=(px,-py)` here. A stable history grid has previous phase zero by definition.
+  Keep each history image paired with the applied phase, coordinate system, viewport and camera
+  of its render. Reset on invalid provenance, interruptions, viewport/size changes or camera cuts.
+  Current-depth-at-previous-UV and camera-only reprojection can also misregister history.
+- Keep the projection hook as the first candidate if a draw trace verifies main-scene coverage.
+  A draw-scoped viewport offset is the independent control on feature level 11. Add the signed
+  screen-pixel offset to TopLeftX/Y, preserve extent/depth/scissor, and scope/restore it across
+  scene and post draws. A setter-only hook misses inherited or reused viewport state and can
+  affect unrelated draws. A shader variant can apply the same clip-space formula at the last
+  stage that outputs SV_Position, with a known constant binding and per-draw pass selection.
+  A VS-only replacement needs proof that no later stage rewrites position.
+
+**Controlled test completed.** D3D11 WARP feature level 11 rendered a static triangle at 64×48.
+The four clip-space and viewport phases produced four binary coverage masks and agreed at every
+pixel. The phases changed 30, 36, 33 and 27 coverage bits relative to the fixed raster. Plain
+fixed-grid four-phase averaging in linear coverage yielded RMS 0.01974 against a 16×16 samples
+per pixel reference. Fixed sampling gave 0.06004 and the bilinear post-only control gave 0.03773.
+Completed rolling four-phase averages were bit-identical. The
+[coverage image](../evidence/jitter_audit/static_coverage.png) and local reproduction
+(`run.cmd` then `../../harness/.venv/Scripts/python.exe compare.py` from
+`evidence/jitter_audit`) are in the evidence directory. The existing projection sign probe passed
+at 3.553e-15 reprojection error for its fixture. WARP verifies the mechanisms on a controlled
+draw. The game scene's actual phase coverage and cause of lower-resolution shake remain open.
+
+**FC3 acceptance test.** Capture consecutive raw frames at a verified pre-FXAA/pre-UI scene
+output, including matching depth when available, for at least three complete rook cycles at the
+low resolution and a native-resolution control. Use a locked static interior and exclude animated
+materials, exposure changes, and compositing. Capture a zero-phase baseline with the same path,
+then projection jitter, and use a scoped viewport-only control if projection fails. Grab the
+resource and upload identities, applied offset, viewport and phase at every captured draw. For the
+first test, average each raw phase exactly once at identical integer texel addresses in linear
+color on a fixed output grid. Bypass motion, sharpening, clamp, adaptive rejection, recursive
+history sampling and bilinear re-alignment. TAA-off also gates jitter and is insufficient for
+capturing raw jittered frames. SHOWDEPTH=3 is a pulse diagnostic and cyclic mode reprojects raw
+slots, so neither serves as this control. Require stable same-phase captures, different raw
+silhouette coverage across phases, agreement between matching color/depth edges, and a stable
+four-phase result closer to an area-coverage reference than fixed sampling. Save raw phase
+crops, difference images and the averaged view before changing the shipping resolve.
+
+### Live 1280×720 convergence capture
+
+The `-StaticCapture` diagnostic bypassed the shipping resolve for the entire session.
+It copied raw back-buffer bytes at Present before the proxy HUD, with the game's UI
+already composed. FXAA override was active. Each run saved 12 zero-jitter frames,
+12 rook frames, and 12 zero-jitter frames, with eight settling frames before each
+block. The settled repeat waited 18 seconds after entering the existing save. Its
+published camera matrix was identical across all 36 captures.
+
+In a UI-free floor crop selected by reviewing the settled capture, different phases
+in the first cycle differed by 0.615–1.276 mean absolute 8-bit RGB levels. Same-phase
+repeats differed by 0.044–0.051 levels. Three independent four-phase averages differed
+by 0.045–0.092 levels. A cabinet crop had visible brightness drift across cycles.
+The floor result shows repeatable phase-dependent edge changes and local convergence
+with fixed-texel averaging. The capture is final game color, so it does not identify
+an individual draw's sample-coverage mask or measure error against a spatial reference.
+
+[Raw phases and difference image](../evidence/fc3_static_720/settled/coverage.png) ·
+[Running and cycle averages](../evidence/fc3_static_720/settled/convergence.png) ·
+[Evidence and reproduction](../evidence/fc3_static_720/README.md)
+
+### Live 1280×720 paired shipping-resolve A/B
+
+Captured 12 consecutive raw input and shipping output pairs on the same indoor save,
+frames 1044–1055. All four rook phases appear in three consecutive cycles. The camera
+was constant throughout the capture. Its rotation matched the earlier run and the
+largest position component difference was 0.00006 world units.
+
+All 12 frames used the depth-reprojection shader branch with history weight 0.5.
+Camera frames were adjacent and non-stale, and the published 1280×720 depth capture
+was tagged with that same resolve index on each pair. This tag and the provenance
+trust label establish binding and freshness. Depth-content validity and per-pixel
+acceptance remain unmeasured.
+
+| UI-free crop | Median adjacent raw MAD | Median adjacent shipping MAD | Median raw phase-mean MAD | Median shipping phase-mean MAD |
+| --- | ---: | ---: | ---: | ---: |
+| Floor | 0.674 | 0.934 | 1.059 | 1.089 |
+| Cabinet | 0.028 | 1.001 | 0.107 | 0.916 |
+
+MAD is the mean absolute 8-bit RGB difference, reported as a median over the respective
+frame or phase comparisons. Same-phase repeats in the floor were around 0.012 in both
+streams. The shipping path retained the phase-dependent variation on the floor and
+introduced substantially more variation in the cabinet crop. The difference images
+show changes along the cabinet sign and edges. These paired frames localize the
+additional variation to the shipping depth resolve for this scene. They leave the
+individual reprojection, depth-rejection and feedback contributions unresolved.
+
+[Cabinet A/B](../evidence/fc3_resolve_ab_720/cabinet-comparison.png) ·
+[Floor A/B](../evidence/fc3_resolve_ab_720/floor-comparison.png) ·
+[Per-frame phase and depth log](../evidence/fc3_resolve_ab_720/frames.csv) ·
+[Method and reproduction](../evidence/fc3_resolve_ab_720/README.md)
+
+### Live 1280×720 bound depth and reprojection probe
+
+On the same indoor save, frames 691–698 covered every rook phase twice. The camera
+rotation matched the paired A/B and the largest position-component difference was
+0.00009 world units. A separate float-output draw read the resolve's actual t2
+binding, sampler, and constants after the shipping output was written. It used
+the same HLSL classifier and kept the shipping color/history data intact.
+
+The depth has visible contours corresponding to the cabinet and floor geometry.
+Across both crops and all eight frames, all 211,008 samples returned `R_ACCEPT`.
+Previous UV offsets followed the expected phase deltas. The maximum per-axis
+deviation was 0.0473 px for the cabinet and 0.0286 px for the floor. The worst
+per-frame 99th-percentile deviations were 0.0310 px and 0.0207 px respectively.
+
+The full sampled NDC depth range was 0.941139–1. The largest possible relative
+depth difference in that range is about 6.25%, below the shipping 20% threshold.
+Consequently `R_DEPTH` could only trigger above the observed range. This is a
+spatial check of the current depth texture at both UVs. The acceptance and UV
+measurements account for the classifier branch and nominal phase alignment.
+They leave the separate effect of
+sampling and recursively reusing resolved color open.
+
+[Cabinet probe](../evidence/fc3_depth_probe_720/cabinet-depth-reprojection.png) ·
+[Floor probe](../evidence/fc3_depth_probe_720/floor-depth-reprojection.png) ·
+[Per-frame evidence and reproduction](../evidence/fc3_depth_probe_720/README.md)
+
+The saved UVs and color pairs also support an offline feedback replay. Replaying
+the shipping bilinear lookup, current neighborhood clamp and blend against the
+previous resolved frame matched captured RGB to within 0.098 mean absolute
+8-bit levels per crop/frame. Substituting the previous raw frame for that input
+increased adjacent-frame variation, even with feedback removed. A rolling
+four-phase average at fixed texel addresses stayed far more stable.
+
+| Median adjacent-frame MAD, same captured inputs | Floor | Cabinet |
+| --- | ---: | ---: |
+| Shipping resolve | 1.150 | 0.975 |
+| Reprojected lookup into previous raw frame | 1.528 | 1.543 |
+| Four-phase average on a fixed grid | 0.023 | 0.070 |
+
+This makes the fixed output grid the next implementation target for the static
+path. The raw-ring control uses one sample per rook phase at identical texels,
+which differs from the current cyclic shader's reprojection into the current
+jittered view. Treat the static control as a benchmark and establish history
+validity under camera and object motion before applying it to moving content.
+[Replay data and method](../evidence/fc3_depth_probe_720/README.md#offline-color-feedback-replay)
+
+### Opt-in fixed-grid resolve implemented and A/B tested
+
+`-FixedGrid` reuses the three raw-frame ring slots and combines them with current
+color. The prototype samples all four at the same integer texel address, averages
+in linear light, and writes back to the SDR buffer. The rook phase, camera pose
+and projection, frame continuity, and target size/format determine ring validity.
+The normal resolve handles ring warm-up and invalid frames. The mode is opt-in
+because it covers the game UI and does not track object motion.
+
+The clean 1280×720 A/B switched modes within one session on the existing indoor
+save. Camera position was constant within the run, and its rotation matched the
+saved reference. The largest position-component difference from the reference was
+0.00002 world units. The capture recorded 12 shipping frames, three warm-up frames,
+and 13 fixed-grid frames. The comparison uses the last 12 fixed-grid frames.
+
+| UI-free crop | Shipping MAD to saved average | Fixed-grid MAD to saved average | Shipping adjacent MAD | Fixed-grid adjacent MAD |
+| --- | ---: | ---: | ---: | ---: |
+| Floor | 1.118 | 0.393 | 0.935 | 0.00043 |
+| Cabinet | 5.553 | 4.953 | 1.036 | 1.236 |
+
+Numbers are median mean absolute differences in 8-bit RGB levels. The cabinet's
+raw brightness drifted during the switch, limiting what that crop says about
+static shimmer. On every measured fixed-grid frame, the GPU matched the
+independently computed rolling average of its exact inputs within one 8-bit RGB
+level over the full frame. This verifies the GPU accumulation and the static
+floor result. Convergence under camera movement and animated scene content
+remains outside this test.
+
+[Floor A/B](../evidence/fc3_fixed_grid_720/floor-ab.png) ·
+[Cabinet A/B](../evidence/fc3_fixed_grid_720/cabinet-ab.png) ·
+[Metrics and capture method](../evidence/fc3_fixed_grid_720/README.md)
+
+### Moving-camera 1280×720 A/B
+
+Two fresh launches loaded the same indoor save and applied twelve horizontal
+SendInput pulses after the same recorded frame counts. Both yaw tracks matched at
+every capture index and turned 31.24°. Each trial saved 64 consecutive raw/output
+pairs. Shipping used depth reprojection throughout.
+
+The prototype was active at the starting pose, switched to the shipping depth
+resolve on camera frame 984, and stayed in that branch through the turn. All
+12 frames with pose changes above the guard used the fallback. The first fallback
+used zero history weight and its entire RGB output matched the current raw frame.
+The last measured pose change was frame 1006. Fixed grid re-entered on frame 1009,
+once the ring held four samples at the final pose. Before and after the turn the
+fixed-grid frames agreed with the independent four-phase CPU average within one
+8-bit RGB level over the whole frame.
+
+This verifies the handoff for the tested camera turn. Moving-frame color still
+comes from the shipping depth resolve. The synchronous paired captures were
+used for frame and pose comparisons.
+
+[Camera/resolve timeline](../evidence/fc3_moving_ab_720/motion-timeline.png) ·
+[Matched-pose screenshots](../evidence/fc3_moving_ab_720/moving-ab.png) ·
+[Playback and raw capture details](../evidence/fc3_moving_ab_720/README.md)
+
+### Opt-in motion-aware fixed grid
+
+`-MotionGrid` keeps three synchronized raw color and depth copies. Each prior
+frame contributes through its own unjittered view-projection. The current raw
+texel stays on the fixed output grid. History taps compare stored previous depth
+with the expected previous view-space distance. Surviving weights are normalized
+with the current sample. The prototype falls back when current full-size depth
+is unavailable or history loses frame continuity.
+
+The clean i686 build passed a WARP test using the compiled diagnostic shader.
+A half-texel lookup across a synthetic depth edge retained 0.5 units of history
+weight and rejected 2.5 across the three prior textures. The matching and
+stationary texel cases retained 1.0 and rejected 2.0.
+
+The live 1280×720 A/B recorded 64 pairs per arm on the indoor save. Both
+decoded yaw tracks matched the saved 31.242° turn. Motion grid stayed active
+for all 64 captured frames, including the 12 pose changes. At 18.22° the GPU
+probe found history contributing at 869,163 pixels and a previous-depth
+rejection at 12,179 pixels. The median same-pose output difference across the
+twelve holds between turn steps fell from 1.474 to 0.455 RGB8 levels in a
+UI-free center crop. Raw differences were 2.669 and 2.618 respectively. The
+in-game minimap showed a duplicated outline when this build reprojected it
+with scene color.
+
+At 125% scale, FC3 was DPI-unaware and the physical client was 1600×900.
+The swap-chain capture and repeatable mouse turn operated at the expected
+1280×720 and 31.242° respectively. The game-only capture excludes other
+windows, and the RTSS overlay was absent from the captured texture. The
+desktop scaling and compatibility override settings were left as configured.
+
+[Live A/B and depth-gate evidence](../evidence/fc3_motion_grid_720/README.md)
+
+### Motion grid before the game HUD
+
+Motion grid now resolves immediately after FC3's fullscreen world composite and
+before its HUD depth-stencil bind on the same back buffer. An earlier bind has
+the same target and depth transition, so the hook also requires the world
+composite shader's slot-0 constant-buffer bind in the current frame. When that
+signature is absent, motion grid skips that frame. The shipping resolve still
+runs at Present.
+
+The 1280×720 replay matched all twelve yaw steps of the saved 31.242° turn and
+recorded motion grid on all 64 frames, with 16 samples per jitter phase. The
+minimap regained its single outline. At the same eleven headings between
+steps, median world-crop frame-to-frame RGB8 error was 1.480 for shipping,
+0.473 for the old post-HUD motion grid, and 0.503 for pre-HUD motion grid.
+Every pixel in that crop matched the final game output after UI compositing
+for all 64 frames. This verifies the indoor scene and settings at 1280×720.
+
+[Capture and analysis](../evidence/fc3_pre_ui_720/README.md) ·
+[Minimap comparison](../evidence/fc3_pre_ui_720/minimap-comparison.png) ·
+[Full-scene comparison](../evidence/fc3_pre_ui_720/scene-comparison.png)
+
 ## 2026-12-15 fullscreen startup crash
 
 The failing launch reached the swap-chain hook with a 2560×1440 fullscreen

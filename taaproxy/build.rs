@@ -23,6 +23,7 @@ mod shaderc;
 const SOURCES: [(&str, &str); 1] = [
     ("taa_resolve.hlsl", "taa"),
 ];
+const DEPTH_PROBE: &str = "taa_depth_probe.hlsl";
 
 fn outputs_for(stem: &str) -> Vec<String> {
     let mut v = Vec::new();
@@ -39,12 +40,16 @@ fn main() {
     for (src, _) in SOURCES {
         println!("cargo:rerun-if-changed=../tools/{src}");
     }
+    println!("cargo:rerun-if-changed=../tools/{DEPTH_PROBE}");
     // OUT_DIR is a run-time variable for build scripts (env!() is compile-time).
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set")).join("shaders");
     for (_, stem) in SOURCES {
         for o in outputs_for(stem) {
             println!("cargo:rerun-if-changed={}", out_dir.join(&o).display());
         }
+    }
+    for name in outputs_for("taa_probe") {
+        println!("cargo:rerun-if-changed={}", out_dir.join(name).display());
     }
 
     if !stale(&out_dir) {
@@ -60,6 +65,14 @@ fn main() {
             .compile_source(&tools.join(src), &out_dir, stem)
             .unwrap_or_else(|e| panic!("shader compile failed for {src}: {e}"));
     }
+    // Rename only the entry point in the probe's copy of the source. This
+    // compiles the same classifier without changing the shipping shader.
+    let resolve = fs::read_to_string(tools.join("taa_resolve.hlsl")).expect("read resolve source");
+    let probe = fs::read_to_string(tools.join(DEPTH_PROBE)).expect("read depth probe source");
+    let combined = out_dir.join("taa_probe_combined.hlsl");
+    fs::write(&combined, format!("#define MainPS ShippingPS\n{resolve}\n#undef MainPS\n{probe}"))
+        .expect("write combined probe source");
+    compiler.compile_source(&combined, &out_dir, "taa_probe").expect("compile depth probe");
 }
 
 /// True when any expected blob is missing or older than its .hlsl source.
@@ -79,5 +92,15 @@ fn stale(out_dir: &Path) -> bool {
             }
         }
     }
-    false
+    let Ok(source_time) = fs::metadata(tools.join("taa_resolve.hlsl")).and_then(|m| m.modified()) else {
+        return true;
+    };
+    let Ok(probe_time) = fs::metadata(tools.join(DEPTH_PROBE)).and_then(|m| m.modified()) else {
+        return true;
+    };
+    outputs_for("taa_probe").into_iter().any(|name| {
+        !fs::metadata(out_dir.join(name))
+            .and_then(|m| m.modified())
+            .is_ok_and(|time| time >= source_time.max(probe_time))
+    })
 }

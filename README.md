@@ -51,6 +51,32 @@ The build is always a clean release build, and it refuses to report success if
 the deployed file ended up identical to the previous one — a stale binary means
 your test run proved nothing.
 
+## Experimental fixed-grid resolve
+
+Build and deploy the proxy, then launch through the project script with `-FixedGrid`.
+
+```powershell
+pwsh -NoProfile -File tools/build.ps1 -DeployGame
+pwsh -NoProfile -File tools/launch_game.ps1 -FixedGrid
+```
+
+This opt-in mode is intended for stationary scenes with the rook jitter pattern and an
+SDR UNORM back buffer. It averages four consecutive raw phases in linear light at
+identical texel coordinates. The normal resolve handles the warm-up and history resets.
+The camera guard covers changes in pose, projection and frame continuity. Moving
+objects and the game UI still share the accumulated buffer. Launch without
+`-FixedGrid` to use the normal resolve. See the [1280×720 A/B](docs/CURRENT-ISSUES.md#opt-in-fixed-grid-resolve-implemented-and-ab-tested).
+
+Use `-MotionGrid` in place of `-FixedGrid` to try the camera-motion experiment.
+It reprojects three consecutive raw color frames onto a stable output grid
+and checks each bilinear tap against its own frame's depth in view-space units.
+It uses matching, freshly captured full-size scene depth. The normal resolve
+handles history warm-up, camera cuts, and unavailable or mismatched depth.
+Scene geometry can be reprojected through camera turns. The resolve runs after
+FC3 composites the world and before it draws the minimap and other HUD elements.
+Independently moving objects still lack per-object motion vectors. See the
+[1280×720 HUD and world comparison](docs/CURRENT-ISSUES.md#motion-grid-before-the-game-hud).
+
 ## Repository layout
 
 - `taaproxy/` — the mod itself, written in Rust.

@@ -1,0 +1,173 @@
+//! Consecutive color/depth history for the opt-in moving-camera resolve.
+use super::*;
+use crate::camera::{self, PresentMatrices};
+
+static REQUESTED: OnceLock<bool> = OnceLock::new();
+static WINDOW: Mutex<Window> = Mutex::new(Window { shots: [None; 3], ready: false });
+static DEPTH: Mutex<DepthRing> = Mutex::new(DepthRing::new());
+
+pub(super) fn requested() -> bool {
+    *REQUESTED.get_or_init(|| std::env::var("FC3_TAA_MOTION_GRID").as_deref() == Ok("1"))
+}
+
+#[derive(Clone, Copy)]
+struct Shot {
+    present: u32,
+    frame: u32,
+    view: [[f32; 4]; 4],
+    projection: [f32; 4],
+    stable_vp: [[f32; 4]; 4],
+}
+
+impl Shot {
+    fn consecutive(self, next: Self) -> bool {
+        next.present == self.present.wrapping_add(1)
+            && next.frame == self.frame.wrapping_add(1)
+            && self.projection.into_iter().zip(next.projection).all(|(a, b)| (a-b).abs() <= 0.000001)
+            // Reject cuts and teleports. Ordinary turns keep the raw ring.
+            && (0..3).all(|row| (self.view[row][3] - next.view[row][3]).abs() <= 2.0)
+            && (0..3).map(|row| self.view[row][2] * next.view[row][2]).sum::<f32>() >= 0.94
+    }
+
+    fn stationary(self, next: Self) -> bool {
+        (0..3).all(|r| (0..3).all(|c| (self.view[r][c] - next.view[r][c]).abs() <= 0.00002)
+            && (self.view[r][3] - next.view[r][3]).abs() <= 0.001)
+    }
+}
+
+struct Window {
+    shots: [Option<Shot>; 3],
+    ready: bool,
+}
+
+pub(super) fn advance(
+    camera: Option<&PresentMatrices>, present: u32, eligible: bool, params: &mut TaaParams,
+) -> bool {
+    let shot = camera.filter(|m| {
+        let (x, y) = camera::jitter_px(m.cam_frame);
+        eligible && !m.stale && m.finite && m.jitter_cur[..2] == [x, y]
+    }).map(|m| {
+        let mut stable = m.vp_cur;
+        let jx = 2.0 * m.jitter_cur[0] * params.inv_res[0];
+        let jy = 2.0 * m.jitter_cur[1] * params.inv_res[1];
+        for col in 0..4 {
+            stable[0][col] -= jx * stable[3][col];
+            stable[1][col] -= jy * stable[3][col];
+        }
+        Shot { present, frame: m.cam_frame, view: m.inv_view_cur, projection: m.proj_cur,
+               stable_vp: transpose_for_hlsl(stable) }
+    });
+    let mut window = WINDOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if ring_valid_count() == 0
+        || !window.shots[0].zip(shot).is_some_and(|(old, next)| old.consecutive(next))
+    {
+        FRAME_N.store(0, Ordering::Relaxed);
+        window.shots = [None; 3];
+    }
+
+    let ready = shot.is_some() && ring_valid_count() == 3;
+    if let Some(current) = shot.filter(|_| ready) {
+        for (i, previous) in window.shots.iter().flatten().enumerate() {
+            params.view_proj_m2[i] = previous.stable_vp;
+            params.motion_static[i] = if previous.stationary(current) { 1.0 } else { 0.0 };
+        }
+        params.cyclic[2] = 1.0;
+    }
+    if window.ready && !ready {
+        params.resolve[0] = 0.0;
+        if marker_depth_mode() {
+            HIST_VALID.store(false, Ordering::Relaxed);
+        }
+    }
+    window.ready = ready;
+    window.shots.rotate_right(1);
+    window.shots[0] = shot;
+    shot.is_some()
+}
+
+struct DepthRing {
+    size: (u32, u32),
+    device: usize,
+    textures: [SyncPtr; 3],
+    views: [SyncPtr; 3],
+}
+
+impl DepthRing {
+    const fn new() -> Self {
+        Self { size: (0, 0), device: 0, textures: [SyncPtr(std::ptr::null_mut()); 3],
+               views: [SyncPtr(std::ptr::null_mut()); 3] }
+    }
+
+    unsafe fn clear(&mut self) {
+        for item in self.views.iter().chain(&self.textures) {
+            release(item.0);
+        }
+        *self = Self::new();
+    }
+}
+
+pub(super) unsafe fn source(
+    dev: *mut c_void, desc: &Tex2DDesc, depth: Option<crate::depthsys::PublishedDepth>,
+) -> Option<OwnedRef> {
+    let depth = depth?;
+    let size = (desc.width, desc.height);
+    if (depth.width, depth.height) != size || depth.frame != resolves_now() {
+        return None;
+    }
+    type GetResource = unsafe extern "system" fn(*mut c_void, *mut *mut c_void);
+    let get: GetResource = std::mem::transmute(*vt(depth.srv.0).add(DSV_GET_RESOURCE));
+    let mut texture = std::ptr::null_mut();
+    get(depth.srv.0, &raw mut texture);
+    let texture = OwnedRef(texture);
+    if texture.0.is_null() {
+        return None;
+    }
+    let describe: TexGetDescFn = std::mem::transmute(*vt(texture.0).add(TEX_GET_DESC));
+    let mut d = Tex2DDesc::default();
+    describe(texture.0, &raw mut d);
+    if (d.width, d.height) != size || d.format != FMT_R24G8_TYPELESS
+        || (d.mip_levels, d.array_size, d.sample_count) != (1, 1, 1)
+    {
+        return None;
+    }
+
+    let mut ring = DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if ring.size == size && ring.device == dev as usize {
+        return Some(texture);
+    }
+    ring.clear();
+    FRAME_N.store(0, Ordering::Relaxed);
+    let create_tex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+    let create_srv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
+    let srv_desc = SrvDesc {
+        format: FMT_R24_UNORM_X8_TYPELESS, view_dimension: SRV_DIM_TEXTURE2D,
+        mip_levels: 1, ..Default::default()
+    };
+    for slot in 0..3 {
+        let hr = create_tex(dev, &raw const d, std::ptr::null_mut(), &raw mut ring.textures[slot].0);
+        if hr < 0 || ring.textures[slot].0.is_null() {
+            ring.clear();
+            return None;
+        }
+        let hr = create_srv(dev, ring.textures[slot].0, &raw const srv_desc, &raw mut ring.views[slot].0);
+        if hr < 0 || ring.views[slot].0.is_null() {
+            ring.clear();
+            return None;
+        }
+    }
+    ring.size = size;
+    ring.device = dev as usize;
+    Some(texture)
+}
+
+pub(super) fn views() -> [SyncPtr; 3] {
+    DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).views
+}
+
+pub(super) fn texture(slot: usize) -> SyncPtr {
+    DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).textures[slot]
+}
+
+pub(super) unsafe fn release_ring() {
+    DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}

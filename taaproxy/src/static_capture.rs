@@ -1,0 +1,295 @@
+//! Raw and paired Present readbacks for the opt-in static tests.
+use super::*;
+use std::path::{Path, PathBuf};
+
+const SETTLE: u32 = 8;
+const SAMPLES: u32 = 12;
+const PROBE_SAMPLES: u32 = 8;
+const FIXED_AB_SAMPLES: u32 = 28;
+const MOTION_SAMPLES: u32 = 64;
+const BLOCK: u32 = SETTLE + SAMPLES;
+static DIRECTORY: OnceLock<Option<PathBuf>> = OnceLock::new();
+static SEQUENCE: AtomicU32 = AtomicU32::new(0);
+static COMPARISON_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+static COMPARISON_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+static DEPTH_PROBE: OnceLock<bool> = OnceLock::new();
+static MOTION_COMPARISON: OnceLock<bool> = OnceLock::new();
+
+fn directory() -> Option<&'static Path> {
+    DIRECTORY
+        .get_or_init(|| std::env::var_os("FC3_TAA_STATIC_CAPTURE").map(PathBuf::from))
+        .as_deref()
+}
+
+pub(crate) fn jitter_override() -> Option<bool> {
+    directory().map(|_| SEQUENCE.load(Ordering::Relaxed) / BLOCK == 1)
+}
+
+pub(super) unsafe fn present(swapchain: *mut c_void) -> bool {
+    let Some(dir) = directory() else { return false };
+    let n = SEQUENCE.load(Ordering::Relaxed);
+    if n >= 3 * BLOCK || (n == 0 && !dir.join("start").is_file()) {
+        return true;
+    }
+    match unsafe { capture(dir, swapchain, n) } {
+        Ok(()) => {
+            SEQUENCE.store(n + 1, Ordering::Relaxed);
+            if n + 1 == 3 * BLOCK {
+                let _ = std::fs::write(dir.join("done"), "36 raw frames\n");
+            }
+        }
+        Err(err) => {
+            SEQUENCE.store(3 * BLOCK, Ordering::Relaxed);
+            let _ = std::fs::write(dir.join("error"), &err);
+            log::warn!("static convergence: {err}");
+        }
+    }
+    true
+}
+
+unsafe fn capture(dir: &Path, swapchain: *mut c_void, n: u32) -> Result<(), String> {
+    let (dev, ctx) = device_and_context(swapchain);
+    if dev.is_null() || ctx.is_null() {
+        return Err("no device or immediate context".into());
+    }
+    let get: GetBufferFn = std::mem::transmute(*vt(swapchain).add(SC_GET_BUFFER));
+    let mut surface = std::ptr::null_mut();
+    let hr = get(swapchain, 0, &IID_ID3D11_TEXTURE2D, &raw mut surface);
+    if hr < 0 || surface.is_null() {
+        return Err(format!("GetBuffer failed: {}", hr_name(hr)));
+    }
+    let _surface = OwnedRef(surface);
+    let describe: TexGetDescFn = std::mem::transmute(*vt(surface).add(TEX_GET_DESC));
+    let mut d = Tex2DDesc::default();
+    describe(surface, &raw mut d);
+    if (d.width, d.height, d.sample_count) != (1280, 720, 1)
+        || !matches!(d.format, 28 | 29 | 87 | 88 | 91 | 93)
+    {
+        return Err(format!(
+            "expected 1280x720 single-sampled color, got {}x{} samples={} fmt={}",
+            d.width, d.height, d.sample_count, d.format
+        ));
+    }
+
+    let frame = crate::camera::frame_index();
+    crate::camera::set_size_shared(d.width, d.height);
+    let camera = crate::camera::take_for_present();
+    if camera.is_none() {
+        crate::camera::advance_frame();
+    }
+    if n % BLOCK < SETTLE {
+        return Ok(());
+    }
+
+    let camera = camera.ok_or("capture has no decoded camera")?;
+    let pixels = readback(dev, ctx, surface, &d)?;
+    let block = ["zero-before", "rook", "zero-after"][(n / BLOCK) as usize];
+    let file = dir.join(format!(
+        "{block}-{:02}-frame{frame}-phase{}",
+        n % BLOCK - SETTLE,
+        frame % 4
+    ));
+    let (ok, skip) = crate::camera::patch_stats();
+    std::fs::write(file.with_extension("raw"), pixels).map_err(|err| err.to_string())?;
+    std::fs::write(file.with_extension("txt"), format!(
+        "width={} height={} format={} frame={frame} phase={} jitter_px={:?} patch_ok={ok} patch_skip={skip} cam_res={:#x} cam_pos={:?} cam_proj={:?} stale={} inv_view={:?}\n",
+        d.width, d.height, d.format, frame % 4, camera.jitter_cur,
+        camera.cam_res, camera.cam_pos, camera.cam_m, camera.stale, camera.inv_view_cur,
+    )).map_err(|err| err.to_string())
+}
+
+pub(super) unsafe fn readback(
+    dev: *mut c_void,
+    ctx: *mut c_void,
+    texture: *mut c_void,
+    d: &Tex2DDesc,
+) -> Result<Vec<u8>, String> {
+    if !ensure_staging(dev, d.width, d.height, d.format) {
+        return Err("staging allocation failed".into());
+    }
+    let stage = STAGING_TEX.load(Ordering::Relaxed);
+    let vtable = vt(ctx);
+    let copy: CopyResourceFn = std::mem::transmute(*vtable.add(CTX_COPY_RESOURCE));
+    copy(ctx, stage, texture);
+    read_staging(ctx, stage, d)
+}
+
+pub(super) unsafe fn read_staging(
+    ctx: *mut c_void,
+    stage: *mut c_void,
+    d: &Tex2DDesc,
+) -> Result<Vec<u8>, String> {
+    let vtable = vt(ctx);
+    let map: MapFn = std::mem::transmute(*vtable.add(CTX_MAP));
+    let unmap: UnmapFn = std::mem::transmute(*vtable.add(CTX_UNMAP));
+    let mut mapped = MappedSubresource {
+        data: std::ptr::null_mut(),
+        row_pitch: 0,
+        depth_pitch: 0,
+    };
+    let hr = map(ctx, stage, 0, MAP_READ, 0, (&raw mut mapped).cast());
+    if hr < 0 {
+        return Err(format!("staging Map failed: {}", hr_name(hr)));
+    }
+    let stride = d.width as usize * if d.format == depth_probe::FORMAT { 16 } else { 4 };
+    if mapped.data.is_null() || (mapped.row_pitch as usize) < stride {
+        unmap(ctx, stage, 0);
+        return Err("staging Map returned an invalid layout".into());
+    }
+    let mut pixels = Vec::with_capacity(stride * d.height as usize);
+    for y in 0..d.height as usize {
+        let row = mapped.data.cast::<u8>().add(y * mapped.row_pitch as usize);
+        pixels.extend_from_slice(std::slice::from_raw_parts(row, stride));
+    }
+    unmap(ctx, stage, 0);
+    Ok(pixels)
+}
+
+pub(super) struct Comparison {
+    dir: &'static Path,
+    sequence: u32,
+    frame: u32,
+    depth_probe: bool,
+    limit: u32,
+    configuration: &'static str,
+    report_progress: bool,
+}
+
+fn comparison_directory() -> Option<&'static Path> {
+    COMPARISON_DIR
+        .get_or_init(|| std::env::var_os("FC3_TAA_RESOLVE_COMPARISON").map(PathBuf::from))
+        .as_deref()
+}
+
+pub(super) fn fixed_grid_active() -> bool {
+    comparison_directory().is_none()
+        || motion_comparison()
+        || COMPARISON_SEQUENCE.load(Ordering::Relaxed) >= SAMPLES
+}
+
+fn motion_comparison() -> bool {
+    *MOTION_COMPARISON.get_or_init(|| std::env::var("FC3_TAA_MOTION_COMPARISON").as_deref() == Ok("1"))
+}
+
+pub(super) fn comparison_start() -> Option<Comparison> {
+    let dir = comparison_directory()?;
+    let sequence = COMPARISON_SEQUENCE.load(Ordering::Relaxed);
+    let depth_probe = *DEPTH_PROBE
+        .get_or_init(|| std::env::var("FC3_TAA_DEPTH_PROBE").as_deref() == Ok("1"));
+    let fixed_ab = fixed_grid::requested();
+    let moving = motion_comparison();
+    let limit = if moving { MOTION_SAMPLES } else if fixed_ab { FIXED_AB_SAMPLES } else if depth_probe { PROBE_SAMPLES } else { SAMPLES };
+    if sequence >= limit || (sequence == 0 && !dir.join("start").is_file()) {
+        return None;
+    }
+    let configuration = if motion_grid::requested() { "motion-grid" }
+        else if fixed_ab && (moving || sequence >= SAMPLES) { "prototype" } else { "shipping" };
+    Some(Comparison { dir, sequence, frame: unsafe { crate::camera::frame_index() }, depth_probe, limit, configuration, report_progress: moving })
+}
+
+impl Comparison {
+    pub(super) fn depth_probe_enabled(&self, motion_ready: bool) -> bool {
+        self.depth_probe || (motion_ready && self.report_progress && matches!(self.sequence, 5 | 9 | 17 | 21 | 31 | 40))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn save(
+        &self,
+        dev: *mut c_void,
+        ctx: *mut c_void,
+        raw: *mut c_void,
+        resolved: *mut c_void,
+        desc: &Tex2DDesc,
+        resolve: u32,
+        history_index: usize,
+        use_depth: bool,
+        published: Option<crate::depthsys::PublishedDepth>,
+        params: &TaaParams,
+        probe: Option<Result<depth_probe::Frame, String>>,
+        pre_ui_scene: Option<*mut c_void>,
+    ) {
+        let limit = self.limit;
+        let result = (|| -> Result<(), String> {
+            if (desc.width, desc.height, desc.sample_count) != (1280, 720, 1)
+                || !matches!(desc.format, 28 | 29 | 87 | 88 | 91 | 93)
+            {
+                return Err(format!("expected 1280x720 single-sampled color, got {}x{} samples={} fmt={}",
+                    desc.width, desc.height, desc.sample_count, desc.format));
+            }
+            if params.resolve[2] != 0.0 {
+                return Err(format!("expected shipping color resolve, got SHOWDEPTH={}", params.resolve[2]));
+            }
+            let phase = self.frame % 4;
+            let stem = format!("pair-{:02}-frame{}-phase{phase}", self.sequence, self.frame);
+            let bound_srv = if let Some(probe) = probe {
+                let probe = probe?;
+                let values = readback(dev, ctx, probe.texture.0, &probe.desc)?;
+                let suffix = if params.cyclic[2] > 0.5 { "motion-depth-weights" } else { "depth-uv-reason" };
+                std::fs::write(self.dir.join(format!("{stem}-{suffix}.f32")), values)
+                    .map_err(|e| e.to_string())?;
+                format!(" bound_depth_srv={:#x} depth_threshold={}", probe.bound_srv, params.resolve[1])
+            } else {
+                String::new()
+            };
+            let raw = readback(dev, ctx, raw, desc)?;
+            let resolved = readback(dev, ctx, resolved, desc)?;
+            std::fs::write(self.dir.join(format!("{stem}-raw.bgra")), raw).map_err(|e| e.to_string())?;
+            std::fs::write(self.dir.join(format!("{stem}-resolved.bgra")), resolved).map_err(|e| e.to_string())?;
+            if let Some(scene) = pre_ui_scene {
+                let scene = readback(dev, ctx, scene, desc)?;
+                std::fs::write(self.dir.join(format!("{stem}-pre-ui-resolved.bgra")), scene)
+                    .map_err(|e| e.to_string())?;
+            }
+            let camera = params.resolve[3] > 0.5;
+            let (shader, mut branch) = match (use_depth, camera, params.cyclic[0] > 0.5) {
+                (true, true, true) => ("depth", "cyclic-depth"),
+                (true, true, false) => ("depth", "depth-reprojection"),
+                (true, false, _) => ("depth", "jitter-only-no-camera"),
+                (false, _, _) => ("nodepth", "jitter-only-no-depth"),
+            };
+            if params.cyclic[1] > 0.5 {
+                branch = "fixed-grid";
+            }
+            if params.cyclic[2] > 0.5 {
+                branch = "motion-grid";
+            }
+            let (cam_cur, cam_prev) = if camera {
+                (Some(CAMF_CUR.load(Ordering::Relaxed)), Some(CAMF_PREV.load(Ordering::Relaxed)))
+            } else {
+                (None, None)
+            };
+            let (patch_ok, patch_skip) = crate::camera::patch_stats();
+            let depth = published.map(|depth| {
+                format!("{:?}@{}:{}x{}:{:?}:{:?}", depth.candidate, depth.frame, depth.width, depth.height,
+                    depth.validation, depth.source_confidence)
+            });
+            let placement = if pre_ui_scene.is_some() { "pre-ui" } else { "present" };
+            let metadata = format!(
+                "width={} height={} format={} frame={} phase={phase} resolve={resolve} shader={shader} branch={branch} configuration={} placement={placement} depth={depth:?}{bound_srv} history_weight={} history_read_slot={} cam_cur={cam_cur:?} cam_prev={cam_prev:?} stale={} jitter_px={:?} jitter_prev={:?} patch_ok={patch_ok} patch_skip={patch_skip} proj_cur={:?} inv_view={:?}\n",
+                desc.width, desc.height, desc.format, self.frame, self.configuration, params.resolve[0], 1 - history_index,
+                camera && CAM_STALE.load(Ordering::Relaxed), params.jitter_cur, params.jitter_prev,
+                params.proj_cur, transpose_for_hlsl(params.inv_view_cur),
+            );
+            std::fs::write(self.dir.join(format!("{stem}.txt")), &metadata).map_err(|e| e.to_string())?;
+            if self.report_progress {
+                std::fs::write(self.dir.join("progress"), (self.sequence + 1).to_string())
+                    .map_err(|e| e.to_string())?;
+            }
+            log::info!("static comparison: {}", metadata.trim_end());
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                COMPARISON_SEQUENCE.store(self.sequence + 1, Ordering::Relaxed);
+                if self.sequence + 1 == limit {
+                    let _ = std::fs::write(self.dir.join("done"), format!("{limit} raw/resolved pairs\n"));
+                }
+            }
+            Err(err) => {
+                COMPARISON_SEQUENCE.store(limit, Ordering::Relaxed);
+                let _ = std::fs::write(self.dir.join("error"), &err);
+                log::warn!("static comparison: {err}");
+            }
+        }
+    }
+}

@@ -84,8 +84,9 @@ cbuffer TaaParams : register(b0)
     float4x4 gViewProjM2[3];
 
     // x = 1 enables the cyclic accumulation (box average over one jitter cycle, each
-    // history slot reprojected); 0 keeps the exponential blend. y..w reserved.
+    // history slot reprojected); y = fixed-grid four-phase average. z..w reserved.
     float4 gCyclic;
+    float4 gMotionStatic;
 };
 
 /// Reference distance for the SHOWDEPTH=4 linearised view, in world units. Not the far
@@ -104,6 +105,11 @@ Texture2D gDepthTex : register(t2);
 Texture2D gRing0 : register(t3);
 Texture2D gRing1 : register(t4);
 Texture2D gRing2 : register(t5);
+#if DEPTH_REJECTION == 1
+Texture2D gDepthRing0 : register(t6);
+Texture2D gDepthRing1 : register(t7);
+Texture2D gDepthRing2 : register(t8);
+#endif
 
 // Point: current frame, depth, and the 3x3 neighbourhood gather.
 SamplerState gPointClamp : register(s0);
@@ -368,6 +374,85 @@ float4 ReasonColor(uint reason)
 }
 #endif
 
+float3 SdrToLinear(float3 rgb)
+{
+    return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
+}
+
+float3 LinearToSdr(float3 rgb)
+{
+    return lerp(12.92 * rgb, 1.055 * pow(rgb, 1.0 / 2.4) - 0.055, step(0.0031308, rgb));
+}
+
+#if DEPTH_REJECTION == 1
+// Reproject to the historical frame's stable grid. The jittered raw texels
+// are samples of those footprints. Check each bilinear tap against its own
+// frame's depth in view units before it can contribute color.
+void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stationary,
+                      int2 outputPixel, float4 world, inout float3 sum, inout float weight,
+                      inout float rejected)
+{
+    float4 clip = mul(vp, world);
+    if (clip.w <= 1e-5 || !all(isfinite(clip)))
+        return;
+    float2 ndc = clip.xy / clip.w;
+    float2 uv = float2(.5 + .5 * ndc.x, .5 - .5 * ndc.y);
+    if (!stationary && (any(uv < 0.0) || any(uv > 1.0)))
+        return;
+    float2 size = rcp(gInvRes.xy);
+    float2 samplePixel = stationary ? float2(outputPixel) : uv * size - 0.5;
+    int2 base = int2(floor(samplePixel));
+    float2 fracPixel = frac(samplePixel);
+    [unroll]
+    for (int y = 0; y < 2; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 2; ++x)
+        {
+            int2 pixel = base + int2(x, y);
+            float tap = (x == 0 ? 1.0 - fracPixel.x : fracPixel.x)
+                      * (y == 0 ? 1.0 - fracPixel.y : fracPixel.y);
+            if (tap > 0.0 && all(pixel >= 0) && all(pixel < int2(size + 0.5)))
+            {
+                float oldDepth = depths.Load(int3(pixel, 0)).r;
+                float distance = gProjCur.w / (oldDepth + gProjCur.z);
+                if (oldDepth < 1.0 && distance > 0.0 &&
+                    abs(distance - clip.w) <= max(0.025, 0.02 * clip.w))
+                {
+                    sum += tap * SdrToLinear(color.Load(int3(pixel, 0)).rgb);
+                    weight += tap;
+                }
+                else
+                {
+                    rejected += tap;
+                }
+            }
+        }
+    }
+}
+
+float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights)
+{
+    weights = 0.0;
+    if (depth >= 1.0)
+        return cur;
+    float2 screenJitter = float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
+    float3 view = ReconstructView(i.uv + screenJitter, depth);
+    if (!all(isfinite(view)) || view.z >= 0.0)
+        return cur;
+    float4 world = mul(gInvViewCur, float4(view, 1.0));
+    int2 pixel = int2(i.pos.xy);
+    float3 sum = SdrToLinear(cur.rgb);
+    float weight = 1.0;
+    float rejected = 0.0;
+    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, pixel, world, sum, weight, rejected);
+    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, pixel, world, sum, weight, rejected);
+    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, pixel, world, sum, weight, rejected);
+    weights = float2(weight - 1.0, rejected);
+    return weight > 1.0 ? float4(saturate(LinearToSdr(sum / weight)), cur.a) : cur;
+}
+#endif
+
 float4 MainPS(VSOut i) : SV_Target
 {
     const float2 uv = i.uv;
@@ -475,6 +560,26 @@ float4 MainPS(VSOut i) : SV_Target
     if (gResolve.z > 0.5)
     {
         return float4(depth, depth, depth, 1.0);
+    }
+
+#if DEPTH_REJECTION == 1
+    if (gCyclic.z > 0.5)
+    {
+        float2 weights;
+        return ResolveMotionGrid(i, cur, depth, weights);
+    }
+#endif
+
+    // The four jitter phases are samples of one fixed texel footprint.
+    if (gCyclic.y > 0.5)
+    {
+        int3 texel = int3(int2(i.pos.xy), 0);
+        float4 current = gCurTex.Load(texel);
+        float3 sum = SdrToLinear(current.rgb)
+            + SdrToLinear(gRing0.Load(texel).rgb)
+            + SdrToLinear(gRing1.Load(texel).rgb)
+            + SdrToLinear(gRing2.Load(texel).rgb);
+        return float4(saturate(LinearToSdr(sum * 0.25)), current.a);
     }
 
     // --- Motion-correct cyclic accumulation (gCyclic.x) -----------------------
