@@ -1,0 +1,19 @@
+{
+  "rook": {
+    "raw_frames": 64,
+    "same_phase_rgb8_mad": 0.04443027265369892,
+    "different_phase_rgb8_mad": 1.685161530971527,
+    "repeatable_coverage_pixels": 255,
+    "clear_roof_columns": 74,
+    "clear_columns_with_boundary_movement": 61,
+    "clear_columns_with_phase_boundary_difference": 61,
+    "max_patch_count": 3296462
+  },
+  "crop_xyxy": [
+    867,
+    415,
+    965,
+    503
+  ],
+  "maximum_pose_change": 9.000000000014552e-05
+}

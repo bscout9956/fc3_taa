@@ -1,0 +1,23 @@
+{
+  "raw": {
+    "gray_percentiles_5_50_95": [
+      244.0,
+      248.0,
+      251.0
+    ]
+  },
+  "linearized-200": {
+    "gray_percentiles_5_50_95": [
+      3.0,
+      4.0,
+      8.0
+    ]
+  },
+  "linearized": {
+    "gray_percentiles_5_50_95": [
+      24.0,
+      37.0,
+      69.0
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "crop_xyxy": [
+    828,
+    382,
+    926,
+    470
+  ],
+  "edge_pixels": 582,
+  "phase_changing_edge_pixels": 470,
+  "raw_mean_rgb8_phase_swing_at_edge": 24.75028636884307,
+  "maximum_camera_component_change_between_trials": 0.0,
+  "previous_reference_camera_position_delta": 0.21477120332113606,
+  "saved_reference_xy_offset_relative_to_current_crop": [
+    41,
+    30
+  ],
+  "reference_registration_rgb8_error_at_edge": 19.909812590566723,
+  "motion-clarity": {
+    "frames": 64,
+    "branches": {
+      "motion-grid": 64
+    },
+    "adaptive_ready_frames": 0,
+    "median_frame_rgb8_error_at_edge": 7.044110994754133,
+    "median_frame_rgb8_error_at_edge_vs_registered_saved_average": 21.92118292243163,
+    "per_phase_median_frame_rgb8_error_at_edge": [
+      5.70975885678779,
+      6.3967574460079835,
+      12.786629848042232,
+      7.543684333260054
+    ],
+    "mean_rgb8_phase_swing_at_edge": 19.306414662084766,
+    "fraction_of_phase_changing_edge_output_within_one_level_of_current_raw": 0.11386303191489362
+  },
+  "motion-grid": {
+    "frames": 64,
+    "branches": {
+      "motion-grid": 64
+    },
+    "adaptive_ready_frames": 64,
+    "median_frame_rgb8_error_at_edge": 0.23182571421769665,
+    "median_frame_rgb8_error_at_edge_vs_registered_saved_average": 19.894687831293275,
+    "per_phase_median_frame_rgb8_error_at_edge": [
+      0.23077611775563156,
+      0.2320817263495573,
+      0.23251830797147233,
+      0.23080516306560467
+    ],
+    "mean_rgb8_phase_swing_at_edge": 0.002577319587628866,
+    "fraction_of_phase_changing_edge_output_within_one_level_of_current_raw": 0.0,
+    "changing_edge_samples_passing_phase_repeat_fraction": 1.0,
+    "pixel_outputs_matching_rolling_average_on_repeating_edge": 1.0
+  }
+}

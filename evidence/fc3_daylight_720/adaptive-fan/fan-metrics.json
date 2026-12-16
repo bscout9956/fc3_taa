@@ -1,0 +1,16 @@
+{
+  "Motion clarity": {
+    "newly_uncovered_pixel_samples": 11877,
+    "mean_dark_trail_luma8": 0.07034677107013555,
+    "trail_as_fraction_of_previous_blade_contrast": 0.0034189886687329284,
+    "fraction_of_newly_clear_pixels_darkened_at_least_4": 0.0015155342258145997
+  },
+  "Adaptive motion grid": {
+    "newly_uncovered_pixel_samples": 12480,
+    "mean_dark_trail_luma8": 0.08568275641025641,
+    "trail_as_fraction_of_previous_blade_contrast": 0.004115179985543018,
+    "fraction_of_newly_clear_pixels_darkened_at_least_4": 0.004006410256410256,
+    "newly_uncovered_pixels_passing_phase_repeat_fraction": 0.022378570823090617
+  },
+  "max_camera_component_change": 0.0
+}

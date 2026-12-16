@@ -292,6 +292,179 @@ for all 64 frames. This verifies the indoor scene and settings at 1280×720.
 [Minimap comparison](../evidence/fc3_pre_ui_720/minimap-comparison.png) ·
 [Full-scene comparison](../evidence/fc3_pre_ui_720/scene-comparison.png)
 
+### Amanaki ceiling fan with the camera fixed
+
+Both 1280×720 trials loaded the same save at the exact same camera pose, and
+pre-HUD motion grid stayed active for all 64 frames. Comparing each mode's
+resolved output against its own raw frame, the mean dark residual on pixels
+just uncovered by a blade was 2.560 luma levels for shipping and 0.075 for
+motion grid. The mean residual normalized to the previous blade contrast fell
+from 15.86% to 0.46%. This verifies one independently animated world object.
+The test captures the output effect, with per-pixel depth acceptance on the
+fan still unmeasured.
+
+[Fan A/B and analysis](../evidence/fc3_amanaki_fan_720/README.md) ·
+[Visual comparison](../evidence/fc3_amanaki_fan_720/fan-comparison.png)
+
+### Amanaki turn and stationary edge comparison
+
+Motion grid stayed active through all twelve steps of a matched 7.81° turn
+with the fan rotating. Mean dark blade residual on recently uncovered ceiling
+fell from 1.511 luma levels for shipping to 0.008 for motion grid. On stationary
+edges after the turn, motion grid reduced window-slat variation from 3.861 to
+0.550 RGB8 levels and retained more edge contrast than shipping. Cyclic Raw
+softened the tested edges more than shipping at the spawn pose. It remains
+opt-in and can be selected with `-CyclicRaw` for comparison.
+
+A separate zero/rook/zero capture bypassed the resolve. At the Amanaki pose,
+the roof, window, and shelf showed no repeatable raw phase signal above
+same-phase variation, despite the hook reporting six buffer patches per rook
+frame. The earlier floor capture did show a phase signal. The next coverage
+check should trace which patched projection, if any, is consumed by the
+world geometry draws that produce the Amanaki edges.
+
+[Static edges and raw phase controls](../evidence/fc3_amanaki_fan_720/README.md) ·
+[Stationary edge comparison](../evidence/fc3_amanaki_fan_720/static-edge-comparison.png)
+
+### Daylight test on an exterior Amanaki roof
+
+An opt-in `-DaylightTest` probe sets and holds the campaign clock through the
+native routines behind the Lua clock bindings. The same camera showed distinct
+midnight and daylight lighting. At 14:00 with time scale zero, a native
+1280×720 zero/rook/zero capture bypassed TAA and recorded a roof edge against
+the sky. No repeatable phase changes were measured across the 68×48 crop.
+During the rook block, the boundary stayed in the same pixel row in 43 of 44
+clean roof columns. The zero-jitter controls showed similar boundary drift.
+This extends the Amanaki jitter-coverage finding to a high-contrast exterior
+silhouette.
+
+[Daylight and raw phase evidence](../evidence/fc3_daylight_720/README.md)
+
+### Resolve-on roof cross-check and draw trace
+
+At locked 14:00 and 1280×720, the running pre-HUD motion grid provided 64 raw
+inputs across all four phases. None of the 135 clean columns on the upper eave
+changed the pixel row of the roof boundary. Rechecking the lower section used
+in the bypass run also found zero repeatable phase changes.
+
+An opt-in native draw trace identified the roof's 480-index `DrawIndexed` on
+all four phases by capturing the target immediately before and after the
+call. Vertex constant-buffer slot 1 held the same resource, which the camera
+hook patched on all four phases. Its changed-pixel mask and the scene's D24
+roof mask differed from phase 0 by 0, 0, 1, and 0 pixels. This places the lack
+of meaningful phase-dependent coverage at the geometry stage. The captured roof
+vertex shader writes `SV_Position` from `cb1[0..3]`, the rows of
+`_ViewRotProjectionMatrix`. The GPU's bound rows were unchanged in all four
+phases even though the same buffer identity appeared in the patch log.
+
+[Resolve-on raw phase comparison](../evidence/fc3_daylight_720/crosscheck/edge-comparison.png) ·
+[Roof draw and pixel masks](../evidence/fc3_daylight_720/native-draw/trace/roof-geometry-draw.png) ·
+[Roof shader disassembly](../evidence/fc3_daylight_720/vertex-capture/trace/phase-0-roof-vs.asm) ·
+[Original GPU position rows](../evidence/fc3_daylight_720/vertex-capture/trace/projection-metrics.json)
+
+The hook had keyed its once-per-frame patch to the buffer identity. FC3 issued
+108–109 `WRITE_DISCARD` uploads per traced frame to the resource bound at the
+roof draw. Each discard replaces the data, so the identity alone could not
+carry a patch across uploads. The Unmap hook now patches each discard of the
+896-byte viewport buffer after the existing camera checks.
+
+On the same Amanaki roof at locked 14:00 and 1280×720, the new GPU readback
+showed the expected ±0.25-pixel translation on both axes across all four
+phases. The scene depth coverage mask changed by 34, 49, and 27 pixels in
+phases 1–3 relative to phase 0. A separate 64-frame pre-UI capture with motion
+grid enabled showed repeatable raw boundary movement in 61 of 74 clean roof
+columns. The resolve math and defaults were untouched. Recheck convergence
+and resolve quality with genuine coverage changes before choosing a default.
+
+[Native projection readback](../evidence/fc3_daylight_720/roof-discard-fix/trace/projection-metrics.json) ·
+[Raw phases and fixed-texel average](../evidence/fc3_daylight_720/roof-discard-fix/edge-comparison.png)
+
+### Same-camera static roof A/B after the jitter fix
+
+At 1280×720 and locked 14:00, one session captured 64 frames per resolve
+without moving the camera. All shipping frames used `depth-reprojection` and
+all motion-grid frames used `motion-grid` before UI. On the roof boundary,
+shipping had a median RGB8 error of 7.65 against the same-camera four-phase
+average, versus 7.88 for motion grid. Against the saved prior average, after
+integer translation, the values were 14.65 and 15.21. The original framing
+still accounts for material reference error in that comparison.
+
+The edge's mean phase swing was 20.54 RGB8 levels in the raw input, 19.17 in
+shipping, and 19.86 in motion grid. Both retain most of the phase variation.
+Motion grid showed no static quality advantage on this roof edge.
+Across the 92 pixels with measurable phase changes, motion-grid output was
+within one RGB8 level per channel of that frame's raw input in 94.9% of
+pixel-frame samples. The motion-grid shader uses current color at sky depth
+and drops taps whose previous depth no longer matches. At a silhouette those
+cases also include legitimate changes in subpixel coverage. A static coverage
+test needs to keep those samples and assess moving-object trails separately.
+
+[Roof screenshots and averages](../evidence/fc3_daylight_720/roof-static-ab-windowed/comparison.png) ·
+[Measurements](../evidence/fc3_daylight_720/roof-static-ab-windowed/metrics.json)
+
+### Adaptive static edges in Motion Grid
+
+Motion Grid keeps two rook cycles when **Prefer motion clarity** is off. Once
+the camera has held still for eight consecutive samples, each pixel compares
+its four current colors with their corresponding phases from the prior cycle.
+Matching pixels use a fixed-texel four-phase average in linear light. A phase
+that fails the repeat check or a moving camera uses the depth-checked motion
+path. The HUD option or `-MotionGrid -MotionClarity` keeps the latter path
+throughout. `-MotionGrid` remains opt-in.
+
+In the same-camera Amanaki roof A/B at locked 14:00 and 1280×720, the adaptive
+path reduced the edge's mean phase swing from 19.31 to 0.003 RGB8 levels.
+Median frame error against the same-camera four-phase reference fell from
+7.04 to 0.23. All examined repeating edge samples matched a rolling average of
+their exact inputs within one RGB8 level per channel.
+
+A separate same-camera comparison on the turning Amanaki fan found mean
+dark-trail residuals of 0.070 luma8 with **Prefer motion clarity** on and 0.086
+with adaptive accumulation. The adaptive repeat check passed at 2.24% of
+newly uncovered blade pixel samples with enough captured history for analysis.
+This gives a near-static edge on the roof with a small, measurable trade-off
+on the tested moving object. The adaptive policy still uses depth-checked
+history during camera movement.
+
+[Roof phase animation](../evidence/fc3_daylight_720/adaptive-roof/phase-cycle.gif) ·
+[Roof comparison](../evidence/fc3_daylight_720/adaptive-roof/comparison.png) ·
+[Roof measurements](../evidence/fc3_daylight_720/adaptive-roof/metrics.json) ·
+[Fan comparison](../evidence/fc3_daylight_720/adaptive-fan/fan-comparison.png) ·
+[Fan measurements](../evidence/fc3_daylight_720/adaptive-fan/fan-metrics.json)
+
+### Resolve-off jitter
+
+The HUD's **Enable resolve** checkbox previously bypassed the resolve while
+the Unmap hook continued to apply geometry jitter. Jitter now requires the
+resolve to be enabled and running. The explicit raw static capture retains
+its jitter override. At 1280×720 in the Amanaki safehouse, twelve raw snapshots
+with the resolve enabled showed variation of at least five RGB8 levels in
+1,453 pixels of the wall and window crop. Twelve snapshots after disabling
+the resolve showed zero camera patches and zero pixels above that threshold.
+
+[HUD off state](../evidence/fc3_daylight_720/resolve-off-jitter/hud-off.png) ·
+[Raw variation before and after](../evidence/fc3_daylight_720/resolve-off-jitter/toggle-comparison.png)
+
+### Depth Debug contrast in the Amanaki safehouse
+
+With `-MotionGrid` at 1280×720, raw and linearized depth both returned the
+safehouse geometry. Raw device depth clustered near white. The linear view
+mapped 200 world units to white and made the close room geometry nearly black.
+The linearized view now defaults to 24 and exposes **White at (world units)**
+under **F10 → Output → Depth debug**, with a range of 5–200. The raw view still
+shows the literal hardware depth. The range applies only to the diagnostic
+grayscale display.
+
+In the clean `-MotionGrid` build, the 5th–95th percentile grayscale interval
+in the safehouse rose from 3–8 at 200 world units to 24–69 at the 24-unit
+default. Raw remained near white (244–251). Selecting each mode in the HUD
+and moving the range slider to about 10 units also updated the presented view.
+
+[Original raw depth](../evidence/fc3_depth_debug_720/baseline-raw/raw.png) ·
+[Original linearized depth](../evidence/fc3_depth_debug_720/baseline-raw/linearized.png) ·
+[Range comparison](../evidence/fc3_depth_debug_720/range-fix/comparison.png) ·
+[HUD range control](../evidence/fc3_depth_debug_720/range-fix/hud-adjusted.png)
+
 ## 2026-12-15 fullscreen startup crash
 
 The failing launch reached the swap-chain hook with a 2560×1440 fullscreen
