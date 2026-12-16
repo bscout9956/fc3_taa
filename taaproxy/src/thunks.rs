@@ -508,7 +508,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // writable and must not be mistaken for a read-only one.
                     let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
                     if matches!(map_kind, 2..=5) {
-                        camera::patch_jitter(p_resource as usize, r.data.0 as usize, w);
+                        camera::patch_jitter(p_resource as usize, r.data.0 as usize, w, map_kind);
                     } else if cfg::diag() && !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
                         // A camera arriving through a read-only map would be silently
                         // un-jittered, so make that visible rather than leaving it as a
@@ -544,6 +544,7 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     p_dsv: *mut c_void,
 ) {
     let incoming = if num_views != 0 && !pp_rtvs.is_null() { *pp_rtvs } else { std::ptr::null_mut() };
+    crate::taa::roof_trace::render_event(this, "om", incoming as usize);
     crate::taa::ui_boundary::before_om(this, incoming, p_dsv);
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
     note_om_event(this);
@@ -795,6 +796,7 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
     pp_cbs: *const *mut c_void,
 ) {
     crate::taa::ui_boundary::before_ps_constants(this, start_slot);
+    crate::taa::roof_trace::render_event(this, "ps-cb", start_slot as usize);
     crate::depthsys::note(crate::depthsys::site::PS_CB, this);
     let f: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
     clt!("enter PSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
@@ -1492,6 +1494,7 @@ static DRAW_CTXS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
 
 unsafe fn note_draw(this: *mut c_void, dsv: *mut c_void, n: u64) {
     crate::taa::ui_boundary::before_draw(this, n);
+    crate::taa::roof_trace::render_event(this, "draw", n as usize);
     DRAWS_SEEN.fetch_add(1, Ordering::Relaxed);
     let mut seen = DRAW_CTXS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
     let k = this as usize;
@@ -1650,6 +1653,7 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
     // ReShade path: a recorded command list executed on a context inherits its
     // state (ReShade's execute-command-list merge).
     crate::reshade_depth::on_execute_command_list(this, p_command_list);
+    crate::taa::roof_trace::render_event(this, "command-list", p_command_list as usize);
     f(this, p_command_list);
     clt!("exit ExecuteCommandList");
 }

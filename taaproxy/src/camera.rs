@@ -1071,13 +1071,9 @@ pub fn jitter_enabled() -> bool {
     if let Some(jitter) = crate::taa::static_capture::jitter_override() {
         return jitter;
     }
-    // Jitter follows the TAA pause. An "off" segment has to be the plain game image:
-    // leave the offset in and the raw frames stay sub-pixel shifted with nothing to
-    // resolve them, so there is no stable baseline to compare the resolved ones to.
-    if crate::taa::runtime_paused() {
-        return false;
-    }
-    crate::cfg::jitter()
+    // Leave the projection stable when the resolve is disabled or paused. Only
+    // the explicit static capture above requests jitter without a resolve.
+    crate::cfg::jitter() && crate::cfg::taa_enabled() && !crate::taa::runtime_paused()
 }
 
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while
@@ -1253,17 +1249,16 @@ unsafe fn camera_shape_hint(p: *mut u8) -> bool {
 /// `ptr` must point to a live, mapped, writable buffer region of at least
 /// `len` bytes, and `len` must be the mapping's real size: the function
 /// reads `POS_IDX+4` floats and writes the first 8 back in place.
-pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
+pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize, map_kind: u32) -> bool {
     if !jitter_enabled() || len < MIN_LEN {
         return false;
     }
     let k = frame_index();
-    // Dedup BEFORE the decode, so a resource is examined at most once per frame. The
-    // decode reads 156 floats through read_volatile, which the compiler cannot cache or
-    // vectorise; put it ahead of this check and it becomes a per-Unmap cost on every
-    // buffer that is not the camera, forever. That ordering cost 7x framerate (110 ->
-    // 15.6 FPS measured on the same build and scene).
-    if patched_frames()
+    // Each WRITE_DISCARD of FC3's 896-byte viewport buffer replaces the contents
+    // even when the resource identity stays the same. Patch every such upload.
+    // Keep the once-per-frame guard ahead of the decode for other mappings.
+    let viewport_discard = len == 896 && map_kind == 4;
+    if !viewport_discard && patched_frames()
         .lock()
         .is_ok_and(|mut g| {
             crate::cap_clear(&mut g);
@@ -1323,6 +1318,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize) -> bool {
         write_f32(p, j * 4, get(j) - jx * r);
         write_f32(p, (4 + j) * 4, get(4 + j) - jy * r);
     }
+    crate::taa::roof_trace::camera_patch(res, map_kind);
     true
 }
 
