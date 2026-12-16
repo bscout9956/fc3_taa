@@ -24,6 +24,7 @@ Usage
   fc3_ctl.py key     <pid> <hex-vk> [--hold MS] # one held key press (SendInput)
   fc3_ctl.py click   <pid> <x> <y>              # parked SendInput click
   fc3_ctl.py turn-capture <pid> <directory> [dx] # paced relative mouse turn during capture
+  fc3_ctl.py look <pid> <dx> <dy>                # one relative in-game mouse movement
   fc3_ctl.py geometry <pid>                    # read the game window's DPI and client size
   fc3_ctl.py wait-idle <pid> [seconds]         # wait for a short desktop input gap
 
@@ -67,6 +68,7 @@ SCAN_ENTER = 0x1C
 # the raw-input path, and a key sent with wScan=0 is a coin flip: the verified Esc used
 # scan 0x01, a bare VK-only Esc did not register (2026-12-09, pid 14896). Send both.
 SCANS = {
+    0x79: 0x44,  # F10 (proxy HUD)
     0x0D: 0x1C,  # Enter
     0x1B: 0x01,  # Esc
     0x20: 0x39,  # Space
@@ -261,6 +263,20 @@ def press_key(vk: int, scancode: int, hold_ms: int = 120) -> None:
 
 def enter_press(hold_ms: int = 120) -> None:
     press_key(VK_ENTER, SCAN_ENTER, hold_ms)
+
+
+def look(pid: int, dx: int, dy: int) -> int:
+    if not focus(pid):
+        print("FAIL: focus")
+        return 3
+    if section_state() != STATE_IN_GAME:
+        print("FAIL: game state is not in-game")
+        return 2
+    event = _INPUT(0, _INPUT._U(mi=_MOUSEINPUT(dx, dy, 0, MOUSEEVENTF_MOVE, 0, 0)))
+    if user32.SendInput(1, (_INPUT * 1)(event), ctypes.sizeof(_INPUT)) != 1:
+        print("FAIL: SendInput rejected the camera movement")
+        return 3
+    return 0
 
 
 def turn_capture(pid: int, directory: Path, dx: int) -> int:
@@ -468,6 +484,8 @@ def main() -> int:
         return cmd_enter(pid, wait_s)
     if cmd == "turn-capture":
         return turn_capture(pid, Path(sys.argv[3]), int(sys.argv[4]) if len(sys.argv) > 4 else 16)
+    if cmd == "look":
+        return look(pid, int(sys.argv[3]), int(sys.argv[4]))
     if cmd == "key":
         vk = int(sys.argv[3], 16)
         hold = 120

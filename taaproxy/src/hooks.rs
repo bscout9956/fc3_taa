@@ -338,6 +338,7 @@ pub(crate) unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
 
 pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     crate::taa::ui_boundary::install(dev);
+    crate::taa::roof_trace::install_vertex_capture(dev);
     // Stage-1 DeviceRegistry skeleton (REDESIGN_SPEC §1.2/§7): structural
     // identity + the read-only V9 multithread-protection reading. Observation
     // only; the legacy DEVICE/CTX statics below are untouched.

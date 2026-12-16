@@ -28,6 +28,12 @@ use std::sync::{Mutex, OnceLock};
 #[path = "static_capture.rs"]
 pub(crate) mod static_capture;
 
+#[path = "daylight.rs"]
+mod daylight;
+
+#[path = "roof_trace.rs"]
+pub(crate) mod roof_trace;
+
 #[path = "depth_probe.rs"]
 mod depth_probe;
 
@@ -3171,6 +3177,8 @@ unsafe fn report_camera(n: u32) {
 /// `swapchain` must be a valid, live `IDXGISwapChain`.
 #[allow(clippy::cast_possible_truncation)]  // i686 target: index fits u32
 #[allow(clippy::too_many_lines)]  // per-present pipeline orchestration; splitting it would be a restructure (out of scope)
+    daylight::on_present(swapchain, present);
+    roof_trace::on_present(swapchain);
 pub unsafe fn on_present(swapchain: *mut c_void, present: u32) {
     if ui_boundary::at_present(swapchain, present) {
         return;

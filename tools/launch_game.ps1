@@ -29,6 +29,9 @@
 #   -MotionGrid             opt in to the depth-checked moving four-phase resolve
 #   -MotionComparison       capture one longer trial in the selected resolve mode
 #   -UiTrace                capture one frame's back-buffer draw boundaries
+#   -CyclicRaw              enable the legacy cyclic raw-frame resolve
+#   -DaylightTest           enable the campaign time-of-day probe in this directory
+#   -RoofTrace              save an opt-in four-frame scene crop and binding trace
 #
 # Stage 7 note: the -Depthsel switch (FC3_TAA_DEPTHSEL) is gone — the depth
 # rewrite's legacy path and its config switch were deleted together, and the
@@ -88,6 +91,9 @@ param(
     [switch]$MotionComparison,
     [string]$UiTrace = ''
 )
+    [switch]$CyclicRaw,
+    [string]$DaylightTest = '',
+    [string]$RoofTrace = '',
 
 if ($StaticCapture -ne '' -and $ResolveComparison -ne '') {
     throw 'Choose either StaticCapture or ResolveComparison.'
@@ -144,6 +150,9 @@ if ($MotionComparison) { $env:FC3_TAA_MOTION_COMPARISON = '1' }
 if ($UiTrace -ne '') {
     $env:FC3_TAA_UI_TRACE = [IO.Path]::GetFullPath($UiTrace)
     $env:FC3_TAA_LOG = 'info'
+if ($CyclicRaw) { $env:FC3_TAA_CYCLIC = '1' }
+if ($DaylightTest -ne '') { $env:FC3_TAA_DAYLIGHT_TEST = [IO.Path]::GetFullPath($DaylightTest) }
+if ($RoofTrace -ne '') { $env:FC3_TAA_ROOF_TRACE = [IO.Path]::GetFullPath($RoofTrace) }
 }
 if ($Validate -ne '0') {
     $env:FC3_TAA_VALIDATE = $Validate

@@ -86,7 +86,7 @@ unsafe fn make_trampoline(prefix: &str, export: *mut c_void) -> *mut c_void {
 /// the trampoline that runs the original prologue, or null on any failure.
 /// Refuses to patch when the prologue is not the expected one.
 #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]  // x86 jump displacements are mod-2^32 by definition; wrapping_sub makes the intent explicit
-unsafe fn patch_export(prefix: &str, name: &str, export: *mut c_void, thunk: *mut c_void) -> *mut c_void {
+pub(crate) unsafe fn patch_export(prefix: &str, name: &str, export: *mut c_void, thunk: *mut c_void) -> *mut c_void {
     let mut old = 0u32;
     if VirtualProtect(export, 5, PAGE_EXECUTE_READWRITE, &raw mut old) == 0 {
         log::info!("{prefix}: {name}: VirtualProtect failed ({})", GetLastError());
