@@ -70,11 +70,12 @@ cbuffer TaaParams : register(b0)
 
     // x = history weight w in [0,1] (0 = no TAA, 1 = pure history).
     // y = relative depth discontinuity threshold for history rejection.
-    // z = (unused, reserved)
+    // z = depth debug mode.
     // w = 1.0 to enable the depth-based reprojection/rejection path.
     float4 gResolve;
 
     // xy = 1.0 / render target width, 1.0 / render target height.
+    // z = distance displayed as white in the linearised depth view.
     float4 gInvRes;
 
     // World -> clip of the history frames k-1, k-2, k-3 (index 0,1,2), transposed on
@@ -88,10 +89,6 @@ cbuffer TaaParams : register(b0)
     float4 gCyclic;
     float4 gMotionStatic;
 };
-
-/// Reference distance for the SHOWDEPTH=4 linearised view, in world units. Not the far
-/// plane: at zf~8000 a scene at tens of metres would render almost entirely black.
-static const float LINEAR_VIS_FAR = 200.0;
 
 Texture2D gCurTex : register(t0);
 Texture2D gHistTex : register(t1);
@@ -515,7 +512,7 @@ float4 MainPS(VSOut i) : SV_Target
 #if DEPTH_REJECTION == 1
         // Same z recovery ReconstructView uses: z_ndc = -m22 - m23/z_view, solved for z_view.
         float z_view = -gProjCur.w / (depth + gProjCur.z);
-        float lin = saturate(-z_view / LINEAR_VIS_FAR);
+        float lin = saturate(-z_view / max(gInvRes.z, 1.0));
         return float4(lin, lin, lin, 1.0);
 #else
         // No depth texture bound in this permutation; say so rather than reporting a

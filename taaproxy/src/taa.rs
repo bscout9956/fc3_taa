@@ -2434,6 +2434,9 @@ unsafe fn upload_params(
     } else {
         p.resolve[0] = 0.0;
     }
+    if p.resolve[2] == 4.0 {
+        p.inv_res[2] = crate::cfg::depth_debug_range();
+    }
     p.resolve[1] = depth_threshold();
     // Diagnostic mode, carried in the reserved gResolve.z slot so it needs no second
     // shader. FC3_TAA_SHOWDEPTH: 0 = off, 1 = depth as grayscale, 2 = reprojection

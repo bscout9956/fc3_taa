@@ -1459,7 +1459,7 @@ fn panic_text(e: &Box<dyn std::any::Any + Send>) -> String {
 /// descending, so 5 is tested first there.
 const SHOWDEPTH_MODES: [&str; 6] = [
     "off",
-    "depth (grayscale)",
+    "raw depth (grayscale)",
     "reprojection validity mask",
     "history feedback pulse",
     "linearised depth",
@@ -1893,6 +1893,16 @@ fn output_section(ui: &Ui) {
             "WARNING: feedback pulse bypasses reprojection and history."
         );
         ui.text_colored(
+    if sd == 4 {
+        let mut range = cfg::depth_debug_range();
+        row(ui, "White at (world units)", || {
+            if ui.slider_f32("##depth_debug_range", &mut range, cfg::MIN_DEPTH_DEBUG_RANGE,
+                             cfg::MAX_DEPTH_DEBUG_RANGE) {
+                cfg::set_depth_debug_range(range);
+            }
+        });
+        tip(ui, "Lower the range for interiors. More distant geometry is white.");
+    }
             BAD,
             "Jitter and blending observed in this mode are not the real path."
         );

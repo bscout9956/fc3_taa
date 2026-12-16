@@ -66,6 +66,10 @@ const OFF_LOGBUDGET: usize = 56;
 /// Bumped by the HUD whenever the log budget changes, so the logger re-opens
 /// its line counter ("start a fresh capture" applies to the log as well).
 const OFF_COUNTER_GEN: usize = 80;
+const OFF_DEPTH_DEBUG_RANGE: usize = 84; // f32 bits
+const DEFAULT_DEPTH_DEBUG_RANGE: f32 = 24.0;
+pub const MIN_DEPTH_DEBUG_RANGE: f32 = 5.0;
+pub const MAX_DEPTH_DEBUG_RANGE: f32 = 200.0;
 
 // FLAGS_A bits.
 pub const B_TAA: u32 = 1 << 0;
@@ -180,6 +184,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     w[OFF_COUNTER_GEN / 4] = 0;
     w
 }
+    w[OFF_DEPTH_DEBUG_RANGE / 4] = DEFAULT_DEPTH_DEBUG_RANGE.to_bits();
 
 
 // Pure parse cores. The env_* wrappers below are thin I/O around these, so the
@@ -422,6 +427,15 @@ pub fn pos_w_tol() -> f32 { rd_f32(OFF_POSW) }
 pub fn log_budget() -> u32 { word(OFF_LOGBUDGET) }
 
 /// Counter generation, bumped by the HUD when the log budget changes so the
+pub fn depth_debug_range() -> f32 {
+    let range = rd_f32(OFF_DEPTH_DEBUG_RANGE);
+    if (MIN_DEPTH_DEBUG_RANGE..=MAX_DEPTH_DEBUG_RANGE).contains(&range) {
+        range
+    } else {
+        DEFAULT_DEPTH_DEBUG_RANGE
+    }
+}
+#[must_use]
 /// logger re-opens its line counter.
 #[must_use]
 pub fn counter_gen() -> u32 { word(OFF_COUNTER_GEN) }
@@ -485,6 +499,10 @@ pub fn set_history_weight(v: f32) {
 
 pub fn set_depth_threshold(v: f32) { set_f32(OFF_DT, v); log::info!("cfg: dt = {v}"); }
 pub fn set_pos_w_tol(v: f32) { set_f32(OFF_POSW, v); log::info!("cfg: posw = {v}"); }
+
+pub fn set_depth_debug_range(range: f32) {
+    set_f32(OFF_DEPTH_DEBUG_RANGE, range.clamp(MIN_DEPTH_DEBUG_RANGE, MAX_DEPTH_DEBUG_RANGE));
+}
 
 pub fn set_log_budget(v: u32) {
     set_word(OFF_LOGBUDGET, v);
