@@ -22,7 +22,7 @@
 
 use std::ffi::c_void;
 use std::fmt::Write;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 #[path = "static_capture.rs"]
@@ -41,7 +41,7 @@ mod depth_probe;
 mod fixed_grid;
 
 #[path = "motion_grid.rs"]
-mod motion_grid;
+pub(crate) mod motion_grid;
 
 #[path = "ui_boundary.rs"]
 pub(crate) mod ui_boundary;
@@ -684,22 +684,15 @@ static SRC_H: AtomicU32 = AtomicU32::new(0);
 static SRC_FMT: AtomicU32 = AtomicU32::new(0);
 
 // --- Motion-correct cyclic accumulation (gCyclic) -----------------------------
-// A mod-3 ring of raw-frame colour textures. The current frame is gCurTex (identity
-// reprojection), so the ring only has to carry frames k-1, k-2, k-3; each present copies
-// the raw mirror (SRC_TEX) into RING_TEX[FRAME_N % 3] AFTER the resolve, so at the resolve
-// for frame k the three slots hold k-1, k-2, k-3 and the binding order is
-// RING_TEX[(FRAME_N - 1 - j) % 3] for slot j. VP_HIST carries the matching view-projections
-// (index 0 = k-1, pushed from vp_prev each present). Both are invalidated on resize.
-static RING_TEX: [AtomicPtr<c_void>; 3] = [
-    AtomicPtr::new(std::ptr::null_mut()),
-    AtomicPtr::new(std::ptr::null_mut()),
-    AtomicPtr::new(std::ptr::null_mut()),
-];
-static RING_SRV: [AtomicPtr<c_void>; 3] = [
-    AtomicPtr::new(std::ptr::null_mut()),
-    AtomicPtr::new(std::ptr::null_mut()),
-    AtomicPtr::new(std::ptr::null_mut()),
-];
+// The first three previous colors support the resolve. The adaptive motion
+// grid also keeps the four same-phase colors from the preceding rook cycle.
+const BASIC_RING_LEN: usize = 3;
+const REPEAT_RING_LEN: usize = 7;
+static RING_TEX: [AtomicPtr<c_void>; REPEAT_RING_LEN] =
+    [const { AtomicPtr::new(std::ptr::null_mut()) }; REPEAT_RING_LEN];
+static RING_SRV: [AtomicPtr<c_void>; REPEAT_RING_LEN] =
+    [const { AtomicPtr::new(std::ptr::null_mut()) }; REPEAT_RING_LEN];
+static RING_LEN: AtomicUsize = AtomicUsize::new(0);
 static RING_W: AtomicU32 = AtomicU32::new(0);
 static RING_H: AtomicU32 = AtomicU32::new(0);
 static RING_FMT: AtomicU32 = AtomicU32::new(0);
@@ -736,17 +729,22 @@ fn ring_valid_count() -> u32 {
     FRAME_N.load(Ordering::Relaxed).min(3)
 }
 
+fn ring_slot(frame: u32) -> usize {
+    frame as usize % RING_LEN.load(Ordering::Relaxed)
+}
+
 /// Release the ring and restart its bookkeeping together: textures, SRVs,
 /// FRAME_N and VP_HIST. Called when cyclic mode is off, so re-enabling the
 /// mode cannot consume stale history.
 unsafe fn invalidate_ring() {
-    for i in 0..3 {
+    for i in 0..REPEAT_RING_LEN {
         release(RING_SRV[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
         release(RING_TEX[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
     }
     RING_W.store(0, Ordering::Relaxed);
     RING_H.store(0, Ordering::Relaxed);
     RING_FMT.store(0, Ordering::Relaxed);
+    RING_LEN.store(0, Ordering::Relaxed);
     FRAME_N.store(0, Ordering::Relaxed);
     if let Some(h) = VP_HIST.get() {
         *h.lock().unwrap() = [identity(), identity(), identity()];
@@ -1779,18 +1777,16 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
 /// The mod-3 raw-frame ring for the cyclic accumulation. `BIND_SHADER_RESOURCE` only (never
 /// a render target), byte-identical descriptor to the source mirror; released and
 /// recreated whenever size/format change, matching `ensure_source`'s invalidation.
-unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
+unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32, len: usize) -> bool {
     if RING_W.load(Ordering::Relaxed) == w
         && RING_H.load(Ordering::Relaxed) == h
         && RING_FMT.load(Ordering::Relaxed) == fmt
+        && RING_LEN.load(Ordering::Relaxed) == len
         && !RING_TEX[0].load(Ordering::Relaxed).is_null()
     {
         return true;
     }
-    for i in 0..3 {
-        release(RING_SRV[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
-        release(RING_TEX[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
-    }
+    invalidate_ring();
     let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
     let fsrv: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
     let desc = Tex2DDesc {
@@ -1805,11 +1801,12 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         mip_levels: u32::MAX,
         ..Default::default()
     };
-    for i in 0..3 {
+    for i in 0..len {
         let mut t = std::ptr::null_mut();
         let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut t);
         if hr != 0 || t.is_null() {
             log::info!("taa: CreateTexture2D(ring{i}) hr={}", hr_name(hr));
+            invalidate_ring();
             return false;
         }
         RING_TEX[i].store(t, Ordering::Relaxed);
@@ -1817,6 +1814,7 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         let hr = fsrv(dev, t, &raw const sdesc, &raw mut s);
         if hr != 0 || s.is_null() {
             log::info!("taa: CreateSRV(ring{i}) hr={}", hr_name(hr));
+            invalidate_ring();
             return false;
         }
         RING_SRV[i].store(s, Ordering::Relaxed);
@@ -1824,14 +1822,8 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     RING_W.store(w, Ordering::Relaxed);
     RING_H.store(h, Ordering::Relaxed);
     RING_FMT.store(fmt, Ordering::Relaxed);
-    // The fresh textures hold no valid frames: restart the frame counter and the
-    // VP history with them. A resize or format change used to leave a stale
-    // FRAME_N declaring uninitialized textures valid history (audit fix).
-    FRAME_N.store(0, Ordering::Relaxed);
-    if let Some(h) = VP_HIST.get() {
-        *h.lock().unwrap() = [identity(), identity(), identity()];
-    }
-    log::info!("taa: cyclic ring {w}x{h} fmt={fmt}");
+    RING_LEN.store(len, Ordering::Relaxed);
+    log::info!("taa: cyclic ring {w}x{h} fmt={fmt} slots={len}");
     true
 }
 
@@ -2434,9 +2426,6 @@ unsafe fn upload_params(
     } else {
         p.resolve[0] = 0.0;
     }
-    if p.resolve[2] == 4.0 {
-        p.inv_res[2] = crate::cfg::depth_debug_range();
-    }
     p.resolve[1] = depth_threshold();
     // Diagnostic mode, carried in the reserved gResolve.z slot so it needs no second
     // shader. FC3_TAA_SHOWDEPTH: 0 = off, 1 = depth as grayscale, 2 = reprojection
@@ -2445,6 +2434,9 @@ unsafe fn upload_params(
     // mode 5 has to be tested first there.
     // Parsed as a number rather than a bool because three modes now share the slot.
     p.resolve[2] = crate::cfg::showdepth();
+    if p.resolve[2] == 4.0 {
+        p.inv_res[2] = crate::cfg::depth_debug_range();
+    }
     // Stage 2b: the game's own camera, decoded from its per-frame upload buffer. With no
     // decode the fields stay identity, and `resolve[3]` stays 0, so the shader takes
     // the jitter-only branch and nothing reads them — inert rather than wrong.
@@ -2769,11 +2761,9 @@ unsafe fn bind_resolve_srvs(
     let v = vt(ctx);
     // t0=current, t1=history, t2=depth; the cyclic ring adds t3..t5 (raw frames k-1..k-3,
     // bound newest-first). Only when the cyclic branch will actually run.
-    let mut srvs: [*mut c_void; 9] = [
-        r.cur_srv, r.history_srv, std::ptr::null_mut(),
-        std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
-        std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
-    ];
+    let mut srvs = [std::ptr::null_mut(); 13];
+    srvs[0] = r.cur_srv;
+    srvs[1] = r.history_srv;
     if use_depth {
         // Marker modes present a live depth view sourced from the capture pool
         // (stage 7: the legacy DEPTH_SRV probe static is deleted). Normal
@@ -2876,15 +2866,21 @@ unsafe fn bind_resolve_srvs(
             }
         }
     }
-    let n = if motion_depth { 9 } else if ring { 6 } else { n_srvs };
+    let repeat = motion_depth && RING_LEN.load(Ordering::Relaxed) == REPEAT_RING_LEN;
+    let n = if repeat { 13 } else if motion_depth { 9 } else if ring { 6 } else { n_srvs };
     if ring {
         let k = FRAME_N.load(Ordering::Relaxed);
         let depth_views = motion_grid::views();
         for j in 0..3usize {
-            let slot = (k.wrapping_sub(1).wrapping_sub(j as u32) as usize) % 3;
-            srvs[3 + j] = RING_SRV[slot].load(Ordering::Relaxed);
+            let frame = k.wrapping_sub(1 + j as u32);
+            srvs[3 + j] = RING_SRV[ring_slot(frame)].load(Ordering::Relaxed);
             if motion_depth {
-                srvs[6 + j] = depth_views[slot].0;
+                srvs[6 + j] = depth_views[frame as usize % BASIC_RING_LEN].0;
+            }
+        }
+        if repeat {
+            for (i, srv) in srvs[9..13].iter_mut().enumerate() {
+                *srv = RING_SRV[ring_slot(k.wrapping_sub(4 + i as u32))].load(Ordering::Relaxed);
             }
         }
     }
@@ -3180,9 +3176,9 @@ unsafe fn report_camera(n: u32) {
 /// `swapchain` must be a valid, live `IDXGISwapChain`.
 #[allow(clippy::cast_possible_truncation)]  // i686 target: index fits u32
 #[allow(clippy::too_many_lines)]  // per-present pipeline orchestration; splitting it would be a restructure (out of scope)
+pub unsafe fn on_present(swapchain: *mut c_void, present: u32) {
     daylight::on_present(swapchain, present);
     roof_trace::on_present(swapchain);
-pub unsafe fn on_present(swapchain: *mut c_void, present: u32) {
     if ui_boundary::at_present(swapchain, present) {
         return;
     }
@@ -3281,7 +3277,8 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
         && crate::camera::jitter_enabled()
         && crate::gamestate::poll() == Some(crate::gamestate::STATE_IN_GAME);
     if cyclic || grid_eligible {
-        if !ensure_ring(dev, desc.width, desc.height, desc.format) {
+        let len = if motion_mode && !crate::cfg::motion_clarity() { REPEAT_RING_LEN } else { BASIC_RING_LEN };
+        if !ensure_ring(dev, desc.width, desc.height, desc.format, len) {
             if fixed_mode || motion_mode {
                 invalidate_ring();
                 grid_eligible = false;
@@ -3419,11 +3416,10 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if cyclic || grid_eligible {
         if RING_VP_PUSHED.swap(false, Ordering::Relaxed) {
             let n = FRAME_N.load(Ordering::Relaxed);
-            let slot = n as usize % 3;
             let f_copy_ring: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
-            f_copy_ring(ctx, RING_TEX[slot].load(Ordering::Relaxed), r.src_tex);
+            f_copy_ring(ctx, RING_TEX[ring_slot(n)].load(Ordering::Relaxed), r.src_tex);
             if let Some(depth) = motion_source {
-                f_copy_ring(ctx, motion_grid::texture(slot).0, depth.0);
+                f_copy_ring(ctx, motion_grid::texture(n as usize % BASIC_RING_LEN).0, depth.0);
             }
             FRAME_N.store(n + 1, Ordering::Relaxed);
         } else if cyclic {

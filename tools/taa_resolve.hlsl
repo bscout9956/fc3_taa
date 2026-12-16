@@ -87,6 +87,7 @@ cbuffer TaaParams : register(b0)
     // x = 1 enables the cyclic accumulation (box average over one jitter cycle, each
     // history slot reprojected); y = fixed-grid four-phase average. z..w reserved.
     float4 gCyclic;
+    // xyz = older cameras stationary relative to current; w = two stationary cycles ready.
     float4 gMotionStatic;
 };
 
@@ -106,6 +107,10 @@ Texture2D gRing2 : register(t5);
 Texture2D gDepthRing0 : register(t6);
 Texture2D gDepthRing1 : register(t7);
 Texture2D gDepthRing2 : register(t8);
+Texture2D gPreviousPhase0 : register(t9);
+Texture2D gPreviousPhase1 : register(t10);
+Texture2D gPreviousPhase2 : register(t11);
+Texture2D gPreviousPhase3 : register(t12);
 #endif
 
 // Point: current frame, depth, and the 3x3 neighbourhood gather.
@@ -431,6 +436,26 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
 float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights)
 {
     weights = 0.0;
+    int2 pixel = int2(i.pos.xy);
+    if (gMotionStatic.w > 0.5)
+    {
+        int3 texel = int3(pixel, 0);
+        float3 a = gRing0.Load(texel).rgb;
+        float3 b = gRing1.Load(texel).rgb;
+        float3 c = gRing2.Load(texel).rgb;
+        // Compare each phase with its own predecessor, not with its neighbors.
+        // A roof/sky coverage change repeats. A passing object usually does not.
+        const float tolerance = 1.5 / 255.0;
+        if (all(abs(cur.rgb - gPreviousPhase0.Load(texel).rgb) <= tolerance) &&
+            all(abs(a - gPreviousPhase1.Load(texel).rgb) <= tolerance) &&
+            all(abs(b - gPreviousPhase2.Load(texel).rgb) <= tolerance) &&
+            all(abs(c - gPreviousPhase3.Load(texel).rgb) <= tolerance))
+        {
+            float3 sum = SdrToLinear(cur.rgb) + SdrToLinear(a) + SdrToLinear(b) + SdrToLinear(c);
+            weights.x = 3.0;
+            return float4(saturate(LinearToSdr(sum * .25)), cur.a);
+        }
+    }
     if (depth >= 1.0)
         return cur;
     float2 screenJitter = float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
@@ -438,7 +463,6 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights)
     if (!all(isfinite(view)) || view.z >= 0.0)
         return cur;
     float4 world = mul(gInvViewCur, float4(view, 1.0));
-    int2 pixel = int2(i.pos.xy);
     float3 sum = SdrToLinear(cur.rgb);
     float weight = 1.0;
     float rejected = 0.0;

@@ -109,6 +109,7 @@ pub const B_CRASHLOG: u32 = 1 << 20;
 /// exception handler writes a full process dump on the first hardware exception,
 /// independent of WER LocalDumps policy.
 pub const B_DUMP: u32 = 1 << 21;
+const B_MOTION_CLARITY: u32 = 1 << 22;
 /// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, the persistent-map
 /// and UpdateSubresource probes, and the per-hook discovery lines (`omset_rt#`,
 /// `dsvcreate#`, …). Pure observability — gating it off removes the periodic
@@ -161,6 +162,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_ne0("FC3_TAA_VSAMPLE", false) { flags |= B_VSAMPLE; }
     if env_eq1("FC3_TAA_CRASHLOG") { flags |= B_CRASHLOG; }
     if env_eq1("FC3_TAA_DUMP") { flags |= B_DUMP; }
+    if env_eq1("FC3_TAA_MOTION_CLARITY") { flags |= B_MOTION_CLARITY; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
@@ -182,9 +184,9 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
         .unwrap_or(JPAT_ROOK);
     w[OFF_LOGBUDGET / 4] = env_u32("FC3_TAA_LOGBUDGET").unwrap_or(200_000);
     w[OFF_COUNTER_GEN / 4] = 0;
+    w[OFF_DEPTH_DEBUG_RANGE / 4] = DEFAULT_DEPTH_DEBUG_RANGE.to_bits();
     w
 }
-    w[OFF_DEPTH_DEBUG_RANGE / 4] = DEFAULT_DEPTH_DEBUG_RANGE.to_bits();
 
 
 // Pure parse cores. The env_* wrappers below are thin I/O around these, so the
@@ -406,6 +408,13 @@ pub fn diag() -> bool { flag(B_DIAG) }
 pub fn cam_watch() -> bool { flag(B_CAM) }
 #[must_use]
 pub fn jitter() -> bool { flag(B_JITTER) }
+#[must_use]
+pub fn motion_clarity() -> bool { flag(B_MOTION_CLARITY) }
+
+pub fn set_motion_clarity(v: bool) {
+    set_flag(B_MOTION_CLARITY, v);
+    log::info!("cfg: motion clarity = {v}");
+}
 /// Jitter pattern selector: `JPAT_ROOK` or `JPAT_HALTON` (`OFF_JPAT`).
 #[must_use]
 pub fn jitter_pattern() -> u32 { word(OFF_JPAT) }
@@ -418,15 +427,6 @@ pub fn jitter_pattern_name() -> &'static str {
 #[must_use]
 pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
 #[must_use]
-pub fn history_weight() -> f32 { rd_f32(OFF_HW) }
-#[must_use]
-pub fn depth_threshold() -> f32 { rd_f32(OFF_DT) }
-#[must_use]
-pub fn pos_w_tol() -> f32 { rd_f32(OFF_POSW) }
-#[must_use]
-pub fn log_budget() -> u32 { word(OFF_LOGBUDGET) }
-
-/// Counter generation, bumped by the HUD when the log budget changes so the
 pub fn depth_debug_range() -> f32 {
     let range = rd_f32(OFF_DEPTH_DEBUG_RANGE);
     if (MIN_DEPTH_DEBUG_RANGE..=MAX_DEPTH_DEBUG_RANGE).contains(&range) {
@@ -436,6 +436,15 @@ pub fn depth_debug_range() -> f32 {
     }
 }
 #[must_use]
+pub fn history_weight() -> f32 { rd_f32(OFF_HW) }
+#[must_use]
+pub fn depth_threshold() -> f32 { rd_f32(OFF_DT) }
+#[must_use]
+pub fn pos_w_tol() -> f32 { rd_f32(OFF_POSW) }
+#[must_use]
+pub fn log_budget() -> u32 { word(OFF_LOGBUDGET) }
+
+/// Counter generation, bumped by the HUD when the log budget changes so the
 /// logger re-opens its line counter.
 #[must_use]
 pub fn counter_gen() -> u32 { word(OFF_COUNTER_GEN) }
@@ -491,6 +500,10 @@ pub fn set_vsample(v: bool) {
 
 pub fn set_showdepth(v: f32) { set_f32(OFF_SHOWDEPTH, v); log::info!("cfg: showdepth = {v}"); }
 
+pub fn set_depth_debug_range(range: f32) {
+    set_f32(OFF_DEPTH_DEBUG_RANGE, range.clamp(MIN_DEPTH_DEBUG_RANGE, MAX_DEPTH_DEBUG_RANGE));
+}
+
 pub fn set_history_weight(v: f32) {
     let v = clamp_hw(v);
     set_f32(OFF_HW, v);
@@ -499,10 +512,6 @@ pub fn set_history_weight(v: f32) {
 
 pub fn set_depth_threshold(v: f32) { set_f32(OFF_DT, v); log::info!("cfg: dt = {v}"); }
 pub fn set_pos_w_tol(v: f32) { set_f32(OFF_POSW, v); log::info!("cfg: posw = {v}"); }
-
-pub fn set_depth_debug_range(range: f32) {
-    set_f32(OFF_DEPTH_DEBUG_RANGE, range.clamp(MIN_DEPTH_DEBUG_RANGE, MAX_DEPTH_DEBUG_RANGE));
-}
 
 pub fn set_log_budget(v: u32) {
     set_word(OFF_LOGBUDGET, v);

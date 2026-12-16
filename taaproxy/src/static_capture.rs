@@ -11,6 +11,7 @@ const BLOCK: u32 = SETTLE + SAMPLES;
 static DIRECTORY: OnceLock<Option<PathBuf>> = OnceLock::new();
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
 static COMPARISON_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+static SECOND_TRIAL_DIR: OnceLock<PathBuf> = OnceLock::new();
 static COMPARISON_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 static DEPTH_PROBE: OnceLock<bool> = OnceLock::new();
 static MOTION_COMPARISON: OnceLock<bool> = OnceLock::new();
@@ -171,8 +172,28 @@ fn motion_comparison() -> bool {
     *MOTION_COMPARISON.get_or_init(|| std::env::var("FC3_TAA_MOTION_COMPARISON").as_deref() == Ok("1"))
 }
 
+pub(super) fn begin_same_camera_motion_grid() -> Result<(), String> {
+    let dir = comparison_directory().ok_or("no comparison directory")?;
+    let motion_clarity = motion_grid::requested() && crate::cfg::motion_clarity();
+    if !motion_comparison() || (motion_grid::requested() && !motion_clarity) || fixed_grid::requested()
+        || COMPARISON_SEQUENCE.load(Ordering::Relaxed) != MOTION_SAMPLES
+        || !dir.join("done").is_file() || dir.join("error").exists()
+    {
+        return Err("finish the shipping or motion-clarity trial before starting adaptive motion grid".into());
+    }
+    let next = dir.join("motion-grid");
+    std::fs::create_dir(&next).map_err(|err| err.to_string())?;
+    SECOND_TRIAL_DIR.set(next).map_err(|_| "second comparison already started")?;
+    COMPARISON_SEQUENCE.store(0, Ordering::Relaxed);
+    if motion_clarity {
+        crate::cfg::set_motion_clarity(false);
+    }
+    motion_grid::enable_static_trial();
+    Ok(())
+}
+
 pub(super) fn comparison_start() -> Option<Comparison> {
-    let dir = comparison_directory()?;
+    let dir = SECOND_TRIAL_DIR.get().map(PathBuf::as_path).or_else(comparison_directory)?;
     let sequence = COMPARISON_SEQUENCE.load(Ordering::Relaxed);
     let depth_probe = *DEPTH_PROBE
         .get_or_init(|| std::env::var("FC3_TAA_DEPTH_PROBE").as_deref() == Ok("1"));
@@ -264,8 +285,9 @@ impl Comparison {
                     depth.validation, depth.source_confidence)
             });
             let placement = if pre_ui_scene.is_some() { "pre-ui" } else { "present" };
+            let adaptive_ready = params.motion_static[3] > 0.5;
             let metadata = format!(
-                "width={} height={} format={} frame={} phase={phase} resolve={resolve} shader={shader} branch={branch} configuration={} placement={placement} depth={depth:?}{bound_srv} history_weight={} history_read_slot={} cam_cur={cam_cur:?} cam_prev={cam_prev:?} stale={} jitter_px={:?} jitter_prev={:?} patch_ok={patch_ok} patch_skip={patch_skip} proj_cur={:?} inv_view={:?}\n",
+                "width={} height={} format={} frame={} phase={phase} resolve={resolve} shader={shader} branch={branch} configuration={} placement={placement} depth={depth:?}{bound_srv} history_weight={} history_read_slot={} cam_cur={cam_cur:?} cam_prev={cam_prev:?} stale={} jitter_px={:?} jitter_prev={:?} patch_ok={patch_ok} patch_skip={patch_skip} adaptive_ready={adaptive_ready} proj_cur={:?} inv_view={:?}\n",
                 desc.width, desc.height, desc.format, self.frame, self.configuration, params.resolve[0], 1 - history_index,
                 camera && CAM_STALE.load(Ordering::Relaxed), params.jitter_cur, params.jitter_prev,
                 params.proj_cur, transpose_for_hlsl(params.inv_view_cur),

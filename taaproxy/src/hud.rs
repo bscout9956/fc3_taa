@@ -1810,6 +1810,14 @@ fn taa_section(ui: &Ui) {
     }
     tip(ui, "Per-frame sample jitter that drives the TAA history.");
 
+    if taa::motion_grid::requested() {
+        let mut clarity = cfg::motion_clarity();
+        if ui.checkbox("Prefer motion clarity", &mut clarity) {
+            cfg::set_motion_clarity(clarity);
+        }
+        tip(ui, "Use depth-checked motion history everywhere. Off lets repeating stationary samples accumulate.");
+    }
+
     // Index into JPAT_MODES, which is ordered JPAT_ROOK=0, JPAT_HALTON=1.
     let mut jpat = cfg::jitter_pattern() as usize;
     row(ui, "Jitter pattern", || {
@@ -1885,14 +1893,6 @@ fn output_section(ui: &Ui) {
     });
     with_ui(|s| s.showdepth = sd);
     tip(ui, "Selects which debug view the resolve shader draws.");
-    // Mode 3 replaces the reprojection and history path entirely, so a run with it
-    // set says nothing about TAA working.
-    if sd == 3 {
-        ui.text_colored(
-            BAD,
-            "WARNING: feedback pulse bypasses reprojection and history."
-        );
-        ui.text_colored(
     if sd == 4 {
         let mut range = cfg::depth_debug_range();
         row(ui, "White at (world units)", || {
@@ -1903,6 +1903,14 @@ fn output_section(ui: &Ui) {
         });
         tip(ui, "Lower the range for interiors. More distant geometry is white.");
     }
+    // Mode 3 replaces the reprojection and history path entirely, so a run with it
+    // set says nothing about TAA working.
+    if sd == 3 {
+        ui.text_colored(
+            BAD,
+            "WARNING: feedback pulse bypasses reprojection and history."
+        );
+        ui.text_colored(
             BAD,
             "Jitter and blending observed in this mode are not the real path."
         );

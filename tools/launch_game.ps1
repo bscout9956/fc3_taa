@@ -27,11 +27,12 @@
 #   -DepthProbe             add bound depth, previous UV, and reason to the paired test
 #   -FixedGrid              opt in to the stationary four-phase resolve
 #   -MotionGrid             opt in to the depth-checked moving four-phase resolve
+#   -MotionClarity          with MotionGrid, skip stationary phase averaging
 #   -MotionComparison       capture one longer trial in the selected resolve mode
-#   -UiTrace                capture one frame's back-buffer draw boundaries
 #   -CyclicRaw              enable the legacy cyclic raw-frame resolve
 #   -DaylightTest           enable the campaign time-of-day probe in this directory
 #   -RoofTrace              save an opt-in four-frame scene crop and binding trace
+#   -UiTrace                capture one frame's back-buffer draw boundaries
 #
 # Stage 7 note: the -Depthsel switch (FC3_TAA_DEPTHSEL) is gone — the depth
 # rewrite's legacy path and its config switch were deleted together, and the
@@ -88,12 +89,13 @@ param(
     [switch]$DepthProbe,
     [switch]$FixedGrid,
     [switch]$MotionGrid,
+    [switch]$MotionClarity,
     [switch]$MotionComparison,
-    [string]$UiTrace = ''
-)
     [switch]$CyclicRaw,
     [string]$DaylightTest = '',
     [string]$RoofTrace = '',
+    [string]$UiTrace = ''
+)
 
 if ($StaticCapture -ne '' -and $ResolveComparison -ne '') {
     throw 'Choose either StaticCapture or ResolveComparison.'
@@ -146,13 +148,14 @@ if ($ResolveComparison -ne '') {
 if ($DepthProbe) { $env:FC3_TAA_DEPTH_PROBE = '1' }
 if ($FixedGrid) { $env:FC3_TAA_FIXED_GRID = '1' }
 if ($MotionGrid) { $env:FC3_TAA_MOTION_GRID = '1' }
+if ($MotionClarity) { $env:FC3_TAA_MOTION_CLARITY = '1' }
 if ($MotionComparison) { $env:FC3_TAA_MOTION_COMPARISON = '1' }
-if ($UiTrace -ne '') {
-    $env:FC3_TAA_UI_TRACE = [IO.Path]::GetFullPath($UiTrace)
-    $env:FC3_TAA_LOG = 'info'
 if ($CyclicRaw) { $env:FC3_TAA_CYCLIC = '1' }
 if ($DaylightTest -ne '') { $env:FC3_TAA_DAYLIGHT_TEST = [IO.Path]::GetFullPath($DaylightTest) }
 if ($RoofTrace -ne '') { $env:FC3_TAA_ROOF_TRACE = [IO.Path]::GetFullPath($RoofTrace) }
+if ($UiTrace -ne '') {
+    $env:FC3_TAA_UI_TRACE = [IO.Path]::GetFullPath($UiTrace)
+    $env:FC3_TAA_LOG = 'info'
 }
 if ($Validate -ne '0') {
     $env:FC3_TAA_VALIDATE = $Validate

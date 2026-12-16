@@ -3,11 +3,17 @@ use super::*;
 use crate::camera::{self, PresentMatrices};
 
 static REQUESTED: OnceLock<bool> = OnceLock::new();
-static WINDOW: Mutex<Window> = Mutex::new(Window { shots: [None; 3], ready: false });
+static STATIC_TRIAL: AtomicBool = AtomicBool::new(false);
+static WINDOW: Mutex<Window> = Mutex::new(Window { shots: [None; 3], ready: false, stationary_frames: 0 });
 static DEPTH: Mutex<DepthRing> = Mutex::new(DepthRing::new());
 
-pub(super) fn requested() -> bool {
-    *REQUESTED.get_or_init(|| std::env::var("FC3_TAA_MOTION_GRID").as_deref() == Ok("1"))
+pub(crate) fn requested() -> bool {
+    STATIC_TRIAL.load(Ordering::Relaxed)
+        || *REQUESTED.get_or_init(|| std::env::var("FC3_TAA_MOTION_GRID").as_deref() == Ok("1"))
+}
+
+pub(super) fn enable_static_trial() {
+    STATIC_TRIAL.store(true, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +44,7 @@ impl Shot {
 struct Window {
     shots: [Option<Shot>; 3],
     ready: bool,
+    stationary_frames: usize,
 }
 
 pub(super) fn advance(
@@ -58,11 +65,15 @@ pub(super) fn advance(
                stable_vp: transpose_for_hlsl(stable) }
     });
     let mut window = WINDOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if ring_valid_count() == 0
-        || !window.shots[0].zip(shot).is_some_and(|(old, next)| old.consecutive(next))
-    {
+    let consecutive = window.shots[0].zip(shot).filter(|(old, next)| old.consecutive(*next));
+    if ring_valid_count() == 0 || consecutive.is_none() {
         FRAME_N.store(0, Ordering::Relaxed);
         window.shots = [None; 3];
+        window.stationary_frames = 0;
+    } else if consecutive.is_some_and(|(old, next)| old.stationary(next)) {
+        window.stationary_frames = (window.stationary_frames + 1).min(REPEAT_RING_LEN);
+    } else {
+        window.stationary_frames = 0;
     }
 
     let ready = shot.is_some() && ring_valid_count() == 3;
@@ -70,6 +81,11 @@ pub(super) fn advance(
         for (i, previous) in window.shots.iter().flatten().enumerate() {
             params.view_proj_m2[i] = previous.stable_vp;
             params.motion_static[i] = if previous.stationary(current) { 1.0 } else { 0.0 };
+        }
+        if RING_LEN.load(Ordering::Relaxed) == REPEAT_RING_LEN
+            && window.stationary_frames == REPEAT_RING_LEN
+        {
+            params.motion_static[3] = 1.0;
         }
         params.cyclic[2] = 1.0;
     }

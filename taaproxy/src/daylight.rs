@@ -139,6 +139,13 @@ unsafe fn command(swapchain: *mut c_void, directory: &Path, input: &str) -> Resu
         return Err("campaign is not loaded".into());
     }
     let clock = Clock::campaign()?;
+    if operation == "motion-grid" {
+        if clock.scale != 0.0 {
+            return Err("lock daylight before switching comparison modes".into());
+        }
+        static_capture::begin_same_camera_motion_grid()?;
+        return Ok("motion-grid trial ready; arm motion-grid/start after settling".into());
+    }
     if operation == "release" {
         let original = f32::from_bits(ORIGINAL_SCALE.swap(f32::NAN.to_bits(), Ordering::Relaxed));
         if original.is_finite() {
