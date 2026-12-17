@@ -207,7 +207,7 @@ pub(super) fn comparison_start() -> Option<Comparison> {
     if sequence >= limit || (sequence == 0 && !dir.join("start").is_file()) {
         return None;
     }
-    let configuration = if motion_grid::requested() { "motion-grid" }
+    let configuration = if motion_grid::active() { "motion-grid" }
         else if fixed_ab && (moving || sequence >= SAMPLES) { "prototype" } else { "shipping" };
     Some(Comparison { dir, sequence, frame: unsafe { crate::camera::frame_index() }, depth_probe, limit, configuration, report_progress: moving })
 }

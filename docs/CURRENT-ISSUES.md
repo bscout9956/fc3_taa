@@ -437,8 +437,11 @@ the camera has held still for eight consecutive samples, each pixel compares
 its four current colors with their corresponding phases from the prior cycle.
 Matching pixels use a fixed-texel four-phase average in linear light. A phase
 that fails the repeat check or a moving camera uses the depth-checked motion
-path. The HUD option or `-MotionGrid -MotionClarity` keeps the latter path
-throughout. `-MotionGrid` remains opt-in.
+path. The HUD option or `-MotionClarity` keeps the latter path throughout.
+Adaptive Motion Grid with Rook is now the gameplay default. **F10 → TAA →
+Enable resolve** still turns the resolve and its jitter off together.
+`-Shipping` selects the legacy resolve, and the capture-only baseline and
+explicit Fixed Grid or Cyclic Raw launches preserve their existing paths.
 
 In the same-camera Amanaki roof A/B at locked 14:00 and 1280×720, the adaptive
 path reduced the edge's mean phase swing from 19.31 to 0.003 RGB8 levels.

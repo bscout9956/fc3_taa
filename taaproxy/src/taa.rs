@@ -3267,7 +3267,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if !ensure_source(dev, desc.width, desc.height, desc.format) {
         return;
     }
-    let motion_mode = motion_grid::requested();
+    let motion_mode = motion_grid::active();
     let fixed_mode = !motion_mode && fixed_grid::requested() && static_capture::fixed_grid_active();
     let cyclic = !motion_mode && !fixed_mode && cyclic_enabled();
     let mut grid_eligible = (fixed_mode || motion_mode)

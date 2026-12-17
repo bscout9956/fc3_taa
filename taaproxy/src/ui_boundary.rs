@@ -36,7 +36,7 @@ pub(super) fn skip_primary_once(after_pairs: u32) {
 }
 
 pub(crate) fn jitter_safe() -> bool {
-    !motion_grid::requested() || crate::cfg::showdepth() != 0.0
+    !motion_grid::active() || crate::cfg::showdepth() != 0.0
         || JITTER_SAFE.load(Ordering::Relaxed)
 }
 
@@ -247,7 +247,7 @@ pub(crate) unsafe fn before_om(
     if incoming.is_null()
         || incoming_depth.is_null()
         || CONTEXT.load(Ordering::Relaxed) != ctx
-        || !motion_grid::requested()
+        || !motion_grid::active()
         || crate::cfg::showdepth() != 0.0
     {
         return;
@@ -324,7 +324,7 @@ pub(crate) unsafe fn before_ps_constants(ctx: *mut c_void, slot: u32) {
         }
         return;
     }
-    if CONTEXT.load(Ordering::Relaxed) != ctx || !motion_grid::requested() {
+    if CONTEXT.load(Ordering::Relaxed) != ctx || !motion_grid::active() {
         return;
     }
     let present = NEXT_PRESENT.load(Ordering::Relaxed);
@@ -408,7 +408,9 @@ unsafe fn record(ctx: *mut c_void, tex: *mut c_void, event: &str, force: bool) {
 
 pub(super) unsafe fn at_present(swapchain: *mut c_void, present: u32) -> bool {
     trace_present(swapchain);
-    if !motion_grid::requested() || crate::cfg::showdepth() != 0.0 {
+    if !motion_grid::active() || crate::cfg::showdepth() != 0.0 {
+        NEXT_PRESENT.store(0, Ordering::Relaxed);
+        JITTER_SAFE.store(false, Ordering::Relaxed);
         return false;
     }
     let (dev, ctx) = device_and_context(swapchain);

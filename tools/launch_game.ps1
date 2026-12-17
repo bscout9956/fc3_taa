@@ -26,8 +26,9 @@
 #   -ResolveComparison      capture directory for the paired 1280x720 resolve test
 #   -DepthProbe             add bound depth, previous UV, and reason to the paired test
 #   -FixedGrid              opt in to the stationary four-phase resolve
-#   -MotionGrid             opt in to the depth-checked moving four-phase resolve
-#   -MotionClarity          with MotionGrid, skip stationary phase averaging
+#   -MotionGrid             explicitly select adaptive Motion Grid (the gameplay default)
+#   -MotionClarity          use Motion Grid and skip stationary phase averaging
+#   -Shipping               select the legacy resolve for comparison
 #   -MotionComparison       capture one longer trial in the selected resolve mode
 #   -CyclicRaw              enable the legacy cyclic raw-frame resolve
 #   -DaylightTest           enable the campaign time-of-day probe in this directory
@@ -90,6 +91,7 @@ param(
     [switch]$FixedGrid,
     [switch]$MotionGrid,
     [switch]$MotionClarity,
+    [switch]$Shipping,
     [switch]$MotionComparison,
     [switch]$CyclicRaw,
     [string]$DaylightTest = '',
@@ -106,7 +108,7 @@ if ($DepthProbe -and $ResolveComparison -eq '') {
 if ($FixedGrid -and ($DepthProbe -or $StaticCapture -ne '')) {
     throw 'FixedGrid supports the paired color comparison.'
 }
-if ($MotionGrid -and ($FixedGrid -or $DepthProbe -or $StaticCapture -ne '')) {
+if (($MotionGrid -or $MotionClarity) -and ($Shipping -or $FixedGrid -or $CyclicRaw -or $DepthProbe -or $StaticCapture -ne '')) {
     throw 'Choose one grid mode. MotionGrid supports the paired color comparison.'
 }
 if ($MotionComparison -and ($ResolveComparison -eq '' -or $DepthProbe)) {
@@ -147,7 +149,13 @@ if ($ResolveComparison -ne '') {
 }
 if ($DepthProbe) { $env:FC3_TAA_DEPTH_PROBE = '1' }
 if ($FixedGrid) { $env:FC3_TAA_FIXED_GRID = '1' }
-if ($MotionGrid) { $env:FC3_TAA_MOTION_GRID = '1' }
+if ($MotionGrid -or $MotionClarity) {
+    $env:FC3_TAA_MOTION_GRID = '1'
+} elseif ($Shipping -or $FixedGrid -or $CyclicRaw -or $StaticCapture -ne '' -or $ResolveComparison -ne '') {
+    $env:FC3_TAA_MOTION_GRID = '0'
+} else {
+    $env:FC3_TAA_MOTION_GRID = '1'
+}
 if ($MotionClarity) { $env:FC3_TAA_MOTION_CLARITY = '1' }
 if ($MotionComparison) { $env:FC3_TAA_MOTION_COMPARISON = '1' }
 if ($CyclicRaw) { $env:FC3_TAA_CYCLIC = '1' }

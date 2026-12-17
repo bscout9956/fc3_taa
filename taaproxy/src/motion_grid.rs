@@ -9,7 +9,18 @@ static DEPTH: Mutex<DepthRing> = Mutex::new(DepthRing::new());
 
 pub(crate) fn requested() -> bool {
     STATIC_TRIAL.load(Ordering::Relaxed)
-        || *REQUESTED.get_or_init(|| std::env::var("FC3_TAA_MOTION_GRID").as_deref() == Ok("1"))
+        || *REQUESTED.get_or_init(|| match std::env::var("FC3_TAA_MOTION_GRID") {
+            Ok(value) => value == "1",
+            Err(_) => std::env::current_exe().ok().is_some_and(|path| {
+                path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("farcry3_d3d11.exe"))
+            }) && !super::fixed_grid::requested()
+                && std::env::var_os("FC3_TAA_STATIC_CAPTURE").is_none()
+                && std::env::var_os("FC3_TAA_RESOLVE_COMPARISON").is_none(),
+        })
+}
+
+pub(super) fn active() -> bool {
+    requested() && !crate::cfg::cyclic()
 }
 
 pub(super) fn enable_static_trial() {
