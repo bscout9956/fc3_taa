@@ -17,12 +17,28 @@ static TRACE_CAPTURES: Mutex<Vec<TraceImage>> = Mutex::new(Vec::new());
 static SWAPCHAIN: Mutex<SyncPtr> = Mutex::new(SyncPtr(std::ptr::null_mut()));
 static NEXT_PRESENT: AtomicU32 = AtomicU32::new(0);
 static CLAIMED_PRESENT: AtomicU32 = AtomicU32::new(0);
+static RESOLVED_PRESENT: AtomicU32 = AtomicU32::new(0);
+static FALLBACK_PRESENT: AtomicU32 = AtomicU32::new(0);
+static SKIP_PRIMARY_AFTER: AtomicU32 = AtomicU32::new(u32::MAX);
+static SKIPPED_PRIMARY_PRESENT: AtomicU32 = AtomicU32::new(0);
+static JITTER_SAFE: AtomicBool = AtomicBool::new(false);
 static SCENE_COMPOSITE_PRESENT: AtomicU32 = AtomicU32::new(0);
 static PRE_UI_LOGS: AtomicU32 = AtomicU32::new(0);
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 const MAX_DRAWS: u32 = 34;
 // FC3's depth-free fullscreen world composite, identified by the render trace.
 const SCENE_COMPOSITE_PS: u64 = 0x825beecf8a4eef75;
+// First HUD constants bind in the captured pass, before the minimap draw.
+const HUD_ENTRY_PS: u64 = 0x52f17635245d27ba;
+
+pub(super) fn skip_primary_once(after_pairs: u32) {
+    SKIP_PRIMARY_AFTER.store(after_pairs, Ordering::Relaxed);
+}
+
+pub(crate) fn jitter_safe() -> bool {
+    !motion_grid::requested() || crate::cfg::showdepth() != 0.0
+        || JITTER_SAFE.load(Ordering::Relaxed)
+}
 
 struct Pending {
     comparison: static_capture::Comparison,
@@ -240,6 +256,7 @@ pub(crate) unsafe fn before_om(
     let previous = CLAIMED_PRESENT.load(Ordering::Relaxed);
     if present == 0
         || previous == present
+        || SKIPPED_PRIMARY_PRESENT.load(Ordering::Relaxed) == present
         || SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) != present
     {
         return;
@@ -254,22 +271,42 @@ pub(crate) unsafe fn before_om(
     let Some((target, old_depth)) = target(ctx) else {
         return;
     };
-    if old_depth
-        || target.0 != back
-        || crate::gamestate::poll() != Some(crate::gamestate::STATE_IN_GAME)
-        || CLAIMED_PRESENT
-            .compare_exchange(previous, present, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-    {
+    if old_depth || target.0 != back
+        || crate::gamestate::poll() != Some(crate::gamestate::STATE_IN_GAME) {
+        return;
+    }
+    let skip_after = SKIP_PRIMARY_AFTER.load(Ordering::Relaxed);
+    if skip_after != u32::MAX && static_capture::completed_pairs() >= skip_after {
+        SKIP_PRIMARY_AFTER.store(u32::MAX, Ordering::Relaxed);
+        SKIPPED_PRIMARY_PRESENT.store(present, Ordering::Relaxed);
+        log::info!("[pre-ui] forced primary miss present={present}");
+        return;
+    }
+    resolve_before_hud(previous, present, false);
+}
+
+unsafe fn resolve_before_hud(previous: u32, present: u32, fallback: bool) {
+    if CLAIMED_PRESENT.compare_exchange(previous, present, Ordering::Relaxed,
+                                        Ordering::Relaxed).is_err() {
         return;
     }
     let swapchain = OwnedRef(addref(SWAPCHAIN.lock().unwrap().0));
     if !swapchain.0.is_null() {
         let n = PRE_UI_LOGS.fetch_add(1, Ordering::Relaxed);
-        if n < 5 || n.is_multiple_of(300) {
+        if !fallback && (n < 5 || n.is_multiple_of(300)) {
             log::info!("[pre-ui] HUD depth bind on the completed scene present={present}");
         }
+        let before = resolve_count();
         resolve(swapchain.0, present, true);
+        if resolve_count() != before {
+            if fallback {
+                FALLBACK_PRESENT.store(present, Ordering::Relaxed);
+                log::info!("[pre-ui] first HUD constants fallback present={present}");
+            }
+            RESOLVED_PRESENT.store(present, Ordering::Relaxed);
+        } else {
+            CLAIMED_PRESENT.store(previous, Ordering::Relaxed);
+        }
     }
 }
 
@@ -287,10 +324,22 @@ pub(crate) unsafe fn before_ps_constants(ctx: *mut c_void, slot: u32) {
         }
         return;
     }
-    if slot != 0 || CONTEXT.load(Ordering::Relaxed) != ctx || !motion_grid::requested() {
+    if CONTEXT.load(Ordering::Relaxed) != ctx || !motion_grid::requested() {
         return;
     }
     let present = NEXT_PRESENT.load(Ordering::Relaxed);
+    if slot == 1 && present != 0 && crate::cfg::showdepth() == 0.0 {
+        let previous = CLAIMED_PRESENT.load(Ordering::Relaxed);
+        if previous != present && SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) == present
+            && pixel_shader(ctx) == HUD_ENTRY_PS
+            && crate::gamestate::poll() == Some(crate::gamestate::STATE_IN_GAME)
+            && target(ctx).is_some_and(|(texture, depth)| depth && texture.0 == TARGET.load(Ordering::Relaxed))
+        {
+            resolve_before_hud(previous, present, true);
+        }
+        return;
+    }
+    if slot != 0 { return; }
     if present == 0
         || SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) == present
         || pixel_shader(ctx) != SCENE_COMPOSITE_PS
@@ -370,9 +419,17 @@ pub(super) unsafe fn at_present(swapchain: *mut c_void, present: u32) -> bool {
     let pending = PENDING.lock().unwrap().take();
     if hr < 0 || tex.0.is_null() || dev.is_null() || ctx.is_null() {
         NEXT_PRESENT.store(0, Ordering::Relaxed);
+        JITTER_SAFE.store(false, Ordering::Relaxed);
         return true;
     }
     let desc = describe(tex.0);
+    let resolved = RESOLVED_PRESENT.load(Ordering::Relaxed) == present;
+    let was_safe = JITTER_SAFE.swap(resolved, Ordering::Relaxed);
+    if !resolved && was_safe {
+        log::warn!("[pre-ui] no safe HUD boundary present={present}; suspending jitter");
+        FRAME_N.store(0, Ordering::Relaxed);
+        HIST_VALID.store(false, Ordering::Relaxed);
+    }
     if let Some(frame) = pending.filter(|frame| frame.present == present) {
         frame.comparison.save(
             dev,
@@ -386,7 +443,7 @@ pub(super) unsafe fn at_present(swapchain: *mut c_void, present: u32) -> bool {
             frame.published,
             &frame.params,
             None,
-            Some(frame.scene.0),
+            Some((frame.scene.0, FALLBACK_PRESENT.load(Ordering::Relaxed) == present)),
         );
     }
     let mut slot = SWAPCHAIN.lock().unwrap();

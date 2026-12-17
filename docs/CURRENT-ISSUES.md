@@ -277,8 +277,8 @@ Motion grid now resolves immediately after FC3's fullscreen world composite and
 before its HUD depth-stencil bind on the same back buffer. An earlier bind has
 the same target and depth transition, so the hook also requires the world
 composite shader's slot-0 constant-buffer bind in the current frame. When that
-signature is absent, motion grid skips that frame. The shipping resolve still
-runs at Present.
+signature is absent, that primary hook skips the frame. Runs using the shipping
+resolve still resolve at Present.
 
 The 1280×720 replay matched all twelve yaw steps of the saved 31.242° turn and
 recorded motion grid on all 64 frames, with 16 samples per jitter phase. The
@@ -291,6 +291,34 @@ for all 64 frames. This verifies the indoor scene and settings at 1280×720.
 [Capture and analysis](../evidence/fc3_pre_ui_720/README.md) ·
 [Minimap comparison](../evidence/fc3_pre_ui_720/minimap-comparison.png) ·
 [Full-scene comparison](../evidence/fc3_pre_ui_720/scene-comparison.png)
+
+#### Pre-HUD fallback
+
+Motion Grid can also resolve at the first recognized HUD constant-buffer bind
+after the world composite. In the saved trace the back buffer is byte-identical
+at the primary HUD bind and this later bind. The minimap first appears after
+the later bind. Present tracks completion separately from the hook claim. If
+neither boundary completes a resolve, it keeps the already-composited HUD out
+of temporal history, invalidates history, and suspends jitter for the next
+frame until a safe resolve completes. This cannot undo jitter already applied
+on a frame that misses both boundaries.
+
+The opt-in daylight command `miss-pre-hud 48` bypasses the primary hook for
+one frame after 48 completed comparison pairs. Captures mark the recovered
+frame as `hud_fallback=true`. The outdoor 1280×720 replay at locked 14:00
+recorded a 7.81° pan and 64 consecutive pre-UI Motion Grid pairs. Adaptive
+smoothing resumed seven frames after the last camera movement. The primary
+hook was skipped on pair 48, and the first HUD constants bind resolved that
+same frame. Across the measured roof crop, settled phase variation was 1.43
+RGB8 levels raw and 0.096 resolved. The forced frame changed the crop by
+0.039 levels from its neighbor, in line with the neighboring 0.034–0.038
+changes. The minimap kept its single outline and the measured HUD area changed
+by 0.006 RGB8 levels into the forced frame. This run exercised a primary miss
+with the secondary boundary available.
+
+[HUD and roof comparison](../evidence/fc3_daylight_720/outdoor-hud-fallback/fallback-comparison.png) ·
+[Settled-phase animation](../evidence/fc3_daylight_720/outdoor-hud-fallback/settled-phases.gif) ·
+[Measurements](../evidence/fc3_daylight_720/outdoor-hud-fallback/fallback-metrics.json)
 
 ### Amanaki ceiling fan with the camera fixed
 

@@ -1074,6 +1074,7 @@ pub fn jitter_enabled() -> bool {
     // Leave the projection stable when the resolve is disabled or paused. Only
     // the explicit static capture above requests jitter without a resolve.
     crate::cfg::jitter() && crate::cfg::taa_enabled() && !crate::taa::runtime_paused()
+        && crate::taa::ui_boundary::jitter_safe()
 }
 
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while

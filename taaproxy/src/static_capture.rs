@@ -16,6 +16,10 @@ static COMPARISON_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 static DEPTH_PROBE: OnceLock<bool> = OnceLock::new();
 static MOTION_COMPARISON: OnceLock<bool> = OnceLock::new();
 
+pub(super) fn completed_pairs() -> u32 {
+    COMPARISON_SEQUENCE.load(Ordering::Relaxed)
+}
+
 fn directory() -> Option<&'static Path> {
     DIRECTORY
         .get_or_init(|| std::env::var_os("FC3_TAA_STATIC_CAPTURE").map(PathBuf::from))
@@ -227,7 +231,7 @@ impl Comparison {
         published: Option<crate::depthsys::PublishedDepth>,
         params: &TaaParams,
         probe: Option<Result<depth_probe::Frame, String>>,
-        pre_ui_scene: Option<*mut c_void>,
+        pre_ui_scene: Option<(*mut c_void, bool)>,
     ) {
         let limit = self.limit;
         let result = (|| -> Result<(), String> {
@@ -256,7 +260,7 @@ impl Comparison {
             let resolved = readback(dev, ctx, resolved, desc)?;
             std::fs::write(self.dir.join(format!("{stem}-raw.bgra")), raw).map_err(|e| e.to_string())?;
             std::fs::write(self.dir.join(format!("{stem}-resolved.bgra")), resolved).map_err(|e| e.to_string())?;
-            if let Some(scene) = pre_ui_scene {
+            if let Some((scene, _)) = pre_ui_scene {
                 let scene = readback(dev, ctx, scene, desc)?;
                 std::fs::write(self.dir.join(format!("{stem}-pre-ui-resolved.bgra")), scene)
                     .map_err(|e| e.to_string())?;
@@ -286,8 +290,9 @@ impl Comparison {
             });
             let placement = if pre_ui_scene.is_some() { "pre-ui" } else { "present" };
             let adaptive_ready = params.motion_static[3] > 0.5;
+            let hud_fallback = pre_ui_scene.is_some_and(|(_, fallback)| fallback);
             let metadata = format!(
-                "width={} height={} format={} frame={} phase={phase} resolve={resolve} shader={shader} branch={branch} configuration={} placement={placement} depth={depth:?}{bound_srv} history_weight={} history_read_slot={} cam_cur={cam_cur:?} cam_prev={cam_prev:?} stale={} jitter_px={:?} jitter_prev={:?} patch_ok={patch_ok} patch_skip={patch_skip} adaptive_ready={adaptive_ready} proj_cur={:?} inv_view={:?}\n",
+                "width={} height={} format={} frame={} phase={phase} resolve={resolve} shader={shader} branch={branch} configuration={} placement={placement} depth={depth:?}{bound_srv} history_weight={} history_read_slot={} cam_cur={cam_cur:?} cam_prev={cam_prev:?} stale={} jitter_px={:?} jitter_prev={:?} patch_ok={patch_ok} patch_skip={patch_skip} adaptive_ready={adaptive_ready} hud_fallback={hud_fallback} proj_cur={:?} inv_view={:?}\n",
                 desc.width, desc.height, desc.format, self.frame, self.configuration, params.resolve[0], 1 - history_index,
                 camera && CAM_STALE.load(Ordering::Relaxed), params.jitter_cur, params.jitter_prev,
                 params.proj_cur, transpose_for_hlsl(params.inv_view_cur),

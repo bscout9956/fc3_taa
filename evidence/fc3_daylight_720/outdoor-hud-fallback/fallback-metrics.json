@@ -1,0 +1,30 @@
+{
+  "forced_pair": 48,
+  "yaw_change_degrees": 7.810530748058966,
+  "last_camera_motion_pair": 31,
+  "adaptive_recovered_at_pair": 38,
+  "adaptive_recovery_frames": 7,
+  "edge_crop": [
+    734,
+    85,
+    882,
+    192
+  ],
+  "resolved_edge_adjacent_mad_47_through_50": [
+    0.039382840784709945,
+    0.0344152563778732,
+    0.038098846510061464
+  ],
+  "raw_edge_adjacent_mad_47_through_50": [
+    0.5569377789003958,
+    0.5521385871853162,
+    1.2530731666245685
+  ],
+  "hud_adjacent_mad_47_through_49": [
+    0.005657795612133512,
+    0.01649677905385668
+  ],
+  "hud_pixels_measured": 21681,
+  "settled_raw_phase_swing_rgb8": 1.4346531110549803,
+  "settled_resolved_phase_swing_rgb8": 0.09642586511745391
+}

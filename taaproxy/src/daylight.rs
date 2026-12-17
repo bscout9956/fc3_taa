@@ -139,6 +139,11 @@ unsafe fn command(swapchain: *mut c_void, directory: &Path, input: &str) -> Resu
         return Err("campaign is not loaded".into());
     }
     let clock = Clock::campaign()?;
+    if operation == "miss-pre-hud" && motion_grid::requested() {
+        let after = words.next().unwrap_or("0").parse().map_err(|_| "expected a completed pair count")?;
+        ui_boundary::skip_primary_once(after);
+        return Ok(format!("armed one primary pre-HUD miss after {after} captured pairs"));
+    }
     if operation == "motion-grid" {
         if clock.scale != 0.0 {
             return Err("lock daylight before switching comparison modes".into());
