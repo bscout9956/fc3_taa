@@ -23,11 +23,13 @@ static SKIP_PRIMARY_AFTER: AtomicU32 = AtomicU32::new(u32::MAX);
 static SKIPPED_PRIMARY_PRESENT: AtomicU32 = AtomicU32::new(0);
 static JITTER_SAFE: AtomicBool = AtomicBool::new(false);
 static SCENE_COMPOSITE_PRESENT: AtomicU32 = AtomicU32::new(0);
+static NO_DOF_COMPOSITE_PRESENT: AtomicU32 = AtomicU32::new(0);
 static PRE_UI_LOGS: AtomicU32 = AtomicU32::new(0);
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 const MAX_DRAWS: u32 = 34;
-// FC3's depth-free fullscreen world composite, identified by the render trace.
-const SCENE_COMPOSITE_PS: u64 = 0x825beecf8a4eef75;
+// Both depth-free world composites were verified against the first HUD draw.
+const SCENE_COMPOSITE_DOF_PS: u64 = 0x825beecf8a4eef75;
+const SCENE_COMPOSITE_NO_DOF_PS: u64 = 0x6a620a60024d1b32;
 // First HUD constants bind in the captured pass, before the minimap draw.
 const HUD_ENTRY_PS: u64 = 0x52f17635245d27ba;
 
@@ -50,6 +52,7 @@ struct Pending {
     history_index: usize,
     use_depth: bool,
     published: Option<crate::depthsys::PublishedDepth>,
+    probe: Option<Result<depth_probe::Frame, String>>,
 }
 
 impl Drop for Pending {
@@ -186,6 +189,10 @@ unsafe fn describe(tex: *mut c_void) -> Tex2DDesc {
     desc
 }
 
+fn trace_color_size(desc: &Tex2DDesc) -> bool {
+    matches!((desc.width, desc.height), (1280, 720) | (2560, 1440)) && desc.sample_count == 1
+}
+
 unsafe fn save(
     dir: &Path,
     dev: *mut c_void,
@@ -194,9 +201,9 @@ unsafe fn save(
     stem: &str,
 ) -> Result<(), String> {
     let desc = describe(tex);
-    if (desc.width, desc.height, desc.format, desc.sample_count) != (1280, 720, 87, 1) {
+    if !trace_color_size(&desc) || desc.format != 87 {
         return Err(format!(
-            "expected 1280x720 BGRA8, got {}x{} fmt={} samples={}",
+            "expected 720p or 1440p single-sampled BGRA8, got {}x{} fmt={} samples={}",
             desc.width, desc.height, desc.format, desc.sample_count
         ));
     }
@@ -324,13 +331,18 @@ pub(crate) unsafe fn before_ps_constants(ctx: *mut c_void, slot: u32) {
         }
         return;
     }
-    if CONTEXT.load(Ordering::Relaxed) != ctx || !motion_grid::active() {
+    if slot > 1 || CONTEXT.load(Ordering::Relaxed) != ctx || !motion_grid::active()
+        || crate::cfg::showdepth() != 0.0 {
         return;
     }
     let present = NEXT_PRESENT.load(Ordering::Relaxed);
-    if slot == 1 && present != 0 && crate::cfg::showdepth() == 0.0 {
+    if present == 0 {
+        return;
+    }
+    if SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) == present {
         let previous = CLAIMED_PRESENT.load(Ordering::Relaxed);
-        if previous != present && SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) == present
+        let first_hud_slot = u32::from(NO_DOF_COMPOSITE_PRESENT.load(Ordering::Relaxed) != present);
+        if previous != present && slot == first_hud_slot
             && pixel_shader(ctx) == HUD_ENTRY_PS
             && crate::gamestate::poll() == Some(crate::gamestate::STATE_IN_GAME)
             && target(ctx).is_some_and(|(texture, depth)| depth && texture.0 == TARGET.load(Ordering::Relaxed))
@@ -339,15 +351,18 @@ pub(crate) unsafe fn before_ps_constants(ctx: *mut c_void, slot: u32) {
         }
         return;
     }
-    if slot != 0 { return; }
-    if present == 0
-        || SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) == present
-        || pixel_shader(ctx) != SCENE_COMPOSITE_PS
-    {
+    if slot != 0 {
+        return;
+    }
+    let composite = pixel_shader(ctx);
+    if !matches!(composite, SCENE_COMPOSITE_DOF_PS | SCENE_COMPOSITE_NO_DOF_PS) {
         return;
     }
     if let Some((target, depth)) = target(ctx) {
         if !depth && target.0 == TARGET.load(Ordering::Relaxed) {
+            if composite == SCENE_COMPOSITE_NO_DOF_PS {
+                NO_DOF_COMPOSITE_PRESENT.store(present, Ordering::Relaxed);
+            }
             SCENE_COMPOSITE_PRESENT.store(present, Ordering::Relaxed);
         }
     }
@@ -360,7 +375,7 @@ unsafe fn record(ctx: *mut c_void, tex: *mut c_void, event: &str, force: bool) {
     }
     let tex = texture.0;
     let desc = describe(tex);
-    if (desc.width, desc.height, desc.sample_count) != (1280, 720, 1)
+    if !trace_color_size(&desc)
         || !matches!(desc.format, 28 | 29 | 87 | 88 | 91 | 93)
     {
         return;
@@ -432,7 +447,7 @@ pub(super) unsafe fn at_present(swapchain: *mut c_void, present: u32) -> bool {
         FRAME_N.store(0, Ordering::Relaxed);
         HIST_VALID.store(false, Ordering::Relaxed);
     }
-    if let Some(frame) = pending.filter(|frame| frame.present == present) {
+    if let Some(mut frame) = pending.filter(|frame| frame.present == present) {
         frame.comparison.save(
             dev,
             ctx,
@@ -444,7 +459,7 @@ pub(super) unsafe fn at_present(swapchain: *mut c_void, present: u32) -> bool {
             frame.use_depth,
             frame.published,
             &frame.params,
-            None,
+            frame.probe.take(),
             Some((frame.scene.0, FALLBACK_PRESENT.load(Ordering::Relaxed) == present)),
         );
     }
@@ -471,6 +486,7 @@ pub(super) unsafe fn queue_comparison(
     history_index: usize,
     use_depth: bool,
     published: Option<crate::depthsys::PublishedDepth>,
+    probe: Option<Result<depth_probe::Frame, String>>,
 ) {
     *PENDING.lock().unwrap() = Some(Pending {
         comparison,
@@ -482,6 +498,7 @@ pub(super) unsafe fn queue_comparison(
         history_index,
         use_depth,
         published,
+        probe,
     });
 }
 
@@ -500,6 +517,7 @@ unsafe fn trace_present(swapchain: *mut c_void) {
         return;
     }
     if state == 0 {
+        TRACE_INDEX.store(0, Ordering::Relaxed);
         DEVICE.store(dev, Ordering::Relaxed);
         CONTEXT.store(ctx, Ordering::Relaxed);
         TARGET.store(tex.0, Ordering::Relaxed);
@@ -513,7 +531,11 @@ unsafe fn trace_present(swapchain: *mut c_void) {
                 let _ = std::fs::write(dir.join(format!("{}.txt", item.name)), &item.info);
             }
         }
-        match save(dir, dev, ctx, tex.0, "final") {
+        let result = save(dir, dev, ctx, tex.0, "final");
+        if std::fs::remove_file(dir.join("start")).is_ok() {
+            TRACE_STATE.store(0, Ordering::Relaxed);
+        }
+        match result {
             Ok(()) => {
                 let _ = std::fs::write(
                     dir.join("done"),
