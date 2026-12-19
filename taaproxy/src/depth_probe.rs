@@ -6,9 +6,15 @@ pub(super) const FORMAT: u32 = 2; // DXGI_FORMAT_R32G32B32A32_FLOAT
 const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_probe_ps_depth.cso"));
 
 pub(super) struct Frame {
-    pub(super) texture: OwnedRef,
+    pub(super) texture: SyncPtr,
     pub(super) desc: Tex2DDesc,
     pub(super) bound_srv: usize,
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        unsafe { release(self.texture.0) };
+    }
 }
 
 /// Run while the resolve's VS, sampler, SRVs and constant buffer are still bound.
@@ -73,5 +79,5 @@ pub(super) unsafe fn draw(
     let set_shader: SetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SHADER));
     set_shader(ctx, shader.0, std::ptr::null(), 0);
     draw_resolve(ctx, false);
-    Ok(Frame { texture, desc: target_desc, bound_srv: srv as usize })
+    Ok(Frame { texture: SyncPtr(addref(texture.0)), desc: target_desc, bound_srv: srv as usize })
 }
