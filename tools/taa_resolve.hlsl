@@ -76,6 +76,7 @@ cbuffer TaaParams : register(b0)
 
     // xy = 1.0 / render target width, 1.0 / render target height.
     // z = distance displayed as white in the linearised depth view.
+    // w = foreground mask cutoff in world units, or zero to disable the trial.
     float4 gInvRes;
 
     // World -> clip of the history frames k-1, k-2, k-3 (index 0,1,2), transposed on
@@ -85,15 +86,21 @@ cbuffer TaaParams : register(b0)
     float4x4 gViewProjM2[3];
 
     // x = 1 enables the cyclic accumulation (box average over one jitter cycle, each
-    // history slot reprojected); y = fixed-grid four-phase average. z..w reserved.
+    // history slot reprojected); y = fixed grid; z = motion grid; w = static edge trial.
     float4 gCyclic;
-    // xyz = older cameras stationary relative to current; w = two stationary cycles ready.
+    // xyz = older cameras stationary relative to current; w = ready mode (1: four, 2: eight).
     float4 gMotionStatic;
 };
 
 Texture2D gCurTex : register(t0);
 Texture2D gHistTex : register(t1);
 #if DEPTH_REJECTION == 1
+bool IsMaskedForeground(float depth)
+{
+    float distance = gProjCur.w / (depth + gProjCur.z);
+    return depth < 1.0 && distance > 0.0 && distance < gInvRes.w;
+}
+
 Texture2D gDepthTex : register(t2);
 #endif
 // Motion-correct cyclic ring: raw frames k-1 (gRing0), k-2 (gRing1), k-3 (gRing2). Bound
@@ -111,6 +118,10 @@ Texture2D gPreviousPhase0 : register(t9);
 Texture2D gPreviousPhase1 : register(t10);
 Texture2D gPreviousPhase2 : register(t11);
 Texture2D gPreviousPhase3 : register(t12);
+Texture2D gPreviousDepth0 : register(t13);
+Texture2D gPreviousDepth1 : register(t14);
+Texture2D gPreviousDepth2 : register(t15);
+Texture2D gPreviousDepth3 : register(t16);
 #endif
 
 // Point: current frame, depth, and the 3x3 neighbourhood gather.
@@ -392,7 +403,7 @@ float3 LinearToSdr(float3 rgb)
 // frame's depth in view units before it can contribute color.
 void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stationary,
                       int2 outputPixel, float4 world, inout float3 sum, inout float weight,
-                      inout float rejected)
+                      inout float rejected, inout uint historyMask)
 {
     float4 clip = mul(vp, world);
     if (clip.w <= 1e-5 || !all(isfinite(clip)))
@@ -418,7 +429,8 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
             {
                 float oldDepth = depths.Load(int3(pixel, 0)).r;
                 float distance = gProjCur.w / (oldDepth + gProjCur.z);
-                if (oldDepth < 1.0 && distance > 0.0 &&
+                bool masked = IsMaskedForeground(oldDepth);
+                if (!masked && oldDepth < 1.0 && distance > 0.0 &&
                     abs(distance - clip.w) <= max(0.025, 0.02 * clip.w))
                 {
                     sum += tap * SdrToLinear(color.Load(int3(pixel, 0)).rgb);
@@ -427,32 +439,72 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
                 else
                 {
                     rejected += tap;
+                    historyMask |= masked ? 32 : 0;
                 }
             }
         }
     }
 }
 
-float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights)
+float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, out uint historyMask)
 {
     weights = 0.0;
+    historyMask = 0;
     int2 pixel = int2(i.pos.xy);
+    if (IsMaskedForeground(depth))
+    {
+        historyMask = 16;
+        return cur;
+    }
     if (gMotionStatic.w > 0.5)
     {
         int3 texel = int3(pixel, 0);
+        bool maskedHistory = gInvRes.w > 0.0 &&
+            (IsMaskedForeground(gDepthRing0.Load(texel).r) ||
+             IsMaskedForeground(gDepthRing1.Load(texel).r) ||
+             IsMaskedForeground(gDepthRing2.Load(texel).r));
         float3 a = gRing0.Load(texel).rgb;
         float3 b = gRing1.Load(texel).rgb;
         float3 c = gRing2.Load(texel).rgb;
         // Compare each phase with its own predecessor, not with its neighbors.
         // A roof/sky coverage change repeats. A passing object usually does not.
-        const float tolerance = 1.5 / 255.0;
-        if (all(abs(cur.rgb - gPreviousPhase0.Load(texel).rgb) <= tolerance) &&
-            all(abs(a - gPreviousPhase1.Load(texel).rgb) <= tolerance) &&
-            all(abs(b - gPreviousPhase2.Load(texel).rgb) <= tolerance) &&
-            all(abs(c - gPreviousPhase3.Load(texel).rgb) <= tolerance))
+        float3 tolerance = 1.5 / 255.0;
+        if (gCyclic.w > 0.5)
+        {
+            // Accept small changes only in channels with repeatable phase contrast.
+            // A phase may drift by at most an eighth of the measured contrast,
+            // and even the strongest contrast permits only six RGB8 levels.
+            float3 high = max(max(cur.rgb, a), max(b, c));
+            float3 low = min(min(cur.rgb, a), min(b, c));
+            tolerance = clamp((high - low) * .125, tolerance, 6.0 / 255.0);
+        }
+        float3 older0 = gPreviousPhase0.Load(texel).rgb;
+        float3 older1 = gPreviousPhase1.Load(texel).rgb;
+        float3 older2 = gPreviousPhase2.Load(texel).rgb;
+        float3 older3 = gPreviousPhase3.Load(texel).rgb;
+        if (!maskedHistory && all(abs(cur.rgb - older0) <= tolerance) &&
+            all(abs(a - older1) <= tolerance) && all(abs(b - older2) <= tolerance) &&
+            all(abs(c - older3) <= tolerance))
         {
             float3 sum = SdrToLinear(cur.rgb) + SdrToLinear(a) + SdrToLinear(b) + SdrToLinear(c);
             weights.x = 3.0;
+            historyMask = 15; // alternate path: all three taps passed the phase-repeat check
+            if (gMotionStatic.w > 1.5)
+            {
+                bool olderMasked = gInvRes.w > 0.0 &&
+                    (IsMaskedForeground(gPreviousDepth0.Load(texel).r) ||
+                     IsMaskedForeground(gPreviousDepth1.Load(texel).r) ||
+                     IsMaskedForeground(gPreviousDepth2.Load(texel).r) ||
+                     IsMaskedForeground(gPreviousDepth3.Load(texel).r));
+                if (!olderMasked)
+                {
+                    sum += SdrToLinear(older0) + SdrToLinear(older1) +
+                           SdrToLinear(older2) + SdrToLinear(older3);
+                    weights.x = 7.0;
+                    historyMask |= 64;
+                    return float4(saturate(LinearToSdr(sum * .125)), cur.a);
+                }
+            }
             return float4(saturate(LinearToSdr(sum * .25)), cur.a);
         }
     }
@@ -466,9 +518,14 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights)
     float3 sum = SdrToLinear(cur.rgb);
     float weight = 1.0;
     float rejected = 0.0;
-    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, pixel, world, sum, weight, rejected);
-    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, pixel, world, sum, weight, rejected);
-    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, pixel, world, sum, weight, rejected);
+    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, pixel, world, sum, weight, rejected, historyMask);
+    historyMask |= weight > 1.0 ? 1 : 0;
+    float lastWeight = weight;
+    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, pixel, world, sum, weight, rejected, historyMask);
+    historyMask |= weight > lastWeight ? 2 : 0;
+    lastWeight = weight;
+    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, pixel, world, sum, weight, rejected, historyMask);
+    historyMask |= weight > lastWeight ? 4 : 0;
     weights = float2(weight - 1.0, rejected);
     return weight > 1.0 ? float4(saturate(LinearToSdr(sum / weight)), cur.a) : cur;
 }
@@ -587,7 +644,8 @@ float4 MainPS(VSOut i) : SV_Target
     if (gCyclic.z > 0.5)
     {
         float2 weights;
-        return ResolveMotionGrid(i, cur, depth, weights);
+        uint historyMask;
+        return ResolveMotionGrid(i, cur, depth, weights, historyMask);
     }
 #endif
 
@@ -608,9 +666,9 @@ float4 MainPS(VSOut i) : SV_Target
     // reprojection); slots 1..3 are the raw frames k-1..k-3 from the ring, each
     // reprojected to the current frame through its own view-projection so motion is
     // aligned by geometry rather than smeared by raw-texel averaging. There is no EMA
-    // here, so nothing compounds a per-frame interpolation low-pass, and because the
-    // four samples span exactly one 2x2 jitter cycle the result is phase-invariant
-    // (no shimmer). In-bounds samples only; if a slot reprojects off-screen it is
+    // here, so nothing compounds a per-frame interpolation low-pass. Reprojection
+    // lands in each slot's jittered grid, so the offsets vary with the current
+    // phase even at a stationary camera. If a slot reprojects off-screen it is
     // dropped from the average, and if none is in bounds the current frame is taken.
     // v1 leaves disocclusion to the in-bounds test plus the global reject below is NOT
     // applied here -- a new surface behind an old one can still contribute; the
