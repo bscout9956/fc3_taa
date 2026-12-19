@@ -151,6 +151,16 @@ event 2) — the default configuration matches the stage-0 frame-time reference.
 slot; with validation off the slot's provenance is the K1 mechanism's TrustedProvenance,
 not per-capture content verification.
 
+### Motion vectors (opt-in, off by default)
+
+FC3 exposes no velocity/flow buffer, so `taaproxy/src/cfg.rs` + `tools/taa_resolve.hlsl`
+estimate object motion per pixel from the history ring (`ObjectMotion` / `SearchMotion`).
+Switch: `FC3_TAA_MOTIONVEC=1` (launcher `-MotionVec`, radius `-MvRad` / `FC3_TAA_MVRAD`,
+runtime `tools/input/cfg_set.py motionvec|mvrad`); cbuffer word `gMotionVec`; field
+diagnostic `SHOWDEPTH=6`. It early-outs on static geometry, so a static-scene A/B shows
+nothing by design — only scenes with independently moving geometry exercise it. Verdict,
+measurements and the re-run recipe: `docs/MOTION_VECTOR.md`.
+
 ### Hard limits
 
 Never start NEW GAME, and treat saves and `data_win32/` as read-only.

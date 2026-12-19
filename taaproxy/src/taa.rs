@@ -436,7 +436,14 @@ struct ScissorRect {
 }
 
 
-/// Matches the `TaaParams` cbuffer in `taa_resolve.hlsl`, 192 bytes.
+/// Motion-vector search cost weights: relative depth error against
+/// linear-light colour error. Depth dominates so a neighbouring surface at a
+/// different distance cannot win on colour alone.
+const MV_DEPTH_WEIGHT: f32 = 1.0;
+const MV_COLOR_WEIGHT: f32 = 0.5;
+
+/// Matches the `TaaParams` cbuffer in `taa_resolve.hlsl`. The upload size is
+/// `size_of::<TaaParams>()`, so the two structs have to be edited together.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct TaaParams {
@@ -459,6 +466,9 @@ struct TaaParams {
     motion_static: [f32; 4],
     /// Runtime knobs. x = skygeom: accept sky-onto-geometry history taps.
     sky: [f32; 4],
+    /// Motion-vector stage. x = enable, y = search radius in pixels, z = depth cost
+    /// weight, w = colour cost weight. See `docs/MOTION_VECTOR.md`.
+    motion_vec: [f32; 4],
 }
 
 impl TaaParams {
@@ -481,6 +491,7 @@ impl TaaParams {
             cyclic: [0.0; 4],
             motion_static: [0.0; 4],
             sky: [0.0; 4],
+            motion_vec: [0.0; 4],
         }
     }
 }
@@ -2438,6 +2449,12 @@ unsafe fn upload_params(
     // Parsed as a number rather than a bool because three modes now share the slot.
     p.resolve[2] = crate::cfg::showdepth();
     p.sky[0] = crate::cfg::skygeom();
+    // Motion-vector stage. The search only runs inside the Motion Grid geometry
+    // path, so the flag is inert on the EMA and fixed-grid modes.
+    p.motion_vec[0] = if crate::cfg::motion_vector() { 1.0 } else { 0.0 };
+    p.motion_vec[1] = crate::cfg::motion_radius();
+    p.motion_vec[2] = MV_DEPTH_WEIGHT;
+    p.motion_vec[3] = MV_COLOR_WEIGHT;
     if p.resolve[2] == 4.0 {
         p.inv_res[2] = crate::cfg::depth_debug_range();
     }

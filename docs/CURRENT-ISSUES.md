@@ -218,6 +218,18 @@ launcher's ~68 s process restart, and the showdepth modes 2/5 baselines predate 
 rewrite. Pre-existing, not regressions — compare against a baseline before treating one as
 new.
 
+### 12. The motion-vector stage is inert in every reachable scene; its benefit is unmeasured
+
+FC3 exposes no velocity/flow buffer (string census, `docs/MOTION_VECTOR.md` §1), so the
+stage estimates object motion from the history ring. It early-outs wherever the
+camera-only reprojection already matches, which is every static-geometry pixel — verified
+inert at the loaded save's interior (off-vs-on MAD 0.4442 vs same-arm control 0.4410,
+frame time within noise, MV field byte-identical). Its only possible benefit is independent
+object motion, and no object-motion scene is reachable with the saves on this machine; the
+earlier fan/foliage object-motion evidence used a user-provided save that is gone. Ship
+off by default; re-measure only against a scene with moving geometry. Details and the
+re-run recipe: `docs/MOTION_VECTOR.md`.
+
 ## Closed leads — do not redo
 
 Each cost real effort and returned a negative.
@@ -316,6 +328,7 @@ Headline results; each row's evidence directory holds the captures, metrics and 
 | 12-10 | offline simulator + in-game control sweep | blur is an inherent low-pass; misregistration is 5–17%; shimmer is phase-driven (burst MAD 0.91 jit-ON vs 0.002 jit-OFF) | `tools/analysis/taa_sim.py`, `ctrl_sweep.py` |
 | 12-19 | confidence-weighted history A/B, 1080p | inert in the safehouse interior: all metrics within 0.5% on/off, moving-phase mean diff 0.39 RGB8 | `evidence/fc3_confidence_1080` |
 | 12-19 | sky accumulation + `SKYGEOM` toggle | mode-5 outdoors: accept 65.92%, skydir 30.88%, skyhit 1.61%; toggle on → skyhit 0.00%, off → 0.41%; sky crisp at the canopy edges | `evidence/skydiag` |
+| 12-19 | motion-vector stage A/B, 1080p hut interior | inert as designed: off-vs-on MAD 0.4442 vs same-arm control 0.4410; HUD frame time 12.14 vs 12.25 ms avg; MV field byte-identical — no object motion in the scene to compensate | `evidence/fc3_motionvec_1080` |
 
 ## Constraints
 

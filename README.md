@@ -75,7 +75,9 @@ It uses matching, freshly captured full-size scene depth. The normal resolve
 handles history warm-up, camera cuts, and unavailable or mismatched depth.
 Scene geometry can be reprojected through camera turns. The resolve runs after
 FC3 composites the world and before it draws the minimap and other HUD elements.
-Independently moving objects still lack per-object motion vectors. See the
+Independently moving objects still lack per-object motion vectors; an opt-in estimator
+(`-MotionVec`, `FC3_TAA_MOTIONVEC=1`) exists but is inert outside scenes with moving
+geometry — see [docs/MOTION_VECTOR.md](docs/MOTION_VECTOR.md). See the
 [measurement record](docs/CURRENT-ISSUES.md#measurement-record) and
 `evidence/fc3_pre_ui_720/README.md`.
 

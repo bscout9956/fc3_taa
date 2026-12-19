@@ -8,11 +8,12 @@
 // ghosting, rejects history across depth discontinuities, and then exponentially
 // averages current + history.
 //
-// What it does NOT do, and cannot with camera reprojection alone: compensate for
-// object motion. A leaf that moved or changed alpha coverage between frames has no
-// history that matches it, so animated foliage stays soft no matter how correct the
-// camera math is. Fixing that needs motion vectors or a reactive mask, not a better
-// reprojection.
+// What camera reprojection alone cannot do: compensate for object motion. A leaf
+// that moved or changed alpha coverage between frames has no history that matches
+// it, so animated foliage stays soft no matter how correct the camera math is.
+// FC3 renders no velocity buffer to read (docs/MOTION_VECTOR.md §1), so the
+// motion-vector stage below estimates the object's own screen motion by searching
+// the history frame; it is opt-in via FC3_TAA_MOTIONVEC until an A/B says otherwise.
 //
 // The depth-discontinuity test below is also not yet temporal: gDepthTex is the
 // *current* frame's depth, so comparing it at prevUv compares the current frame
@@ -93,6 +94,9 @@ cbuffer TaaParams : register(b0)
     // Runtime knob from the cfg word SKYGEOM. x > 0.5 accepts history taps whose
     // reprojected ray lands on geometry (sky-onto-geometry); 0 keeps the guard.
     float4 gSky;
+    // Motion-vector stage. x = enable, y = search radius in pixels, z = depth cost
+    // weight, w = colour cost weight. See docs/MOTION_VECTOR.md.
+    float4 gMotionVec;
 };
 
 Texture2D gCurTex : register(t0);
@@ -402,8 +406,14 @@ float3 LinearToSdr(float3 rgb)
 // Reproject to the historical frame's stable grid. The jittered raw texels
 // are samples of those footprints. Check each bilinear tap against its own
 // frame's depth in view units before it can contribute color.
+//
+// `motionPx` is the estimated object motion for this pixel (see ObjectMotion) and
+// `motionScale` the frame gap this slot sits behind slot 0; together they shift
+// the sample onto where the surface actually was, which is what lets a moving
+// object contribute history instead of being rejected at every tap.
 void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stationary,
-                      int2 outputPixel, float4 world, float3 curLin, inout float3 sum,
+                      int2 outputPixel, float4 world, float3 curLin, float2 motionPx,
+                      float motionScale, inout float3 sum,
                       inout float weight, inout float rejected, inout uint historyMask)
 {
     float4 clip = mul(vp, world);
@@ -414,7 +424,8 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
     if (!stationary && (any(uv < 0.0) || any(uv > 1.0)))
         return;
     float2 size = rcp(gInvRes.xy);
-    float2 samplePixel = stationary ? float2(outputPixel) : uv * size - 0.5;
+    float2 samplePixel = (stationary ? float2(outputPixel) : uv * size - 0.5)
+                       + motionPx * motionScale;
     int2 base = int2(floor(samplePixel));
     float2 fracPixel = frac(samplePixel);
     [unroll]
@@ -488,6 +499,120 @@ void SkyTap(Texture2D color, Texture2D depths, float4x4 vp, float2 uv,
     }
 }
 
+// ---------------------------------------------------------------------------
+// Motion vectors (estimated, not read from the engine)
+// ---------------------------------------------------------------------------
+// FC3 renders no velocity buffer. Its only previous-frame data is the motion-blur
+// post FX's PreviousViewMatrix / PreviousViewProjectionMatrix, which reconstruct
+// velocity from depth and those matrices -- camera motion only, no object motion.
+// The binary's shader-parameter registry carries no velocity/flow/history texture
+// name at all (docs/MOTION_VECTOR.md §1). So there is nothing to read, and this
+// stage estimates the object's own screen motion instead.
+//
+// The camera-only reprojection says where a *static* world point lands in a
+// history frame. When the surface itself moved -- foliage in wind, a fan blade,
+// an animal -- that position holds a different surface, the depth check rejects
+// the tap, and the pixel gets no history. This searches a window around the
+// camera-only position for the history texel whose depth and colour best match
+// the current pixel, and returns the offset from that position: the object's own
+// motion, in pixels.
+//
+// The estimate is made once against ring slot 0 (the most recent history frame)
+// and scaled by the frame gap for the older slots. That is exact for constant
+// object velocity and approximate otherwise; the camera part of the displacement
+// is already handled exactly by each slot's own view-projection.
+
+// Cost of one candidate texel. Depth error is relative -- depth is non-linear, so
+// an absolute epsilon would over-reject near the camera and under-reject far away
+// -- and colour error is the largest linear-light channel difference.
+float MotionCost(float3 candLin, float distCand, float distCur, float3 curLin)
+{
+    float relDepth = abs(distCand - distCur) / max(distCur, 1e-3);
+    float3 diff = abs(candLin - curLin);
+    return relDepth * gMotionVec.z + max(max(diff.r, diff.g), diff.b) * gMotionVec.w;
+}
+
+// Search a (2r+1)^2 window of one history frame centred on `centerPx` (texel-center
+// coordinates) and return the winning offset from that centre, in pixels. The
+// centre is itself a candidate, so a pixel whose direct tap already matches best
+// returns zero rather than a noise-driven offset.
+float2 SearchMotion(float2 centerPx, float distCur, float3 curLin,
+                    Texture2D color, Texture2D depths, float radius)
+{
+    float2 size = rcp(gInvRes.xy);
+    int2 base = int2(floor(centerPx));
+    int rad = int(radius);
+    float best = 1e20;
+    float2 bestOff = float2(0.0, 0.0);
+    for (int dy = -rad; dy <= rad; ++dy)
+    {
+        for (int dx = -rad; dx <= rad; ++dx)
+        {
+            int2 px = base + int2(dx, dy);
+            if (any(px < 0) || any(px >= int2(size + 0.5)))
+            {
+                continue;
+            }
+            float d = depths.Load(int3(px, 0)).r;
+            if (d >= 1.0)
+            {
+                continue; // history is sky here: no surface to match against
+            }
+            // The same depth -> view-distance recovery IsMaskedForeground uses.
+            // The jitter patch edits the projection's x/y rows only, so z and w --
+            // and therefore this mapping -- are identical across the ring.
+            float dist = gProjCur.w / (d + gProjCur.z);
+            float3 cand = SdrToLinear(color.Load(int3(px, 0)).rgb);
+            float cost = MotionCost(cand, dist, distCur, curLin);
+            if (cost < best)
+            {
+                best = cost;
+                bestOff = (float2(px) + 0.5) - centerPx;
+            }
+        }
+    }
+    return bestOff;
+}
+
+// Object motion for the pixel at world position `world`, in pixels relative to
+// where the camera-only reprojection of ring slot 0 puts it. Zero whenever that
+// reprojection already lands on geometry at a matching depth -- the common case,
+// and the reason the search only runs where the direct tap would be rejected.
+float2 ObjectMotion(float4 world, float distCur, float3 curLin)
+{
+    if (gMotionVec.x < 0.5)
+    {
+        return float2(0.0, 0.0);
+    }
+    float4 clip = mul(gViewProjM2[0], world);
+    if (clip.w <= 1e-5 || !all(isfinite(clip)))
+    {
+        return float2(0.0, 0.0);
+    }
+    float2 size = rcp(gInvRes.xy);
+    float2 uv = float2(.5 + .5 * clip.x / clip.w, .5 - .5 * clip.y / clip.w);
+    if (any(uv < 0.0) || any(uv > 1.0))
+    {
+        return float2(0.0, 0.0);
+    }
+    float2 centerPx = uv * size - 0.5;
+    int2 px = int2(floor(centerPx));
+    if (any(px < 0) || any(px >= int2(size + 0.5)))
+    {
+        return float2(0.0, 0.0);
+    }
+    float d0 = gDepthRing0.Load(int3(px, 0)).r;
+    if (d0 < 1.0)
+    {
+        float dist0 = gProjCur.w / (d0 + gProjCur.z);
+        if (abs(dist0 - distCur) <= max(0.025, 0.02 * distCur))
+        {
+            return float2(0.0, 0.0); // direct tap already lands on matching geometry
+        }
+    }
+    return SearchMotion(centerPx, distCur, curLin, gRing0, gDepthRing0, gMotionVec.y);
+}
+
 float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, out uint historyMask)
 {
     weights = 0.0;
@@ -557,13 +682,17 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
     float3 sum = curLin;
     float weight = 1.0;
     float rejected = 0.0;
-    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, pixel, world, curLin, sum, weight, rejected, historyMask);
+    // Estimated once against the most recent history frame, then scaled by each
+    // slot's frame gap. Zero when the stage is off or the direct tap already
+    // matches, so an unchanged scene pays one depth load and no search.
+    float2 motionPx = ObjectMotion(world, gProjCur.w / (depth + gProjCur.z), curLin);
+    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, pixel, world, curLin, motionPx, 1.0, sum, weight, rejected, historyMask);
     historyMask |= weight > 1.0 ? 1 : 0;
     float lastWeight = weight;
-    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, pixel, world, curLin, sum, weight, rejected, historyMask);
+    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, pixel, world, curLin, motionPx, 2.0, sum, weight, rejected, historyMask);
     historyMask |= weight > lastWeight ? 2 : 0;
     lastWeight = weight;
-    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, pixel, world, curLin, sum, weight, rejected, historyMask);
+    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, pixel, world, curLin, motionPx, 3.0, sum, weight, rejected, historyMask);
     historyMask |= weight > lastWeight ? 4 : 0;
     weights = float2(weight - 1.0, rejected);
     return weight > 1.0 ? float4(saturate(LinearToSdr(sum / weight)), cur.a) : cur;
@@ -586,6 +715,34 @@ float4 MainPS(VSOut i) : SV_Target
     // history logic, so the resolved output for that frame is the marker itself and the
     // ping-pong then feeds that marker back as history -- which is what makes mode 3 work
     // without any extra plumbing.
+    //
+    // Mode 6, motion-vector field (FC3_TAA_SHOWDEPTH=6). Paints the object motion
+    // ObjectMotion estimates: red/green are the x/y components, half-range being
+    // the search radius, blue is the magnitude. Sky and a stage that is off both
+    // read as neutral, so the map says both "where motion was found" and "the
+    // stage is not running". Needs the Motion Grid path, because it reads the
+    // history rings.
+#if DEPTH_REJECTION == 1
+    if (gResolve.z > 5.5)
+    {
+        if (depth < 1.0)
+        {
+            float2 mvJitter = float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
+            float3 mvView = ReconstructView(uv + mvJitter, depth);
+            if (all(isfinite(mvView)) && mvView.z < 0.0)
+            {
+                float4 mvWorld = mul(gInvViewCur, float4(mvView, 1.0));
+                float2 mv = ObjectMotion(mvWorld, gProjCur.w / (depth + gProjCur.z),
+                                         SdrToLinear(cur.rgb));
+                float rad = max(gMotionVec.y, 1.0);
+                return float4(saturate(0.5 + mv.x / (2.0 * rad)),
+                              saturate(0.5 - mv.y / (2.0 * rad)),
+                              saturate(length(mv) / rad), 1.0);
+            }
+        }
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+#endif
     //
     // Mode 3, history feedback pulse. The decisive test: does the previous resolved frame
     // actually reach the next resolve? It bypasses reprojection, depth rejection and the

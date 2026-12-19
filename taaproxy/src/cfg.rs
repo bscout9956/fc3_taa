@@ -65,6 +65,13 @@ const OFF_JPAT: usize = 32;
 /// Runtime toggle for accepting sky-onto-geometry history taps, f32 bits.
 /// Default 1.0 (accepted); 0.0 restores the guarded behaviour. `FC3_TAA_SKYGEOM`.
 const OFF_SKYGEOM: usize = 36;
+/// Motion-vector stage on/off, f32 bits. Default 0.0 (off): the stage searches a
+/// window of the history frame for every pixel whose camera-only reprojection
+/// misses, so it is opt-in until an A/B says otherwise. `FC3_TAA_MOTIONVEC`.
+const OFF_MOTIONVEC: usize = 40;
+/// Motion-vector search radius in pixels, f32 bits. Default 3.0 (a 7x7 window).
+/// `FC3_TAA_MVRAD`.
+const OFF_MVRAD: usize = 44;
 const OFF_LOGBUDGET: usize = 56;
 /// Bumped by the HUD whenever the log budget changes, so the logger re-opens
 /// its line counter ("start a fresh capture" applies to the log as well).
@@ -73,6 +80,9 @@ const OFF_DEPTH_DEBUG_RANGE: usize = 84; // f32 bits
 const DEFAULT_DEPTH_DEBUG_RANGE: f32 = 24.0;
 pub const MIN_DEPTH_DEBUG_RANGE: f32 = 5.0;
 pub const MAX_DEPTH_DEBUG_RANGE: f32 = 200.0;
+const DEFAULT_MVRAD: f32 = 3.0;
+pub const MIN_MVRAD: f32 = 1.0;
+pub const MAX_MVRAD: f32 = 8.0;
 
 // FLAGS_A bits.
 pub const B_TAA: u32 = 1 << 0;
@@ -175,6 +185,10 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     w[OFF_FLAGS_A / 4] = flags;
     w[OFF_SHOWDEPTH / 4] = env_f32("FC3_TAA_SHOWDEPTH").unwrap_or(0.0).to_bits();
     w[OFF_SKYGEOM / 4] = env_f32("FC3_TAA_SKYGEOM").unwrap_or(1.0).to_bits();
+    // Motion vectors default OFF: the stage is a per-pixel search over the history
+    // frame, so its frame-time cost is unknown until measured (docs/MOTION_VECTOR.md).
+    w[OFF_MOTIONVEC / 4] = env_f32("FC3_TAA_MOTIONVEC").unwrap_or(0.0).to_bits();
+    w[OFF_MVRAD / 4] = env_f32("FC3_TAA_MVRAD").unwrap_or(DEFAULT_MVRAD).to_bits();
     // 0.5, not 0.0: measured softening grows monotonically with history weight
     // over jittered FXAA'd frames (gradient energy 4.52 / 3.38 / 2.34 at
     // hw 0 / 0.5 / 0.9 — TAA_AUDIT.md §3). 0.5 halves that at the cost of some
@@ -369,6 +383,8 @@ fn log_defaults_line() {
     if sd != 0.0 { parts.push(format!("showdepth={sd}")); }
     let sg = rd_f32(OFF_SKYGEOM);
     if sg != 1.0 { parts.push(format!("skygeom={sg}")); }
+    if rd_f32(OFF_MOTIONVEC) != 0.0 { parts.push(format!("motionvec={}", rd_f32(OFF_MOTIONVEC))); }
+    if rd_f32(OFF_MVRAD) != DEFAULT_MVRAD { parts.push(format!("mvrad={}", rd_f32(OFF_MVRAD))); }
     let hw = rd_f32(OFF_HW);
     if hw != 0.5 { parts.push(format!("hw={hw}")); }
     let dt = rd_f32(OFF_DT);
@@ -448,6 +464,20 @@ pub fn jitter_pattern_name() -> &'static str {
 pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
 #[must_use]
 pub fn skygeom() -> f32 { rd_f32(OFF_SKYGEOM) }
+/// Motion-vector stage on/off (`OFF_MOTIONVEC`).
+#[must_use]
+pub fn motion_vector() -> bool { rd_f32(OFF_MOTIONVEC) > 0.5 }
+/// Motion-vector search radius in pixels, clamped to the range the shader's
+/// window loop is meant to run over (`OFF_MVRAD`).
+#[must_use]
+pub fn motion_radius() -> f32 {
+    let radius = rd_f32(OFF_MVRAD);
+    if (MIN_MVRAD..=MAX_MVRAD).contains(&radius) {
+        radius
+    } else {
+        DEFAULT_MVRAD
+    }
+}
 #[must_use]
 pub fn depth_debug_range() -> f32 {
     let range = rd_f32(OFF_DEPTH_DEBUG_RANGE);

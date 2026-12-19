@@ -21,6 +21,8 @@ Usage:
   cfg_set.py showdepth <n>            # SHOWDEPTH mode as a float
   cfg_set.py jpat <rook|halton|0|1>   # jitter pattern
   cfg_set.py skygeom <0|1>            # accept sky-onto-geometry taps (1 = on, default)
+  cfg_set.py motionvec <0|1>          # motion-vector stage (0 = off, default)
+  cfg_set.py mvrad <px>               # motion-vector search radius (default 3)
 """
 import ctypes
 import struct
@@ -33,6 +35,8 @@ OFF_FLAGS_A = 4
 OFF_SHOWDEPTH = 12
 OFF_JPAT = 32
 OFF_SKYGEOM = 36
+OFF_MOTIONVEC = 40
+OFF_MVRAD = 44
 MAGIC = 0x46434366
 
 
@@ -65,10 +69,12 @@ def main() -> int:
         dt = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + 24))[0]
         posw = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + 28))[0]
         skygeom = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + OFF_SKYGEOM))[0]
+        motionvec = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + OFF_MOTIONVEC))[0]
+        mvrad = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + OFF_MVRAD))[0]
         jpat = words[OFF_JPAT // 4]
         print(f"FLAGS_A={flags:#06x} SHOWDEPTH={showdepth} HW={hw} DT={dt} POSW={posw} "
               f"JPAT={'halton' if jpat == 1 else 'rook'} LOGBUDGET={words[56 // 4]} "
-              f"SKYGEOM={skygeom}")
+              f"SKYGEOM={skygeom} MOTIONVEC={motionvec} MVRAD={mvrad}")
         names = {1: "TAA", 256: "CAM", 1024: "JITTER", 131072: "CYCLIC", 1048576: "CRASHLOG"}
         on = [n for b, n in names.items() if flags & b]
         print("set:", ", ".join(on) if on else "(none)")
@@ -92,6 +98,16 @@ def main() -> int:
         val = float(sys.argv[2])
         ctypes.memmove(p + OFF_SKYGEOM, struct.pack("<f", val), 4)
         print(f"SKYGEOM={val}")
+        return 0
+    if cmd == "motionvec":
+        val = float(sys.argv[2])
+        ctypes.memmove(p + OFF_MOTIONVEC, struct.pack("<f", val), 4)
+        print(f"MOTIONVEC={val}")
+        return 0
+    if cmd == "mvrad":
+        val = float(sys.argv[2])
+        ctypes.memmove(p + OFF_MVRAD, struct.pack("<f", val), 4)
+        print(f"MVRAD={val}")
         return 0
     if cmd == "jpat":
         arg = sys.argv[2].strip().lower()

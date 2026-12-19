@@ -36,6 +36,8 @@
 #   -Shipping               select the legacy resolve for comparison
 #   -MotionComparison       capture one longer trial in the selected resolve mode
 #   -CyclicRaw              enable the legacy cyclic raw-frame resolve
+#   -MotionVec / -MvRad     motion-vector stage (FC3_TAA_MOTIONVEC / FC3_TAA_MVRAD).
+#                           No HUD widget yet, so it is env-armed like the probes.
 #   -DaylightTest           enable the campaign time-of-day probe in this directory
 #   -RoofTrace              save an opt-in four-frame scene crop and binding trace
 #   -UiTrace                capture one frame's back-buffer draw boundaries
@@ -104,6 +106,8 @@ param(
     [switch]$Shipping,
     [switch]$MotionComparison,
     [switch]$CyclicRaw,
+    [switch]$MotionVec,
+    [string]$MvRad = '',
     [string]$DaylightTest = '',
     [string]$RoofTrace = '',
     [string]$UiTrace = ''
@@ -180,6 +184,8 @@ if ($HudDofProbe) { $env:FC3_TAA_HUD_DOF_PROBE = '1' }
 if ($WeaponMaskTrial) { $env:FC3_TAA_WEAPON_MASK_TRIAL = '1' }
 if ($NoWeaponMask) { $env:FC3_TAA_WEAPON_MASK_TRIAL = '0' }
 if ($CyclicRaw) { $env:FC3_TAA_CYCLIC = '1' }
+if ($MotionVec) { $env:FC3_TAA_MOTIONVEC = '1' }
+if ($MvRad -ne '') { $env:FC3_TAA_MVRAD = $MvRad }
 if ($DaylightTest -ne '') { $env:FC3_TAA_DAYLIGHT_TEST = [IO.Path]::GetFullPath($DaylightTest) }
 if ($RoofTrace -ne '') { $env:FC3_TAA_ROOF_TRACE = [IO.Path]::GetFullPath($RoofTrace) }
 if ($UiTrace -ne '') {
