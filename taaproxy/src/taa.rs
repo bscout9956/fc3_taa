@@ -457,6 +457,8 @@ struct TaaParams {
     /// Cyclic, fixed grid, motion grid, and the adaptive static edge trial selector.
     cyclic: [f32; 4],
     motion_static: [f32; 4],
+    /// Runtime knobs. x = skygeom: accept sky-onto-geometry history taps.
+    sky: [f32; 4],
 }
 
 impl TaaParams {
@@ -478,6 +480,7 @@ impl TaaParams {
             view_proj_m2: [identity(), identity(), identity()],
             cyclic: [0.0; 4],
             motion_static: [0.0; 4],
+            sky: [0.0; 4],
         }
     }
 }
@@ -2434,6 +2437,7 @@ unsafe fn upload_params(
     // mode 5 has to be tested first there.
     // Parsed as a number rather than a bool because three modes now share the slot.
     p.resolve[2] = crate::cfg::showdepth();
+    p.sky[0] = crate::cfg::skygeom();
     if p.resolve[2] == 4.0 {
         p.inv_res[2] = crate::cfg::depth_debug_range();
     }
