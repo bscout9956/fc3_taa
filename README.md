@@ -65,7 +65,8 @@ SDR UNORM back buffer. It averages four consecutive raw phases in linear light a
 identical texel coordinates. The normal resolve handles the warm-up and history resets.
 The camera guard covers changes in pose, projection and frame continuity. Moving
 objects and the game UI still share the accumulated buffer. Launch without
-`-FixedGrid` to use the normal resolve. See the [1280×720 A/B](docs/CURRENT-ISSUES.md#opt-in-fixed-grid-resolve-implemented-and-ab-tested).
+`-FixedGrid` to use the normal resolve. See the [measurement record](docs/CURRENT-ISSUES.md#measurement-record)
+and `evidence/fc3_fixed_grid_720/README.md`.
 
 Use `-MotionGrid` in place of `-FixedGrid` to try the camera-motion experiment.
 It reprojects three consecutive raw color frames onto a stable output grid
@@ -75,7 +76,8 @@ handles history warm-up, camera cuts, and unavailable or mismatched depth.
 Scene geometry can be reprojected through camera turns. The resolve runs after
 FC3 composites the world and before it draws the minimap and other HUD elements.
 Independently moving objects still lack per-object motion vectors. See the
-[1280×720 HUD and world comparison](docs/CURRENT-ISSUES.md#motion-grid-before-the-game-hud).
+[measurement record](docs/CURRENT-ISSUES.md#measurement-record) and
+`evidence/fc3_pre_ui_720/README.md`.
 
 ## Repository layout
 
