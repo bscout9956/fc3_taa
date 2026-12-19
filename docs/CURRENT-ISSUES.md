@@ -463,6 +463,178 @@ history during camera movement.
 [Fan comparison](../evidence/fc3_daylight_720/adaptive-fan/fan-comparison.png) ·
 [Fan measurements](../evidence/fc3_daylight_720/adaptive-fan/fan-metrics.json)
 
+### Daylight foliage and static edge stability at 1440p
+
+At 2560×1440 outside the Amanaki safehouse with the campaign clock held at
+14:00, 64 client-area samples per trial compared adaptive Motion Grid, Cyclic
+Raw, TAA Off, and a repeat of Motion Grid at the same camera pose. Gameplay
+DoF used the game preset throughout. The log confirmed the pre-HUD resolve
+in both Motion Grid trials and continued resolves with the three-slot ring in
+Cyclic Raw. The dominant camera matrix was identical across all trials.
+
+Cyclic Raw had a 95th-to-5th-percentile vertical edge swing of 0.84 px on the
+cable against the sky and 0.48 px on the roof. The same estimator measured zero
+in both Motion Grid trials and TAA Off. Motion Grid still had visible foliage
+variation. Mean successive-sample luma change in that crop was 3.58 in both
+Motion Grid trials, 8.24 with Cyclic Raw, and 0.27 with TAA Off. The displayed
+samples were acquired independently of Present and were not phase-locked.
+These color changes include wind, sky animation, and TAA. The edge measurements
+confirm the visible oscillation in Cyclic Raw at this pose.
+
+[Comparison](../evidence/fc3_foliage_1440/complete/comparison.png) ·
+[Animated crops](../evidence/fc3_foliage_1440/complete/motion-crops.gif) ·
+[Measurements](../evidence/fc3_foliage_1440/complete/metrics.json)
+
+### Cyclic Raw tap trace and Motion Grid static edge trial
+
+Cyclic Raw reconstructs a world point by removing the current projection
+jitter, then projects that point through each older frame's jittered matrix.
+For a static camera this gives `older jitter - current jitter` in screen
+pixels. Each older tap can shift by half a pixel in either axis while the
+current tap stays at the output texel. Bilinear history sampling softens
+the image and changes the edge footprint on each phase.
+
+A diagnostic build tested the same Amanaki cable and roof at 2560×1440 and
+14:00. Cyclic Raw measured 0.96 px and 0.88 px of vertical edge swing. Holding
+only its three history taps at the output texel reduced both measurements to
+zero at this estimator's precision. The ring, SDR blend, and post-HUD
+placement were held fixed. The tap override was used for the capture only.
+
+`tools/launch_game.ps1 -StaticEdgeTrial` opts in to a broader phase-repeat
+check for adaptive Motion Grid with Rook jitter. Once the camera has settled,
+each channel can tolerate drift up to one eighth of its four-phase contrast,
+with the original 1.5 RGB8 floor and a 6 RGB8 cap. All four phases still have
+to match their counterparts in the prior cycle. The same four fixed texels
+are averaged in linear light and the pre-HUD boundary and moving-camera
+path are unchanged. The default still uses the original repeat check.
+
+In six alternating 36-sample pairs at the same pose, the trial reduced mean
+successive-sample luma change in the foliage crop in all six pairs. The median
+across runs was 2.76 for normal Motion Grid and 1.41 for the trial. Both rigid
+edges stayed stable in all pairs. The minimap stayed sharp in the gameplay
+captures. Differences in idle weapon animation limit the weapon comparison,
+and the test did not establish weapon trail behavior during a turn.
+
+[Cyclic tap A/B](../evidence/fc3_foliage_1440/tap-trace/cyclic-tap-comparison.gif) ·
+[Motion Grid A/B](../evidence/fc3_foliage_1440/tap-trace/motion-grid-comparison.gif) ·
+[HUD and weapon crops](../evidence/fc3_foliage_1440/tap-trace/hud-and-weapon.gif) ·
+[Paired measurements](../evidence/fc3_foliage_1440/repeat-pairs/paired-metrics.json)
+
+### Weapon history during an Amanaki weapon swap at 1440p
+
+`-WeaponProbe -ResolveComparison <dir>` arms a 32-frame capture when `<dir>/start`
+appears. It records raw and resolved pre-HUD color, bound depth, total accepted
+and rejected weights, and which of the three history frames contributed to each
+pixel. Bit 3 of the mask identifies the static phase-repeat path. The probe runs
+with the resolve's texture bindings before the ring advances.
+
+Captured 32 consecutive frames on the Amanaki noticeboard path at 2560×1440 and
+14:00. Slot 1 triggered the weapon swap after six pairs. There was no player turn
+or movement input. The animation itself changed the decoded camera facing by
+up to 0.56° and camera position by less than 0.001 world units.
+
+At the duplicate scope highlight, the bound depth represented the weapon at
+0.259 world units. The older scope positions at 0.241 and 0.275 units passed
+the 0.025-unit minimum depth tolerance. The background sample at 12.43 units
+was rejected. The lowering arm also accepted older gun colors around 0.49 units
+against its current depth of 0.506 units. A separate rising-arm tap mixed two
+tattoo poses whose depths also passed. All three pixels used the depth-tested
+motion path. Reconstructing their tap colors and weights from the captured
+ring inputs reproduced the observed output within 0.47 RGB8 levels per channel.
+The checked pixels carry foreground depth. The failure is admitting color from
+another weapon pose at a similar depth under camera-only reprojection.
+
+[Raw and resolved crops](../evidence/fc3_weapon_1440/weapon-comparison.png) ·
+[Animation](../evidence/fc3_weapon_1440/weapon-animation.gif) ·
+[Tap coordinates and values](../evidence/fc3_weapon_1440/tap-trace.json)
+
+### Foreground depth mask at 1440p
+
+Motion Grid defaults to a 1.5-world-unit foreground mask. **Protect weapon and
+arms** in the TAA HUD and `tools/launch_game.ps1 -NoWeaponMask` can disable it.
+Current masked pixels use their raw color. The mask
+also excludes each older foreground tap from world accumulation. The static
+four-phase path checks the same three historical depth samples before
+averaging. The probe's mask uses bit 4 for the current-color bypass and bit 5
+for historical foreground rejection.
+
+The threshold was chosen from the Amanaki noticeboard trace, where the
+nearest scene depth with the weapon lowered was about 1.8 units. The trial
+repeated the same swap at 2560×1440 and locked 14:00 with the starting pose
+within 0.06 world units and about 0.04° of the control. The duplicate red
+scope reflection and tattoo smear disappeared. Across 32 consecutive
+frames, all 13,714,969 masked pixel samples matched raw RGB exactly. The
+trial rejected foreground history at 2,923,267 world pixel samples, and
+2,268,592 of those still accepted valid world history. At the inspected
+newly uncovered ground pixel, all three older arm layers were rejected and
+the output matched the current ground. This mask also covers nearby scenery
+inside the cutoff.
+
+[Comparison](../evidence/fc3_weapon_1440/weapon-mask-comparison.png) ·
+[Animated swap](../evidence/fc3_weapon_1440/weapon-mask-animation.gif) ·
+[Measurements and tap values](../evidence/fc3_weapon_1440/weapon-mask-metrics.json)
+
+The rectangular reflex sight's housing falls inside the default mask. The
+captured aperture reads world depths of 10.76–38.88 units and all 5,208 sampled
+glass-area pixels remained eligible for temporal history. Protecting the sight
+overlay independently requires identifying its draw or producing a matching
+viewmodel coverage mask. [Reflex color, depth, and mask](../evidence/fc3_render_defaults/rectangular-reflex-mask.png).
+
+The **History weight** slider controls the legacy blend and its fallback.
+The TAA HUD groups it with the legacy depth threshold. Motion Grid defaults
+to at most four colors and uses four older samples to validate the stationary
+phase cycle. **8-frame static history** or `-LongStaticHistory` also averages
+those older colors when the camera is still and the four phases repeat. All
+eight inputs stay on the fixed grid. When the foreground mask identifies an
+older tap, the eight-frame path falls back to four samples. Motion still uses
+the usual depth-checked four-sample window. The checkbox requires active
+adaptive Motion Grid with Rook jitter and is disabled otherwise.
+At 2560×1440, the pre-HUD probe confirmed seven accepted history taps and a
+current sample on the eight-frame path. Reconstructing the average from the
+captured inputs agreed within 0.563 RGB8 levels per channel across 560,926
+checked pixel samples. [HUD option](../evidence/fc3_long_history/eight-controls.png) ·
+[Inactive state](../evidence/fc3_long_history/inactive-controls.png) ·
+[Tap verification](../evidence/fc3_long_history/eight-sample-verification.json).
+
+### Motion Grid against the TAA references
+
+The references describe a production design and a survey of alternatives.
+FC3 follows their projection-jitter and reprojection model. Its verified
+projection edits alter raster coverage. The default Motion Grid path makes
+camera-only reprojection and checks previous depth at each bilinear tap.
+The phase-repeat check has a precedent in same-location color validation in
+the survey. Fixed-texel accumulation at validated static pixels retains the
+measured roof coverage without recursively resampling resolved history.
+[Karis, slides 12–15 and 24–29](https://de45xmedrsdbp.cloudfront.net/Resources/files/TemporalAA_small-59732822.pdf#page=13) ·
+[Yang, Liu, and Salvi, §§3–4](https://behindthepixels.io/assets/files/TemporalAA.pdf#page=4).
+
+FC3 resolves its display-ready world composite before the HUD. Decoding that
+image into linear-light SDR for accumulation cannot reconstruct the original
+HDR color or stabilize the native post effects that already ran. The hook also
+depends on recognizing the current world-composite signature. Both pre-HUD
+routes can miss when the composite changes, as reported with Gameplay DoF off.
+Repair that boundary and surface its status before comparing filter choices.
+[Karis, slides 16–19 and 39–40](https://de45xmedrsdbp.cloudfront.net/Resources/files/TemporalAA_small-59732822.pdf#page=17).
+
+The main history-validation gap is depth-consistent color that has changed.
+Once the phase-repeat check fails, Motion Grid's moving path has no separate
+color confidence test. The weapon repro capture and the transparent reflex
+opening show two different ways that a plausible depth sample can coexist with
+stale color. Keep the depth check and foreground protection. Test a restrained
+color confidence or clipping check after depth acceptance on the moving path.
+Use the static cable/roof and moving foliage as controls since a broad clamp
+can discard legitimate thin features. An independently identified sight layer
+can get lower history or a separate composition if the draw order permits it.
+[Karis, slides 28–37 and 41–44](https://de45xmedrsdbp.cloudfront.net/Resources/files/TemporalAA_small-59732822.pdf#page=29) ·
+[Survey, §§4.1–4.2 and 6.1–6.3](https://behindthepixels.io/assets/files/TemporalAA.pdf#page=6).
+
+Keep Cyclic Raw as a diagnostic reference. Its phase-dependent resampling and
+post-HUD accumulation have measured visual regressions. The legacy EMA is a
+separate comparison and fallback path. Switching to Halton currently leaves
+the normal Motion Grid branch, so a jitter-pattern comparison needs to hold
+the resolve algorithm constant first. Defer global sharpening, wider history
+filters, and pre-tone-map work until captures identify a specific need.
+
 ### Resolve-off jitter
 
 The HUD's **Enable resolve** checkbox previously bypassed the resolve while
@@ -475,6 +647,30 @@ the resolve showed zero camera patches and zero pixels above that threshold.
 
 [HUD off state](../evidence/fc3_daylight_720/resolve-off-jitter/hud-off.png) ·
 [Raw variation before and after](../evidence/fc3_daylight_720/resolve-off-jitter/toggle-comparison.png)
+
+### Individual Post FX controls
+
+**F10 → Post FX** overrides motion blur, gameplay depth of field, cinematic
+depth of field, and FXAA live. Motion blur starts **Off**. **Game preset** restores the native render
+gate. **On** and **Off** override the quality check, while the engine still
+decides which passes are applicable in the current scene. The FXAA-off
+checkbox under **TAA** controls the same override. Settings are session-local.
+
+The motion-blur gates read `+0x37c` in the active post quality settings. The
+DoF gate at `0x1558cfb` selects separate `+0x370` and `+0x374` fields according
+to the cinematic flag. The proxy checks each original instruction sequence
+before changing the one-byte branch condition. The corresponding preset
+fields are documented by [PCGamingWiki](https://www.pcgamingwiki.com/wiki/Far_Cry_3#Disabling_post-processing_effects_separately).
+
+Verified at 2560×1440 in the loaded campaign. The HUD changed all three
+motion-blur sites together and the two DoF gates independently. A separate
+readback confirmed the FXAA On, Off, and preset condition bytes. Returning
+the controls to their startup values restored the original instruction
+conditions. [HUD screenshot](../evidence/fc3_postfx_hud/live-controls.png).
+
+A default launch verified all three native motion blur branches in their Off
+state in gameplay and confirmed the mask checkbox toggles live. [TAA controls](../evidence/fc3_render_defaults/taa-controls.png) ·
+[Post FX controls](../evidence/fc3_render_defaults/post-fx-controls.png).
 
 ### Depth Debug contrast in the Amanaki safehouse
 
