@@ -90,6 +90,9 @@ cbuffer TaaParams : register(b0)
     float4 gCyclic;
     // xyz = older cameras stationary relative to current; w = two stationary cycles ready.
     float4 gMotionStatic;
+    // Runtime knob from the cfg word SKYGEOM. x > 0.5 accepts history taps whose
+    // reprojected ray lands on geometry (sky-onto-geometry); 0 keeps the guard.
+    float4 gSky;
 };
 
 Texture2D gCurTex : register(t0);
@@ -280,9 +283,11 @@ uint ReprojectSky(float2 uv, out float2 prevUv)
     }
     // Sky onto sky is the case worth accumulating: the ray still misses everything, and
     // the sky is static in world space. If it lands on geometry instead, something moved
-    // out from behind this ray and the history colour there is stale.
+    // out from behind this ray and the history colour there is stale -- that is the
+    // rejection gSky.x toggles: with it on, the tap is taken anyway and the pixel is
+    // reported as accepted sky, so the mode-5 map matches the resolve's decision.
     float prevDepth = gDepthTex.Sample(gPointClamp, prevUv).r;
-    return (prevDepth >= 1.0) ? R_SKYDIR : R_SKYHIT;
+    return (prevDepth >= 1.0 || gSky.x > 0.5) ? R_SKYDIR : R_SKYHIT;
 }
 #endif
 
@@ -448,6 +453,41 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
     }
 }
 
+// Sky reprojected into one motion-grid ring slot. Sky carries no depth, so it has no
+// position to move; it is reprojected as a direction instead, exactly as ReprojectSky
+// does above. w = 0 on both transforms leaves the translation columns out and keeps only
+// rotation, which is what an infinitely distant ray actually undergoes when the camera
+// moves. A tap is taken only where that slot's depth still reads as sky: the ray still
+// misses everything there, so the slot's colour is the same sky. A tap that lands on
+// geometry is history belonging to something that moved out from behind this ray --
+// gSky.x > 0.5 accepts those taps as well (smearing risk accepted, runtime toggle).
+void SkyTap(Texture2D color, Texture2D depths, float4x4 vp, float2 uv,
+            inout float3 sum, inout float weight)
+{
+    float jxNdc = gJitterCur.x * gInvRes.x * 2.0;
+    float jyNdc = gJitterCur.y * gInvRes.y * 2.0;
+    float3 dirView = float3((uv.x * 2.0 - 1.0 - jxNdc) / gProjCur.x,
+                            (1.0 - uv.y * 2.0 - jyNdc) / gProjCur.y,
+                            -1.0);
+    if (!all(isfinite(dirView)))
+        return;
+    float4 clip = mul(vp, mul(gInvViewCur, float4(normalize(dirView), 0.0)));
+    if (clip.w <= 1e-5 || !all(isfinite(clip)))
+        return;
+    float2 size = rcp(gInvRes.xy);
+    float2 tapUv = float2((clip.x / clip.w + 1.0) * 0.5, (1.0 - clip.y / clip.w) * 0.5);
+    if (any(tapUv < 0.0) || any(tapUv > 1.0))
+        return;
+    int2 px = int2(floor(tapUv * size));
+    if (any(px < 0) || any(px >= int2(size + 0.5)))
+        return;
+    if (gSky.x > 0.5 || depths.Load(int3(px, 0)).r < 1.0)
+    {
+        sum += SdrToLinear(color.Load(int3(px, 0)).rgb);
+        weight += 1.0;
+    }
+}
+
 float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, out uint historyMask)
 {
     weights = 0.0;
@@ -494,14 +534,26 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
             return float4(saturate(LinearToSdr(sum * .25)), cur.a);
         }
     }
+    float3 curLin = SdrToLinear(cur.rgb);
     if (depth >= 1.0)
-        return cur;
+    {
+        // Sky used to return the current frame here, which threw away every sky pixel's
+        // history and left the sky un-averaged. Accumulate the slots that still read as
+        // sky instead; with none of them landing on sky the average falls back to cur.
+        float3 skySum = curLin;
+        float skyWeight = 1.0;
+        SkyTap(gRing0, gDepthRing0, gViewProjM2[0], i.uv, skySum, skyWeight);
+        SkyTap(gRing1, gDepthRing1, gViewProjM2[1], i.uv, skySum, skyWeight);
+        SkyTap(gRing2, gDepthRing2, gViewProjM2[2], i.uv, skySum, skyWeight);
+        weights.x = skyWeight - 1.0;
+        historyMask = skyWeight > 1.0 ? 1u : 0u;
+        return float4(saturate(LinearToSdr(skySum / skyWeight)), cur.a);
+    }
     float2 screenJitter = float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
     float3 view = ReconstructView(i.uv + screenJitter, depth);
     if (!all(isfinite(view)) || view.z >= 0.0)
         return cur;
     float4 world = mul(gInvViewCur, float4(view, 1.0));
-    float3 curLin = SdrToLinear(cur.rgb);
     float3 sum = curLin;
     float weight = 1.0;
     float rejected = 0.0;
