@@ -78,12 +78,14 @@ const AA_GATE_RVA: usize = 0x015C_1987;
 const AA_GATE_EXPECT: [u8; 10] = [0x83, 0xBF, 0x90, 0x03, 0x00, 0x00, 0x00, 0x0F, 0x97, 0xC0];
 const AA_CONDITION_OFFSET: usize = 8;
 const AA_FORCE_OFF: u8 = 0x92;
+const AA_FORCE_ON: u8 = 0x93; // setae after an unsigned comparison against zero
 
 static KB_PATCHED: AtomicBool = AtomicBool::new(false);
 static KB_SAVED: AtomicU32 = AtomicU32::new(0);
 static MOUSE_PATCHED: AtomicBool = AtomicBool::new(false);
 static MOUSE_SAVED: AtomicU32 = AtomicU32::new(0);
-static AA_PATCHED: AtomicBool = AtomicBool::new(false);
+static AA_PATCHED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0x97);
+static AA_ON: AtomicBool = AtomicBool::new(false);
 static AA_SITE_MISMATCH: AtomicBool = AtomicBool::new(false);
 static AA_PATCH_LOCK: Mutex<()> = Mutex::new(());
 /// Separate from `MOUSE_PATCHED`: cursor parking and the mouse code patch are
@@ -245,10 +247,23 @@ pub unsafe fn revert_mouse_reader() {
     }
 }
 
+pub fn fxaa_mode() -> usize {
+    if crate::cfg::fxaa_off() { 1 } else if AA_ON.load(Ordering::Relaxed) { 2 } else { 0 }
+}
+
+pub fn set_fxaa_mode(mode: usize) {
+    AA_ON.store(mode == 2, Ordering::Relaxed);
+    crate::cfg::set_fxaa_off(mode == 1);
+}
+
+fn fxaa_condition() -> u8 {
+    match fxaa_mode() { 1 => AA_FORCE_OFF, 2 => AA_FORCE_ON, _ => AA_GATE_EXPECT[AA_CONDITION_OFFSET] }
+}
+
 /// Synchronize the FXAA override at initialization and at the Present boundary.
 pub unsafe fn sync_fxaa() {
     if AA_SITE_MISMATCH.load(Ordering::Relaxed)
-        || crate::cfg::fxaa_off() == AA_PATCHED.load(Ordering::Relaxed)
+        || fxaa_condition() == AA_PATCHED.load(Ordering::Relaxed)
     {
         return;
     }
@@ -256,7 +271,7 @@ pub unsafe fn sync_fxaa() {
     let Ok(_lock) = AA_PATCH_LOCK.lock() else {
         return;
     };
-    let want = crate::cfg::fxaa_off();
+    let want = fxaa_condition();
     let patched = AA_PATCHED.load(Ordering::Relaxed);
     if want == patched || AA_SITE_MISMATCH.load(Ordering::Relaxed) {
         return;
@@ -268,9 +283,7 @@ pub unsafe fn sync_fxaa() {
 
     let addr = (base + AA_GATE_RVA) as *const u8;
     let mut expected = AA_GATE_EXPECT;
-    if patched {
-        expected[AA_CONDITION_OFFSET] = AA_FORCE_OFF;
-    }
+    expected[AA_CONDITION_OFFSET] = patched;
     let found = unsafe { std::slice::from_raw_parts(addr, expected.len()) };
     if found != expected {
         AA_SITE_MISMATCH.store(true, Ordering::Relaxed);
@@ -282,9 +295,8 @@ pub unsafe fn sync_fxaa() {
         return;
     }
 
-    let condition = if want { AA_FORCE_OFF } else { AA_GATE_EXPECT[AA_CONDITION_OFFSET] };
     let condition_rva = AA_GATE_RVA + AA_CONDITION_OFFSET;
-    if !unsafe { restore_code(base, condition_rva, &[condition]) } {
+    if !unsafe { restore_code(base, condition_rva, &[want]) } {
         log_once("VirtualProtect failed on the FXAA level gate");
         return;
     }
@@ -294,8 +306,83 @@ pub unsafe fn sync_fxaa() {
         log_once("FlushInstructionCache failed on the FXAA level gate");
     }
     AA_PATCHED.store(want, Ordering::Relaxed);
-    let state = if want { "active" } else { "removed" };
+    let state = match want { AA_FORCE_OFF => "active", AA_FORCE_ON => "forced on", _ => "removed" };
     log::info!("taa: [patch] FXAA override {state} at level gate {addr:p}");
+}
+
+// Each gate compares its native quality value with zero. The short JE is the
+// stock off branch. JMP takes it unconditionally, while JB never takes it
+// because an unsigned value cannot be below zero. Other gates still apply.
+const MOTION_BLUR_GATES: &[(usize, [u8; 9])] = &[
+    (0x0155_fa35, [0x83, 0xb9, 0x7c, 3, 0, 0, 0, 0x74, 3]),
+    (0x0155_fc8e, [0x83, 0xb8, 0x7c, 3, 0, 0, 0, 0x74, 0x13]),
+    (0x015b_ad20, [0x83, 0xb9, 0x7c, 3, 0, 0, 0, 0x74, 0x1c]),
+];
+const GAME_DOF_GATES: &[(usize, [u8; 9])] = &[
+    (0x0155_8cfb, [0x83, 0xb8, 0x70, 3, 0, 0, 0, 0x74, 8]),
+];
+const CINEMATIC_DOF_GATES: &[(usize, [u8; 9])] = &[
+    (0x0155_8d0e, [0x83, 0xb8, 0x74, 3, 0, 0, 0, 0x74, 8]),
+];
+const POST_EFFECTS: [(&str, &[(usize, [u8; 9])]); 3] = [
+    ("Motion blur", MOTION_BLUR_GATES),
+    ("Gameplay depth of field", GAME_DOF_GATES),
+    ("Cinematic depth of field", CINEMATIC_DOF_GATES),
+];
+const POST_BRANCH: [u8; 3] = [0x74, 0xeb, 0x72];
+const POST_BRANCH_OFFSET: usize = 7;
+static POST_STATE: Mutex<[Option<usize>; 3]> = Mutex::new([Some(0); 3]);
+
+/// Apply the native motion blur default before the first game frame.
+pub unsafe fn apply_post_fx_defaults() {
+    set_post_fx_mode(0, 1);
+}
+
+pub fn post_fx_mode(effect: usize) -> Option<usize> {
+    POST_STATE.lock().ok()?[effect]
+}
+
+/// Apply one override on the render thread, validating the complete group first.
+pub unsafe fn set_post_fx_mode(effect: usize, mode: usize) {
+    let Ok(mut applied) = POST_STATE.lock() else { return };
+    let Some(previous) = applied[effect] else { return };
+    if previous == mode { return; }
+    let Some(base) = module_base() else { return };
+    let (name, gates) = POST_EFFECTS[effect];
+    for &(rva, mut expected) in gates {
+        let addr = base + rva;
+        expected[POST_BRANCH_OFFSET] = POST_BRANCH[previous];
+        if !crate::region_readable(addr, expected.len())
+            || std::slice::from_raw_parts(addr as *const u8, expected.len()) != expected
+        {
+            applied[effect] = None;
+            log::error!("taa: [patch] {name} gate mismatch at RVA {rva:#x}");
+            return;
+        }
+    }
+    for (i, &(rva, _)) in gates.iter().enumerate() {
+        if !write_post_branch(base, rva, POST_BRANCH[mode]) {
+            let restored = gates[..i].iter().fold(true, |ok, &(rva, _)| {
+                write_post_branch(base, rva, POST_BRANCH[previous]) && ok
+            });
+            if !restored {
+                applied[effect] = None;
+            }
+            log::error!("taa: [patch] {name} write failed at RVA {rva:#x}");
+            return;
+        }
+    }
+    applied[effect] = Some(mode);
+    log::info!("taa: [patch] {name} mode={mode}");
+}
+
+unsafe fn write_post_branch(base: usize, rva: usize, opcode: u8) -> bool {
+    let rva = rva + POST_BRANCH_OFFSET;
+    if !restore_code(base, rva, &[opcode]) { return false; }
+    if FlushInstructionCache(GetCurrentProcess(), (base + rva) as *const c_void, 1) == 0 {
+        log_once("FlushInstructionCache failed on a Post FX gate");
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------
