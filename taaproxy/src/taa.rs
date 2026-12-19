@@ -454,7 +454,7 @@ struct TaaParams {
     /// World -> clip of the history frames k-1, k-2, k-3, transposed on upload like
     /// `view_proj_prev`. Only the cyclic accumulation (gCyclic.x) reads these.
     view_proj_m2: [[[f32; 4]; 4]; 3],
-    /// x = 1 enables the cyclic accumulation; 0 keeps the EMA.
+    /// Cyclic, fixed grid, motion grid, and the adaptive static edge trial selector.
     cyclic: [f32; 4],
     motion_static: [f32; 4],
 }
@@ -2135,7 +2135,7 @@ struct SavedState {
     gs: *mut c_void,
     hs: *mut c_void,
     ds_shader: *mut c_void,
-    ps_srvs: [*mut c_void; 16],
+    ps_srvs: [*mut c_void; 17],
     ps_samplers: [*mut c_void; 16],
     ps_cbs: [*mut c_void; CB_SLOTS as usize],
     vs_cbs: [*mut c_void; CB_SLOTS as usize],
@@ -2262,7 +2262,7 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
 
     step(trace, "ps_get_srv");
     let f_get_srv: PsSrvFn = std::mem::transmute(*v.add(CTX_PS_GET_SRV));
-    f_get_srv(ctx, 0, 16, s.ps_srvs.as_mut_ptr());
+    f_get_srv(ctx, 0, s.ps_srvs.len() as u32, s.ps_srvs.as_mut_ptr());
 
     step(trace, "ps_get_samplers");
     let f_get_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_GET_SAMPLERS));
@@ -2353,7 +2353,7 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
     }
 
     let f_srv: PsSrvSetFn = std::mem::transmute(*v.add(CTX_PS_SRV));
-    f_srv(ctx, 0, 16, s.ps_srvs.as_ptr());
+    f_srv(ctx, 0, s.ps_srvs.len() as u32, s.ps_srvs.as_ptr());
 
     let f_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_SAMPLERS));
     f_samp(ctx, 0, 16, s.ps_samplers.as_ptr());
@@ -2761,7 +2761,7 @@ unsafe fn bind_resolve_srvs(
     let v = vt(ctx);
     // t0=current, t1=history, t2=depth; the cyclic ring adds t3..t5 (raw frames k-1..k-3,
     // bound newest-first). Only when the cyclic branch will actually run.
-    let mut srvs = [std::ptr::null_mut(); 13];
+    let mut srvs = [std::ptr::null_mut(); 17];
     srvs[0] = r.cur_srv;
     srvs[1] = r.history_srv;
     if use_depth {
@@ -2867,20 +2867,26 @@ unsafe fn bind_resolve_srvs(
         }
     }
     let repeat = motion_depth && RING_LEN.load(Ordering::Relaxed) == REPEAT_RING_LEN;
-    let n = if repeat { 13 } else if motion_depth { 9 } else if ring { 6 } else { n_srvs };
+    let (depth_len, depth_views) = motion_grid::views();
+    let long_static = repeat && depth_len == REPEAT_RING_LEN;
+    let n = if long_static { 17 } else if repeat { 13 } else if motion_depth { 9 } else if ring { 6 } else { n_srvs };
     if ring {
         let k = FRAME_N.load(Ordering::Relaxed);
-        let depth_views = motion_grid::views();
         for j in 0..3usize {
             let frame = k.wrapping_sub(1 + j as u32);
             srvs[3 + j] = RING_SRV[ring_slot(frame)].load(Ordering::Relaxed);
             if motion_depth {
-                srvs[6 + j] = depth_views[frame as usize % BASIC_RING_LEN].0;
+                srvs[6 + j] = depth_views[frame as usize % depth_len].0;
             }
         }
         if repeat {
             for (i, srv) in srvs[9..13].iter_mut().enumerate() {
                 *srv = RING_SRV[ring_slot(k.wrapping_sub(4 + i as u32))].load(Ordering::Relaxed);
+            }
+        }
+        if long_static {
+            for (i, srv) in srvs[13..17].iter_mut().enumerate() {
+                *srv = depth_views[k.wrapping_sub(4 + i as u32) as usize % depth_len].0;
             }
         }
     }
@@ -3320,7 +3326,12 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
         published.is_some()
     };
     let motion_source = if motion_mode && grid_eligible {
-        motion_grid::source(dev, &desc, published)
+        let len = if crate::cfg::long_static_history() && RING_LEN.load(Ordering::Relaxed) == REPEAT_RING_LEN {
+            REPEAT_RING_LEN
+        } else {
+            BASIC_RING_LEN
+        };
+        motion_grid::source(dev, &desc, published, len)
     } else {
         None
     };
@@ -3355,7 +3366,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     log_resource_identity(&r);
 
     let history_weight = history_weight();
-    let comparison = static_capture::comparison_start();
+    let comparison = static_capture::comparison_start(present);
     let mut captured_params = comparison.as_ref().map(|_| TaaParams::new(desc.width, desc.height));
     if !upload_params(ctx, desc.width, desc.height, history_weight, captured_params.as_mut(),
                       fixed_mode.then_some(grid_eligible), motion_mode.then_some(motion_source.is_some()), present) {
@@ -3404,7 +3415,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
 
     copy_resolve_out(ctx, surface, r.render_tex, trace);
     let probe = match (comparison.as_ref(), captured_params.as_ref()) {
-        (Some(comparison), Some(params)) if !pre_ui && comparison.depth_probe_enabled(params.cyclic[2] > 0.5) => {
+        (Some(comparison), Some(params)) if comparison.depth_probe_enabled(pre_ui, params.cyclic[2] > 0.5) => {
             Some(depth_probe::draw(dev, ctx, &desc, use_depth, published, params))
         }
         _ => None,
@@ -3419,7 +3430,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
             let f_copy_ring: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
             f_copy_ring(ctx, RING_TEX[ring_slot(n)].load(Ordering::Relaxed), r.src_tex);
             if let Some(depth) = motion_source {
-                f_copy_ring(ctx, motion_grid::texture(n as usize % BASIC_RING_LEN).0, depth.0);
+                f_copy_ring(ctx, motion_grid::texture(n).0, depth.0);
             }
             FRAME_N.store(n + 1, Ordering::Relaxed);
         } else if cyclic {
@@ -3442,7 +3453,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if let (Some(comparison), Some(params)) = (comparison, captured_params) {
         if pre_ui {
             ui_boundary::queue_comparison(comparison, r.src_tex, r.render_tex, params, present,
-                                          n, r.idx, use_depth, published);
+                                          n, r.idx, use_depth, published, probe);
         } else {
             comparison.save(dev, ctx, r.src_tex, surface, &desc, n, r.idx, use_depth, published,
                             &params, probe, None);
