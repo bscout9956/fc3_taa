@@ -138,6 +138,19 @@ unsafe fn command(swapchain: *mut c_void, directory: &Path, input: &str) -> Resu
     if crate::gamestate::poll() != Some(crate::gamestate::STATE_IN_GAME) {
         return Err("campaign is not loaded".into());
     }
+    if operation == "gameplay-dof" {
+        let (mode, label) = match words.next() {
+            Some("on") => (2, "on"),
+            Some("off") => (1, "off"),
+            Some("preset") => (0, "preset"),
+            _ => return Err("expected gameplay-dof on, off or preset".into()),
+        };
+        crate::gamepatch::set_post_fx_mode(1, mode);
+        if crate::gamepatch::post_fx_mode(1) != Some(mode) {
+            return Err("gameplay DoF override unavailable".into());
+        }
+        return Ok(format!("gameplay DoF {label}"));
+    }
     let clock = Clock::campaign()?;
     if operation == "miss-pre-hud" && motion_grid::requested() {
         let after = words.next().unwrap_or("0").parse().map_err(|_| "expected a completed pair count")?;
