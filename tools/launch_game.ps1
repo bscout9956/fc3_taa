@@ -25,8 +25,14 @@
 #   -StaticCapture          capture directory for the raw 1280x720 static test
 #   -ResolveComparison      capture directory for the paired 1280x720 resolve test
 #   -DepthProbe             add bound depth, previous UV, and reason to the paired test
+#   -WeaponProbe            capture pre-HUD Motion Grid color and tap decisions at 2560x1440
+#   -HudDofProbe            compare pre-HUD and presented Motion Grid frames in DoF on/off subfolders
+#   -NoWeaponMask           disable Motion Grid's default 1.5-unit foreground mask
+#   -WeaponMaskTrial        explicitly enable the mask (compatible with older test commands)
 #   -FixedGrid              opt in to the stationary four-phase resolve
 #   -MotionGrid             explicitly select adaptive Motion Grid (the gameplay default)
+#   -StaticEdgeTrial        allow small color drift between repeated Rook phases in adaptive Motion Grid
+#   -LongStaticHistory      start adaptive Motion Grid with eight static samples instead of four
 #   -MotionClarity          use Motion Grid and skip stationary phase averaging
 #   -Shipping               select the legacy resolve for comparison
 #   -MotionComparison       capture one longer trial in the selected resolve mode
@@ -88,8 +94,14 @@ param(
     [string]$StaticCapture = '',
     [string]$ResolveComparison = '',
     [switch]$DepthProbe,
+    [switch]$WeaponProbe,
+    [switch]$HudDofProbe,
+    [switch]$WeaponMaskTrial,
+    [switch]$NoWeaponMask,
     [switch]$FixedGrid,
     [switch]$MotionGrid,
+    [switch]$StaticEdgeTrial,
+    [switch]$LongStaticHistory,
     [switch]$MotionClarity,
     [switch]$Shipping,
     [switch]$MotionComparison,
@@ -104,6 +116,12 @@ if ($StaticCapture -ne '' -and $ResolveComparison -ne '') {
 }
 if ($DepthProbe -and $ResolveComparison -eq '') {
     throw 'DepthProbe requires a ResolveComparison directory.'
+}
+if ($WeaponProbe -and $ResolveComparison -eq '') {
+    throw 'WeaponProbe requires a ResolveComparison directory.'
+}
+if ($HudDofProbe -and $ResolveComparison -eq '') {
+    throw 'HudDofProbe requires a ResolveComparison directory.'
 }
 if ($FixedGrid -and ($DepthProbe -or $StaticCapture -ne '')) {
     throw 'FixedGrid supports the paired color comparison.'
@@ -149,7 +167,7 @@ if ($ResolveComparison -ne '') {
 }
 if ($DepthProbe) { $env:FC3_TAA_DEPTH_PROBE = '1' }
 if ($FixedGrid) { $env:FC3_TAA_FIXED_GRID = '1' }
-if ($MotionGrid -or $MotionClarity) {
+if ($WeaponProbe -or $HudDofProbe -or $MotionGrid -or $MotionClarity) {
     $env:FC3_TAA_MOTION_GRID = '1'
 } elseif ($Shipping -or $FixedGrid -or $CyclicRaw -or $StaticCapture -ne '' -or $ResolveComparison -ne '') {
     $env:FC3_TAA_MOTION_GRID = '0'
@@ -157,7 +175,13 @@ if ($MotionGrid -or $MotionClarity) {
     $env:FC3_TAA_MOTION_GRID = '1'
 }
 if ($MotionClarity) { $env:FC3_TAA_MOTION_CLARITY = '1' }
+if ($StaticEdgeTrial) { $env:FC3_TAA_STATIC_EDGE_TRIAL = '1' }
+if ($LongStaticHistory) { $env:FC3_TAA_LONG_STATIC_HISTORY = '1' }
 if ($MotionComparison) { $env:FC3_TAA_MOTION_COMPARISON = '1' }
+if ($WeaponProbe) { $env:FC3_TAA_WEAPON_PROBE = '1' }
+if ($HudDofProbe) { $env:FC3_TAA_HUD_DOF_PROBE = '1' }
+if ($WeaponMaskTrial) { $env:FC3_TAA_WEAPON_MASK_TRIAL = '1' }
+if ($NoWeaponMask) { $env:FC3_TAA_WEAPON_MASK_TRIAL = '0' }
 if ($CyclicRaw) { $env:FC3_TAA_CYCLIC = '1' }
 if ($DaylightTest -ne '') { $env:FC3_TAA_DAYLIGHT_TEST = [IO.Path]::GetFullPath($DaylightTest) }
 if ($RoofTrace -ne '') { $env:FC3_TAA_ROOF_TRACE = [IO.Path]::GetFullPath($RoofTrace) }
