@@ -3442,3 +3442,36 @@ misregistration is not the dominant cause of the blur.
 (§7.3/§7.4), not a shader one-liner. Session 54 shipped the motion-correct cyclic (B_CYCLIC) but
 its in-game measurement was inconclusive (daytime scene, MAD dominated by clouds/foliage). The
 controlled re-measure it called for — static gazebo crop, EMA vs cyclic MAD — is still owed.
+
+## §Confidence-weighted moving history — A/B at 1920x1080 (2026-12-19)
+
+Audit item 2 (`evidence/fc3_confidence_1080/`). `tools/taa_resolve.hlsl` `AddMotionHistory` now
+multiplies each depth-accepted tap by `conf = saturate(1 - 2*maxChannelAbsDiff(tapLin, curLin))`
+and accumulates `sum += tap*conf*tapLin; weight += tap*conf`; `ResolveMotionGrid` seeds
+`sum = curLin`. Moving branch only; the static phase-repeat roof path is untouched.
+
+**Method.** No 2560x1440 mode exists on this display, so the run is native 1920x1080 and the
+1440p weapon/foliage probe baselines are unreachable. Both sessions load the same save and run
+the identical scripted input (`sample.py`: fixed per-frame `look` deltas, four phases static /
+turn-right / settle / turn-left) from the same spawn, so the sweep is comparable between builds.
+Scene is the safehouse interior the camera is boxed in: bright fluorescent strip, GUNS FOR SALE
+sign, window slats, crates. Crops are HUD-free (`scene` 520,60,1900,760; `sign` 930,200,1180,440).
+
+**Result: the term is inert here.** Per-phase on/off metrics (`analyze.py`, `metrics.json`):
+
+| phase | grad on/off | tstd on/off | fdelta on/off |
+| --- | --- | --- | --- |
+| static | 1.741 / 1.750 | 0.574 / 0.635 | 0.210 / 0.217 |
+| turn-right | 1.750 / 1.757 | 19.682 / 19.736 | 6.517 / 6.528 |
+| turn-left | 1.403 / 1.416 | 20.294 / 20.336 | 6.861 / 6.878 |
+
+On-vs-off pixel difference on the moving phase: mean 0.39 RGB8 levels, p99 4. `side-by-side.png`
+and `turn-left-ab.gif` (on above off) show no visible difference. Interpretation: in this scene
+every depth-accepted tap already agrees in color, so `conf` stays near 1 and the weighting changes
+essentially nothing. The controls that would exercise the term — the weapon swap (color change at
+valid depth) and a lighting change with valid depth — are not reproducible from this position: the
+weapon is not visible in any heading and the camera cannot leave the shack.
+
+**Decision: kept.** Measured cost is negligible (all three metrics within 0.5% on/off) and it is a
+guard against the observed stale-color failure, but its benefit is unmeasured. Re-test against a
+scene that changes color with valid depth (outdoor foliage, weapon swap) before claiming a win.

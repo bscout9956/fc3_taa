@@ -398,8 +398,8 @@ float3 LinearToSdr(float3 rgb)
 // are samples of those footprints. Check each bilinear tap against its own
 // frame's depth in view units before it can contribute color.
 void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stationary,
-                      int2 outputPixel, float4 world, inout float3 sum, inout float weight,
-                      inout float rejected, inout uint historyMask)
+                      int2 outputPixel, float4 world, float3 curLin, inout float3 sum,
+                      inout float weight, inout float rejected, inout uint historyMask)
 {
     float4 clip = mul(vp, world);
     if (clip.w <= 1e-5 || !all(isfinite(clip)))
@@ -429,8 +429,14 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
                 if (!masked && oldDepth < 1.0 && distance > 0.0 &&
                     abs(distance - clip.w) <= max(0.025, 0.02 * clip.w))
                 {
-                    sum += tap * SdrToLinear(color.Load(int3(pixel, 0)).rgb);
-                    weight += tap;
+                    // Color confidence: stale color under valid depth (weapon poses,
+                    // lighting changes) disagrees with the current sample and loses
+                    // weight; agreeing taps keep full weight.
+                    float3 tapLin = SdrToLinear(color.Load(int3(pixel, 0)).rgb);
+                    float3 diff = abs(tapLin - curLin);
+                    float conf = saturate(1.0 - max(max(diff.r, diff.g), diff.b) * 2.0);
+                    sum += tap * conf * tapLin;
+                    weight += tap * conf;
                 }
                 else
                 {
@@ -495,16 +501,17 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
     if (!all(isfinite(view)) || view.z >= 0.0)
         return cur;
     float4 world = mul(gInvViewCur, float4(view, 1.0));
-    float3 sum = SdrToLinear(cur.rgb);
+    float3 curLin = SdrToLinear(cur.rgb);
+    float3 sum = curLin;
     float weight = 1.0;
     float rejected = 0.0;
-    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, pixel, world, sum, weight, rejected, historyMask);
+    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, pixel, world, curLin, sum, weight, rejected, historyMask);
     historyMask |= weight > 1.0 ? 1 : 0;
     float lastWeight = weight;
-    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, pixel, world, sum, weight, rejected, historyMask);
+    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, pixel, world, curLin, sum, weight, rejected, historyMask);
     historyMask |= weight > lastWeight ? 2 : 0;
     lastWeight = weight;
-    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, pixel, world, sum, weight, rejected, historyMask);
+    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, pixel, world, curLin, sum, weight, rejected, historyMask);
     historyMask |= weight > lastWeight ? 4 : 0;
     weights = float2(weight - 1.0, rejected);
     return weight > 1.0 ? float4(saturate(LinearToSdr(sum / weight)), cur.a) : cur;
