@@ -70,9 +70,9 @@ Estimates object motion per pixel from the history ring itself; no engine source
 
 Scene: the loaded save's hut interior, 1920×1080, camera levelled. A 360° yaw sweep, a
 walk sweep and an interact test found **no independent object motion** in view — only the
-vendor ("Hold E to interact"), walls, and a tarp. The outdoor foliage and Amanaki-fan
-object-motion evidence elsewhere in this repo came from a user-provided save that is not
-present on this machine.
+vendor ("Hold E to interact"), walls, and a tarp. The object-motion evidence elsewhere in
+this repo — the outpost foliage trials (east of Amanaki Town) and the Amanaki Town fan
+trials — was captured in other sessions from save spots this reload did not reproduce.
 
 | measurement | off | on | reading |
 |---|---|---|---|
@@ -112,7 +112,8 @@ Two scenes, each blocking the measurement for a different reason
   geometry. It changes nothing where the existing resolve is already exact.
 - Its benefit exists only where geometry moves independently of the camera. No such scene
   is reachable from the available save, and the object-motion scenes this repo measured
-  before (Amanaki fan, 1440p foliage) used a save that is no longer on this machine.
+  before (Amanaki Town fan, outpost foliage east of the town) used save spots this reload
+  did not reproduce.
 - The search's cost on moving content is unmeasured; it is bounded by `(2r+1)²` texture
   taps per pixel, which at the default radius 3 is 49 taps × 2 textures per pixel per
   resolve.

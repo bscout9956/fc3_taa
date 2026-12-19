@@ -13,6 +13,13 @@ layout is documented in `taaproxy/src/camera.rs` (old §4); the Ghidra Q1–Q4 a
 the two RE ground-truth references stay living: `GHIDRA_FINDINGS.md` (binary RE) and
 `INPUT_INVENTORY.md` (input). Trimmed 2026-12-19.
 
+**Scene location labels.** Corrected 2026-12-19 by the operator: the ceiling-fan trials
+(`evidence/fc3_amanaki_fan_720`, and the 2026-12-19 fan reload) are **Amanaki Town**, reached
+by driving there in game. The foliage trials (`evidence/fc3_foliage_1440`, including its
+`amanaki-daylight/` subdirectory name, which is a mislabel) and the weapon-smearing trials
+(`evidence/fc3_weapon_1440`) were done in **another outpost east of the town**, from a
+different save spot, and are no longer labelled Amanaki anywhere in this doc.
+
 ## The Ubisoft Connect login gate
 
 A launch can look like a crash while Ubisoft Connect sits on a login prompt in front of the
@@ -67,7 +74,7 @@ absence proves nothing about the launcher state.
 
 ### 1. Jitter coverage is verified on one draw, not attributed process-wide
 
-Established: the patch reaches geometry — a native GPU readback at the Amanaki roof shows the
+Established: the patch reaches geometry — a native GPU readback at the outpost roof shows the
 expected ±0.25 px translation on both axes across all four phases, the scene depth coverage
 mask changes by 34/49/27 px in phases 1–3, and a 64-frame pre-UI capture shows repeatable raw
 boundary movement in 61 of 74 clean roof columns. A D3D11 WARP control reproduced four
@@ -81,7 +88,7 @@ Still open:
   prepass, opaque world color, and any alpha-tested geometry sharing that depth, with the
   same phase on corresponding draws; identify alternate viewports, shadow maps, reflections,
   sky, full-screen post and HUD draws by bindings and draw order.
-- **Scenes that show no phase signal.** Before the per-discard fix, the Amanaki roof, window
+- **Scenes that show no phase signal.** Before the per-discard fix, the outpost roof, window
   and shelf showed no repeatable raw phase signal above same-phase variation despite six
   buffer patches per rook frame, while the earlier indoor floor crop did. Re-check which
   patched projection the geometry draws at other poses consume.
@@ -125,7 +132,7 @@ and camera-only reprojection can also misregister history.
 ### 4. Stale color at valid depth; the foreground mask has limits
 
 The failure mode is admitting color from another object pose at a similar depth under
-camera-only reprojection — measured on the Amanaki weapon swap, where older scope positions
+camera-only reprojection — measured on the outpost weapon swap, where older scope positions
 at 0.241/0.275 units passed the 0.025-unit tolerance against a current 0.259, and a lowering
 arm accepted older gun colors at ~0.49 units against 0.506. The 1.5-world-unit foreground
 mask removed the duplicate red scope reflection and the tattoo smear; across 32 consecutive
@@ -236,7 +243,7 @@ frame time within noise, MV field byte-identical). Its only possible benefit is 
 object motion, and no object-motion scene is reachable with the saves on this machine; the
 earlier fan/foliage object-motion evidence used a user-provided save that is gone. Ship
 off by default; re-measure only against a scene with moving geometry. Details and the
-re-run recipe: `docs/MOTION_VECTOR.md`.
+re-run recipe: `docs/MOTION_VECTOR.md`; branch state and next steps: `MV_HANDOFF.md`.
 
 ## Closed leads — do not redo
 
