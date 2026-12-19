@@ -250,8 +250,12 @@ from AGENTS.md). Any step that cannot meet this is not done.
 
 - ~~Delete the 8 superseded input scripts, or keep them as the `INPUT_INVENTORY.md` record?~~
   **Decided (2026-12-10 interview):** archive them to `research/` — keep the record and the code.
-- How much of the 3,559-line `TAA_MOD_NOTES.md` is still live vs superseded by
-  `CURRENT-ISSUES.md`? Needs a pass before any doc merge.
+- ~~How much of the 3,559-line `TAA_MOD_NOTES.md` is still live vs superseded by
+  `CURRENT-ISSUES.md`?~~ **Answered 2026-12-19:** none of it is live. The file was
+  rewritten from the 48-session log into 1,089 lines — durable rules, verified game
+  facts, a dead-ends table, and a condensed session log — under an archived banner
+  pointing at `CURRENT-ISSUES.md`.
+
 ## 7. Control HUD layout redesign (2026-12-13)
 
 Four vision-driven rounds (baseline, structure, instruments, coherence) refined the ImGui

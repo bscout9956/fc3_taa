@@ -1,6 +1,10 @@
 # Depth System Redesign — Module-Level Specification
 
-Status: design specification, **not yet authorized for implementation**.
+Status: **implemented.** Stages 0–7 all landed (2026-12-14); the legacy path, its switch,
+and the tracker's selection authority were deleted at stage 7. This file is retained as the
+authoritative design record — its `fate` columns describe decisions that were made, and
+§8/§10/§11's open items were taken up by `STAGE1_INVESTIGATION.md` through
+`STAGE7_REPORT.md`, which supersede them where they disagree.
 Revision: **Rev. 4.3** (master document).
 Companion document: `docs/depth_architecture_review/REVIEW.md` (the architectural review this spec is built on). All `file:line` citations refer to `taaproxy/src/` unless prefixed otherwise.
 

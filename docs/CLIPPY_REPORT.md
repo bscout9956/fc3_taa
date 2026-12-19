@@ -64,118 +64,39 @@ Real bug fixed along the way (fde2ead): `upload_params` passed `size_of::<TaaPar
 as the element count to `copy_nonoverlapping`, copying size_of² bytes from the stack;
 corrected to `1`.
 
-## Allow inventory (104 allows; every one has a reason)
+## Allow inventory
 
-This pass's allows carry inline `//` reasons; ten earlier-batch allows (7×
-`upper_case_acronyms`, 2× `dead_code`, 1× `collapsible_if`) carry their reason in the
-comment directly above the attribute. Full list:
+Every allow carries an inline `//` reason (or, for the ten earlier-batch allows — 7×
+`upper_case_acronyms`, 2× `dead_code`, 1× `collapsible_if` — a reason in the comment
+directly above the attribute). **The source is the authoritative list**: this pass's
+snapshot recorded 104 allows with `file:line`, and those coordinates no longer resolve
+(`taa.rs` has since shrunk to 3,599 lines). Re-derive it with:
 
 ```
-taaproxy/src/camera.rs:157  #[allow(clippy::cast_possible_truncation)]  // i686 target: pointer values fit u32; shared-memory word format
-taaproxy/src/camera.rs:183  #[allow(clippy::cast_possible_truncation)]  // i686 target: pointer values fit u32; shared-memory word format
-taaproxy/src/camera.rs:206  #[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
-taaproxy/src/camera.rs:211  #[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
-taaproxy/src/camera.rs:216  #[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
-taaproxy/src/camera.rs:221  #[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
-taaproxy/src/camera.rs:226  #[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
-taaproxy/src/camera.rs:231  #[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
-taaproxy/src/camera.rs:437  #[allow(clippy::cast_ptr_alignment)]  // documented precondition: callers pass slices of page-aligned mapped buffers
-taaproxy/src/camera.rs:453  #[allow(clippy::cast_ptr_alignment)]  // documented precondition: callers pass slices of page-aligned mapped buffers
-taaproxy/src/camera.rs:454  #[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
-taaproxy/src/camera.rs:808  #[allow(clippy::neg_cmp_op_on_partial_ord)]  // negated form deliberate: NaN must fail the guard
-taaproxy/src/camera.rs:1016  #[allow(clippy::needless_range_loop)] // reads matrix columns (inv[t][j]); iterator form would restructure the product
-taaproxy/src/camera.rs:1176  #[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
-taaproxy/src/camera.rs:1195  #[allow(clippy::neg_cmp_op_on_partial_ord)]  // negated form deliberate: NaN must fail the guard
-taaproxy/src/camera.rs:1254  #[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
-taaproxy/src/camera.rs:1647  #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
-taaproxy/src/cfg.rs:157  #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
-taaproxy/src/cfg.rs:331  #[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
-taaproxy/src/cfg.rs:371  #[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
-taaproxy/src/cfg.rs:376  #[allow(clippy::cast_ptr_alignment)]  // shared-memory word accessor; offset alignment is an invariant of the mapped block layout
-taaproxy/src/cfg.rs:449  #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
-taaproxy/src/cfg.rs:482  #[allow(clippy::float_cmp)]  // knob defaults are bit-exact literals; != detects user deviation from default
-taaproxy/src/cfg.rs:483  #[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
-taaproxy/src/cfg.rs:782  #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
-taaproxy/src/cfg.rs:972  #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
-taaproxy/src/cfg.rs:983  #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
-taaproxy/src/cfg.rs:993  #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
-taaproxy/src/d3d11_patch.rs:42  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/d3d11_patch.rs:73  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/diag.rs:36  #[allow(clippy::upper_case_acronyms)]  // (adjacent comment) Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers
-taaproxy/src/diag.rs:202  #[allow(clippy::cast_sign_loss)]  // i16->u16 is a deliberate bit reinterpretation of the Win32 pressed bit (0x8000)
-taaproxy/src/diag.rs:203  #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
-taaproxy/src/diag.rs:319  #[allow(clippy::cast_possible_truncation)]  // pointer words and compile-time constants fit u32 on the i686 target
-taaproxy/src/diag.rs:457  #[allow(clippy::many_single_char_names)]  // short scratch bindings in the readback path
-taaproxy/src/dxgi_patch.rs:68  #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]  // x86 jump displacements are mod-2^32 by definition; wrapping_sub makes the intent explicit
-taaproxy/src/dxgi_patch.rs:88  #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]  // x86 jump displacements are mod-2^32 by definition; wrapping_sub makes the intent explicit
-taaproxy/src/dxgi_patch.rs:154  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/dxgi_patch.rs:172  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/dxgi_patch.rs:190  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/gamepatch.rs:239  #[allow(clippy::upper_case_acronyms)]  // (adjacent comment) Win32 SDK type name (POINT)
-taaproxy/src/gamestate.rs:50  #[allow(clippy::cast_possible_truncation)]  // HWND fits u32 on the i686 target; shared-memory word format
-taaproxy/src/hud.rs:400  #[allow(clippy::cast_precision_loss)]  // frame times and display sizes are bounded, exact in f32
-taaproxy/src/hud.rs:401  #[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
-taaproxy/src/hud.rs:619  #[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
-taaproxy/src/hud.rs:740  #[allow(clippy::too_many_arguments)]  // argument list mirrors the D3D11/companion call it forwards to; regrouping would be a restructure
-taaproxy/src/hud.rs:770  #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
-taaproxy/src/hud.rs:1501  #[allow(clippy::cast_sign_loss)]  // showdepth is a small non-negative config float, bounded by clamp(0, 5)
-taaproxy/src/hud.rs:1502  #[allow(clippy::cast_possible_wrap)]  // bounded config values fit comfortably in i32
-taaproxy/src/hud.rs:1503  #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
-taaproxy/src/hud.rs:1713  #[allow(clippy::cast_precision_loss)]  // showdepth is a small bounded config float
-taaproxy/src/hud.rs:1800  #[allow(clippy::cast_sign_loss)]  // rb_frames guarded by > 0 before the cast; non-negative frame counts
-taaproxy/src/hud.rs:1821  #[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded budget value
-taaproxy/src/hud.rs:1884  #[allow(clippy::cast_sign_loss)]  // max(0) guarantees non-negative; bounded config values
-taaproxy/src/lib.rs:55  #[allow(clippy::upper_case_acronyms)]  // (adjacent comment) Win32 SDK type name (HRESULT)
-taaproxy/src/lib.rs:57  #[allow(clippy::upper_case_acronyms)]  // (adjacent comment) Win32 SDK type name (UINT)
-taaproxy/src/lib.rs:84  #[allow(dead_code)]  // (adjacent) MEMORY_BASIC_INFORMATION field retained for layout fidelity
-taaproxy/src/lib.rs:103  #[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
-taaproxy/src/lib.rs:149  #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
-taaproxy/src/lib.rs:456  #[allow(clippy::float_cmp)]  // exact zero/one translation-row check is part of the classifier heuristic
-taaproxy/src/lib.rs:457  #[allow(clippy::cast_ptr_alignment)]  // diagnostic scanner over arbitrary memory; x86 tolerates unaligned f32 reads
-taaproxy/src/lib.rs:569  #[allow(clippy::cast_possible_truncation)]  // elapsed milliseconds are bounded far below u64::MAX
-taaproxy/src/proxy.rs:90  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/proxy.rs:129  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/taa.rs:31  #[allow(clippy::upper_case_acronyms)]  // (adjacent comment) Win32 SDK type name (HRESULT)
-taaproxy/src/taa.rs:455  #[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
-taaproxy/src/taa.rs:1546  #[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
-taaproxy/src/taa.rs:2555  #[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
-taaproxy/src/taa.rs:2665  #[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
-taaproxy/src/taa.rs:3541  #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
-taaproxy/src/taa.rs:3555  #[allow(clippy::many_single_char_names)]  // w/h are conventional width/height; short names in the dense readback loop
-taaproxy/src/taa.rs:3556  #[allow(clippy::cast_sign_loss)]  // qi is a literal quad index in 0..=3
-taaproxy/src/taa.rs:3557  #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
-taaproxy/src/taa.rs:3558  #[allow(clippy::cast_possible_truncation)]  // i686 indices fit u32; channel means bounded 0..255
-taaproxy/src/taa.rs:3559  #[allow(clippy::too_many_lines, clippy::too_many_arguments)]  // diagnostic readback with distinct stats per dimension; splitting would be a restructure
-taaproxy/src/taa.rs:3842  #[allow(clippy::many_single_char_names)]  // w/h conventional dimensions; r/g/b are conventional color components
-taaproxy/src/taa.rs:3843  #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
-taaproxy/src/taa.rs:4028  #[allow(clippy::similar_names, clippy::many_single_char_names)]  // bindings mirror D3D11 context-method abbreviations and SavedState fields
-taaproxy/src/taa.rs:4156  #[allow(clippy::similar_names)]  // binding names deliberately mirror the D3D11 context methods they wrap
-taaproxy/src/taa.rs:4814  #[allow(clippy::similar_names)]  // binding names deliberately mirror the D3D11 context methods they wrap
-taaproxy/src/taa.rs:4845  #[allow(clippy::cast_possible_truncation)]  // bounded SRV counts; ring-index wrap arithmetic is by design
-taaproxy/src/taa.rs:4940  #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
-taaproxy/src/taa.rs:5022  #[allow(clippy::cast_possible_wrap)]  // viewport dimensions are screen-bounded, far below i32::MAX
-taaproxy/src/taa.rs:5023  #[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
-taaproxy/src/taa.rs:5051  #[allow(clippy::similar_names)]  // binding names deliberately parallel the COM stage abbreviations they wrap
-taaproxy/src/taa.rs:5052  #[allow(clippy::too_many_lines, clippy::too_many_arguments)]  // traced state readback mirrors the D3D11 stage bindings it inspects
-taaproxy/src/taa.rs:5337  #[allow(clippy::cast_possible_truncation)]  // i686 target: index fits u32
-taaproxy/src/taa.rs:5338  #[allow(clippy::too_many_lines)]  // per-present pipeline orchestration; splitting it would be a restructure (out of scope)
-taaproxy/src/taa.rs:5747  #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
-taaproxy/src/taa.rs:5758  #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
-taaproxy/src/taa.rs:5803  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/taa.rs:5880  #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
-taaproxy/src/thunks.rs:66  #[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
-taaproxy/src/thunks.rs:421  #[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
-taaproxy/src/thunks.rs:469  #[allow(clippy::collapsible_if)]  // (adjacent comment) collapsing would reindent a 60-line diagnostic block
-taaproxy/src/thunks.rs:915  #[allow(clippy::cast_possible_truncation)]  // cb fits usize on i686; slot is a small index
-taaproxy/src/thunks.rs:967  #[allow(clippy::cast_possible_truncation)]  // cb fits usize on i686; slot is a small index
-taaproxy/src/thunks.rs:1177  #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
-taaproxy/src/thunks.rs:1779  #[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
-tools/sc_matrix.rs:28  #[allow(clippy::upper_case_acronyms)]  // (adjacent comment) Win32 SDK type name (WNDCLASSA)
-tools/sc_matrix.rs:29  #[allow(non_snake_case)]  // fields mirror the Win32 SDK WNDCLASSA header names
-tools/shaderc/src/lib.rs:101  #[allow(dead_code)]  // (adjacent) field retained for struct-layout fidelity
-tools/smoketest.rs:34  #[allow(clippy::upper_case_acronyms)]  // (adjacent comment) Win32 SDK type name (WNDCLASSA)
-tools/smoketest.rs:111  #[allow(clippy::too_many_lines)]  // smoketest main runs the whole scenario sequence; splitting would be a restructure
+rg -n 'allow\(' taaproxy/src tools --glob '*.rs'
 ```
+
+Counts and reasons as of 2026-12-19 (100 allow attributes), grouped by lint:
+
+| lint | n | reason |
+|---|---|---|
+| `cast_possible_truncation` | 18 | i686 target: pointer values, HWNDs and indices fit u32; u32 is the shared-memory word format; compile-time constants and bounded values well below `u32::MAX` |
+| `dead_code` | 11 | struct fields retained for layout fidelity (e.g. `MEMORY_BASIC_INFORMATION`) |
+| `cast_possible_wrap` | 11 | COM HRESULT is a 32-bit bit pattern — u32 literal → i32 is the standard way to write `E_*`; x86 jump displacements are mod-2^32 by definition (`wrapping_sub` makes it explicit); viewport dimensions are screen-bounded |
+| `cast_ptr_alignment` | 10 | shared-memory word accessors — offset alignment is an invariant of the mapped block layout; documented precondition of page-aligned mapped buffers; diagnostic scanner over arbitrary memory (x86 tolerates unaligned f32 reads) |
+| `cast_precision_loss` | 9 | screen dimensions and pixel counts are exact in the f32/f64 mantissa (well under 2^24 / 2^53) |
+| `too_many_lines` | 8 | cohesive long FFI/diagnostic functions; splitting them is a restructure, out of scope |
+| `upper_case_acronyms` | 6 | Win32 SDK type names (`HRESULT`, `UINT`, `POINT`, `WNDCLASSA`); renaming diverges from the D3D11/DXGI headers |
+| `float_cmp` | 6 | tests assert bit-exact expected constants; knob defaults are bit-exact literals; the exact zero/one translation-row check is part of the classifier heuristic |
+| `similar_names` | 4 | binding names deliberately mirror the D3D11 context methods / COM stage abbreviations they wrap |
+| `many_single_char_names` | 4 | short scratch bindings in dense readback loops; `w`/`h`/`r`/`g`/`b` are conventional |
+| `too_many_arguments` | 3 | argument list mirrors the D3D11/companion call it forwards to; regrouping is a restructure |
+| `cast_sign_loss` | 3 | deliberate bit reinterpretation of the Win32 pressed bit (`0x8000`); `max(0)`/`> 0` guards guarantee non-negative; literal quad index |
+| `type_complexity` | 2 | diagnostic dedup key type; an alias adds indirection without clarity |
+| `neg_cmp_op_on_partial_ord` | 2 | negated form deliberate: NaN must fail the guard |
+| `needless_range_loop` | 1 | reads matrix columns (`inv[t][j]`); the iterator form would restructure the product |
+| `collapsible_if` | 1 | collapsing would reindent a 60-line diagnostic block |
+| `non_snake_case` | 1 | fields mirror the Win32 SDK `WNDCLASSA` header names |
 
 ## Commits (a18e5f0^..HEAD)
 

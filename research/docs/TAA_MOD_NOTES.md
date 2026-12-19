@@ -1,2439 +1,711 @@
-# FC3 TAA Mod — Progress Notes
+# FC3 TAA Mod — Progress Notes (archived session log)
 
-Goal: working TAA mod for Far Cry 3 on **native Windows D3D11** (DX11 route; the DX9 fallback and
-the DXVK 3.2 dependency were retired on 2026-12-09 — see Session 48).
-Game: `Y:\SteamLibrary\steamapps\common\Far Cry 3` — lowest settings, GPU shared with llama.cpp (RTX 3060 12GB, ~11GB in use).
+Goal was a working TAA mod for Far Cry 3 on **native Windows D3D11**. Sessions 1–48 run
+2026-12-06 → 2026-12-09.
 
-## Environment recon (2026-12-06)
+**This is a historical record, not current state.** Current state lives in
+`docs/CURRENT-ISSUES.md`; the depth architecture in `docs/depth_architecture_review/`
+(stage 7 made `depthsys.rs` the sole authority); binary RE in `docs/GHIDRA_FINDINGS.md`.
+Several systems described below have since been removed — DXVK, the dual
+`d3d11.dll`/`dxgi.dll` proxy images, the candidate-probe depth path, and CBREAD. Each
+entry below keeps the finding and the rule it produced; the narrative, the superseded
+hypotheses, and the per-build md5 churn are condensed to their verdicts.
 
-- Game copy is NOT registered in Steam (no appmanifest). No `steam_api.dll` in `bin/` → no Steam DRM observed.
-- `bin/` has both engines: `FC3.dll` (DX9) and `FC3_d3d11.dll` (DX11). `farcry3.exe` and `farcry3_d3d11.exe` are identical-size launcher stubs (203816 bytes).
-- `farcry3_d3d11.exe` strings: loads `FC3_d3d11.dll`, references `D3D11CreateDevice`, `d3dcompiler_43`, `dinput8`. No Steam/Uplay strings found in the exe.
-- `upc_r1_loader.dll` (Ubisoft Connect loader) exists in bin — watch for it at launch.
-- VC++ 2010 runtime (`msvcr100.dll`, `msvcp100.dll`) present in System32. `d3dcompiler_43.dll` present.
-- Toolchain: Python 3.13.14, Rust (rustc/cargo). No gcc/cl on PATH.
+Game: `Y:\SteamLibrary\steamapps\common\Far Cry 3`. **The game is 32-bit (x86)** —
+everything is built `--target i686-pc-windows-msvc`. GPU is shared with llama.cpp, so
+the operating policy is: keep the game closed unless actively testing, one short
+purposeful run per launch.
 
-## Assets
-
-- `dxvk-3.2/x64/`: d3d11.dll, dxgi.dll, d3d9.dll, d3d10core.dll, d3d8.dll (+x32)
-- `reshade_installer/reshade_setup.exe` (interactive installer — may need manual DLL install instead)
-
-## Operating policy (user, 2026-12-06)
-
-- **Keep the game CLOSED unless actively testing.** Each game run must be short and purposeful (one capture/verification per launch). GPU is shared with llama.cpp; running the game idly slows inference.
-- All offline work (config, shader research, DLL placement) is done without the game running.
-
-## Log
-
-### 2026-12-06
-- Baseline launch of `farcry3_d3d11.exe` (PID 24432): **SUCCESS**. Direct launch from `bin/`, no DRM/launcher prompt. Windowed 1280x720 ("Far Cryr 3" title bar typo in-game), main menu rendered (STORY / GO CO-OP / MULTIPLAYER / OPTIONS / UPLAY / QUIT TO DESKTOP), version V1.06. Screen capture via PowerShell BitBlt works (windowed mode, not exclusive fullscreen). Screenshot: `evidence/launch_check.png`.
-- No existing saves found (`Documents/My Games` has no FC3 folder) → in-game evidence will require starting a new game and getting past the intro.
-- User closed the game to free GPU; policy updated above.
-- Built `tools/capture.ps1` (window screenshot) and `tools/input.ps1` (SendInput focus+keys+mouse, process-targeted).
-
-### 2026-12-06 (session 2) — proxy chain working, pivots and root causes
-
-- **Game is 32-bit (x86)** → everything built `--target i686-pc-windows-msvc`; DXVK files taken from `dxvk-3.2/x32/`. `dxvk-3.2/` left untouched; renamed copies (`dxvk_d3d11.dll`, `dxvk_dxgi.dll`) used in `smoketest_bin/`.
-- **Root cause of earlier "LoadLibrary error 126"**: my test code passed non-NUL-terminated `&str` to `LoadLibraryA`; loader read garbage past the slice. All test code now uses `CString`. (Not a proxy bug.)
-- **Proxy built with `+crt-static`** (static CRT) so it has no runtime DLL dependencies of its own.
-- **Bug fixed in `taaproxy/src/lib.rs`**: `GetModuleHandleExA` flag constants were wrong (`FROM_ADDRESS=2, UNCHANGED_REFCOUNT=1`); correct values are `0x4` and `0x2`. Previously it silently fell back to cwd, which only worked in the smoke test because cwd == DLL dir.
-- **Bug fixed**: proxy `D3D11CreateDevice` forwarder was missing the 9th param `D3D_FEATURE_LEVEL* pFeatureLevel` (real signature has 10 params: `..., ppDevice, pFeatureLevel, ppImmediateContext`).
-- **Root cause of `CreateDXGIFactory1` E_NOINTERFACE (0x80004002)**: the test used WRONG IID bytes (`{7b7166ec-21c7-4f21-a20f-...}` — matches neither real IID). Correct from `dxgi.h`: `IID_IDXGIFactory = {7b7166ec-21c7-44ae-b21a-c9ae321ae369}`, `IID_IDXGIFactory1 = {770aae78-f26f-4dba-a829-253c83d1b387}`. DXVK accepts both (hr=0). DXVK was never the problem.
-- **SMOKE TEST PASS** (`smoketest_bin/smoketest.exe`): proxy `d3d11.dll` + `dxgi.dll` load, `CreateDXGIFactory1` → factory, `D3D11CreateDevice` → device + context, feature level 0xb000 (11_0). Full chain proxy → DXVK → Vulkan verified offline.
-- Also fixed feature-level constants in test (`[0xb000, 0xa000, 0x9300]`; old `[0xb0, 0xa0, 0x93]` were invalid).
-
-### 2026-12-06 (session 3) — stage 1 COMPLETE in-game; HUD overlay; module-dir fix
-
-**Installed in game `bin/` (all NEW files, nothing overwritten):**
-- `d3d11.dll` — proxy (`taaproxy` cdylib, i686, crt-static)
-- `dxgi.dll` — proxy (same binary)
-- `dxvk_d3d11.dll`, `dxvk_dxgi.dll` — renamed copies of `dxvk-3.2/x32/{d3d11,dxgi}.dll`
-- Runtime-generated by DXVK: `farcry3_d3d11_d3d11.log`, `farcry3_d3d11_dxgi.log`
-- Outside game dir: `C:\vibedev\fc3_taa\dxvk.conf` (HUD config, loaded via `DXVK_CONFIG_FILE` env var set in the launching PowerShell; child inherits). Kept out of `bin/` on purpose.
-
-**In-game launch verified:** `Start-Process farcry3_d3d11.exe -WorkingDirectory bin` → proxy.log shows every forwarded call `hr=0x0`, DXVK logs RTX 3060 / FL 11_0, main menu rendered (`evidence/dxvk_menu_check.png`). Process killed after each test (GPU shared with llama.cpp).
-
-**Crash fixed:** in-game AV 0xc0000005 in `dxvk_d3d11.dll+0x3a0a4` was the proxy's `D3D11CreateDeviceAndSwapChain` forwarder missing `pFeatureLevel` (12 params, not 11). Fixed in `lib.rs`.
-
-**Module-dir bug fixed (was logging "." with no warning):** `GetModuleFileNameA` returns length EXCLUDING the NUL; passing `&buf[..len]` to `CStr::from_bytes_with_nul` failed (`NotNulTerminated`) → empty path → ".". Now slices `&buf[..len+1]` (buf is zero-init). Verified: smoketest logs `C:\vibedev\fc3_taa\smoketest_bin`, game logs `Y:\...\Far Cry 3\bin`. Stage 2 shader files can live next to the DLL.
-
-**DXVK HUD overlay working** (`evidence/dxvk_hud_check2.png`): device info, FPS, draw calls, dispatch/render passes/barriers, mem heaps, GPU load.
-- Config: `dxvk.conf` with `dxvk.hud = fps,frametimes,gpuload,drawcalls,memory,devinfo`, `dxvk.hud.scale = 1.5`, `dxvk.hud.opacity = 0.9`.
-- **Gotcha:** DXVK 3.2's HUD parser splits on commas WITHOUT trimming whitespace — `fps, frametimes` silently disables everything after the first item. Use no spaces.
-- Valid item names (v3.2 source, `src/dxvk/hud/dxvk_hud.cpp`): version, devinfo, fps, latency, frametimes, submissions, drawcalls, pipelines, descriptors, memory, allocations, cs, gpuload, compiler. Plus `full`, and `key=value` options (scale, opacity).
-- `DXVK_HUD` env var overrides the config key if set (not set here).
-
-### 2026-12-06 (session 4) — stage 2a trace: what FC3 uploads, and what we get out of it
-
-- Proxy hooks `ID3D11DeviceContext` COM vtable slots (verified against d3d11.h): 7 `VSSetConstantBuffers`, 14 `Map`, 15 `Unmap`, 16 `PSSetConstantBuffers`, 33 `OMSetRT`, 34 `OMSetRTUAV`, 44 `RSSetViewports`. CB uploads arrive via `Map(D3D11_MAP_WRITE_DISCARD=4)`+`Unmap` — that path is dumped. Slots 2/5 (MAP) carry font/UI text (not dumped). Slot 46 `CopySubresourceRegion` and 48 `UpdateSubresource` NOT hooked yet (fallback suspects).
-- **Menu-only CB contents = noise only** (small integer patterns like `[0,1,-1,0]`, `[0.5,-0.5,1,1]`; score-3.0 colmaj-persp hits are false positives). Confirmed twice (run1 + run2). The main menu is a dead end for matrices.
-- Join tooling: `tools/join_cb_bind.py` (reads `logs/proxy.log`, rewrites `logs/join_dumps/`), `tools/inspect_cb.py` (scans dumps dir; `--all` prints grids). Run2: 17 bound CBs, 16 dumped, 1 **blind** CB (pointer prefix `0`) — contents unknown, candidate matrix CB in gameplay.
-- **Proxy v3.2**: `CB_DUMP_TOTAL` 8000→20000 (lib.rs), per-res dump budget 250→1000, new `MAP_LOG_BUDGET`=50000 gating only the map *log line*. Rebuilt i686 crt-static (~1 s incremental), deployed to `smoketest_bin/` + game `bin/`, smoke test PASS.
-- **Architecture note**: `hook_slot` patches the COM **vtable** (shared per class), so the `CTX_HOOKED` single-context guard already covers ALL immediate contexts of the same class. Do NOT add per-context hooking — it would double-hook the vtable (ORIG overwritten with own thunk → recursion).
-- Run2 (menu-only, v3.2) log stats: unmap=19276, map log lines ≈50002 (budget worked), usr=608, vscbs=pscbs=5000 (caps hit), `present`=0, hook=16 lines. CB res/data pointers are IDENTICAL across runs (deterministic allocation).
-- Two processes write the same `proxy.log`: `Start-Process` returns a parent PID while the real game is a child; hook lines double for this reason. Harmless. Rotate log before relaunch (`mv logs/proxy.log logs/proxy_runN.log`); proxy log path is hardcoded in lib.rs.
-- Menu navigation attempts (run2/run3): RETURN keys and menu clicks produced no change. Initially attributed to focus; later invalidated (see session 5).
-
-### 2026-12-06 (session 5) — input injection is a dead end for FC3's UI; saves exist
-
-- **`tools/input.ps1` never compiled**: `GetWindowThreadProcessId` was declared `(IntPtr, IntPtr)` but called with `out uint` → Add-Type failed → NO input was ever sent by any earlier run. All prior "RETURN did nothing" results were invalid. Fixed the signature.
-- **Mouse path rewritten to `SendInput`** (`MoveAbs`/`MoveRel`/`Click`): `SetCursorPos`+`mouse_event` (old path) do NOT generate raw input; `SendInput` does. Absolute coords normalized over the virtual desktop (GetSystemMetrics 76-79).
-- Verified environment: foreground==game window True after `FocusWindow`; window rect (0,0)-(1286,749); screen 2048x1152 @ 96 DPI; `tools/whatsat.ps1` shows the game window (not an overlay) is topmost at the click point.
-- **Still zero UI response** to synthetic keyboard AND mouse (no hover highlight, no menu change after 10 s waits). Conclusion: FC3's menu/UI reads input in a way synthetic injection does not reach (engine-level polling). Input automation for menu navigation is abandoned.
-- **Correction to an earlier wrong claim**: saves DO exist — `C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\savegames\2608e479-f0e9-4044-96e2-4f7526bdf03c\46\` (`1.save,2.save,3.save,5.save,6.save,7.save`, 2014–2022). These are READ-ONLY: never modify. If a load/continue option exists, use it; do NOT start a new game (autosave could overwrite an existing save).
-- **Fallback per goal's stop rule**: asked the user (who is at the machine) to click STORY → Continue, walk + look ~10 s in a 3D scene, then report done. Camera motion is required because it changes the view matrix in the CB dumps (the matrix evidence we need for stage 2b). Game left running on the menu for the user's click; proxy log rotated to `logs/proxy_run3_menu.log` before the ask.
-
-### 2026-12-06 (session 6) — smoketest swapchain failure root-caused; shim added; SMOKE TEST PASS
-
-- **Symptom:** offline smoketest reported `factory->CreateSwapChain hr=0x80004005` (E_FAIL), while the slot-15 probe (`CreateSwapChainForHwnd`) on the *same* device+HWND succeeded (`hr=0`).
-- **Evidence chain (verified, not assumed):**
-  - `proxy.log` had exactly ONE `hook CreateSwapChain slot=10` line (no double-hook), and the thunk logged the desc byte-perfect: 60 bytes with format `28` (`R8G8B8A8_UNORM`) at offset 24.
-  - Re-read `hook_slot`: it saves `old=*slot_addr` *before* overwriting and guards `old==new_fn`; correct.
-  - The smoketest calls vtable slots through `extern "system"` transmuted pointers, and slot 15 succeeded via that same mechanism ⇒ calling convention is NOT the cause, and proxy→DXVK forwarding works (QI succeeded, `D3D11SwapChain` constructed).
-  - DXVK 3.2 `dxgi_factory.cpp` does `desc.Format = pDesc->BufferDesc.Format` — a direct copy that cannot yield 0. ⇒ the shipped **x32 binary diverges from the tagged source**. Confirmed: DXVK 3.2 x32's legacy `IDXGIFactory::CreateSwapChain` (vtable slot 10) reaches `D3D11SwapChain` with **Format 0**.
-- **Fix (Option B — API-level shim, `taaproxy/src/lib.rs`):** `thunk_create_swapchain` no longer forwards to the broken legacy fn. It reads the legacy `DXGI_SWAP_CHAIN_DESC` into `LegacySwapChainDesc`, builds `Desc1`+`DescFs` mirroring DXVK's own conversion semantics, reads the factory's **genuine slot 15** fresh from the object's vtable (slot 15 is never hooked), and calls it. The game still gets a real DXGI swapchain through the real DXGI→Vulkan path — no rendering trick, consistent with the "real TAA only" constraint.
-  - Conversion: DESC1 `scaling=STRETCH`, `stereo=0`, `alpha_mode=IGNORE`, `flags=0`; format / swap_effect / buffer_usage / buffer_count / sample_count / sample_quality mirrored from legacy. DESCFs from refresh rate / scanline / scaling / windowed. HWND from `output_window`. Legacy `sizeof=60` (matches the dumped bytes).
-  - Compile fix needed: the vtable had to be read as `*mut *mut *mut c_void` before slot indexing (`c_void` has no `is_null`/`.add` at that level).
-- **Smoketest also changed:** it now releases the slot-15 probe swapchain (`IUnknown::Release`, vtable slot 2) before calling slot 10, so the two creations don't contend for one HWND.
-- **Result: `SMOKE TEST PASS`.** slot10 `hr=0x0`, `sc1` created, `Present#1`/`Present#2` `hr=0x0`, second swapchain `hr=0x0` with identical vtable; `proxy.log` shows `hook CreateSwapChain` + `hook Present` + `present #1/#2/#3`.
-- **Correction to the session-5 plan (important):** FC3 does **not** create its swapchain through factory slot 10. It calls the **`D3D11CreateDeviceAndSwapChain`** export — proven by the session-3 in-game AV that occurred inside that forwarder. That export is forwarded separately and hooks `Present` on its own at `lib.rs:779` (`install_swapchain_hooks`, guarded by `SC_HOOKED`). So the broken slot 10 was an **offline-smoketest artifact, not a game blocker**; both creation paths are now hooked.
-- **Watch item:** `Present#3 hr=0x80004005` on the *second* swapchain of the same HWND while `sc1` was still alive — DXVK appears to allow only one presenting flip-model chain per HWND. Irrelevant for FC3 (single swapchain), but worth watching if FC3 recreates its chain on resize/alt-tab without releasing the old one. Look for repeated `factory CreateSwapChain` lines in the in-game log.
-- Cosmetic: `CreateScFn` and `ORIG_CREATE_SC` are now unused by the shim (kept for documentation); the build emits two benign warnings.
-- **Deployed** the rebuilt proxy (md5 `6a1636d1e623c0a6612dface385dee65`) to game `bin/d3d11.dll` + `bin/dxgi.dll`, replacing the previous proxy copies (both were files *we* added, not original game files). `dxvk_d3d11.dll` / `dxvk_dxgi.dll` untouched. Game was closed before and after; no game run was performed for this deploy.
-
-### 2026-12-06 (session 7) — stage-3 HLSL written; offline compile harness PASSES 4/4
-
-**Decision changed from the session-6 plan:** shaders are compiled **offline** and embedded with
-`include_bytes!`, *not* compiled at runtime via `SysWOW64\d3dcompiler_47.dll`. Reasons: the game
-never loads the compiler DLL (one less x86 FFI risk in the shipping path, and the x86 calling
-convention of `D3DCompile` is the thing that was ambiguous), and the list of files added to the
-game's `bin/` stays short. DXBC bytecode is architecture-neutral, so a blob compiled by an x64 host
-loads unchanged in the 32-bit device.
-
-- **`tools/taa_resolve.hlsl`** (~6.7 KB) — the real deliverable, genuine temporal accumulation with
-  genuine geometric reprojection (no screen-space blur / TAA-like fakery, per the user's constraint):
-  reproject the current pixel through `gInvViewProjCur` → world → `gViewProjPrev` → previous UV,
-  sample history, **3×3 AABB clamp of history against the current frame** (the ghosting killer),
-  relative-depth rejection `abs(prevDepth-depth)/max(depth,1e-6) > threshold`, then
-  `lerp(cur, clampedHist, gResolve.x)`. Cbuffer `TaaParams : register(b0)`; SRVs `t0` current,
-  `t1` history, `t2` depth (declared only when `DEPTH_REJECTION == 1`); entry points `MainVS`/`MainPS`.
-  - **Gotcha found while writing the fullscreen-triangle VS:** the classic
-    `float2 p = float2((id << 1) & 2, id & 2)` bit-trick does *not* give uv in [0,1] — visible clip
-    space maps p∈[0.5,1.5], so uv lands in [0.25,0.75]. The harness shader instead uses an explicit
-    oversized triangle (`vid==1 ? 3 : -1`, `vid==0 ? 1 : -3`), which is clockwise in screen space
-    (front-facing under D3D's convention); the proxy must still set cull mode NONE when drawing.
-  - **Jitter sign convention** (recorded in the shader comments so stage 2b matches): jitter is
-    **ADDED** by the projection matrix, so a static world point lands at `base + J` pixels; therefore
-    `prevUv = uv + (J_prev - J_cur) * gInvRes.xy` in the depth-unavailable fallback.
-  - Depth rejection is a **compile-time permutation** (`DEPTH_REJECTION` 0/1 via `D3D_SHADER_MACRO`)
-    because it is still unknown whether FC3's depth-stencil view is SRV-readable. The `=0` variant
-    does not declare `t2` at all, so the proxy must not bind it in that case.
-- **`tools/compile_hlsl.rs`** — offline compile harness, deliberately built for the **native x64 host**
-  (`rustc --edition 2021 tools/compile_hlsl.rs -o tools/compile_hlsl.exe`, no `--target i686`), loading
-  `System32\d3dcompiler_47.dll`. Compiles `MainVS`→`vs_5_0` and `MainPS`→`ps_5_0` for both macro
-  variants, writes `tools/shaders/taa_{vs,ps}_{depth,nodepth}.cso`, re-reads each file and verifies the
-  `DXBC` magic, exits 0 only at 4/4. Run: `./tools/compile_hlsl.exe tools/taa_resolve.hlsl tools/shaders`.
-- **Blocker resolved — `D3DERR_INVALIDCALL` (0x8876086c) from every `D3DCompile` call.** Root cause:
-  the entry-point and target-profile arguments were passed as **non-NUL-terminated** byte literals
-  (`b"MainVS"` instead of `b"MainVS\0"`), so the compiler read past the end of the literal hunting for
-  the terminator and rejected the call. Fixed by NUL-terminating both.
-  - How it was isolated: a temporary probe swept 7 argument combinations through `D3DCompile` *and*
-    `D3DCompileFromFile` (a 9-parameter signature sharing no buffers with `D3DCompile`). **All 9 failed
-    identically**, which ruled out argument marshalling and pointed at the string literals. A second
-    probe that passed properly-terminated literals got `hr=0` immediately. Probes deleted after use.
-  - **Side finding, now settled:** the x86 export epilogues are `ret 44` (`D3DCompile`) and `ret 56`
-    (`D3DCompile2`), i.e. 11 and 14 parameters — the *full documented* signatures including
-    `ppErrorMsgs`. The earlier "documented 10 params, so one arg wider" reading was simply a
-    miscount; the `ret`-scan was right all along. `D3DWriteBlobToFile`'s filename argument really is
-    UTF-16 (`pcwszFileName`), now confirmed empirically by the DXBC magic on the written files.
-- **Result: `HARNESS PASS: 4/4`** — `taa_vs_depth.cso` 728 B, `taa_ps_depth.cso` 3624 B,
-  `taa_vs_nodepth.cso` 728 B, `taa_ps_nodepth.cso` 2588 B, all DXBC-magic-verified.
-- **DXVK HUD overlay (user request) was already in place** from session 3 — `dxvk.conf` with
-  `dxvk.hud = fps,frametimes,gpuload,drawcalls,memory,devinfo`, verified working in-game via
-  `evidence/dxvk_hud_check2.png`. No change needed.
-
-### Next
-- **Proxy plumbing (offline):** add a TAA module to `taaproxy` — `include_bytes!` the four `.cso` blobs,
-  create the offscreen render target + history texture sized from the back buffer, run the resolve from
-  `thunk_present` (`taaproxy/src/lib.rs:517`) before forwarding to `ORIG_PRESENT`, gated on `FC3_TAA=1`
-  (default OFF so the working game is never broken). One offscreen texture suffices — render the resolve
-  into it, then `CopyResource` offscreen → back buffer; it doubles as next frame's history, no ping-pong.
-  Rebuild i686 and confirm the smoketest **still passes with TAA off**.
-- **Gameplay run (needs the user):** input automation is a dead end (session 5), so the user clicks STORY → Continue, walks/looks ~10 s in a 3D scene, then I capture a screenshot and kill the game. Camera motion is required — it is what changes the view matrix in the CB dumps. The STORY→Continue ask is already outstanding; do not re-ask every turn. Also extends the `OMSetRenderTargets` hook (slot 33) to log the DSV format/dimensions, which decides whether depth-based reprojection is possible at all.
-- Stage 2b: sub-pixel Halton jitter injected into the projection-matrix translate, once the matrices are found in the CB dumps (fallbacks if they stay clean: blind CB `0`, `CopySubresourceRegion`/`UpdateSubresource` hooks).
-- Evidence: baseline vs TAA-on same-scene screenshots → `evidence\`; append results here; then user sign-off.
-
-## Session 8 — Stage 3b plumbing works offline; the stdcall arity bug class
-
-**Status: the TAA resolve pass now runs end-to-end in the smoketest.** `FC3_TAA=1` completes 3 present
-calls with exit 0 and logs `resolve #1..#3`, with `history_w` advancing `0 -> 0.9 -> 0.9` (accumulation
-state genuinely progressing). Gate run (`FC3_TAA` unset) still emits exactly one line —
-`resolve pass disabled (default)` — and exits 0, so the working game path is untouched.
-
-### The bug that caused the segfault: wrong argument counts on x86 stdcall
-
-The resolve draw path segfaulted (exit 139) as soon as it ran. The cause was **not** rendering state —
-it was a class of signature bugs. Several `extern "system"` function-pointer types declared the wrong
-*number* of parameters. On i686 `__stdcall` the **callee** pops the argument stack, so when our caller
-pushes N args and the real function only cleans N-1, `esp` is left 4 bytes off after the call returns and
-every subsequent stack access is misaligned — a silent crash well after the offending call.
-
-The mistake was writing these signatures from memory instead of reading them out of the SDK. Four were wrong:
-
-| Function | We declared | Real arity | Symptom |
-| --- | --- | --- | --- |
-| `ID3D11DeviceContext::Map` | 7 | **6** | crash right after the CB map — the original exit 139 |
-| `PSSetShaderResources` / `PSGetShaderResources` | 5 | **4** | same class; three call sites |
-| `OMSetRenderTargetsAndUnorderedAccessViews` | 7 | **8** | stack corruption for any caller |
-| `VSGetShader` / `PSGetShader` | 3 | **4** | crash inside `save_state`, found after the first three were fixed |
-
-A fifth, unrelated bug fell out of the same audit: `MAP_WRITE_DISCARD` was defined as `3`, which is
-`D3D11_MAP_READ_WRITE`. The real `WRITE_DISCARD` is **4**. The constant's *name* was right, its *value*
-was wrong, so nothing looked amiss in review.
-
-`PSSetShaderResources` and `PSGetShader` are the two that are easy to misremember, because both have a
-class-instance out-parameter (`ppClassInstances`, `pNumClassInstances`) that "looks optional" — it is
-nevertheless a real argument the callee pops.
-
-### How it was settled, and the rule this produced
-
-Reasoning about the signatures had already produced several wrong hypotheses. What worked was extracting
-the arity table straight out of the SDK header rather than reading the declarations by eye — the
-`#define ID3D11DeviceContext_Foo(This, ...)` macros near the end of `d3d11.h` list each method's exact
-argument list with no SAL annotations to trip over, and counting top-level commas gives the parameter
-count directly. That table is now the authority; the earlier hand-written one was not.
-
-Two notes for whoever reads this next: a naive comma-split of the *declaration* text gives wrong counts
-for `PSSetShaderResources` and friends, because `_In_range_(0, MACRO)` annotations contain commas. And
-the Rust compiler caught one call site I had missed by hand (`restore_state`) — let it, rather than
-auditing by eye.
-
-**Rule: never hand-write a COM signature or enum value in this project again. Read the count out of
-`#define ID3D11DeviceContext_*` in the SDK header, and check enum values against the SDK too.** Every
-mysterious failure in this project so far has been a hand-written constant or signature that looked
-right.
-
-### Also landed this session (real fixes, not crash-related)
-
-- `save_state` was calling `VSSetConstantBuffers` (slot 7) where it meant `VSGetConstantBuffers`
-  (slot 72) — it was *binding* 16 CBVs over the game's vertex shader every frame, then re-binding nulls.
-- Added scissor-rect save/restore/reset. The game can leave a sub-rect scissor bound, which would clip
-  the resolve; a full-screen scissor is now set alongside the viewport.
-- Constant-buffer get/set counts dropped from 16 to `CB_SLOTS = 14`. 16 exceeds
-  `D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT` and ran off the end of the driver's array.
-- `[trace]` logging in `on_present`, gated on frame < 3. Kept — it is what localised the fault to
-  `save_state` once the earlier crash was fixed.
-
-Arity was then verified correct for everything else in use (`Unmap` 3, `OMSetRenderTargets` 4,
-`OMGetRenderTargets` 4, `OMSetBlendState`/`OMGetBlendState` 4, `OMSetDepthStencilState`/
-`OMGetDepthStencilState` 3, `RSGetState` 2, `RSSetViewports`/`RSGetViewports`/
-`RSSetScissorRects`/`RSGetScissorRects` 3, `UpdateSubresource` 7, `CopyResource` 3, `Draw` 3,
-`IAGetPrimitiveTopology` 2, all CB set/get 4, `PSSetSamplers`/`PSGetSamplers` 4).
-
-### Next
-- Deploy the fixed proxy to the game's `bin/` (only our own `d3d11.dll`/`dxgi.dll`).
-- The smoketest binds no depth-stencil view, so it exercises the **nodepth** variant only; the depth
-  path stays untested offline until a DSV-backed case is added.
-- Stage 2b (jitter) is still the gate on TAA actually *doing* anything: without sub-pixel jitter every
-  frame samples identical positions and accumulation just blurs. Needs the CB dumps from a gameplay run.
-- Gameplay run still needs the user to click STORY → Continue (input automation is a dead end, session
-  5). Ask is outstanding; do not re-ask every turn.
-
-### Deploy (session 8)
-Replaced the game's `bin\d3d11.dll` and `bin\dxgi.dll` with the stage-3b proxy (287744 B, i686,
-crt-static). Previous copies saved to `C:\vibedev\fc3_taa\bin_backup_d3d11.dll` and
-`bin_backup_dxgi.dll` for rollback. `FC3_TAA` is unset by default, so the resolve pass stays disabled
-and the game's render path is byte-for-byte the behaviour verified in session 7 — the new code is only
-reached when `FC3_TAA=1` is set in the launching environment.
-
-**Not yet boot-verified in-game.** The game was left closed per the user's instruction to avoid GPU
-contention with llama.cpp. The same DLL is exercised through DXVK by the smoketest on both the gated
-and enabled paths, and the next step needs the user anyway (STORY → Continue), so a standalone boot
-check would spend GPU time for no extra information — it will be folded into the gameplay run.
-`dxvk.conf` stays at `C:\vibedev\fc3_taa\dxvk.conf`, loaded via `DXVK_CONFIG_FILE`; it is deliberately
-not copied into `bin\`.
 ---
 
-## Session 9 — the segfault was a stale DLL, not the code
+## Durable rules
 
-### The anomaly that could not be true
+These outlive the sessions that produced them. Every one came from a real failure.
 
-A three-frame smoketest run segfaulted (exit 139) inside `save_state`, with `proxy.log` always ending
-at `taa: [save] vs_get_cb` and `vs_get_cb.ret` never appearing. Three separate observations were
-mutually impossible:
+- **Never hand-write a COM signature or enum value.** Read the arity out of the
+  `#define ID3D11DeviceContext_*` macros near the end of `d3d11.h` and count
+  top-level commas; check enum values against the SDK too. Every mysterious failure in
+  this project was a hand-written constant or signature that looked right. Two traps:
+  a naive comma-split of the *declaration* text gives wrong counts for
+  `PSSetShaderResources` and friends (SAL annotations contain commas), and let the Rust
+  compiler catch the call site you missed by eye.
+- **Always build clean, and never deploy one build under only some of the names it
+  loads as.** A stale artifact invalidates every conclusion drawn from it.
+- **When a statistic looks like a clean fraction, suspect the statistic before the
+  renderer.** (The "quarter coverage" bug was a divisor, not rasterisation.)
+- **A convention question about a normalized range is settled at the endpoint where the
+  two conventions disagree, not where they agree.** For depth that is `depth=0`.
+- **A round-trip check alone can never catch a convention error**, because a consistent
+  wrong pair is self-consistent. Encode the conversion on both sides and the errors
+  cancel.
+- **When a resource reads as a constant, check whether anything ever writes it before
+  checking whether the view is correct.** An empty buffer and a broken view look
+  identical from the consumer side.
+- **Any accumulation test needs camera motion or an injected marker.** With a static
+  camera the previous frame is nearly identical to the current one, so the test looks
+  the same whether accumulation works or not.
+- **A guard that rejects must still be reached through the cheap path.** Putting a full
+  decode before a dedup check cost 7x framerate.
+- **Any diagnostic that is supposed to be a control has to actually disable the thing it
+  controls.** A `Jit=0` run that still told the shader to un-invert an offset was not a
+  control, so it was useless as a reference.
+- **A vacuous pass is worse than a failure.** Count what you tested; refuse to pass on
+  zero payloads.
+- **Do not judge payload identity from a tail; compute it.**
+- **A bounded window has to be bounded by something that cannot stall.** A window bounded
+  by a counter that the same defect stalls is not bounded.
+- **When a run goes silent, check whether the game is actually still rendering** (two
+  screenshots three seconds apart is cheap and decisive). A silent log from a hung
+  process is not evidence about anything.
+- **`present #` is logged only every 120th present.** Spacing between those lines is 120x
+  the real frame interval; an FPS estimate built from them can be wrong by two orders of
+  magnitude.
+- **Injected keypresses do not register with `GetAsyncKeyState`.** F9 (resolve toggle)
+  and F10 (dump gate) must be pressed for real. SendInput works for the game's own menu
+  path but not for these polls.
+- **Look before concluding.** Several wrong conclusions came from reading a log instead
+  of the screenshot in front of it.
+- **Never click NEW GAME.** It is visible on the save menu and the Chapter 9 autosave is
+  real. Saves are read-only.
 
-1. `params uploaded, saving state` was logged, and the very next statement logs `vtdump-begin` — a
-   string `grep -ac` proved was present in the deployed `d3d11.dll`. Yet no `vtdump-begin` line.
-2. With `FC3_TAA_NOSTATE=1`, `save_state` is never called — yet all thirteen `[save]` markers still
-   printed, including `vs_get_cb`, whose body was commented out.
-3. `eprintln!` produced zero DLL output in a process whose `log()` demonstrably worked.
-
-Ruled out by measurement, not reasoning: the 20000-line log budget (only 67 lines written), log
-filtering, path/permission issues, stack overflow (`SavedState` is ~450 B and fully touched by
-`default()`), and multiple call sites (exactly one `on_present`, one `save_state`, two
-`restore_state`, confirmed by grepping all of `taaproxy/src/`).
-
-### Root cause: two DLL instances, only one of them current
-
-The crate ships as **both** `d3d11.dll` and `dxgi.dll`. Windows loads them as two independent modules,
-each with its own statics, each running the full hook chain, and **both writing to the same hardcoded
-log path**. The `dxgi.dll` copy had been left at the 19:19 build while `d3d11.dll` was rebuilt at
-21:31. Proof:
-
-```
-d3d11.dll: vtdump-begin=2  FC3_TAA_NOSTATE=1  'save_state skipped'=1
-dxgi.dll:  vtdump-begin=0  FC3_TAA_NOSTATE=0  'save_state skipped'=0
-```
-
-The instance that owns the `Present` hook — and therefore `on_present`, `save_state`, and the whole
-resolve path — is the **`dxgi.dll`** one. Every edit made to `d3d11.dll` that session was inert, which
-is why the log tail, the missing markers, and the silent stderr all agreed on a build that was not
-running. The `log()` output is now tagged with the emitting module (`[d3d11.dll]` / `[dxgi.dll]`) so
-interleaving stays attributable.
-
-**Decisive test:** the same binary deployed under *both* names, md5s verified equal → `exit=0`,
-`vs_get_cb.ret` present on all three frames, `SMOKE TEST PASS`. The crash is gone.
-
-Slot 72 (`VSGetConstantBuffers`) was never the fault — it has been re-enabled and all three frames now
-complete it. Because the stale binary masked several fixes at once, the crash cannot be attributed to
-one specific change; per the stop-when-solved rule that question is closed rather than reopened.
-
-### Architecture note (verified, not assumed)
-
-The two instances split the work and chain on the shared vtables:
-
-- **`d3d11.dll` instance** — context/device discovery hooks: `Map`, `Unmap`, `OMSetRenderTargets`,
-  `OMSetRTUAV`, `RSSetViewports`, `UpdateSubresource`, `PSSetConstantBuffers`,
-  `VSSetConstantBuffers`, `CreateTexture2D`.
-- **`dxgi.dll` instance** — `CreateSwapChain`, `Present`, its own `CreateTexture2D`, and the TAA
-  resolve path. It reaches the device via the swapchain's `GetDevice`.
-
-The second instance to hook a slot stores the *other* instance's thunk as `old`, so calls chain
-(dxgi thunk → d3d11 thunk → real DXVK). This works but is redundant, and any future change must be
-deployed to both names or the two will disagree.
-
-### Two side anomalies closed
-
-- `Present#3 hr=0x80004005` — DXVK rejecting a **second** swapchain on the same HWND
-  (`VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`). A smoketest artifact, not a proxy bug.
-- DXVK's `Cannot create texture: Format: 0 ... Usage: 0` rejection appears **twice in the control run
-  too** (`FC3_TAA=0`). Pre-existing and unrelated to the resolve pass; not ours to chase.
-
-### Also landed
-
-- `history_weight` pinned to `0.0` unconditionally. `TaaParams` still carries identity matrices and no
-  jitter, so 90% accumulation would smear without reprojection. Raise it only in stage 2b.
-- `AGENTS.md`: added an **always build clean** rule (force a fresh build, verify the deployed md5
-  changed, never deploy one build under only some of the names it loads as) plus the instance-tag rule.
-- Diagnostic-era workarounds removed: the slot-72 skip and the `FC3_TAA_NOSTATE` gate stay in the tree
-  but are no longer load-bearing; the `nostate()` bisection hook is retained for future runs.
-
-### Next
-
-1. `lib.rs` review in the user's priority order — unbounded diagnostic reads first (`hexn(..., 1024)`
-   in `thunk_unmap`, `hexn(..., 256)` in `thunk_update_subresource` read past real buffer size and can
-   fault in-game), then the `void`-vs-`HRESULT` signatures, `hook_slot` protection restore, hook guards
-   set only after verification, `LAST_DSV` cleared on null, `MAP_INFO` removal on `Unmap`.
-2. Release the `GetBuffer()` back-buffer reference on every path.
-3. `DIAG=vb` to settle the `Draw` vertex-count question, then the in-game evidence pair.
 ---
 
-## Session 10 — code-review fixes landed and gated (lib.rs + taa.rs)
+## Verified facts about the game
 
-Worked the user's own review lists in their stated order: bounded diagnostic reads and hook-install
-reliability first, then ABI correctness, then the back-buffer reference. Every item is in the tree and
-the build is gated by the offline smoketest.
+### The camera
 
-### P1 — diagnostic reads are bounded by real resource size (`lib.rs`)
+A per-frame **896-byte** constant buffer carries the camera. Floats 0–15 are
+**`P · R` stored without translation**; floats 152–155 are the position with `w = 1`;
+float 160 is a second copy of the position.
 
-Both dump sites read a fixed length regardless of the actual resource: `hexn(..., 1024)` after `Map`
-and `hexn(..., 256)` after `UpdateSubresource`. A D3D11 constant buffer is routinely smaller than
-1024 bytes, so the CB dump was the likeliest in-game access violation.
+Decoding `R_row0 = row0/m00`, `R_row1 = -row1/|m11|`, `R_row2 = -row3[:3]` gives rows
+orthonormal to 1e-8. The projection is recoverable per frame, not something to hardcode:
 
-Added `IID_ID3D11_BUFFER` (verified at `d3d11.h:15169`), a `BufferDesc` mirror (`ByteWidth` is the
-first field), `OBJ_BUF_GET_DESC = 10` (counted from `ID3D11BufferVtbl`, `d3d11.h:2464-2540` — counted,
-not remembered), a `RES_SIZE` cache behind `res_byte_width()`, and `subresource_byte_bound()` which
-derives a safe range from the description, box dimensions and row/depth pitch. Both sites now print
-`bytes={n}/{bound}`, and a resource whose bound is unknown is skipped once via `log_no_size_once()`.
+| quantity | value | meaning |
+|---|---|---|
+| `m00 = |row0.head|` | 1.5696854 | FOVx = 2·atan(1/m00) = **65.0°** |
+| `|m11| = |row1.head|` | 2.7905520 | `m11 = m00 × 1.777` (16/9, the aspect constant) |
+| `m22` | −1.000013 | far-plane limit; `m22 + 1 ≈ 1.3e-5` sits in a denominator |
+| `m23` | −0.100001 | `zn ≈ 0.1` |
+| `zf = m22·zn/(m22+1)` | ≈ 7993 | finite, and fragile — do not treat as exact |
 
-Deliberate choice: **no** `ByteWidth` fallback for the tightly-packed case. The user allowed "disable
-the dump until you can establish one", and a heuristic can still over-read. The CB path checks the size
-*before* spending `CB_DUMP_TOTAL`/`CB_DUMP_COUNT`, so a skip costs no budget.
+- **Forward is `−R_row2`.** The decoded row points backward. Rows 0 and 1 return `w = 0`
+  because they lie in the camera's image plane, where `w = −z_view = 0`.
+- **The sign of `m11` cancels algebraically** — it was listed as open for two sessions and
+  is not a question. `vp_prev` is built from the same decoded camera, so negating `m11` in
+  the unprojection is undone by the re-projection.
+- `vp*pos` must land on `(0, 0, m23, 0)`; measured to 1.6e-12 relative. The camera sits at
+  the origin of its own view space.
+- **The buffer the resolve publishes is the scene camera.** Changing `FOVScaleFactor` in
+  `GamerProfile.xml` from 100.1 to 0.9975 (≈73.15) moved the published projection from
+  `m00=0.804380` (102.4°) to `m00=1.307650` (74.8°); the ratio of measured to set FOV is
+  1.0230 and 1.0226 — a constant convention offset, not a coincidence. The 65.0°
+  projection did not move, so it is a fixed-FOV camera (culling, shadow or reflection).
+  **Camera selection was never the problem.**
+- `inv(VP)` must be built as `inv(V)·inv(P)`, not by cofactor inversion. `cond(VP) = 4.4e7`
+  because `zn=0.1` against `zf≈7993` spans world units of thousands against clip units of
+  ~1; in float32 the residual is 0.26 even for numpy's own inverse. Keep `inv(V)` and
+  `inv(P)` separate and compose inside the shader, where each intermediate stays bounded.
 
-### P2 — hook installation is verified before it is claimed (`lib.rs`)
+### Depth
 
-`hook_slot` now returns `bool`, restores the page protection on **every** exit path (including the
-`old == new_fn` "already hooked" early return, which returns `true` because the slot genuinely holds our
-thunk, so callers may still set their guard), and re-reads the slot after writing — rolling back to
-`old` if the write did not stick.
+- `D24_UNORM_S8_UINT` is **not** a shader-resource format, so probing it can never
+  succeed. The compatible SRV view of a typeless D24S8 buffer is
+  **`R24_UNORM_X8_TYPELESS` (46)**. FC3 creates its depth typeless (`fmt=44`,
+  `R24G8_TYPELESS`), so 46 is exactly right. A probe rejection at format 41
+  (`R32_FLOAT`, `hr=0x80070057` = `E_INVALIDARG`) is the probe working as designed.
+- Depth textures appear in creation order: 256×256 helper, **1280×720 (the real one)**,
+  1280×720 MSAA variant, 640×360 helper created **last**. A "most recent candidate wins"
+  rule lets the half-res helper displace the real one, so selection must be a preference.
+- **MSAA must be off.** With MSAA on the world renders into the *multisampled* depth, and
+  D3D11 cannot put an SRV on a multisampled resource, so the probe can only find the plain
+  buffer — which a post/UI pass clears and never writes into.
+- **The engine clears depth twice per frame**: clear, render scene, clear again. Every
+  present-time probe was reading the state *after* scene depth had been destroyed. The
+  pre-clear snapshot before the second clear holds structured scene depth
+  (`(160,166,245,82)`), and its inventory then matches ReShade's exactly.
+- **The depth convention is `[0,1]` and the shader is right.**
+  `z_view = -m23 / (depth + m22)` gives `0.1000003` at `depth=0` (the projection's own
+  near plane) and `7692` at `depth=1`. The `2d-1` variant maps `depth=0` to `-0.05`, which
+  is *in front of* the near plane — geometry that cannot exist. `depth=0.5` landing near
+  the near plane is correct: depth is non-linear, so half the 24-bit range covers only the
+  first few percent of world distance at `zn=0.1`.
+- The linearised depth view needs a tuned reference distance, `LINEAR_VIS_FAR = 200` world
+  units, not the far plane. At `zf≈7692` every surface in a typical scene collapses to
+  near-black. **A black linearised frame is not evidence of a broken depth read — check
+  where the camera is first.**
+- Rejection histogram in-world (camera stationary, 1280×720, buckets sum to exactly
+  921600): **57.8% accept, 41.2% sky** (`depth >= 1`, rejected by design), 1.0% depth
+  discontinuity, 0.03% prev clip W, 0% out-of-bounds, 0% reconstruction failure. The
+  histogram only means something on a frame the camera is actually rendering the world;
+  menu/loading frames read 100% sky.
+- The depth test was never truly temporal: `gDepthTex` is the *current* frame's depth, so
+  the 1% discontinuity is a local depth-gradient measure, not a current-vs-history
+  comparison.
 
-Callers set their guard only after verified success: `FACTORY_HOOKED`, `CTX_HOOKED`, `DEV_HOOKED` and
-`SC_HOOKED` went from store-before to load-then-store-after; `install_context_hooks` and
-`install_swapchain_hooks` return `bool` and use `ok &= hook_slot(..)` without short-circuit, so every
-slot is still attempted. `adopt_swapchain` stores `SC_VTABLE` only once the `Present` hook verified.
+### D3D11 / DXGI constants that were wrong once and are right now
 
-### P3 — ABI correctness and tracking hygiene (`lib.rs`)
+| constant | wrong value | correct |
+|---|---|---|
+| `ID3D11DeviceContext::Map` arity | 7 | **6** |
+| `PSSetShaderResources` / `PSGetShaderResources` arity | 5 | **4** |
+| `OMSetRenderTargetsAndUnorderedAccessViews` arity | 7 | **8** |
+| `VSGetShader` / `PSGetShader` arity | 3 | **4** |
+| `MAP_WRITE_DISCARD` | 3 (that is `READ_WRITE`) | **4** |
+| `D3D11_MAP_WRITE_NO_OVERWRITE` | 8 | **5** |
+| `D3D11_MAP_FLAG_DO_NOT_WAIT` | 1 | **0x100000** (a flag, OR'd in — mask it off before comparing the type) |
+| `DXGI_USAGE_RENDER_TARGET_OUTPUT` | 0x2 (not a usage bit at all) | **0x20** |
+| `D3D11CreateDevice` DriverType | 2 (REFERENCE) | **1 = HARDWARE** |
+| `CopyResource` return | `HRESULT` | **`void`** |
+| `ClearRenderTargetView` return | `HRESULT` | **`void`** |
 
-Return types were checked against the local SDK header
-(`/c/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um/d3d11.h`), not from memory:
-`Map` returns `HRESULT` (8693); `Unmap` (8707), `PSSetConstantBuffers` (8715), `OMSetRenderTargets`
-(8878), `OMSetRenderTargetsAndUnorderedAccessViews` (8888), `RSSetViewports` (8978) and
-`UpdateSubresource` (9022) all return **void**. My earlier assumption that `Unmap` returns `HRESULT` was
-wrong; the user was right. All seven thunks now return `()`, `thunk_map` keeps `HRESULT`. Grepped first:
-all seven are used only as vtable function pointers (`thunk_x as *mut c_void`), so no call site consumed
-a return value.
+`Unmap`, `PSSetConstantBuffers`, `OMSetRenderTargets`,
+`OMSetRenderTargetsAndUnorderedAccessViews`, `RSSetViewports` and `UpdateSubresource` all
+return **void**; `Map` returns `HRESULT`. Verified against SDK 10.0.26100.0.
 
-- `thunk_omset_rt_uav` stores `LAST_DSV` unconditionally, matching `thunk_omset_rt`; the log stays
-  conditional so a null DSV no longer leaves a stale depth view reported.
-- `thunk_unmap` uses `.remove()` instead of `.get().copied()` — `MAP_INFO` was growing forever and
-  keeping pointers into an unmapped buffer.
+**Vtable numbering is derived, not guessed.** `ID3D11DeviceContext` is `IUnknown`
+(slots 0–2) plus `ID3D11DeviceChild` (`GetDevice`=3 … `SetPrivateDataInterface`=6) plus its
+own methods, so **`slot = 7 + position`**. There is no `ID3D10Device` in the vtable.
+Verified slots: `ClearDepthStencilView`=**53**, `ID3D11View::GetResource`=**7**,
+`ID3D11Texture2D::GetDesc`=**10**, `OMGetRenderTargets`=**89** (guessing from
+`OMSetRenderTargets`-adjacent numbering gives 39 and a wrong pointer read),
+`CopyResource`=47, `ClearRenderTargetView`=50, `GSSetShader`=23, `HSSetShader`=60,
+`DSSetShader`=64, `GSGetShader`=82, `HSGetShader`=98, `DSGetShader`=102,
+`SOGetTargets`=93.
 
-### P3(d) — factory fallback goes through QueryInterface (`lib.rs`)
+Naming trap: `CTX_OM_DS`=36 / `CTX_OM_GET_DS`=92 are the *depth-stencil state*, while
+`CTX_DS_SHADER`=64 is the *domain shader*.
 
-The legacy `CreateSwapChain` fallback read slot 15 straight off the factory vtable, assuming the object
-exposes `IDXGIFactory2` there. It now `QI`s for `IDXGIFactory2`, returns `E_NOINTERFACE` if that fails,
-calls slot 15 on the QI'd pointer, and releases it on every exit path.
+Other verified identities:
+`IID_IDXGIFactory = {7b7166ec-21c7-44ae-b21a-c9ae321ae369}`,
+`IID_IDXGIFactory1 = {770aae78-f26f-4dba-a829-253c83d1b387}`,
+`IID_IDXGIFactory2 = {50c83a1c-e072-4c48-87b0-3630fa36a6d0}` (verified from two
+independent sources; it is not the GUID one guesses from memory). Factory slot
+15 = `CreateSwapChainForHwnd`.
 
-`IID_IDXGIFactory2 = 50c83a1c-e072-4c48-87b0-3630fa36a6d0` was verified from **two** independent sources
-(mingw-w64 `dxgi1_2.h` `DEFINE_GUID`, wine `dxgi1_2.idl:294`) — worth having checked, it is not the GUID
-one guesses from memory. Slot 15 = `CreateSwapChainForHwnd` confirmed three ways (mingw vtable member
-order, the winapi `IDXGIFactory2Vtbl` docs page the user linked, and the wine IDL). The user's full
-25-row vtable matches.
+The local SDK has **no** `um/dxgi.h` — only `shared/dxgi.h`, which stops at
+`IDXGIFactory1`. mingw-w64 and wine headers are the fallback for DXGI 1.2+.
 
-The fallback stays live: the legacy call genuinely fails offline (`legacy-orig hr=0x80004005`).
+`DXGI_MODE_DESC` field order is Width, Height, RefreshRate, **Format, ScanlineOrdering,
+Scaling** — Format comes fourth, not last.
 
-Header sourcing note: the local SDK has **no** `um/dxgi.h` — only `shared/dxgi.h`, which stops at
-`IDXGIFactory1`. That is why mingw-w64 and wine headers were fetched into `/tmp`
-(`dxgi.h`, `dxgi1_2.h`, `dxgi1_3.h`, `dxgi.idl`, `dxgi1_2.idl`). They are still there.
+---
 
-### Back-buffer reference release (`taa.rs`)
+## Dead ends — do not redo
 
-The review said "~10 unreleased `GetBuffer()` results". Counting the call sites, there is exactly **one**
-(`taa.rs`, `SC_GET_BUFFER`, index 0). The earlier figure was wrong and is corrected here rather than
-"fixed" against a phantom.
-
-Implemented as an RAII `OwnedRef` guard rather than manual releases: `on_present` has early returns at
-the MSAA, zero-dimension, shader-missing and resource-missing checks, so per-path release would be easy
-to get wrong in either direction, and an over-release underflows the refcount. The guard makes "once, on
-every path" structural and holds the reference until the function returns, which is what the copies that
-read and write the surface need.
-
-### Gate result
-
-Clean rebuild (`RUSTFLAGS="-C target-feature=+crt-static"`, `i686-pc-windows-msvc`), deployed to
-**both** names, all three md5s `9258c91d11add93cdca0bb3335745273` — distinct from the previous
-`f0d41c7a…` pair, so nothing stale was tested.
-
-`FC3_TAA=1 FC3_TAA_DIAG=const ./smoketest.exe` → `exit=0`,
-`SMOKE TEST PASS: full proxy -> DXVK -> Vulkan chain works, factory->CreateSwapChain->Present hook chain
-verified`, three Presents, `history_w=0` on all three, `CreateSamplerState hr=0x00000000`.
-
-Two findings worth recording:
-
-1. **The QI path is exercised offline.** `legacy-orig hr=0x80004005; falling back to slot15` followed by
-   `factory2.CreateSwapChainForHwnd hr=0x0` appears twice in the log. The IID and slot 15 are therefore
-   verified against DXVK 3.2 x32 without needing the game.
-2. **The bounded-read path is not exercised offline.** `const` mode binds no constant buffer and the
-   smoketest issues no `UpdateSubresource`, so no `bytes=`/`bound` line appears. Those fixes remain
-   unverified at runtime until an in-game run with readback dumps.
-
-### Still unverified at runtime
-
-The history-init `OMSetRenderTargets` DSV/RTV argument-order fix, `GetVbFn` taking `NumBuffers` by value
-(`d3d11.h:9319`), the staging `CPU_ACCESS_READ` retry in `ensure_staging`, all of P1, and the `OwnedRef`
-release. The gate passing shows the resolve still completes without a fault — a refcount underflow would
-likely have crashed — but that is not proof the release is correct.
-
-### Next
-
-1. `DIAG=vb` to settle the `Draw` vertex-count question (`f_draw(ctx, 0, 0)` draws nothing; whether the
-   second argument is a vertex count or a base-vertex offset under DXVK settles by run, not by the SDK).
-2. Remaining `taa.rs` review items: 8 RTVs not 2; 16 viewports/scissors not 2; VB slot 0 save/restore;
-   other shader stages preserved; depth replacement/resize (separate availability from validity, and the
-   30-present fallback must not permanently disable discovery); add `R24_UNORM_X8_TYPELESS` (46);
-   `ensure_history()` resetting `HIST_INDEX`.
-3. In-game evidence pair, then commit (42 files staged, zero commits on `master`).
-
-## Session 11 — the black frame was `Draw(0,0)`, and the "quarter coverage" was my own divisor
-
-### The root cause: the vertex count was never set
-
-`ID3D11DeviceContext::Draw` takes `(VertexCount, StartVertexLocation)`. The resolve was calling
-`f_draw(ctx, 0, 0)` — so zero vertices were requested and **nothing was ever drawn**. The fullscreen
-triangle was perfect in every state readback (viewport, scissor, IL, VB, VS, PS all verified "matches")
-while the draw painted nothing and DXVK logged no error, because requesting zero vertices is not an error.
-
-`DrawFn` was declared correctly all along (`taa.rs:451`, `fn(*mut c_void, u32, u32)`). The signature was
-never the problem.
-
-An earlier session misread this. It passed `(0, 3)`, saw `SV_VertexID` come back as 3, 4, 5, and concluded
-"the second argument is not a vertex count — DXVK adds it to the index." That observation is **ordinary,
-correct D3D11 behaviour**: `BaseVertexLocation` is *added* to the vertex index. It was evidence the second
-argument works as documented, not an anomaly. The real bug was that the count stayed 0 in both variants,
-so both drew nothing.
-
-Fixed with `const RESOLVE_VERT_COUNT: u32 = 3;` (`taa.rs:451`) and `f_draw(ctx, RESOLVE_VERT_COUNT, 0)`.
-The trace line now logs `VertexCount=… StartVertexLocation=0` so this cannot silently regress.
-
-### The green was ours, not a mystery colour
-
-`taa.rs` ~2068 does `if mode == "const" || mode == "vb" { ClearRenderTargetView(render_rtv, [0,1,0,1]) }`
-deliberately, so that two colours separate "clear works, draw doesn't" from "RT binding is broken". That
-is what made the surviving symptom legible:
-
-| build | `back` / `resolved` |
+| lead | verdict |
 |---|---|
-| `Draw(0,0)` | `mean=(0,63,0,63)` — green only (the clear) |
-| `Draw(3,0)` | `mean=(255,0,255,255)` — magenta |
-
-Green = our clear painted, our draw silent. Magenta = our draw writes.
-
-### The "quarter coverage" anomaly was a logging bug, not a rendering bug
-
-With the draw fixed, `mean` was exactly `max / 4` — 25% of pixels painted, 75% black. That looked like
-rasteriser scissor or a copy/stride problem, and the state getters said viewport and scissor were both
-full-screen, which contradicted it.
-
-So `readback_stats` was extended to report pixel geometry instead of only colour statistics:
-`painted=N/total (%)`, `bbox=rows a..=b cols c..=d`, and a `quads=TL: TR: BL: BR:` histogram. That
-distinguishes one quadrant (rasteriser) from a band (copy/stride) from scattered (geometry) — and it
-answered the question immediately:
-
-```
-painted=307200/307200 (100.0%) bbox=rows 0..=479 cols 0..=639
-quads=TL:76800 TR:76800 BL:76800 BR:76800
-```
-
-**Coverage was always 100%.** The quarter was the divisor: `sum[lane]` accumulates one byte per *pixel*
-for that lane, but `count` was `w*h*4` — bytes across all four lanes, exactly 4× too large. Every mean
-printed as `max/4` regardless of coverage. The earlier "verification" of the mean arithmetic checked
-stride, pitch, rows and `chunks(pitch)` — all correct — and never checked the divisor. Lesson recorded:
-when a statistic looks like a clean fraction, suspect the statistic before the renderer.
-
-Fixed to `count = w*h`. After the fix, `mean == max == (255,0,255,255)` on every lane, on all three
-Presents, for both `back` and `resolved`.
-
-### Gate status on md5 `a5a9109cbcb1af6c2c6a75062897f18f`
-
-- `FC3_TAA=1 FC3_TAA_DIAG=vb FC3_TAA_RB=1 ./smoketest.exe` → `exit=0`; `back` and `resolved` both
-  fully magenta, 100% coverage, 3 Presents.
-- `FC3_TAA=1 FC3_TAA_DIAG=const ./smoketest.exe` → `exit=0` plus
-  `SMOKE TEST PASS: full proxy -> DXVK -> Vulkan chain works, factory->CreateSwapChain->Present hook chain verified`.
-
-Both copies deployed and md5-verified identical (previous build was `d6419cdd…`, before that `9258c91d…`).
-
-**The pure passthrough is verified.** That is the gate the user set before any temporal work: no motion
-vectors, no jitter, no history — just source in, resolved out. `history_weight` stays pinned to `0.0`.
-
-### Still unverified at runtime
-
-The history-init `OMSetRenderTargets` DSV/RTV argument-order fix, `GetVbFn` taking `NumBuffers` by value,
-the staging `CPU_ACCESS_READ` retry (the log shows `cpu=0x20000`, i.e. applied — a good sign, not a pass),
-all of P1 (bounded diagnostic reads — never exercised offline, because `const`/`vb` bind no constant
-buffer and the smoketest issues no `UpdateSubresource`), and the `OwnedRef` release.
-
-The QI fallback **is** exercised offline: `legacy-orig hr=0x80004005; falling back to slot15` then
-`factory2.CreateSwapChainForHwnd hr=0x0`, twice per run — so the `IDXGIFactory2` IID and slot 15 are
-verified against DXVK 3.2 x32 without the game.
-
-### Next
-
-1. Remaining `taa.rs` review items: 8 RTVs not 2; 16 viewports/scissors not 2; VB slot 0 save/restore
-   (`DIAG=vb` overwrites it); other shader stages preserved; depth replacement/resize (separate
-   availability from validity — `note_depth_texture` returns early once `DEPTH_MODE != 0`, and the
-   30-present fallback must not permanently disable discovery); add `R24_UNORM_X8_TYPELESS` (46);
-   `ensure_history()` resetting `HIST_INDEX`; `IAGetInputLayout` null second argument.
-2. In-game evidence pair (needs the user; deploy to `bin/` first), then commit.
-3. Stage 2b jitter only after the above — viewport-shift jitter via the float `TopLeftX/Y` of
-   `RSSetViewports` is the no-matrix fallback but can cause seams.
+| DXVK as a requirement | Never was one. Removed in session 48; it needed an API-level `CreateSwapChain` shim, its back buffers report `bind=0`, and its strictness shaped code the native chain does not need. |
+| `CreateSwapChain` factory slot 10 | Broken in DXVK 3.2 x32 (reaches `D3D11SwapChain` with Format 0), but FC3 builds its swapchain through `D3D11CreateDeviceAndSwapChain`, so it was an **offline-smoketest artifact, not a game blocker**. |
+| Dense bind-time CBREAD (`-CbRead 1 -CbCan 1`) | **Hangs the render thread.** `Map(READ)` on a staging buffer issued from inside a `SetConstantBuffers` hook is a blocking sync while the command list is still being recorded. It does not always deadlock (526 and 1348 reads completed before it did), so it is the worst kind of probe: usually works, occasionally freezes the game. Also unnecessary — the CPU-side camera is sufficient. |
+| Cheat Engine table `FarCry3_Screenshooting.CT` | Its AOBs target `FC3_d3d11.dll` and **are not present in this build** (0 hits for both full patterns; the 5-byte prefixes are abundant but followed by unrelated bytes). The table targets a different install. |
+| `vp_prev` does not carry the jitter its frame used | **Dead.** `take_for_present()` builds `cur = build_vp(cam, jitter_ndc(k))` and stores it as `CAM_PREV`; the patch sign (`row0[j] -= jx*r2[j]` → `ndc.x += jx`) agrees with `build_vp`'s `P[0][2] = -jx`. Both checked by hand against the buffer's actual `P*R` layout. |
+| `FC3_TAA_HISTCOPY` role separation | **Did not work.** The copy executes, the texture is created once, the SRV matches — so the RT-write→SRV-read transition hypothesis is dead too. Do not re-try it. |
+| "MSAA off makes depth readable" (session 33 addendum) | **Overstated and then disproven.** MSAA is confirmed off (`samples=1` on every depth-bound texture) and depth still reads cleared. The real cause was the double clear, found in session 34. |
+| "Camera acquisition stops after the loading phase" | **Disproven** (sessions 37–38). 153/153 consecutive `camframe` samples across eleven minutes of in-world rendering, zero gaps. The premise that motivated CBREAD does not hold. |
+| "The widest runtime FOV (102.4°) is the culling camera" | **Wrong** (session 42). The width was the player's own `FOVScaleFactor` setting. |
+| MAD A/B: "resolve ON changes the image ~8x more than OFF" | **Withdrawn** (session 47). The resolve costs ~10 fps, so the two arms span a different number of game frames; MAD measures capture cadence as much as image change. The regions also came from 1286×749 window captures against a 1280×720 pair. Do not re-run it as an A/B without first equalising frame rate and capture geometry. |
+| Session 38 gate 4 "round-trip stable to 0.000e+00" | **Vacuous.** Every accumulator starts at `0.0` and the loop body skips payloads under 624 bytes, so all payloads were skipped and the PASS was composed entirely of initial zeros. Gates 1–3 stand; gate 4 does not. |
+| `check_reproject.py` as engine-camera verification | It is partly self-consistent, not independent — reconstruction and projection share decoded assumptions, so a convention error in both cancels. Its PASS is a unit test. Provenance is the `FC3_TAA_CAMPROV` run. |
+| Ghidra static trace of the camera upload site | **Dead end.** Every D3D11 call is a COM vtable invocation; only `D3D11CreateDevice` and `CreateDXGIFactory1` are direct imports. The imported D3DX matrix functions have **0 code callers** — hot-path matrix math is inline/SSE or via pointers. |
+| 14 camera-discovery scanners | Removed once the decode was verified in-game (`find_camera.py`, `find_triple.py`, `scan_*.py`, `decode_camera.py`, `inspect_*.py`, `dump_*.py`, `join_*.py`). Mentions elsewhere are history, not live tools. Kept: `vtslot.py`, `sigcheck.py` (FFI guards), `check_vp.py`, `check_vp_inv.py`, `check_reproject.py`, `jitter_check.py` (verification gates). |
 
 ---
 
-## Session 12 — Priority 2: the resolve now preserves the *complete* game pipeline state
-
-### Why
-
-`save_state`/`restore_state` had been written against an assumption that Far Cry 3 binds only a
-little of the pipeline: two render targets, two viewports, two scissors, and nothing else. A proxy
-that promises not to disturb the host pipeline cannot rest on that assumption. Every slot the
-resolve touches and does not restore is a slot the game gets back wrong.
-
-### What changed in `taaproxy/src/taa.rs`
-
-**Render targets: 2 slots -> 8.** `RT_SLOTS = 8`. `OMGetRenderTargets` now asks for all eight, and
-`OMSetRenderTargets` restores all eight. Restoring a shorter array would have cleared whatever the
-game had bound above the last restored slot — silent corruption, not a crash, which is the worst
-kind.
-
-**Viewports and scissors: 2 -> 16 each.** `RS_SLOTS = 16`. The getters are passed 16 and the counts
-clamped with `.min(RS_SLOTS)`; the setters restore the full arrays. The D3D11 getters write
-`NumViewports`/`NumScissorRects` as *in/out* — the caller must supply the array capacity first,
-which is why 16 is passed in and clamped out rather than the other way round.
-
-**Vertex buffer slot 0: saved and restored.** `CTX_IA_GET_VB` (79) / `CTX_IA_SET_VB` (18), one
-buffer, stride and offset. This is the slot `DIAG=vb` overwrites, so in the diagnostic path the game
-previously got its vertex fetch back wrong.
-
-**Geometry / hull / domain shaders: unbound for the resolve, restored after.** The resolve binds only
-VS and PS. A tessellation or geometry stage the game left bound would *still execute* on our draw —
-the binding is stage state, not per-draw state. Slots derived from `um/d3d11.h` and cross-checked
-against the 107-entry ordered dump: `GSSetShader`=23, `HSSetShader`=60, `DSSetShader`=64,
-`GSGetShader`=82, `HSGetShader`=98, `DSGetShader`=102. Their SRVs, samplers and constant buffers are
-deliberately untouched: with no shader attached to the stage those bindings are inert.
-
-Naming trap worth recording: `CTX_OM_DS`=36 / `CTX_OM_GET_DS`=92 are the *depth-stencil state*, while
-`CTX_DS_SHADER`=64 is the *domain shader*. In `SavedState` they are `ds_state` and `ds_shader`.
-
-### The vtable numbering is now derived, not guessed
-
-`ID3D11DeviceContext` is a standalone COM hierarchy — `IUnknown` (QI/AddRef/Release, slots 0-2) plus
-`ID3D11DeviceChild` (`GetDevice`=3, `GetPrivateData`=4, `SetPrivateData`=5,
-`SetPrivateDataInterface`=6), then its own methods. **There is no `ID3D10Device` in the vtable**, so
-`slot = 7 + position among the ID3D11DeviceContext methods`. That reproduces the "base = 7" the code
-had been using empirically, and every existing anchor lands on the right method name.
-
-Regenerate the dump from `C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\d3d11.h`
-(vtbl struct at line 8573, declarations at 7700-8572):
-
-```
-awk 'NR>=7700 && NR<=8572' d3d11.h \
-  | grep -oE "virtual [A-Za-z_]+ STDMETHODCALLTYPE [A-Za-z0-9_]+\(" \
-  | sed -E 's/virtual [A-Za-z_]+ STDMETHODCALLTYPE ([A-Za-z0-9_]+)\(/\1/' \
-  | nl -v0 | awk '{printf "slot %2d  %s\n", $1+7, $2}' > /tmp/ctxslots.txt
-```
-
-### An assumption, flagged rather than hidden
-
-Vertex buffer slot 0 is restored **unconditionally**, including when it was NULL before the resolve.
-`IASetVertexBuffers(NULL)` is routine and games call it, so an unbind is a meaningful value here. But
-the input layout in the same function is restored **only when non-null**, because
-`IASetInputLayout(NULL)` crashes DXVK 3.2 x32. That precedent means DXVK 3.2 x32 is fragile about
-NULL binds in general, so the unconditional VB restore is the one place in this change resting on
-"documented behaviour" rather than on something observed. If the in-game run misbehaves, this is the
-first thing to make conditional.
-
-Related honesty point: VB and IL are bound **only in `DIAG=vb` mode**. In production the game's own
-bindings are what the resolve inherits, and the new save/restore is correctness hygiene for the proxy
-contract — not a live-game fix. Do not oversell it.
-
-### Deliberately out of scope
-
-Stream-output targets (`SOGetTargets`=93) and compute-shader state are not saved or restored. FC3 is
-a DX11 game with no stream output on its normal path, and the review did not ask for them. Recorded
-here so the omission is a decision, not an oversight.
-
-### Verification
-
-Build clean (only the two pre-existing `unnecessary unsafe block` warnings at `lib.rs:77`/`129`).
-Deployed to both `smoketest_bin/d3d11.dll` and `dxgi.dll`; md5 **`02fdb20a90a21fb71c0fb10507b28ee0`**,
-which differs from the previous `a5a9109c…`, so the deployed binary is provably the new code.
-
-- `FC3_TAA=1 FC3_TAA_DIAG=vb FC3_TAA_RB=1 ./smoketest.exe` -> `exit=0`, and `back` and `resolved` both
-  report `painted=307200/307200 (100.0%)` with `mean == max == (255,0,255,255)`. Full trace through
-  the new `ia_get_vb0`, `gs_get_shader`, `hs_get_shader`, `ds_get_shader` steps and out again.
-- `FC3_TAA=1 FC3_TAA_DIAG=const ./smoketest.exe` -> `exit=0` plus
-  `SMOKE TEST PASS: full proxy -> DXVK -> Vulkan chain works, factory->CreateSwapChain->Present hook chain verified`.
-
-Both gates were re-run on the *new* md5, not carried over from the previous build.
-
-### Next
-
-1. Priority 3 — depth validity vs availability. `note_depth_texture()` returns early once
-   `DEPTH_MODE != 0`, so a resolution change can leave a stale depth SRV, a recreated depth buffer
-   never replaces it, and the 30-present fallback *permanently* disables discovery. Separate
-   availability from resource validity, verify the depth texture's dimensions against the backbuffer
-   before use, add `R24_UNORM_X8_TYPELESS` (46) to the SRV format probe, and reset `HIST_INDEX` when
-   `ensure_history()` recreates resources.
-2. In-game evidence pair — needs the user, and needs the build deployed to
-   `Y:/SteamLibrary/steamapps/common/Far Cry 3/bin/`, which still holds the untouched pre-instrumentation
-   `proxy_v39` build. Inspect every capture with `ReadMediaFile` before claiming anything about it.
-3. Stage 2b jitter last: `prevUv = uv + (J_prev - J_cur) * gInvRes.xy`
-   (`tools/taa_resolve.hlsl:31`). Viewport-shift jitter via the float `TopLeftX/Y` of `RSSetViewports`
-   is the legitimate no-matrix fallback but can cause seams.
-
----
-
-## Session 13 — the first in-game run: black screen fixed, and the game's depth buffer is SRV-readable
-
-Session 12 ended with Priority 2 committed and Priority 3 still unwritten. This session ran
-Priority 3, then took the build into Far Cry 3 for the first time since the proxy started
-intercepting. Both halves produced hard evidence.
-
-### The black screen is gone — verified by readback, not by eye
-
-The in-game run with `FC3_TAA=1 FC3_TAA_RB=1` (`logs/proxy_gate_prev.log`) read back the
-back buffer and our resolve at 1280×720, `fmt=87` (R8G8B8A8_UNORM), `pitch=5120`:
-
-```
-[rb] in       frame=299 painted=921600/921600 (100.0%) mean=(21,14,2,254) max=(166,157,125,255)
-[rb] back     frame=299 painted=921600/921600 (100.0%) mean=(21,14,2,254) max=(166,157,125,255)
-[rb] resolved frame=299 painted=921600/921600 (100.0%) mean=(21,14,2,254) max=(166,157,125,255)
-```
-
-Three things are worth pulling out of that block:
-
-- **The source texture is non-black.** `in` carries real pixels — a mean of (21,14,2) with a
-  max of (166,157,125) is a dark jungle scene, not an empty buffer. The game is rendering.
-- **The three are bit-identical.** `in == back == resolved` exactly. That is the correct
-  signature for `history_weight=0`: the resolve is a pure passthrough, so the output must equal
-  the input. Any divergence here would have meant the resolve itself was destroying the frame.
-- **Coverage is 100%, not a quarter.** The `bbox=rows 0..=719 cols 0..=1279` with equal quadrant
-  counts confirms Session 11's divisor fix rather than merely surviving it.
-
-Honest caveat: frames 9 and 49 in the same log read back all-zero on all three buffers. That is
-the game's own loading/fade-in state — source, back buffer and resolve agree at zero, so the
-resolve is not at fault — but it does mean the first ~50 presents carry no image.
-
-Visually, `evidence/s13_taaon_menu.png` was inspected with `ReadMediaFile` and is live gameplay:
-first-person view, weapon, minimap HUD, jungle, wrecked car. The DXVK HUD overlay confirms the
-whole chain is alive underneath us (RTX 3060, driver 621.40, ~120 fps, 885 draw calls, GPU 28%).
-`history_weight` stayed 0.0 throughout, so nothing in this capture is TAA output — it is proof
-that the interception layer no longer corrupts the frame.
-
-### Priority 3, part 1: depth *availability* is not depth *resource validity*
-
-> **2026-12-12 note:** this section describes machinery that no longer exists. The whole
-> candidate-probe depth path (`note_depth_texture`, `probe_depth`, the capture slots and
-> content gate) was removed; the ReShade port in `taaproxy/src/reshade_depth.rs` is now the
-> sole depth path. Kept as a historical record of the session-13 findings.
-
-`note_depth_texture()` used to return early once `DEPTH_MODE != 0`. That single early return was
-the cause of three separate latent failures, all of which would have surfaced only in-game:
-
-1. a resolution change kept the stale depth SRV;
-2. a recreated depth buffer never replaced it;
-3. the 30-present fallback disabled discovery *permanently*.
-
-The fix separates the two questions. `DEPTH_MODE` now records only whether depth reprojection is
-possible at all; a new single-sample candidate always replaces the held texture, and replacing it
-releases the old SRV and resets the mode so `probe_depth` runs again:
-
-```rust
-release(DEPTH_SRV.swap(std::ptr::null_mut(), Ordering::Relaxed));
-DEPTH_W.store(desc.width, Ordering::Relaxed);
-DEPTH_H.store(desc.height, Ordering::Relaxed);
-DEPTH_MODE.store(0, Ordering::Relaxed);
-```
-
-`probe_depth(dev, bw, bh)` additionally refuses a depth buffer whose dimensions do not match the
-back buffer, because a 640×360 depth cannot reproject onto a 1280×720 colour target. That refusal
-deliberately does *not* latch `DEPTH_MODE` — the real buffer may still be on its way.
-
-### The finding that made this worth the run: FC3 creates a half-resolution depth buffer *last*
-
-Depth textures observed in creation order, all `fmt=44` (R24G8_TYPELESS), `bind=0x48` (SRV|DSV):
-
-| order | size | samples | note |
-| --- | --- | --- | --- |
-| 1 | 256×256 | 1 | shadow/offscreen helper |
-| 2 | 1280×720 | 1 | **the real one** |
-| 3 | 1280×720 | 2 | MSAA variant |
-| 4 | 640×360 | 1 | half-res helper, created **last** |
-
-Under a plain "most recent candidate wins" rule, texture 4 displaced texture 2 and threw away an
-SRV probe that had already succeeded. So selection is now a *preference*, not a race: a held
-candidate that already matches the back buffer is evicted only by another that also matches. The
-refusal is logged, bounded to 3 emissions so a resizing game cannot spam the log:
-
-```
-taa: keeping 1280x720 depth over new 640x360 (back buffer 1280x720)
-```
-
-### `R24_UNORM_X8_TYPELESS` is the format that works, and the probe proves it
-
-`D24_UNORM_S8_UINT` is not a shader-resource format, so probing it can never succeed. The
-compatible SRV view of a typeless D24S8 buffer is `R24_UNORM_X8_TYPELESS` (46). FC3 creates its
-depth typeless (`fmt=44`), so 46 is exactly right. In-game:
-
-```
-taa: depth SRV probe fmt=41 hr=0x80070057      # R32_FLOAT rejected, expected
-taa: depth SRV probe fmt=46 hr=0x00000000      # R24_UNORM_X8_TYPELESS succeeded
-taa: depth reprojection AVAILABLE via SRV format 46
-```
-
-`hr=0x80070057` is `E_INVALIDARG`, which is the probe working as designed, not a failure.
-
-### The verification that closed the fix
-
-In the post-fix run (`logs/proxy.log`, RB off):
-
-- `keeping 1280x720 depth over new 640x360` fired twice — the selection fix is live.
-- `depth reprojection AVAILABLE via SRV format 46` fired four times, re-established after each
-  depth re-creation, which is the availability-vs-validity separation behaving correctly.
-- **`depth=true` from `resolve #300` through `resolve #7800`.** This is the real proof: every
-  previous in-game run reported `depth=false`. 7800 presents over ~84 s with no error line and no
-  crash; the only non-zero HRESULT in the entire log is the expected `fmt=41` probe rejection.
-
-### The logging blind spot that nearly hid all of this
-
-Depth dedup keyed on `desc.format`. Since every FC3 depth texture shares `fmt=44`, only the very
-first was ever logged, which made "was this texture ever seen?" unanswerable from the log and
-made the 640×360 displacement invisible. Dedup now keys on the **texture pointer**, bounded to 64
-entries with a clear-on-overflow so a resizing game cannot grow it forever:
-
-```
-taa: depth-bound texture tex=0x2e53a1b8 fmt=44 640x360 samples=1 bind=0x48
-```
-
-### The cross-instance question is closed: it was a smoketest artifact
-
-Both DLLs (`d3d11.dll` and `dxgi.dll`) report the *same* texture pointer in-game
-(`tex=0x2e53c6e8` logged by each), so the hook chain forwards correctly and depth sharing across
-instances is not needed. The earlier divergence was reproducible only in the offline harness,
-where the `dxgi` instance never sees a depth texture at all. No fix was written for it, and none
-is required.
-
-### The smoketest stays — with a stated limitation
-
-It was worth weighing against discarding it. Keep it: it caught the `0x400` vs `0x40` bind-flag
-error and the format-keyed dedup blind spot, and it verifies API correctness without launching the
-game (GPU contention with llama.cpp). But it is a **regression gate, not evidence** — it cannot
-speak to real rendering, and its `dxgi` instance never sees a depth texture, so it cannot test
-depth selection at all. Its build command was previously unrecorded; it is:
-
-```bash
-cd /c/vibedev/fc3_taa && rustc --edition 2021 --target i686-pc-windows-msvc \
-  -C target-feature=+crt-static -o smoketest_bin/smoketest.exe tools/smoketest.rs
-```
-
-### Offline gates re-run on the new binary
-
-Both gates were re-run on md5 `f298f9a94e4fabbaf310151a368c2024` rather than carried over:
-
-- `FC3_TAA=1 FC3_TAA_DIAG=vb FC3_TAA_RB=1` → `exit=0`, magenta `mean == max == (255,0,255,255)`,
-  100% painted on `back` and `resolved`.
-- `FC3_TAA=1 FC3_TAA_DIAG=const` → `exit=0` plus the PASS line.
-
-The staging-texture fix is confirmed applied — the log shows `cpu=0x20000`
-(`D3D11_CPU_ACCESS_READ`) on the readback descriptor, where the review flagged it as `0`.
-
-### Still unverified — do not treat these as done
-
-- Bounded diagnostic reads: no `bytes=`/`bound` line has ever appeared, because no constant buffer
-  is bound in `const`/`vb` mode and the smoketest issues no `UpdateSubresource`. The guard is
-  written but unexercised.
-- `OwnedRef` release on `GetBuffer`, the history-init `OMSetRenderTargets` DSV/RTV argument-order
-  fix, and `GetVbFn` taking `NumBuffers` by value — all code-reviewed, none independently proven.
-- The resolve shader has never consumed the depth SRV. `TaaParams` still carries identity matrices
-  and zero jitter, and `upload_params` updates only `p.resolve[0]`.
-
-### Next
-
-1. Stage 2b — the actual TAA. Feed real camera matrices and jitter into `TaaParams`, then
-   `prevUv = uv + (J_prev - J_cur) * gInvRes.xy` (`tools/taa_resolve.hlsl:31`). Raise
-   `history_weight` off 0.0 **only** once reprojection is correct; at 0.9 without reprojection the
-   result is ghosting and trails.
-2. Viewport-shift jitter via the float `TopLeftX/Y` of `RSSetViewports` is the legitimate
-   no-matrix fallback, but it can produce seams.
-3. Final evidence pair (baseline + TAA-on) into `evidence/`, each inspected with `ReadMediaFile`
-   before any claim, then user sign-off.
----
-
-## Session 19 — the projection matrix is found; the view matrix is not
-
-Five in-game capture runs. The instrumentation, not the game, was the obstacle for most of
-them: three of the five produced results that looked like negatives but were sampling
-artifacts. Each was found by checking the budget rather than assuming absence.
-
-### The projection matrix
-
-Offset 0 of an 896-byte `cb`-tagged buffer, stable across every sample:
-
-```
- 1.56969     0          0          0
-     0     -2.79055   -2.44e-07   0
-     0     -8.74e-08  1.000013  -0.100001
-     0     -8.74e-08  1.000000   0
-```
-
-Two independent confirmations that this is the camera projection and not a coincidence:
-
-- `m00/m11 = -0.5625` exactly, i.e. −9/16 — the reciprocal of 1280x720. Equivalently
-  `|m11|/|m00| = 1.7778` = 16/9.
-- The depth row solves cleanly. `m23 = -zn * m22` gives `zn ≈ 0.1`; `m22 = 1.000013`
-  implies `zf ≈ 7700`. `m32 = 1, m33 = 0` is the standard left-handed `w = z` row.
-
-It is constant across samples, as expected — the projection only changes on FOV change or
-resize. **Reproduced in two independent runs** (`0x4a0e1568` in run 4, `0x4b6200d8` in run
-2b), always at offset 0 of an 896-byte buffer. This is the first hard matrix win.
-
-### The view matrix — found, but not pinned down
-
-Real 4x4 view matrices exist: orthonormal upper 3x3, last row `[0,0,0,1]`, and
-**world-space translations that track the player** across a session
-(1253/186/110 → 1267/215/111 → 1313/177/106 → 1410/369/108). But the buffer carrying them
-holds *five* matrices per dump at different orientations at nearly the same position —
-a shadow-cascade or probe-array pattern, not a per-frame camera. Only ~8 samples were ever
-obtained, far too few to establish per-frame continuity.
+## Session log (condensed)
+
+### 2026-12-06, sessions 1–7 — baseline, proxy chain, first shaders
+
+- Baseline launch of `farcry3_d3d11.exe` succeeds: direct launch, no DRM prompt, windowed
+  1280×720, version V1.06. BitBlt window capture works. No saves found at first — later
+  corrected: saves **do** exist under
+  `C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\savegames\2608e479-…\46\`, and
+  they are read-only.
+- Root cause of "LoadLibrary error 126": test code passed non-NUL-terminated `&str` to
+  `LoadLibraryA`. Use `CString`.
+- Proxy built `+crt-static` so it has no runtime DLL dependencies of its own.
+- `GetModuleHandleExA` flag constants were wrong (`FROM_ADDRESS`/`UNCHANGED_REFCOUNT`);
+  correct values are `0x4` and `0x2`.
+- `GetModuleFileNameA` returns length **excluding** the NUL; slicing `&buf[..len]` failed
+  `NotNulTerminated` and produced an empty path. Slice `&buf[..len+1]`.
+- `hook_slot` patches the COM **vtable** (shared per class), so the single-context guard
+  already covers all immediate contexts of the same class. Do not add per-context hooking —
+  it double-hooks and overwrites `ORIG` with your own thunk, causing recursion.
+- **Menu-only CB contents are noise** (small integer patterns; score-3.0 colmaj-persp hits
+  are false positives). The main menu is a dead end for matrices.
+- Synthetic input did not reach the UI at first — but that was because `tools/input.ps1`
+  never compiled (`GetWindowThreadProcessId` declared `(IntPtr, IntPtr)`, called with
+  `out uint`). All prior "RETURN did nothing" results were invalid. Once fixed, the menu
+  path works (see session 37 for the exact sequence).
+- **Offline HLSL compile decision:** shaders are compiled offline and embedded with
+  `include_bytes!`, not compiled at runtime. DXBC is architecture-neutral, so a blob
+  compiled by an x64 host loads unchanged in the 32-bit device. `D3DCompile`'s
+  `D3DERR_INVALIDCALL` was non-NUL-terminated entry-point/target literals. The x86 export
+  epilogues are `ret 44` (`D3DCompile`) and `ret 56` (`D3DCompile2`) — 11 and 14
+  parameters, the full documented signatures.
+- Fullscreen-triangle gotcha: the classic `float2 p = float2((id << 1) & 2, id & 2)`
+  bit-trick does **not** give uv in [0,1] — visible clip space maps p∈[0.5,1.5], so uv
+  lands in [0.25,0.75]. Use an explicit oversized triangle, and set cull mode NONE.
+
+### Session 8 — the stdcall arity bug class
+
+The resolve segfaulted (exit 139) as soon as it ran. The cause was **not** rendering state
+but wrong *parameter counts* on `extern "system"` pointers. On i686 `__stdcall` the
+**callee** pops the stack, so pushing N args against a function that cleans N−1 leaves
+`esp` 4 bytes off and every subsequent stack access misaligned — a silent crash well after
+the offending call. Four signatures were wrong (table above), plus `MAP_WRITE_DISCARD`.
+
+`PSSetShaderResources` and `PSGetShader` are the easy ones to misremember: both have a
+class-instance out-parameter that "looks optional" and is nevertheless a real argument the
+callee pops.
+
+Also fixed: `save_state` called `VSSetConstantBuffers` (slot 7) where it meant
+`VSGetConstantBuffers` (slot 72), binding 16 CBVs over the game's vertex shader every
+frame; scissor-rect save/restore added; constant-buffer slots dropped 16 → `CB_SLOTS = 14`
+(16 exceeds `D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT` and runs off the end of
+the driver's array).
+
+### Session 9 — the segfault was a stale DLL
+
+Three observations were mutually impossible: a string proved present in the deployed DLL
+never logged; markers printed for a function whose body was commented out; `eprintln!`
+produced nothing in a process whose `log()` worked.
+
+Root cause: the crate shipped as **both** `d3d11.dll` and `dxgi.dll`. Windows loads them as
+two independent modules, each with its own statics, each running the full hook chain, both
+writing to the same hardcoded log path. The `dxgi.dll` copy was hours stale. The instance
+that owns the `Present` hook — and therefore the whole resolve path — is the `dxgi.dll`
+one, so every edit made to `d3d11.dll` that session was inert.
+
+**Decisive test:** the same binary under both names, md5s verified equal → exit 0. Slot 72
+was never the fault. Because the stale binary masked several fixes at once, the crash cannot
+be attributed to one specific change; per the stop-when-solved rule that question is closed.
+
+This hazard is why the proxy now ships as a **single `d3d11.dll`**. A stale `dxgi.dll` copy
+in the game dir shadows the real system DXGI and splits the hook chain.
+
+### Session 10 — code-review fixes landed and gated
+
+- **Bounded diagnostic reads.** Both dump sites read a fixed length regardless of resource
+  size (`hexn(..., 1024)` after `Map`, `hexn(..., 256)` after `UpdateSubresource`); a CB is
+  routinely smaller than 1024 bytes, so this was the likeliest in-game AV. Added a
+  `RES_SIZE` cache and `subresource_byte_bound()` derived from the description, box
+  dimensions and row/depth pitch. Deliberate choice: **no** `ByteWidth` fallback for the
+  tightly-packed case — a heuristic can still over-read.
+- **Hook installation verified before claimed.** `hook_slot` returns `bool`, restores page
+  protection on every exit path, and re-reads the slot after writing, rolling back if the
+  write did not stick. Callers set their guard only after verified success.
+- **Back-buffer reference release.** There was exactly **one** unreleased `GetBuffer()`
+  (the review's "~10" was wrong and is corrected rather than fixed against a phantom).
+  Implemented as an RAII `OwnedRef` guard rather than manual releases, because `on_present`
+  has four early returns and an over-release underflows the refcount.
+- The factory fallback now `QI`s for `IDXGIFactory2` and releases on every exit path,
+  instead of assuming slot 15 is there.
+
+### Session 11 — the black frame was `Draw(0,0)`
+
+`Draw` takes `(VertexCount, StartVertexLocation)`. The resolve called `f_draw(ctx, 0, 0)`,
+so **nothing was ever drawn** — and requesting zero vertices is not an error, so DXVK
+logged nothing while every state readback said "matches".
+
+An earlier session misread this: it passed `(0, 3)`, saw `SV_VertexID` come back as 3, 4, 5,
+and concluded the second argument was not a vertex count. That is **ordinary, correct D3D11
+behaviour** — `BaseVertexLocation` is added to the vertex index.
+
+The green screen was deliberate: `const`/`vb` diag modes clear to green so "clear works,
+draw doesn't" separates from "RT binding is broken".
+
+**The "quarter coverage" anomaly was a logging bug.** `mean` was exactly `max/4` — 25%
+painted. `readback_stats` was extended to report pixel geometry (`painted=N/total`, `bbox`,
+a quadrant histogram), which answered it immediately: coverage was always 100%. The
+divisor was wrong — `sum[lane]` accumulates one byte per *pixel* but `count` was `w*h*4`.
+The earlier "verification" of the mean arithmetic checked stride, pitch, rows and
+`chunks(pitch)`, all correct, and never checked the divisor.
+
+### Session 12 — the resolve preserves the complete game pipeline state
+
+`save_state`/`restore_state` had assumed FC3 binds little: two render targets, two
+viewports, two scissors. A proxy that promises not to disturb the host pipeline cannot rest
+on that. Restoring a shorter array clears whatever the game had bound above the last
+restored slot — silent corruption, the worst kind.
+
+- Render targets 2 → **8** slots; viewports and scissors 2 → **16** each. The D3D11 getters
+  write `NumViewports`/`NumScissorRects` as *in/out*, so the caller supplies capacity first
+  and clamps the count out.
+- Vertex buffer slot 0 saved and restored (`CTX_IA_GET_VB`=79 / `CTX_IA_SET_VB`=18).
+- Geometry/hull/domain shaders unbound for the resolve and restored after. A tessellation
+  or geometry stage the game left bound would **still execute** on our draw — the binding is
+  stage state, not per-draw state. Their SRVs, samplers and CBs are deliberately untouched:
+  with no shader attached those bindings are inert.
+- **Flagged assumption:** VB slot 0 is restored unconditionally, including when it was NULL.
+  `IASetVertexBuffers(NULL)` is routine, but the input layout in the same function is
+  restored **only when non-null** because `IASetInputLayout(NULL)` crashes DXVK 3.2 x32.
+  That precedent means DXVK is fragile about NULL binds in general, so the unconditional VB
+  restore is the one place resting on documented behaviour rather than observation.
+- **Out of scope by decision:** stream-output targets and compute-shader state. FC3 has no
+  stream output on its normal path.
+- Honesty point recorded at the time: VB and IL are bound **only in `DIAG=vb` mode**. In
+  production the game's own bindings are what the resolve inherits, so the save/restore is
+  contract hygiene, not a live-game fix.
+
+### Session 13 — first in-game run; depth is SRV-readable
+
+Readback at 1280×720, `fmt=87`, `pitch=5120`: `in`, `back` and `resolved` are
+**bit-identical** with `history_weight=0` — the correct signature for a pure passthrough.
+Coverage 100%. Honest caveat: frames 9 and 49 read all-zero on all three buffers (the
+game's own loading/fade-in state), so the first ~50 presents carry no image.
+
+Priority 3 separated depth *availability* from depth *resource validity*. A single early
+return once `DEPTH_MODE != 0` caused three latent failures: a resolution change kept the
+stale SRV, a recreated depth buffer never replaced it, and the 30-present fallback
+disabled discovery **permanently**. `probe_depth` additionally refuses a depth buffer whose
+dimensions do not match the back buffer (a 640×360 depth cannot reproject onto 1280×720),
+and that refusal deliberately does not latch the mode — the real buffer may still be coming.
+
+Depth dedup keyed on `desc.format`; since every FC3 depth texture shares `fmt=44`, only the
+first was ever logged, which made "was this texture ever seen?" unanswerable and hid the
+640×360 displacement. Dedup now keys on the **texture pointer**, bounded and
+clear-on-overflow.
+
+The cross-instance question closed as a smoketest artifact: both DLLs report the *same*
+texture pointer in-game, so the hook chain forwards correctly.
+
+**The smoketest is a regression gate, not evidence.** It verifies API correctness without
+launching the game, but it cannot speak to real rendering, and its `dxgi` instance never
+sees a depth texture — so it cannot test depth selection at all.
+
+### Session 19 — the projection matrix is found; the view matrix is not
+
+The projection was reproduced in two independent runs, always at offset 0 of an 896-byte
+buffer. Two independent confirmations it is the camera projection: `m00/m11 = -0.5625`
+exactly (−9/16, the reciprocal of 1280×720), and the depth row solving cleanly.
+
+Real 4×4 view matrices exist — orthonormal upper 3×3, last row `[0,0,0,1]`, world-space
+translations tracking the player — but the buffer carrying them holds *five* matrices per
+dump at different orientations at nearly the same position (a shadow-cascade or probe-array
+pattern), and only ~8 samples were ever obtained.
 
 **The structural argument that matters:** a per-frame camera matrix implies a buffer mapped
 roughly every frame. No buffer with view matrices was ever observed being mapped per frame.
 The buffers that *were* mapped per frame (one hit its 1000-dump cap) turned out to be
-constant — 1000 dumps, **1 distinct payload**. So the per-frame camera upload is not going
-through `Map`/`Unmap` or `UpdateSubresource` on any buffer this proxy can see.
+constant — 1000 dumps, **1 distinct payload**.
 
-### Instrumentation bugs found and fixed (all self-inflicted)
+Instrumentation bugs found and fixed, all self-inflicted: a duplicate regex group name that
+made the scanner match 0 of 8000 lines and report "no candidates" (a meaningless negative);
+the scanner ignoring `usr dst=` dumps entirely; the `cand` budget shared with `cb` so 20
+known CBs drained all 8000 before a single widened resource was sampled (a silent no-op,
+not a negative); a map-type whitelist chosen with no evidence, which hid **type 1
+(`DO_NOT_WAIT`)** until removed; and lowering the `cand` cap to favour the hot tier, which
+**starved** it and lost the projection entirely.
 
-- `scan_proj_matrices.py` `LINE_RE` had a duplicate group name (`tag` twice) — the script
-  crashed. After renaming it, the pattern expected `unmap cbres=` with no space and matched
-  **0 of 8000 lines**, reporting `with_hex=0`. A "no candidates" result was briefly
-  meaningless. Now `unmap(?: (?P<tag>cb|cand))? res=` serves both tagged and old logs.
-- The scanner ignored `usr dst=` dumps entirely; it now parses them via `match_dump`.
-- The `cand` dump budget was shared with `cb`, so 20 known CBs drained all 8000 before a
-  single widened resource was sampled — the widened experiment was a silent no-op, not a
-  negative. Split into `CAND_DUMP_TOTAL`.
-- The map-type whitelist (2/3/4/5) was chosen with no evidence about which types occur,
-  because the `map res=` line is verbose-gated and the game launch does not set
-  `FC3_TAA_VERBOSE`. Removing it surfaced **type 1 (`DO_NOT_WAIT`)** in-world. A
-  `MAP_TYPE_SEEN` bitmask now logs once per type.
-- An ungated early-boot allowance (`EARLY_DUMP_TOTAL`) was added on the hypothesis that the
-  projection is written at startup/resize. **That hypothesis is dead:** 2693 boot-phase
-  dumps contained zero view or projection matrices.
-- Lowering the `cand` cap to 8 to favour the hot tier **starved it** — run 5 lost the
-  projection entirely. Reverted to 128.
-- Constant buffers now stop being dumped after 24 identical payloads (`STATIC_REPEAT_LIMIT`),
-  reclaiming the budget one buffer wasted on 1000 identical dumps.
+### Session 24 — the camera is found: position *and* orientation, per frame
 
-### Where this leaves Stage 2b
+What is actually in the game's memory is a **camera struct**, and the matrix that was wanted
+was never stored as one. (Facts and the decode are in "Verified facts" above.)
 
-The projection is in hand and reproducible. `TaaParams` still carries identity matrices and
-`history_weight` is still pinned at 0.0 — correctly, because reprojection needs *both*
-`VP_cur` and `VP_prev`, and a correct `P` against an identity `V` is worse than nothing.
+The blocker was instrumentation, not absence. Two earlier "negative results" were both
+budget starvation: `usr_budget()` granted each destination resource **8**
+`UpdateSubresource` dumps ever, so a long-lived CB's per-frame camera update was visible
+only for its first eight uploads (all during load); and the four tier budgets were drained
+by the 13-minute Chapter 9 load, so a 64-second camera drive logged **0** hex payloads.
+All five budgets became env-overridable.
 
-Remaining leads, in the order I would take them:
-
-1. Read the GPU-side constant buffer at draw time (`CopyResource` into a staging buffer the
-   proxy owns, then `Map`). This sees what the shader actually receives rather than what the
-   CPU last uploaded, and is the only approach that does not depend on the game's upload path.
-2. Ghidra on `farcry3_d3d11.exe` to locate the camera struct directly. Reserved as the last
-   resort by the operator.
-
-### Gate state
-
-Clean build, md5 `ebba364d9dc603cea937199ea1993069` verified identical across the target
-artifact and all four deployed copies. Both offline gates `exit=0` with `SMOKE TEST PASS`;
-readback still exact (`mean == max == (255,0,255,255)`, 100% painted).
-
----
-
-## Session 24 — the camera is found: position *and* orientation, per frame
-
-This is the session that unblocks Stage 2b. Everything before it was hunting for a
-matrix; what is actually in the game's memory is a **camera struct**, and the matrix I
-wanted was never stored as one.
-
-### The blocker was instrumentation, not absence
-
-Two earlier "negative results" were both budget starvation, and both read as absence:
-
-- `usr_budget()` granted each destination resource **8** `UpdateSubresource` dumps, ever.
-  A long-lived CB's per-frame camera update is therefore visible only for its first eight
-  uploads — all of which land during load. A gameplay capture afterwards saw **zero** CB
-  uploads.
-- The four tier budgets (`CB`/`CAND`/`EARLY`/`HOT`, 38 000 dumps total) were drained by the
-  13-minute Chapter 9 load. A 64-second camera drive logged **0** hex payloads and only
-  `suppressed after 24 identical payloads` notices.
-
-All five budgets are now env-overridable (`FC3_TAA_CB_BUDGET`, `_CAND_`, `_EARLY_`,
-`_HOT_`, `_USR_`), applied in `init()` alongside the existing `FC3_TAA_LOGBUDGET`. A capture
-run passes `-Budget 20000 -UsrBudget 300` and keeps `EARLY` at 300 so the reserve is spent
-on the gameplay burst rather than on boot.
-
-The third blind spot was the change detector. The main-menu news carousel animates on its
+The third blind spot was the change detector: the main-menu news carousel animates on its
 own and out-diffed a real menu transition, so a full-frame mean-difference threshold stopped
-on noise. Change detection is now confined to `MENU_BOX = (320,190,660,480)` — left of the
-carousel, right of the HUD.
-
-### Input: the click had to be split
-
-Three clicks on STORY produced nothing but a hover highlight. The same click **selected it
-immediately** once the cursor was parked on the item first:
-
-- batched `move + down + up` in one `SendInput` → hover only;
-- `move`, sleep 250 ms, then `down + up` → selects.
-
-The game samples the cursor position on its own frame, so a move and a button-down inside
-one injected batch are read as a single event at the *old* position. `ui_click.py` gained
-`--settle MS`; `get_in_game.py` now settles by default. With that, `CONTINUE` selects on a
-direct click and the `SELECT`-button fallback is no longer needed. `NEW GAME` is still the
-bottom item and is still never clicked — the Chapter 9 autosave is real.
-
-### What is actually in memory
-
-A per-frame **896-byte** buffer carries, among other fields:
-
-| float idx | byte | content |
-|---|---|---|
-| 0–15 | 0 | the linear camera/projection block (below) |
-| 108–110, 111 | 432 | small vector, then **0.090000004** |
-| 152–155 | 608 | **camera position, w = 1** |
-| 160–163 | 640 | a second copy of the camera position |
-
-The block at floats 0–15 decodes exactly as **`P · R` stored without translation**:
-
-```
-row0 = m00 * R_row0             norm = 1.5696854   (= m00)
-row1 = m11 * R_row1             norm = 2.7905520   (= |m11|, m11 negative)
-row2 = m22 * R_row2 + m23*e4    m22 = -1,  m23 = -0.10000127  (= -zn)
-row3 = -R_row2                  w entry = 0
-```
-
-Every entry checks out, and `m22 = -1` with `m23 = -zn` is precisely what a projection
-reduces to when the far plane is very distant — which is *why* the row2 and row3 heads
-coincide instead of being negatives of each other. That coincidence is the tell: it is not
-a bug in the reading, it is the far-plane limit.
-
-Decoding `R_row0 = row0/m00`, `R_row1 = -row1/|m11|`, `R_row2 = -row3[:3]` gives a set that
-is orthonormal to **1e-8** — unit norms 0.9999999x and all three pairwise dots below 4e-8.
-
-Across six consecutive samples the position barely moves (±0.06, and z exactly 0 — standing
-still, only rotating) while the orientation swings 20–75° between samples 1.6–2.4 s apart,
-which is the camera being driven. Samples recur exactly when the drive reverses, as
-`look_around.py` does by design.
-
-### Why the earlier matrix scans missed it
-
-`scan_proj_matrices.py` looks for a *complete* view matrix (w-row `[0,0,0,1]`) or a complete
-perspective projection. Neither exists here: the translation lives in a separate float4 and
-the projection's scales are folded into the rotation's rows. A structural matrix detector
-cannot match data that has been deliberately split, so the searches kept returning
-object matrices near the player instead.
-
-Two tools were written to stop guessing:
-
-- `tools/find_triple.py` — locates a known float triple (the camera position) and reports
-  which channel and resources carry it. It found the position in **14** resources on the CPU
-  upload path and in `cbread` too, so the buffer is reachable both at bind time and from
-  CPU-side dumps.
-- `tools/decode_camera.py` — applies the decode above and prints the falsifiable checks:
-  row head norms, `m23`, `pos_w`, R row norms, pairwise dots, and the per-sample rotation
-  and position deltas.
-
-`tools/scan_delta.py` was rewritten for the same reason the old one misfired: gated window
-only (boot dominates a log's timeline and comparing boot against gameplay conflates the era
-with camera motion), plausible-float band (float32 views of pointers and counters produced
-`4.19e9` and `1e-39` and topped every ranking), and per-index range instead of a midpoint
-pair comparison.
-
-### Gate state
-
-Clean build, md5 `df5e66f6246357159fb30bcd644a68fe` verified identical across the target
-artifact and all four deployed copies. Both offline gates pass: `SMOKE TEST PASS`, and two
-`hr=0x0` factory lines.
-
-### What Stage 2b needs now
-
-The camera is no longer the unknown. What remains is convention and wiring:
-
-1. **Sign / handedness.** Which decoded row is right, up and forward, and the sign of z.
-   This cannot be settled by reading alone — it is settled by rendering: a wrong sign shows
-   up as massive smearing rather than as clean AA.
-2. **Build `P` analytically.** `m00 = 1.56969`, `m11 = -2.79055`, `m22 = -1`, `m23 = -0.1`,
-   w-row `(0,0,-1,0)`. The far plane is distant enough that `zf` does not enter.
-3. **Read the buffer per frame** at bind time, decode `R` and `p`, build `VP_cur`/`VP_prev`.
-4. **Keep `history_weight = 0.0`** until reprojection is verified on screen. A correct `P`
-   against a wrong `V` is worse than nothing.
-
-Note the open FOV question is now answerable rather than speculative: `m00 = 1.56969`
-implies `FOVx = 2*atan(1/1.56969) = 65.0°`, and the differential test (change FOV in game,
-re-dump, compare `m00`) is the cheapest way to confirm the buffer tracks it.
-
-### Session 24 addendum — the projection needs no hardcoding, and the view axis is settled
-
-Building `P` and `V` from the decoded buffer checks out offline (`tools/analysis/check_vp.py`), and
-two things came out stronger than expected.
-
-**The projection is readable off the data, not something to hardcode.** Because floats
-0–15 are `P·R`, the projection's own entries are recoverable per frame:
-
-```
-m00 = |row0.head|                    = 1.5696854   -> FOVx = 2*atan(1/m00) = 65.0 deg
-|m11| = |row1.head|                  = 2.7905520
-m22 = -(row2.head . row3.head)/|row3.head|^2 = -1.0000125
-m23 = float 11                       = -0.10000125
-```
-
-`m22` and `m23` together pin the far plane. With `zn = 0.1`, `zf = m22*zn/(m22+1)` gives
-**zf ≈ 7993** — finite and plausible, where the `m22 = -1` coincidence had suggested an
-infinite one. So the far plane was never actually infinite; it is just far enough that
-`m22` rounds to -1 and `m23` rounds to `-zn`. That also closes the FOV question
-analytically: `m00 = 1.56969` implies **FOVx = 65.0°**, independent of any guess about
-`FOVScaleFactor`.
-
-**The algebra verifies.** `VP*(p,1)` must be `(0, 0, m23, 0)`, since the camera sits at the
-origin of its own view space. Measured `(−1.6e−13, 0, −0.10000125, 0)` — relative error
-**1.6e−12**.
-
-**The view axis and its direction are settled, without a render.** Probing points at
-±10 along each decoded row isolates the answer:
-
-| probe | w | ndc | in frustum |
-|---|---|---|---|
-| row0 ±10 | 0 | — | image plane (correct: right/up have `z_view = 0`) |
-| row1 ±10 | 0 | — | image plane |
-| row2 **+10** | −10.0 | (0, 0, 1.0100) | no |
-| row2 **−10** | +10.0 | (0, 0, 0.9900) | **yes** |
-
-So row2 is the view axis and **forward is `−R_row2`** — the decoded row points backward.
-Rows 0 and 1 returning `w = 0` is correct behaviour, not a failure: they lie in the
-camera's image plane, where `w = −z_view = 0`.
-
-**What is still open, and it is one bit.** The sign of `m11` cannot be separated from the
-sign of `R_row1` by this data, and the frustum test does not discriminate it because
-flipping `m11` does not change `w`. It decides whether the image is vertically mirrored,
-which would show up immediately as history sampled from the wrong half of the screen.
-`det(R)` is −1 with `m11 = −|m11|` and +1 with the opposite sign, which hints at the latter
-for a right-handed camera, but that is a hint, not a proof. One render settles it.
-
-## Session 25 — the camera is wired into TaaParams, verified in-world
-
-Stage 2b plumbing is done and proven on the live game, not just offline. `camera.rs`
-compiles, is hooked, and the resolve now receives the game's own matrices every frame.
-
-### The blocking gotcha: two DLL images, two sets of statics
-
-The first three runs decoded nothing and said nothing. The reason is the hazard
-`taa.rs` already documents for DEVICE/CTX, applied to new ground:
-
-> Map/Unmap hooks land in the image that saw `D3D11CreateDevice` — `d3d11.dll`.
-> The Present hook, and therefore the resolve, lands in the image that saw the
-> factory — `dxgi.dll`.
-
-Those are **two separate Windows images**, so a plain `static` written by the decoder is
-invisible to the reader. The decode was running the whole time; the resolve simply could
-not see it. Fixed with a named section, `Local\FC3TAA_Cam`, mapped read/write by both
-images, guarded by a seqlock (`seq` odd while a writer is mid-update). The decode
-counters live in the section too, for the same reason — the log line that reports them is
-emitted by the *other* image.
-
-`diagnose()` reports `watch / section / valid / decodes / rejects` from the reading side.
-Without it, "no camera line in the log" is ambiguous between three different failures.
-
-### Second blind spot: the camera buffer is only written in-world
-
-At the main menu the 896-byte `type=4` buffers map and unmap normally and read **all
-zeros** — mapped, never written. Every earlier "nothing found" run was watching the menu.
-Loading the Chapter 9 save is what makes the camera appear. A zero-filled buffer is
-indistinguishable from a guard failure unless the bytes themselves are logged, so `note()`
-now prints the first three observations per constant-buffer-shaped resource.
-
-### Verified in-world
-
-```
-cam res=0x4a167520 m00=0.804380 m11=1.430009 m22=-1.000013 m23=-0.100001
-    pos=(1254.9,184.9,110.6) fwd=(-0.272,-0.192,-0.943) yaw=-106.1 pitch=+11.1
-    vp*pos=(0,1.2e-4,-0.100037,0)
-```
-
-* `vp*pos` lands on `(0, 0, m23, 0)` as the algebra requires — the camera sits at the
-  origin of its own view space. The 3.6e-5 gap on `z` is float noise, see the conditioning
-  note below.
-* `pos` matches the archived in-world camera (1254.9, 184.9, 110.6).
-* **Orientation tracks motion**: a 45-step mouse sweep moved yaw −0.7° → −106.1° and
-  pitch −79.0° → +11.1°. `m00`/`m11` are row *norms*, so they cannot change under
-  rotation alone — which is why the report prints `fwd`/`yaw`/`pitch`.
-* `m11 = m00 × 1.777` — the engine's hardcoded aspect constant. Holds on both the live
-  camera and the archived one, which is structural confirmation that floats 0..15 really
-  are `P·R`.
-* ~3.2M decodes over 30k presents. `history_weight` stays 0.0, so nothing renders
-  differently yet; this round proves the plumbing only.
-
-### The analytic inverse, and two bugs it caught
-
-`inv(VP)` is built as `inv(V)·inv(P)` rather than by cofactor inversion, because V is
-rigid and P keeps the projection's sparse shape. `tools/analysis/check_vp_inv.py` reproduces the
-Rust loop exactly and compares against `numpy.linalg.inv`. It caught two real bugs before
-anything shipped:
-
-1. The accumulator was indexed `ivp[i][j]` while summing over the *j*th row of `inv(V)`,
-   returning the **transpose**.
-2. `inv(V)`'s translation column was `-R^T·pos`. It is **`+pos`**: V maps a world point to
-   `R·p − R·pos`, so its inverse maps a view point back to `R^T·x + pos`. Wrong by twice
-   the camera position — not a small error.
-
-After both fixes: `V·inv(V) = I` to 5.8e-8 and the product matches numpy to 5e-5 relative.
-
-**Conditioning caveat, and it matters for the next round.** `cond(VP) = 4.4e7`, because
-`zn=0.1` against `zf≈7993` spans world units of thousands against clip units of ~1. In
-float64 `inv·VP = I` to 7e-10, but in float32 the residual is 0.26 even for *numpy's own*
-inverse. So the composed inverse is intrinsically lossy here, and the reprojection should
-not route through it. The route that avoids the problem: keep `inv(V_cur)` (well
-conditioned — unit rotation, translation ~1254) and `inv(P_cur)` (entries ≤ 10) separate,
-and compose only inside the shader, where each intermediate stays bounded.
-
-### Open, in the order they block
-
-1. **Which camera is the main one.** About twenty buffers per frame decode, and they are
-   not all the same camera. Three projections are present: probes at `m00=1.0,
-   m23=-0.25, pos=(0,0,0)`, and **two at the identical position** (1255.0, 185.0, 110.6)
-   with different projections — `m00=1.5697` (FOVx 65.0°) and `m00=0.804380` (FOVx
-   102.4°). Both share `m23=-0.100001`, so both have the same near plane. Worse, one
-   resource (`0x4a167520`) has been observed carrying *different* projections at different
-   times, so resource identity does not identify the camera either. Last-write-wins
-   currently selects the 102.4° one. The clean test is to change the FOV in-game and see
-   which projection moves — the operator has reported FOV≈100.1, which favours 102.4°,
-   but that is a remembered number, not a measurement.
-2. **The sign of `m11`** (Session 24) — still one render away.
-3. **The shader's unprojection is wrong.** `CurrentClipFromUv` returns
-   `float4(ndcX, ndcY, depth, 1.0)` and `ProjectToPrevUv` uses only `.xy`, pushing
-   `depth` alongside. A real unprojection needs the clip position scaled by its own `w`.
-   Inert while `gResolve.w = 0`, but it must be fixed before history is enabled.
-4. **Jitter.** The game does not jitter, so real TAA needs the projection patched. Since
-   floats 0..15 are `P·R` and both are now known, the whole block can be rebuilt as
-   `P_jittered · R` and written back into the CPU-side buffer during the Unmap hook — no
-   GPU sync. Adding `ox` to `P[0][2]` gives a pure NDC x offset independent of depth.
-
-### FPS, with dumps off
-
-The menu runs 120.0 FPS with the resolve and camera watch both on and `Dump=0`, so the
-1.8–2.1 FPS seen in-world earlier is **not** attributable to hook overhead at menu state.
-The in-world figure still needs one run with dumps off to attribute it.
-
----
-
-## Session 26 — reprojection built, deployed, gated; render test blocked by Ubisoft login
-
-### What shipped
-
-`inv(V)` + `proj_cur` replaced `inv(VP)`. Verified offline: `tools/analysis/check_reproject.py`
-round-trips to uv error 7.5e-08 against the archived in-world camera in
-`logs/proxy_s24_camera_found.log`. Shaders recompiled (4/4), proxy rebuilt clean, and
-all four DLL copies deployed at md5 `35e43220bcddd49c29e6731a49f2cf4a`.
-
-Two gates pass on that build:
-- `smoketest.exe` → `SMOKE TEST PASS`
-- `dxgitest.exe` → two `hr=0x0`
-
-### The temporal path was never reachable
-
-`TaaParams::new` sets `resolve = [0.0, 0.2, 0.0, 0.0]` and nothing ever wrote past
-index 0, so `gResolve.w` — the flag the shader gates the whole reprojection on — was
-permanently 0. Raising the history weight alone would have changed nothing.
-
-Now: `resolve[3] = 1.0` is set whenever a camera decode is valid, and the weight comes
-from `FC3_TAA_HW` (launcher `-Hw`). Both default to inert: with weight 0 the shader
-outputs `cur` regardless of the reprojection, so enabling the path is safe to leave on.
-
-### Two traps found, both worth remembering
-
-**Two game processes can be alive at once.** A `farcry3_d3d11` from 13:34 was still
-running next to the freshly launched one. The stale instance had loaded the *pre-rebuild*
-DLLs, and because Windows keeps a handle to a renamed file, it kept appending to
-`proxy.log` *after* it was rotated — so the rotated file grew and the new run's
-`proxy.log` never appeared. A run that looks silent may simply be the wrong instance
-writing somewhere else. Always confirm exactly one game PID before trusting a log.
-
-**Ubisoft Connect re-auth blocks the game.** After killing the game, relaunching produced
-no `farcry3_d3d11` process at all and an Uplay login dialog instead. Killing
-`UplayWebCore` and relaunching did not clear it. The render test cannot proceed without
-the operator logging in.
-
-### Still open, unchanged
-
-Camera family (`m00=0.804380` vs `1.569685`), the `m11` sign, and jitter. All three are
-settled by a rendered frame, so all three wait on the login.
-
-### Session 26, continued — the `m11` sign is not a question, and the temporal path is live
-
-**The `m11` sign cancels algebraically.** It was listed as an open item since Session 24
-and it is not one. `proj_cur` supplies `m11` to `ReconstructView`, but `vp_prev` is built
-from the *same* decoded camera, so negating `m11` in the unprojection is undone by the
-re-projection:
-
-    yView = ndcY·w / (-m11)          # reconstruction, sign flipped
-    clip.y = (-m11)·(-yView) = m11·yView   # re-projection through the same P
-
-`prevClip` comes out identical either way. Both runs — `-M11Sign -1` and the default `+1`
-— produced the same frame, which is what the algebra predicts. Drop this item.
-
-**A static camera cannot test the reprojection at all.** With a static camera
-`inv_view_cur` and `vp_prev` describe the same camera, so the round trip is the identity
-*regardless of the projection values*. Worse, the jitter fallback (`prevUv = uv`) and a
-correct static reprojection (`prevUv = uv`) are the same thing. Every static capture in
-this session was therefore uninformative, and "the image looks clean" proved nothing.
-Two attempts to settle the sign this way were wasted for exactly that reason.
-
-**Depth rejection masks a broken reprojection.** With rejection on, a wrong `prevUv`
-samples depth from the wrong place, the relative-depth test fires, and the shader falls
-back to the current frame — so a broken reproject renders as if it were not there. That
-is why `FC3_TAA_DT` exists: raising it disables rejection and lets a bad reproject show.
-
-**What is now established.** In-world at 1280x720 with `history_w=0.9` and rejection off:
-the camera decodes valid (`subscribe()` succeeds, so `resolve[3]=1`), the depth shader
-variant is the one bound (`depth=true`, so the reprojection branch is compiled in), and
-the operator sees blur during camera motion — history is being accumulated. The temporal
-path runs.
-
-**What is still open.** Whether `prevUv` is genuinely reprojected rather than falling
-back to `uv` is *not* settled: the two are indistinguishable while the camera is static
-and both blur during motion. The camera family (`m00=0.804380` vs `1.569685`) only
-matters under motion too, since a wrong `P` still round-trips to the identity when static.
-
-### A crash worth remembering
-
-Logging the applied matrices from inside `upload_params` caused an access violation in
-`dxgi.dll` (event log: `0xc0000005` at offset `0x3f75e`), reproducibly, in every
-TAA-on configuration and never with `FC3_TAA=0`. Removing that one `format!` fixed it.
-The mechanism was not identified. The existing `taa: cam #N` line already reports
-`valid=`, which answers the same question from a call site that is known stable — prefer
-that over adding logging to the resolve's upload path.
-
----
-
-## Session 31 — the camera-selection blocker, and jitter
-
-### The blocker was not "which buffer is the camera"
-
-The handoff said camera selection was picking a probe camera and that resource identity
-could not discriminate. Analysing `logs/proxy_s31_camselect.log` offline — 649 published
-samples over a 28-minute run — showed something different, and no rebuild was needed to
-find it:
-
-| frames | published camera |
-|---|---|
-| 6600–35100 | real: `m00=0.804380`, `pos~(1255,185,110.6)`, yaw/pitch tracking input |
-| 35100–45600 | real, different FOV (`m00=1.3032`) |
-| 45900–201000 | **`m00=m11=1.0`, `pos=(0,0,0)`, `pitch=+90` — 21 minutes, 518 of 649 samples** |
-
-So the decode and the cross-image plumbing already worked in-world. What broke was that
-`publish()` is last-write-wins: once the real camera stopped updating, an *unwritten*
-buffer holding the identity camera took the slot and held it for the rest of the run.
-`decodes` froze at 3265345 while `rejects` kept climbing, which is the signature.
-
-The fix is a guard, not a selection rule: FC3's world coordinates run into the thousands,
-so a position of exactly `(0,0,0)` is an unfilled buffer, not somewhere the player stands.
-`decode()` now returns `Err("identity")` for it. This costs nothing when the camera is
-genuinely static, because a static camera reprojects to itself and any correct value
-gives the same answer — the guard degrades gracefully exactly when it does not matter.
-
-Verified in-world on build `cf75799f`: a 20-step mouse sweep moved the published camera
-from `yaw=-0.7 pitch=-79.0` to `yaw=-108.0 pitch=-7.4` with `fwd` rotating to match. The
-identity guard fired twice. Note the winning `res=` changes between runs (`0x4a5145c0`,
-`0x288cefa8`) while the values stay consistent — several buffers carry the same real
-camera, which is why resource identity was never the discriminator.
-
-**Correction to an earlier assumption:** `pos=(1255,185,110.6)` is *not* the menu camera.
-It is the Chapter 9 save's in-world spawn. I assumed otherwise from a stale reading and
-was about to conclude navigation had failed; the screenshot showed the shack and a
-minimap. Look before concluding.
-
-### Jitter
-
-Accumulating frames rendered on the same pixel grid cannot sharpen anything — every frame
-samples one point, so the average is a blur. That is precisely what the operator reported
-seeing. The offset that turns accumulation into supersampling has to be in the rendered
-image, so it is patched into the projection the game draws with.
-
-**Where the offset goes is the part that is easy to get wrong.** The stored buffer is
-`P*R`, so its row 0 head is `m00*R_row0`; adding a constant to element `[0][2]` scales
-with that element's z, which shifts by depth and warps the image instead of moving it.
-What moves a pixel is a term multiplying `w`, and `w = -z_view = R_row2 . (pos - world)`,
-so the offset must be spread across the row in proportion to `R_row2`:
+on noise. Change detection is now confined to a box left of the carousel and right of the HUD.
+
+**Input: the click had to be split.** Batched `move + down + up` in one `SendInput` gives a
+hover only; `move`, sleep 250 ms, then `down + up` selects. The game samples the cursor on
+its own frame, so a move and a button-down inside one injected batch are read as a single
+event at the *old* position.
+
+Why the earlier matrix scans missed it: `scan_proj_matrices.py` looks for a *complete* view
+matrix or a complete perspective projection. Neither exists here — the translation lives in
+a separate float4 and the projection's scales are folded into the rotation's rows. A
+structural matrix detector cannot match data that has been deliberately split.
+
+### Session 25 — the camera is wired into TaaParams
+
+**The blocking gotcha: two DLL images, two sets of statics.** The Map/Unmap hooks land in
+the image that saw `D3D11CreateDevice` (`d3d11.dll`); the Present hook and therefore the
+resolve land in the image that saw the factory (`dxgi.dll`). Those are two separate Windows
+images, so a plain `static` written by the decoder is invisible to the reader. The decode
+was running the whole time; the resolve simply could not see it. Fixed with a named shared
+section guarded by a seqlock.
+
+**Second blind spot: the camera buffer is only written in-world.** At the main menu the
+896-byte `type=4` buffers map and unmap normally and read **all zeros** — mapped, never
+written. Every earlier "nothing found" run was watching the menu. A zero-filled buffer is
+indistinguishable from a guard failure unless the bytes themselves are logged.
+
+**The analytic inverse caught two real bugs before anything shipped:** the accumulator was
+indexed transposed, and `inv(V)`'s translation column was `-R^T·pos` when it is **`+pos`**
+(V maps a world point to `R·p − R·pos`, so its inverse maps a view point back to
+`R^T·x + pos`) — wrong by twice the camera position, not a small error.
+
+### Session 26 — reprojection built; the temporal path was never reachable
+
+`TaaParams::new` sets `resolve = [0.0, 0.2, 0.0, 0.0]` and nothing ever wrote past index 0,
+so `gResolve.w` — the flag the shader gates the whole reprojection on — was permanently 0.
+Raising the history weight alone would have changed nothing.
+
+Two traps worth remembering:
+
+- **Two game processes can be alive at once.** A stale instance had loaded the pre-rebuild
+  DLLs, and because Windows keeps a handle to a renamed file it kept appending to
+  `proxy.log` *after* it was rotated — so the rotated file grew and the new run's log never
+  appeared. A run that looks silent may simply be the wrong instance writing somewhere
+  else. Always confirm exactly one game PID before trusting a log.
+- **Ubisoft Connect re-auth blocks the game.** After killing the game, relaunching produced
+  no process at all and a login dialog; killing `UplayWebCore` did not clear it.
+
+Also established: **depth rejection masks a broken reprojection.** With rejection on, a
+wrong `prevUv` samples depth from the wrong place, the relative-depth test fires, and the
+shader falls back to the current frame — so a broken reproject renders as if it were not
+there. That is why `FC3_TAA_DT` exists.
+
+**A crash worth remembering:** logging the applied matrices from inside `upload_params`
+caused a reproducible access violation in `dxgi.dll` in every TAA-on configuration and never
+with `FC3_TAA=0`. Removing that one `format!` fixed it. The mechanism was never identified.
+The existing `taa: cam #N` line already reports `valid=` from a call site that is known
+stable — prefer that over adding logging to the resolve's upload path.
+
+### Session 31 — the camera-selection blocker, and the jitter derivation
+
+Analysing a 28-minute run offline (649 published samples) showed the decode and the
+cross-image plumbing already worked in-world. What broke was that `publish()` is
+last-write-wins: once the real camera stopped updating, an *unwritten* buffer holding the
+identity camera took the slot and held it for 21 minutes. `decodes` froze while `rejects`
+kept climbing — that is the signature.
+
+The fix is a guard, not a selection rule: FC3's world coordinates run into the thousands, so
+a position of exactly `(0,0,0)` is an unfilled buffer, not somewhere the player stands.
+
+**Where the jitter offset goes is the part that is easy to get wrong.** The stored buffer is
+`P*R`, so its row 0 head is `m00*R_row0`; adding a constant to element `[0][2]` scales with
+that element's z, which shifts by depth and **warps** the image instead of moving it. What
+moves a pixel is a term multiplying `w`, and `w = -z_view = R_row2 · (pos - world)`, so the
+offset must be spread across the row in proportion to `R_row2`:
 
 ```
 row0[j] += A * R_row2[j]   ->   clip.x += -A*w   ->   ndc.x -= A
 ```
 
 The shader inverts `+jx`, so **`A` must be `-jx`**. This was derived twice and backwards
-once; `tools/probes/jitter_check.py` now measures both signs instead of asserting either:
+once; `tools/probes/jitter_check.py` now measures both signs instead of asserting either.
+The inverted sign is ~2.3e-3 ndc error — about three pixels of smear at 1280 wide, enough
+to turn TAA into the smear it exists to remove.
 
-```
-A=-jx (shipping)   ndc shift +3.906e-04 (want +3.906e-04)  reproj err 3.553e-15
-A=+jx (inverted)   ndc shift -3.906e-04 (want +3.906e-04)  reproj err 2.342e-03
-vp_prev ndc shift matches the same +jx : True
-```
+`vp_prev` needs no separate handling: the jitter is baked into the matrix that becomes the
+*next* frame's `vp_prev`, so each stored matrix already carries the offset its own frame
+used, and `gJitterPrev` stays zero. A resource is stamped with the frame it was last patched
+for, because a buffer mapped twice in one frame would otherwise accumulate and double the
+offset.
 
-`2.3e-3` is about three pixels of smear at 1280 wide — enough to turn TAA into the smear
-it exists to remove. The script also asserts the inverted sign is 100x worse, so it
-cannot pass by agreeing with nothing.
+**Not established, and not to be claimed:** that the measured high-frequency-energy
+reduction is aliasing removal rather than detail loss. Both lower high-frequency energy,
+and strong-edge density falls 4.8x between no-jitter and jitter — uncomfortably close to
+what over-blurring would do.
 
-`vp_prev` needs no separate handling: the jitter is baked into the matrix that becomes
-the *next* frame's `vp_prev`, so each stored matrix already carries the offset its own
-frame used, and `gJitterPrev` stays zero.
+### Session 32 — the depth convention, and the patch that was corrupting the game
 
-Frame index travels in the shared section (`OFF_NXT`): d3d11 reads it while patching, the
-resolve reads it before advancing, so both images agree on which frame is which. A
-resource is stamped with the frame it was last patched for, because a buffer mapped twice
-in one frame would otherwise accumulate the offset and double it.
+Two genuine defects, both found from an outside review rather than instrumentation, and both
+sitting under everything measured in earlier sessions.
 
-### What the measurements do and do not show
+1. **The depth reconstruction used the wrong NDC range** (`zNdc = depth * 2.0 - 1.0`, an
+   OpenGL-range assumption). D3D11 depth buffers hold NDC z directly. Every scene point was
+   reconstructed roughly **half as far from the camera as it really is**, so parallax was
+   wrong whenever the camera moved — which reads as image-wide softness rather than edge
+   ghosting. See "Verified facts" for why the near plane settles it and the far plane
+   cannot.
+2. **The jitter patch wrote into buffers that are not the camera.** `patch_jitter` ran on
+   every mapped buffer of at least `MIN_LEN` bytes, and its only structural check was that
+   floats 12..14 were non-zero — despite a docstring claiming the guards "reject the shapes
+   that cannot hold" a camera. They do not. Shadow matrices and other uploads share this
+   path, and because dedup is keyed per resource per frame, a *different* buffer took the
+   offset on different frames. Isolated by A/B on one build: the only difference was
+   `FC3_TAA_JITTER`, and the artifacts (palm-tree shadows spazzing, polygons stretching into
+   hard-edged slivers, canopy blockiness) disappeared. The fix reuses `decode()`'s own
+   verdict.
 
-Three captures of the same save at the same camera state (`yaw=-0.7 pitch=-79.0`),
-mean gradient magnitude over three detail-rich regions:
+**The ordering of that guard cost 7x framerate.** Putting the decode *before* the dedup
+check meant a non-camera buffer never short-circuits, so it paid a full 156-float read
+through `read_volatile` — which the compiler cannot cache or vectorise — on every Unmap,
+forever. Measured on the same build and scene: decode-before-dedup **15.6 FPS**,
+dedup-before-decode **60.5**, dedup then a 5-read shape hint **92.1**, after the scene
+finished loading **120**. The shape hint tests the cheapest guards first (`pos_w == 1.0`, an
+empty w column, `m23` in range) so only a real candidate pays for the full read.
 
-| region | raw (`Hw=0`) | accum, no jitter | accum + jitter |
-|---|---|---|---|
-| wall+crates | 2.594 | 2.142 (0.825x) | 1.560 (0.601x) |
-| sign | 6.146 | 5.319 (0.865x) | 3.231 (0.526x) |
-| ceiling | 2.376 | 1.848 (0.778x) | 1.457 (0.613x) |
+### Sessions 33–34 — depth: empty at present time, reachable before the clear
 
-Monotonic, and the no-jitter column is *not* the identity I predicted for a static camera
-— it is 0.78–0.87x rather than 1.0x, which says the reprojection carries small per-frame
-error rather than being exact. That is a real finding and it is not yet explained.
-
-**Not established, and not to be claimed:** that this reduction is aliasing removal rather
-than detail loss. Both lower high-frequency energy. Strong-edge density in the sign region
-falls 0.0259 -> 0.0054 (4.8x) between no-jitter and jitter, which is a lot of structure
-and sits uncomfortably close to what over-blurring would do. Settling it needs either a
-side-by-side at a detail-rich outdoor location with human eyes, or a ground-truth
-supersampled reference to compare against. The operator's standard is "TAA the real
-deal", so this gap is the thing to close next, not more instrumentation.
-
-What *is* verified: the game runs in-world at 118–120 FPS with jitter on and history 0.9,
-no crash, no visible ghosting during a 500px camera sweep — the crates, TV and wall stay
-single-edged. That rules out the broken-reprojection failure mode, though it does not
-establish quality.
-
-### Two process notes
-
-- `smoketest.exe` cannot pass when run from a bare shell. Its `loghits` assertion needs a
-  `present #` line, which `thunk_present` only emits under `FC3_TAA_VERBOSE`, and the test
-  sets no environment. Run it as `FC3_TAA_VERBOSE=1 FC3_TAA=1 ./smoketest.exe`. A stale
-  `logs/proxy.log` also confuses the hit count — rotate it first.
-- The in-world FPS slowdown from earlier sessions is **gone** with `Dump=0`: 117.9–120.0
-  FPS in-world, versus the 1.8–2.1 FPS recorded before. The old number was the dump
-  machinery, not the proxy's presence.
-
----
-
-## Session 32 — the depth convention, and the patch that was corrupting the game
-
-Two genuine defects, found from an outside review rather than from instrumentation, and
-both of them had been sitting under everything measured in earlier sessions.
-
-### 1. The depth reconstruction used the wrong NDC range
-
-`taa_resolve.hlsl` converted the depth buffer with `zNdc = depth * 2.0 - 1.0`, treating it
-as OpenGL-range NDC. D3D11 depth buffers hold NDC z directly — there is no `[0,1] -> [-1,1]`
-remap. The consequence was that every scene point was reconstructed roughly **half as far
-from the camera as it really is**: with the game's own `m22=-1.000013, m23=-0.100001`,
-`depth 0.9` reconstructed to `-0.5` instead of `-1.0`. Parallax was therefore wrong
-whenever the camera moved, which put history in the wrong place and read as image-wide
-softness rather than edge ghosting.
-
-**The near plane settles this, and the far plane cannot.** `z_view(depth=0) = -m23/m22 =
--0.1000003`, which is the projection's own near plane. The `2d-1` variant maps `depth=0` to
-`-0.05` — *in front of* the near plane, i.e. at geometry that cannot exist. Both conventions
-agree at `depth=1`, so any check anchored on the far plane is silent about the question.
-That is exactly why this survived: every round-trip test in the repo passed.
-
-I defended the `2d-1` line as correct for a while and the review was right to push. The
-reusable rule: **a convention question about a normalized range is settled at the endpoint
-where the two conventions disagree, not where they agree.** Here that is `depth=0`.
-
-`tools/analysis/check_reproject.py` encoded the same conversion on *both* sides — `2d-1` in the
-reconstruction and `ndc[2]*0.5+0.5` in its synthetic projection — so the two errors cancelled
-and its round-trip PASS proved nothing. Fixed both, and added a near-plane gate. It is now
-demonstrably non-vacuous: on the old convention it fails with error `5.000e-02` while the
-round-trip stays at `7.547e-08`. **A round-trip check alone can never catch a convention
-error, because a consistent wrong pair is self-consistent.**
-
-### 2. The jitter patch was writing into buffers that are not the camera
-
-This was the cause of the artifacts the operator reported: palm-tree shadows spazzing,
-polygons stretching into hard-edged slivers across the viewport, and blockiness around the
-tree canopy.
-
-`patch_jitter` runs from the Unmap hook on **every** mapped buffer of at least `MIN_LEN`
-bytes, and its only structural check was that floats 12..14 were non-zero — despite the
-docstring claiming the guards "reject the shapes that cannot hold" a camera. They do not.
-Shadow matrices and other uploads share this path, and because the dedup is keyed per
-resource per frame, a *different* buffer took the offset on different frames.
-
-Isolated by A/B on one build: the only difference was `FC3_TAA_JITTER`, and the artifacts
-disappeared. The log then confirmed a corrupting buffer existed — `res=0xed82238, len=896`,
-the same size as the camera, rejected by `decode` as not the camera.
-
-The fix reuses `decode()`'s own verdict, whose guards an arbitrary buffer fails: an empty w
-column, `m23` within a projection's range, a non-origin position, and orthonormal rows.
-
-Also gated the jitter reported to the shader on `jitter_enabled()`. It was reported
-unconditionally, so a `Jit=0` run told the shader to un-invert an offset that was never
-rendered — which made the `Jit=0` run useless as a reference for `Jit=1`. **Any diagnostic
-that is supposed to be a control has to actually disable the thing it controls.**
-
-### 3. The ordering of that guard cost 7x framerate
-
-The first version of the fix put the decode *before* the dedup check. Since a non-camera
-buffer now fails before being recorded, it never short-circuits, so it paid a full 156-float
-read through `read_volatile` — which the compiler cannot cache or vectorise — on every single
-Unmap, forever. Measured on the same build and scene:
-
-| ordering | FPS |
-|---|---|
-| decode before dedup | 15.6 |
-| dedup before decode | 60.5 |
-| dedup, then a 5-read shape hint before the full decode | 92.1 |
-| same build, after the scene finished loading | 120 |
-
-The shape hint tests the cheapest of `decode()`'s guards first — `pos_w == 1.0`, an empty w
-column, `m23` in range — so only a real candidate pays for the full read.
-
-Two lessons: **a guard that rejects must still be reached through the cheap path**, and
-**"it got slower after a correctness fix" is a measurement, not a mystery** — the resolve
-counter in `proxy.log` gives framerate for free (`resolve #N` over the log's timestamp span),
-so an A/B costs one launch and no new instrumentation.
-
-### State after this session
-
-Committed: `cb63c52` (depth), `d190201` (patch guard), `a6bfe03` (shape hint). Deployed at
-`deeb5af2`, md5-identical across all four copies, both gates pass. In-world at 120 FPS with
-jitter on and history 0.9, **no slivers, no shadow spazzing, no canopy blockiness** — the
-operator's word was "perfect".
-
-Not yet done, in the order the review recommends: linear history sampling (one point sampler
-currently serves all three textures, so the ±0.25 px jitter pattern is being thrown away at
-exactly the offsets it exists to collect); rejecting invalid `prevUv` instead of letting the
-clamp sampler feed an edge texel; sky/`depth==1` pixels, which are still reprojected as far-
-plane points and dragged by the camera translation; and a previous-depth buffer, since the
-current rejection compares the current frame against itself.
-
----
-
-## Session 33 — temporal accumulation was never the problem; the depth buffer was empty
-
-Two questions were open at the start of this session, and both got settled with measurements
-rather than argument: **does the previous resolved frame actually reach the next resolve**, and
-**is the "sharp but aliased" image weak AA or zero accumulation**.
-
-The answers were "yes, exactly" and "zero accumulation, because depth is empty".
-
-### 1. History feedback works, to within one byte
-
-The review's recommended first move was a one-frame history pulse, and the reason it is the
-right first move is that it isolates feedback from everything else: no camera motion, no jitter,
-no matrix precision, no depth. It samples history at *identical* UVs and bypasses the
-reprojection, the depth rejection and the neighbourhood clamp, so the only thing under test is
-whether the resolved output becomes the next frame's history.
-
-`gResolve.z` became a diagnostic *mode* rather than a boolean, so no second shader or constant
-buffer was needed:
+Session 33 proved **history feedback works, to within one byte**, with a one-frame pulse
+that isolates feedback from everything else (no camera motion, no jitter, no matrix
+precision, no depth). `gResolve.z` became a diagnostic *mode* rather than a boolean:
 
 | `FC3_TAA_SHOWDEPTH` | mode |
 |---|---|
 | `0` | off |
-| `1` | depth painted to the output as grayscale |
+| `1` | depth painted to output as grayscale |
 | `2` | reprojection validity mask (green = geometry, magenta = rejected as sky) |
 | `3` | history feedback pulse |
 
-The pulse repeats every 45 frames rather than firing once. **At 120 FPS a single pulse decays
-over roughly 17 frames, about 0.14 s — shorter than a screenshot round trip**, so a one-shot
-marker would be missed and "no marker seen" would prove nothing.
-
-It did not need the game at all. The existing readback already samples frames `[0, 1, 2, 9, 49,
-299]`, and the pulse fires on frame 0, so the offline smoketest answered the question with exact
-numbers. The current frame is black there (`mean=(0,0,0,0)`, 0% painted), which is what makes the
-test non-vacuous — any nonzero result can only have come from history:
-
-| frame | resolved mean | observed | expected `0.9^n` |
-|---|---|---|---|
-| 0 | `(255,0,255,0)` | 1.0000 | 1.0000 |
-| 1 | `(229,0,229,0)` | 0.8980 | 0.9000 |
-| 2 | `(206,0,206,0)` | 0.8078 | 0.8100 |
-
-**History feedback is proven.** That eliminated one of the two hypotheses the review offered and
-left depth validity as the only explanation for the symptom.
-
-The readback frame list only reached frame 299 — a couple of seconds into boot, the splash screen,
-never the world — so `FC3_TAA_RBFRAMES` now overrides it with a list. Guessing one exact frame
-number is fragile because boot length varies; a spread covers splash and world in one run.
-
-### 2. Depth reads 1.0 everywhere, and ReShade explains why
-
-Mode 1 in-world gave a uniformly white screen, and the readback made it numeric instead of
-subjective: `mean=(255,255,255,255)` at frames 300, 1500, 4000, 7000 and 10000, with
-`depth=true` — so the depth permutation was active and `gDepthTex` really was returning 1.0.
-653 draw calls and audible gameplay confirmed it was the world, not a menu.
-
-That is the whole symptom. `ProjectToPrevUv` rejects `depth >= 1.0` as sky, so **every pixel in
-the frame is rejected and nothing ever accumulates** — which is pixel-for-pixel what "sharp and
-un-antialiased" looks like. A depth buffer that reads 1.0 everywhere is indistinguishable from a
-working resolve once invalid reprojections are rejected instead of clamped into garbage.
-
-Two things were ruled out before the cause was found, both by reading the SDK rather than
-guessing:
-
-* **The format pairing is correct.** `dxgiformat.h` confirms 44 = `R24G8_TYPELESS`, 46 =
-  `R24_UNORM_X8_TYPELESS`. DXVK's own log agrees: it rejects the probe at view format 41
-  (`R32_FLOAT`) and accepts 46.
-* **The texture is a genuine typeless depth buffer.** `bind=0x48` is `DEPTH_STENCIL|SHADER_RESOURCE`
-  per `D3D11_BIND_FLAG`, and the depth-stencil is unbound before the resolve draws, so this is not
-  the DSV/SRV hazard.
-
-The cause came from the operator running ReShade, whose Generic Depth add-on enumerates the
-game's D24S8 buffers independently:
-
-| buffer | size | draw calls | vertices | note |
-|---|---|---|---|---|
-| `0x2327d078` | 1280×720 | ~42 | ~486 | **pure white** — the buffer our proxy reads |
-| `0x25ff5f78` | 1280×720 | ~787 | ~1.2 M | **Multisampled** — the actual world |
-| `0x23411478` | 640×360 | ~44 | ~68 k | half-res helper |
-| `0x25ff3778` | 512×512 | ~365 | ~720 k | |
-| `0x229f0a78` | 256×256 | ~67 | ~11 k | |
-
-**MSAA was on.** The world renders into the *multisampled* depth, and D3D11 cannot put a shader
-resource view on a multisampled resource, so the probe could only ever find the plain 1280×720
-buffer — which a post/UI pass clears and never writes scene depth into. It stays at 1.0 forever.
-The operator set MSAA to 0, which is also the configuration a TAA mod wants anyway.
-
-Two independent instruments, two different vantage points, one cause. **The reusable rule: when a
-resource reads as a constant, check whether anything ever writes it before checking whether the
-view is correct** — an empty buffer and a broken view look identical from the consumer side.
-
-### 3. What this session got wrong
-
-The `Hw=1.0` test run earlier was worthless and nearly produced a conclusion: with a static
-camera the previous frame is nearly identical to the current one, so it looks the same whether
-accumulation works or not. **Any accumulation test needs camera motion or an injected marker.**
-
-And a run was reported as "deployed" when the game had never run: `proxy_s32_depthfail.log` is
-114 lines, ends immediately after `source mirror`, and contains **zero `resolve #` lines** — the
-game went away before its first present, so the resolve never had a chance. Verbose was off, so
-nothing localised it. That is still open, and it has now blocked runs more than once.
-
-### State after this session
-
-Committed: `d6d4c6c` (depth visualisation), `7f6d8f9` (diagnostic modes + `RBFRAMES`). The
-raw-depth probe — `FC3_TAA_RAWDEPTH=1`, which copies the depth resource through a staging texture
-and reads the bytes, bypassing the SRV, the sampler and the shader — is built and committed but
-has only been exercised offline, where no depth candidate is held.
-
-`bin/` currently holds **pure DXVK**, not the proxy: `d3d11.dll`/`dxgi.dll` are byte-identical
-copies of `dxvk_d3d11.dll`/`dxvk_dxgi.dll`. The proxy was removed so nothing could interfere with
-ReShade's Vulkan layer. Restoring it is one copy from `taaproxy/target/i686-pc-windows-msvc/
-release/taaproxy.dll` to all four destinations.
-
-Next: confirm in-world that with MSAA off the depth read returns real values and the image
-actually accumulates. Only then is the remaining list meaningful — sky as a direction rather than
-a far-plane point, a previous-depth buffer for real temporal rejection, and foliage.
-
-### Addendum: the raw-depth probe cannot be tested offline
-
-The smoketest logged `[rawdepth] frame=N no depth candidate held` on every frame, which is not a
-bug in the probe. The proxy ships as **two** files, `d3d11.dll` and `dxgi.dll`, and Windows loads
-them as two separate images, so **every `static` in `taa.rs` is private to one of them**.
-
-The depth candidate is recorded by the `CreateTexture2D` thunk. In the smoketest the device comes
-from `D3D11CreateDevice` (the `d3d11.dll` image) and the swapchain from the factory (the `dxgi.dll`
-image), so only `d3d11.dll` ever sees `CreateTexture2D` — verified by which image logs
-`depth-bound texture`: `d3d11.dll` alone offline, **both** images in-game. The resolve runs in the
-`dxgi.dll` image, whose `DEPTH_TEX` is therefore null.
-
-In-game FC3 builds its swapchain through `D3D11CreateDeviceAndSwapChain`, so one image sees both
-the device and the swapchain and the probe works — which is also why `depth=true` appears in the
-in-game `resolve #N` lines and `depth=false` in every offline run. **Anything that depends on the
-depth candidate is in-game-only; the smoketest can exercise the code path but not its result.**
-
-### Confirmation: MSAA off moves the world into the buffer we select
-
-ReShade's Generic Depth buffer list, before and after:
-
-| buffer | MSAA on | MSAA off |
-|---|---|---|
-| 1280×720 draw calls | ~42 | **341** |
-| 1280×720 vertices | ~486 | **700,530** |
-| multisampled 1280×720 | present, ~787 calls / 1.2 M verts | **absent** |
-
-The world geometry moved into the plain 1280×720 D24S8 buffer, which is precisely the one
-`note_depth_texture` selects — `sample_count == 1`, dimensions equal to the back buffer. With MSAA
-on that buffer was a post/UI pass that never receives scene depth, so it read 1.0 forever.
-
-ReShade's log also pins down two assumptions the proxy had been making implicitly:
-
-* Swapchain `VK_FORMAT_R8G8B8A8_UNORM`, `imageExtent 1280×720`, `minImageCount 3`,
-  `presentMode 0` (immediate). That is the `fmt=87` the history and mirror buffers are created
-  with, so the back-buffer format assumption is confirmed rather than assumed.
-* `A depth-stencil resource was destroyed while still in use`, three times. ReShade is reporting a
-  lifetime problem, not a correctness one, but it is the same family as the unexplained early exit
-  and is recorded here rather than dismissed.
-
-**Not yet verified:** this is a prediction from ReShade's enumeration, not a measurement of our own
-depth read. The proxy is not in `bin/` right now, so the in-world confirmation — depth returns real
-values and the image actually accumulates — still needs a run with the proxy restored.
-## Session 34 — every depth texture is empty; the before-clear lead
-
-### Correction to the Session 33 addendum
-
-The addendum "Confirmation: MSAA off moves the world into the buffer we select" stated, as a
-*prediction*, that turning MSAA off would make the depth readable. **That prediction is now
-disproven.** MSAA is confirmed off — every depth-bound texture logged `samples=1` — and depth
-still reads cleared. Do not rely on that addendum; it overstated what was known.
-
-### The enumeration result
-
-The probe was extended to hold *every* depth-stencil texture the game creates (each `AddRef`'d,
-which is what stopped the crash the previous run hit) and to read back each back-buffer-sized
-one independently of the SRV path.
-
-In-world, at both frame 5000 and frame 15000, of 8 candidates:
-
-| lanes | mean | painted |
-|---|---|---|
-| 0, 2, 4, 6 | `(0,0,0,0)` | 0.0% |
-| 1, 3, 5, 7 | `(255,255,255,0)` | 100.0% |
-
-Both groups are perfectly uniform across all 921,600 pixels. `(255,255,255,0)` is a cleared
-`D24S8` at depth 1.0 with stencil 0; `(0,0,0,0)` is depth 0.0. Neither has structure, and a
-written depth map cannot be uniform — sky sits at the far plane and near geometry is low.
-
-**Conclusion: at the D3D11 level, at present time, no 1280x720 depth-stencil texture holds
-scene depth.** This is not a view, format or binding problem; the raw-byte `CopyResource` probe
-agrees with the SRV path independently.
-
-The game ran to present #33120 with no crash, so the `AddRef` fix holds.
-
-### The contradiction
-
-ReShade, on the Vulkan side and *after* DXVK, does see a usable depth buffer — the operator's
-capture shows trees, a flag and a weapon. ReShade lists a `1280x720 D24S8` with 341 draw calls
-and 700,530 vertices. World depth therefore exists and is readable; it is simply unreachable
-from D3D11 at present time. The gap is about *when* the snapshot is taken.
-
-A second, unexplained clue: ReShade lists 640x360, 512x512 and 256x256 depth buffers, while our
-D3D11 enumeration found only 1280x720 ones. The two views disagree on the inventory.
-
-### The lead: copy depth before the game clears it
-
-ReShade's Generic Depth exposes "Copy depth buffer **before clear operations**", which exists
-precisely for engines that clear or reuse the depth buffer after rendering. If the engine
-renders scene depth and then clears the buffer for a later pass, a present-time copy sees only
-the cleared value — which is what was measured.
-
-**Hypothesis, untested.** The experiment is to hook `ID3D11DeviceContext::ClearDepthStencilView`
-and snapshot the bound depth resource immediately before forwarding the clear.
-
-The vtable slot is **53**, counted from the shipped SDK header rather than guessed:
-`ClearDepthStencilView` is the 46th declared method of `ID3D11DeviceContext` (0-based), plus 7
-inherited slots (3 `IUnknown` + 4 `ID3D11DeviceChild`). Two anchors already in the codebase
-confirm the counting: `CopyResource` 40+7 = `CTX_COPY_RESOURCE = 47`, and `ClearRenderTargetView`
-43+7 = `CTX_CLEAR_RT = 50`.
-
-No clear or DSV hook exists in the codebase today, so tracking the currently-bound DSV has to be
-added alongside it. Snapshotting only back-buffer-sized resources, once per frame, keeps the log
-and frame budget sane.
-
-Worth noting: if the engine clears depth at the *start* of a frame, a before-clear snapshot yields
-the *previous* frame's depth — which is exactly what the previous-depth history buffer needs. The
-experiment doubles as the fix if it works.
-
-### Still open
-
-- Whether the before-clear snapshot contains structure (the deciding experiment).
-- Whether DXVK renders into a transient Vulkan depth image that never lands in the D3D11
-  texture. If it does, no D3D11-side copy can ever see it and the approach must change.
-- The original early exit (`logs/proxy_s32_depthfail.log`) remains unexplained and is a
-  different failure from the probe crash.
-- The lane→texture-pointer mapping was only inferable from insertion order until this session's
-  one-line fix put the pointer in the `depthraw<i>` label.
-
-A standalone briefing for an outside reviewer was written to `DIAG_FOR_GPT6.md`.
-
-Deployed build after this session: md5 `1855b95e9617e8d93291c558b51976aa`.### Addendum: the before-clear experiment succeeded — depth IS reachable
-
-The prediction in `DIAG_FOR_GPT6.md` §5 is **confirmed by measurement**.
-
-A `ClearDepthStencilView` hook was added at vtable slot 53, verified with the project's own
-`tools/input/vtslot.py` against the SDK header rather than counted by hand. Two further slots were
-verified the same way: `ID3D11View::GetResource` = 7 (which is how a DSV is traced back to its
-texture) and `ID3D11Texture2D::GetDesc` = 10. There is no `OMSetDepthStencilView` in D3D11, and
-`OMGetDepthStencilState` returns the state object rather than the view, so the clear's own DSV
-argument is the only handle needed — no binding hook.
-
-**The result.** The 1280x720 depth texture `0x4b9ff1f8` is cleared twice per frame, and the two
-pre-clear snapshots are completely different:
-
-| point in frame | pre-clear snapshot mean |
-|---|---|
-| before clear #1 | `(255,255,255,0)` — cleared |
-| before clear #2 | `(160,166,245,82)` — **structured, non-zero stencil** |
-
-The engine clears depth, renders the scene into it, then clears it again. Every present-time
-probe was therefore reading the state *after* the scene depth had already been destroyed, which
-is why all eight candidates looked uniform. The depth was never inaccessible — it was only ever
-unreadable at the one moment we had been sampling.
-
-The smaller buffers show structure as well, and their inventory now matches ReShade's exactly:
-640x360 `(163,170,245,5)`, 512x512 `(235,247,255,19)`, 256x256 `(128,126,242,0)`. That also
-resolves the discrepancy noted in Session 34: the `CreateTexture2D` enumeration missed the
-smaller buffers, while the clear path sees them.
-
-**The deferred-context question is closed.** The hook logs `ctx` alongside `CTX` and they are
-identical (`ctx=0xa774040 immediate=0xa774040`), so the clear is issued on the immediate context
-and command ordering holds.
-
-**Two implementation notes worth keeping.**
-
-Snapshots are armed by the existing F10 marker rather than by frame number. The first attempt
-gated on `FC3_TAA_RBFRAMES` and produced nothing: `RESOLVES` is stored as `n+1` when present `#n`
-completes, so during frame `n+1` it already reads `n+1` and the extra `+1` I added pushed the
-gate one frame past the target. Frame arithmetic is the wrong tool here anyway — the operator
-cannot time a press to a frame. `arm_clear_burst()` sets a countdown instead, so F10 means
-"capture the next N clears".
-
-The clear hook is installed under its own guard, deliberately outside `install_context_hooks`.
-That function is all-or-nothing and leaves its guard unset when any slot fails, which would make
-the next device creation retry and double-hook the slots that already succeeded.
-
-**Next step.** Copy the depth into a persistent texture of our own before each clear of a
-back-buffer-sized depth resource, and point the resolve's depth SRV at that copy. Since the last
-clear of the 1280x720 buffer each frame is the one whose pre-state holds scene depth, "copy before
-every clear, last one wins" leaves the persistent buffer holding the current frame's world depth
-by the time Present runs — no clear-index heuristic required.
-
-Deployed build: md5 `60081de602488e685229f737505c3b47`.### Addendum: depth capture works — SHOWDEPTH shows a scene
-
-The pre-clear capture is wired up and **verified visually**. `FC3_TAA_SHOWDEPTH=1` in-world now
-renders the near weapon as a dark silhouette in the lower right, with foliage structure faintly
-visible, over a white sky. Near is dark and far is white, which is the expected non-reversed
-convention the operator described from the gun being black.
-
-This is the first time the depth visualisation has shown anything other than uniform white.
-
-**The bug that stopped it working the first time, and why it is worth writing down.**
-
-The first build after the capture was added produced zero `[capture]` lines and still rendered
-white. The code was correct; the *image* was wrong. The hook attribution in the log gave it away:
-
-```
-immediate context=0xa4318c0
-hook ClearDepthStencilView slot=53 obj=0xa4318c0   <- image A only
-hook CreateTexture2D slot=5 obj=0xe820088          <- twice, different old= values
-hook Present(factory) slot=8 ...                   <- image B
-```
-
-The proxy is loaded twice, as `d3d11.dll` and `dxgi.dll`, and **each copy has its own statics**.
-`CreateTexture2D` is hooked by both images because `ensure_device_hooks` is deliberately called
-from two places. The clear hook was installed only from `on_device_created`, which runs in the
-image that saw `D3D11CreateDevice` — image A. But `BACK_W`/`BACK_H` are set in `on_present`, which
-runs in the image that hooked Present — image B. So image A's size gate compared against
-`BACK_W == 0` and silently rejected every clear, and even if it had not, the capture texture
-would have lived in image A's statics where image B's resolve cannot see it.
-
-Fix: `ensure_clear_hook(ctx)` is now called from `device_and_context` as well, so the image that
-runs the resolve hooks the clear too. Hooking the same context twice chains through, so each
-image captures once. The log now shows both hooks, and `[capture] 1280x720 depth capture ready`.
-
-This is exactly the failure `AGENTS.md` rule 13 (tag log lines with the emitting instance) exists
-to make visible. It is still not implemented, and the diagnosis here needed the two `CreateTexture2D`
-lines' differing `old=` values as the only clue that two images were involved.
-
-**Where the numbers stand.** Decode rate went from 0.4% (`decodes=145259 rejects=25188368`) to
-8.5% (`decodes=292279 rejects=3160295`) at this camera angle. That is a large improvement but
-still mostly rejects, and it should not be over-read: the camera is looking at a wide outdoor
-scene where much of the frame is sky, and sky reads 1.0 and is rejected by design. The sky-as-
-direction work is the known next item, not a regression.
-
-**Depth convention: not reversed.** Confirmed by the operator (near gun is black) and consistent
-with the capture. No flip was added.
-
-Deployed build: md5 `b55ca1e0bf604374dbae5ba433ac44d3`.### Addendum: the depth data is validated against ReShade
-
-`SHOWDEPTH=4` adds a linearised depth view. It reproduces ReShade's `DisplayDepth` geometry
-distribution: near weapon black, trees and ground mid-grey, sky white.
-
-That settles the question the white screen raised. **The depth data is correct and usable.**
-The whiteness in mode 1 was the raw nonlinear hardware depth mapping, exactly as predicted —
-not a capture defect. No change to the capture mechanism was needed, and none was made.
-
-Two things worth recording.
-
-**The reference distance is the knob, and it has to be tuned.** `LINEAR_VIS_FAR = 200` world
-units, not the far plane. At `zf~7692` every surface in a typical scene collapses to near-black
-and the comparison proves nothing. The first mode-4 capture looked almost entirely black and was
-briefly read as a possible shader bug — it was not. The player was still inside the container,
-where everything is within a couple of metres, so `d/200` is ~0.01 everywhere. Stepping outside
-produced the correct image immediately. A black linearised frame is not evidence of a broken
-depth read; check where the camera is first.
-
-**The z recovery is shared with the reprojection, and that is now the suspect.** The mode-4
-branch uses the same expression `ReconstructView` uses:
-
-```
-z_view = -m23 / (depth + m22)
-```
-
-With the logged matrix (`m22=-1.000013`, `m23=-0.100001`) this gives `z_view = -7692` at
-`depth = 1.0`, which is the far plane, and `z_view = -0.1` at `depth = 0.5`.
-
-The second of those is worth a second look. For a perspective projection, depth 0.5 should
-correspond to a distance near the *harmonic* middle of the range, not to 0.1 world units — and
-0.1 is very close to the near plane. If the stored buffer is `[0,1]` while this formula expects
-NDC in `[-1,1]`, the correct mapping is `z_ndc = 2*depth - 1`, and the current expression is
-missing it. At `depth = 1.0` the two agree, which is why the far plane is right and why the
-sky rejection still behaves — so this would not show up as "depth is empty", only as geometry
-landing at the wrong distance.
-
-That is an arithmetic observation from the logged matrix, **not a verified finding**. It is
-raised here because the decode rate is still low (`decodes=3317176` against
-`rejects=11885479`, about 22%) in a scene that is mostly geometry. Depth is now proven good, so
-the reprojection is the remaining suspect, and this is the first concrete candidate.
-
-Verify before changing anything: if `z_ndc = 2*depth - 1` is right, mid-distance geometry
-should reconstruct at a plausible distance rather than near the near plane.
-
-Deployed build: md5 `e7db4ab45420b15242cd45f1c85b690c`.### Resolution: the 2d-1 question is closed, and the evidence for it was misread
-
-The suspicion above is **refuted**, and the arithmetic that refutes it is worth writing down
-precisely, because two separate errors were tangled in it.
-
-**1. The depth convention is `[0,1]` and the shader is right.** With
-`z_view = -m23 / (depth + m22)` the two endpoints are:
-
-```
-near  (depth = 0) -> |-m23 / m22|     = 0.1000003   <- the projection's own near plane
-far   (depth = 1) -> |-m23 / (1+m22)| = 7692        <- the far plane
-```
-
-`depth = 0.5` landing on `z_view = -0.2` is not an anomaly. Depth is *non-linear*: half of
-the 24-bit range covers only the first few percent of world distance at `zn=0.1`, so the
-midpoint of the buffer sitting near the near plane is exactly what a perspective projection
-does. The `2d-1` variant maps `depth = 0` to `-0.05`, which is **in front of the near plane**
-— geometry that cannot exist. Settled at the endpoint where the conventions disagree.
-
-**2. `0.05` is not a rounding artifact.** A rounding explanation was offered for the near
-plane coming out at `0.05` instead of `0.1`. It cannot be one: `0.05` is what the `2d-1`
-formula *itself* evaluates to at `depth = 0`, i.e. a different mapping formula, not a
-precision loss. Rounding does matter for this matrix, but only at the **far** endpoint,
-where `m22 + 1 ~ 1.3e-5` sits in a denominator — that is why `zf ~ 7993` is a fragile number
-and `zn ~ 0.1` is a rock-solid one.
-
-**3. `decodes` / `rejects` are not pixel counters.** They are camera-buffer counters:
-`OFF_DECODES` is incremented once per successful `decode()` of a mapped buffer in the Unmap
-watch, and `OFF_REJECTS` once per buffer a guard rejected. Roughly twenty buffers per frame
-pass through that path, so the ratio says nothing about the scene. The argument "the decode
-rate is only 22% in a scene that is mostly geometry" was comparing a buffer-decode ratio to
-a screen-coverage estimate — two unrelated quantities. It was the only positive evidence for
-the `2d-1` theory, and it is void.
-
-### Rejection-reason breakdown: reprojection is not losing samples
-
-`SHOWDEPTH=5` paints every pixel with the colour of its **first** rejection reason, so the
-buckets are mutually exclusive and reconcile against the pixel count. `ClassifyReason` in
-`taa_resolve.hlsl` is now the single source of truth: the production path and the diagnostic
-map both call it, so the measurement cannot drift from what is rendered. No reprojection
-math was changed to produce it — jitter, history decay, the depth threshold and the camera
-matrices are untouched.
-
-Measured in-world at 1280x720, `HW=0.9`, camera stationary inside a house with an opening
-to the outside:
-
-| reason | frame 4000 | frame 8000 |
-|---|---|---|
-| accept | 57.8% | 57.8% |
-| sky (`depth >= 1`) | 41.2% | 41.2% |
-| depth discontinuity | 1.0% | 1.0% |
-| prev clip W (`<= 1e-5`) | 0.03% | 0.03% |
-| prev UV out of bounds | 0% | 0% |
-| reconstruction failure | 0% | 0% |
-| history sample is sky | 0% | 0% |
-| unmatched | 0 | 0 |
-
-The buckets sum to exactly 921600 = 1280x720. Earlier frames (600, 1800) read 100% sky —
-those were menu/loading presents where no scene depth had been written yet, which is a
-reminder that **the histogram only means something on a frame the camera is actually
-rendering the world.**
-
-What this rules out, in the order the checks run:
-
-* **Out-of-bounds and clip-W are not the problem.** Together they are 0.03% of the frame.
-  Matrix pairing, multiply order and transpose conventions are therefore not causing samples
-  to vanish.
-* **Camera frame adjacency is confirmed.** The `cam #N` line now carries `camframe=cur/prev`;
-  the run reports `11138/11137` and `6662/6661`. The current frame's depth is never paired
-  with a stale camera, so the "wrong matrix pair" hypothesis is dead.
-* **Reconstruction never fails** — no degenerate `depth + m22`, no non-finite view position.
-* **Sky is the only large rejection, at 41%.** That is by design: sky reprojects as a point
-  at the far plane and the camera translation drags it across the screen, so it is rejected
-  rather than smeared. Verified visually — the black regions of the map are genuine sky and
-  the holes between alpha-tested leaves, with terrain and canopy green.
-
-So the temporal path is *not* silently discarding the frame. 58% of pixels carry valid
-history and accumulate.
-
-**The depth test itself is still not temporal.** `gDepthTex` is the current frame's depth,
-so `prevDepth` is the current depth at a displaced uv: the 1% is a local depth-gradient
-measure, not a current-vs-history comparison. Real rejection needs the previous-depth buffer
-ping-ponged alongside the colour history, which is why that stays on the list.
-
-### A/B capture: accumulation happens, sharpness is not yet judged
-
-`HW=0.9` and `HW=0` were run back to back against the same save at the same spot. The frames
-differ visibly, so history is being read, blended and written. **But the two captures are not
-pixel-aligned** — the player's idle motion moves the camera slightly between runs, so the
-foliage does not sit in the same place in either image. A comparison of two misaligned
-frames cannot distinguish "sharper" from "ghosted", and no claim about image quality is made
-from it. Judging that needs eyes on a moving camera, or a static scene.
-
-### Control run: jitter off, history weight 0.9
-
-Run with `Jit=0` (no projection patch — the log confirms none was applied) and `HW=0.9`.
-Prediction: with no jitter the reprojection collapses onto `prevUv == uv` for a static
-camera, so the frame must come out essentially identical to `HW=0`, jaggies included.
-It did: the deck, grass and pier edges are hard-edged. **That run is not a TAA test** —
-without sub-pixel offsets there is nothing to supersample, and aliasing surviving there
-is the correct result, not a regression.
-
-Read together with the histogram, this locates what is still wrong:
-
-* **Static geometry does not blur.** The operator's read, and consistent with the crop:
-  house edges, porch and steps stay crisp. A systematic reprojection offset would soften
-  exactly these, so the reprojection is landing where it should.
-* **Animated foliage softens.** Expected and unavoidable with camera-only reprojection: a
-  leaf that moved has no matching history. The shader header has said so from the start.
-* **The 41% sky bucket never accumulates.** Sky is rejected outright, so every pixel that
-  reads `depth >= 1` keeps the raw frame forever — including the silhouettes where geometry
-  meets sky. That is the largest remaining source of visible aliasing, and it is a *coverage*
-  problem, not a math error.
-
-So the remaining work is coverage, not correctness: reproject sky as a direction (inverse
-view rotation, no translation) so those 41% can accumulate, and keep a previous-depth buffer
-so the depth test becomes a real current-vs-history comparison instead of a local gradient.
-
-### Housekeeping: the camera-discovery scanners are gone
-
-Fourteen one-off scripts were removed once the camera decode was verified in-game:
-`find_camera.py`, `find_known_values.py`, `find_triple.py`'s siblings
-`scan_cbread.py`, `scan_relaxed.py`, `scan_unmap_matrices.py`, `scan_delta.py`,
-`scan_proj_matrices.py`, `inspect_cb.py`, `inspect_vp.py`, `dump_cb_layout.py`,
-`dump_res.py`, `join_cb_bind.py`, `join_pscb_unmap.py`, `decode_camera.py`.
-
-Every mention of them earlier in this file is **history, not a live tool**. They existed to
-answer "where is the camera in the per-frame buffer", and that question is closed: the decode
-now runs every frame and self-checks via the `cam #N ... vp*pos=` line, with `check_vp.py` and
-`check_vp_inv.py` as the offline gates.
-
-What was deliberately kept, and why:
-
-- `vtslot.py` and `sigcheck.py` — the crate hand-declares its FFI with no `winapi` crate, and
-  a wrong signature or vtable index has taken the game down more than once. These are guards,
-  not history.
-- `check_vp.py`, `check_vp_inv.py`, `check_reproject.py`, `jitter_check.py` — the four
-  verification gates.
-- `compile_hlsl`, `launch_game.ps1`, `ui_click.py`, `smoketest.rs` — the build and run recipe.
-- `bin_backup_d3d11.dll` / `bin_backup_dxgi.dll` — the pristine game DLLs, the restore path.
-
-`tools/input/cap_rect.py` was added: the capture script had been living only in `%TEMP%` and would
-have been lost. It grabs the game window rect to a PNG; it needs the harness venv
-(`./harness/.venv/Scripts/python.exe`) because bare `python` has no `mss`.
-
----
-
-## Session 35 — the jitter instrumentation found a broken pipeline, not a tuning problem
-
-### What step 1 was for
-
-The reviewer's plan opened with "instrument jitter patch success — log PATCH_OK and
-PATCH_SKIP alongside the camera frame information. This closes the last unverified link."
-That link did not close. It broke.
-
-`PATCH_OK`/`PATCH_SKIP` had to move out of `static` atomics into the shared section
-(`camera.rs`, `OFF_PATCH_OK = 112`, `OFF_PATCH_SKIP = 120`, via `bump_patch`). Reason:
-`hook Unmap` is installed in only one image, while the `cam #N` line that reports the
-counters is emitted by the other one. A local counter would read zero exactly where it
-is needed — the same trap as `BACK_W`.
-
-### The finding
-
-Two counters froze and never moved again, in four independent runs:
-
-| counter | run A | run B | run C | run D |
-|---|---|---|---|---|
-| `decodes` (camera publishes) | 131432 | 102275 | 137268 | 127105 |
-| `patch=ok` (jitter applied) | 1923 | 1316 | 2085 | 1898 |
-| `rejects` | climbing | climbing | climbing | climbing |
-
-Every camera decode milestone in the log lands at **present <= 2280** — roughly 19
-seconds in, the menu/loading phase. `decodes` increments only inside `publish()`
-(`camera.rs:226`), so the engine stops producing anything that decodes as a camera.
-
-This is not a static-camera artifact. The player walked out of the container and took the
-wing suit high over the ocean — a large amount of camera motion — and the published camera
-never budged:
-
-```
-pos=(-1925.5,2396.4,188.9) fwd=(-0.272,+0.962,-0.007) yaw=-178.5 pitch=-74.2
-```
-
-identical at present 8400 and present 81300, while the captured frame showed a completely
-different view.
-
-**Consequence: the resolve has been reprojecting against a loading-screen camera for the
-entire session.** Every quality judgement made before this — the 57.8% acceptance histogram,
-the soft-but-aliased images, the whole-image jitter — was produced with a stale
+The pulse repeats every 45 frames rather than firing once, because **at 120 FPS a single
+pulse decays over roughly 17 frames (~0.14 s), shorter than a screenshot round trip** — a
+one-shot marker would be missed and "no marker seen" would prove nothing.
+
+Session 33 also found depth reading 1.0 everywhere, and ReShade's Generic Depth enumeration
+explained why: **MSAA was on**, so the world rendered into the multisampled depth, which
+cannot carry an SRV. The plain 1280×720 buffer the probe could reach was a post/UI pass that
+never receives scene depth. Turning MSAA off was predicted to fix it — **that prediction was
+later disproven** (see dead ends).
+
+Session 34 then measured that at present time *no* 1280×720 depth-stencil texture holds
+scene depth: of 8 candidates, four read `(0,0,0,0)` and four `(255,255,255,0)`, both
+perfectly uniform across all 921,600 pixels. A written depth map cannot be uniform. The
+contradiction: ReShade, on the Vulkan side and *after* DXVK, does see usable depth. So the
+gap was about *when* the snapshot is taken, leading to the before-clear hypothesis.
+
+**The before-clear experiment succeeded.** A `ClearDepthStencilView` hook at vtable slot 53
+showed the 1280×720 depth texture is cleared twice per frame, and the two pre-clear
+snapshots are completely different: before clear #1 `(255,255,255,0)` (cleared), before
+clear #2 `(160,166,245,82)` — **structured, non-zero stencil**. The engine clears depth,
+renders the scene into it, then clears it again. The depth was never inaccessible; it was
+only ever unreadable at the one moment being sampled. The smaller buffers show structure
+too, and their inventory then matches ReShade's exactly — resolving the discrepancy where
+`CreateTexture2D` enumeration had missed them.
+
+Two implementation notes: snapshots are armed by a **countdown** set by the F10 marker rather
+than by frame number (frame arithmetic is the wrong tool — the operator cannot time a press
+to a frame, and `RESOLVES` is stored as `n+1`, so a `+1` pushed the gate one frame past the
+target); and the clear hook is installed under its own guard, deliberately outside
+`install_context_hooks`, which is all-or-nothing and would double-hook slots that already
+succeeded.
+
+The next step that follows: copy depth into a persistent texture before each clear of a
+back-buffer-sized depth resource. Since the *last* clear of the 1280×720 buffer each frame
+is the one whose pre-state holds scene depth, "copy before every clear, last one wins"
+leaves the persistent buffer holding the current frame's world depth by Present — no
+clear-index heuristic required.
+
+**Verified visually:** `SHOWDEPTH=1` in-world renders the near weapon as a dark silhouette
+with foliage structure faintly visible over a white sky — near dark, far white, the
+expected non-reversed convention. `SHOWDEPTH=4` (linearised) reproduces ReShade's
+`DisplayDepth` distribution, which settles that the depth **data is correct and usable**;
+the whiteness in mode 1 was the raw nonlinear hardware depth mapping, not a capture defect.
+
+The bug that stopped it working the first time: the capture was wired into the image that
+saw `D3D11CreateDevice`, while `BACK_W`/`BACK_H` are set in `on_present`, which runs in the
+image that hooked `Present`. So the size gate compared against `BACK_W == 0` and silently
+rejected every clear. Fix: hook the clear from the image that runs the resolve too. Hooking
+the same context twice chains through, so each image captures once.
+
+### Session 35 — the jitter instrumentation found a broken pipeline, not a tuning problem
+
+`PATCH_OK`/`PATCH_SKIP` had to move out of `static` atomics into the shared section:
+`hook Unmap` is installed in only one image while the `cam #N` line reporting the counters
+is emitted by the other. A local counter would read zero exactly where it is needed.
+
+Two counters froze in four independent runs, and every camera decode milestone landed at
+**present ≤ 2280** — roughly 19 seconds in, the menu/loading phase. The player walked out of
+the container and took the wing suit high over the ocean, and the published camera never
+budged while the captured frame showed a completely different view.
+
+**Consequence: the resolve had been reprojecting against a loading-screen camera for the
+entire session.** Every quality judgement made before this was produced with a stale
 view-projection matrix.
 
-### Two corrections to earlier notes in this file
-
-1. **"Camera frame adjacency confirmed, stale-matrix pairing ruled out" was wrong.**
-   `cam_frame` is a local present counter (`camera.rs:592`, advanced by `advance_frame()`
-   once per present), not an upload counter. Its adjacency was true by construction and
-   proved nothing about buffer freshness.
-2. **The rejection histogram does not certify reprojection.** It was measured with a camera
-   that was neither moving nor matching the scene, so low failure rates there mean nothing
-   about correctness.
-
-### What the probes ruled out
-
-Three narrow probes were added to `lib.rs`, each budget-limited:
-
-- **UpdateSubresource** (`PROBE_USR`, filtered to CB-sized sources bound to a shader stage
-  by `cb_seen()`): fired — `probe: usr candidate` lines appear — but produced **zero** camera
-  decodes. The camera does not arrive here.
-- **Width-unknown skips in Unmap** (`PROBE_NOSIZE`): the first twelve all landed before the
-  first present, so a plain budget hid every in-world skip. Switched to reporting the running
-  count: **7,924,000 skips, all `type=4`**. `res_byte_width` returns `None` only when the
-  QueryInterface for `ID3D11_BUFFER` fails, i.e. these are textures, not the camera CB.
-- **Persistent-mapped records** (`probe_persistent`, scanning `map_info()` every 20000
-  unmaps): found the camera resource itself (`cam res=0x28815230`) surviving in the map
-  table, with a **different data pointer on every scan** — so the engine does call `Map`
-  repeatedly in-world. But 511 of 517 scans returned `ERR pos_w`; the six `OK` results are
-  all at present 2040-2280, the menu. `camera::explain()` was added to `camera.rs` to report
-  the guard that rejected a buffer, because `note()` logs a rejection only once per resource
-  and a resource with a reject on file is otherwise silent.
-
-So: `Map` fires in-world, `Unmap` — the only trigger `note()` hangs off — does not, and by
-the time anything reads the mapped pointer the contents are no longer a camera.
-
-### Open lead: the Cheat Engine table
-
-`FarCry3_Screenshooting.CT` contains an Auto-Assembler script whose scan targets are
-**`FC3_d3d11.dll`**, the game's own DX11 wrapper in `bin/`, not the exe:
-
-```
-aobscanmodule(INJECT,FC3_d3d11.dll,F3 0F 10 40 10 F3 0F 11 85 48)
-aobscanmodule(FOV,FC3_d3d11.dll,F3 0F 10 4F 28 F3 0F 10 46)
-```
-
-`INJECT` captures the camera object in `eax` (`mov [pCamera],eax`, then reads `[eax+0x10]`);
-`FOV` captures it in `edi` and reads `[edi+0x28]`. That is a version-checkable AOB into the
-game's own camera code and does not depend on the constant-buffer upload path at all. The
-`pCamera`/`fov` entries in the table are registered symbols from that script, not concrete
-addresses, so the table cannot be used directly — but the two signatures can.
-
-### State after this session
-
-Depth acquisition, linearisation and the rejection classifier are all still good and
-committed. Camera acquisition is **not**, and everything downstream of it is currently
-measuring nothing. Sky reprojection and the 8-sample Halton are on hold until the camera
-is live again, because tuning either against a stale matrix produces numbers that mean
-nothing.
-
-### Session 35 addendum — the Cheat Engine signatures do not exist in this build
-
-Step 1 of the reviewer's option 1 was to scan the DLL. Done, and it is a clean negative.
-
-Search sanity-checked first: `55 8B EC` matches 99,663 times in `FC3_d3d11.dll`, so the
-search itself works. The PE has a normal 29 MB `.text` and is not packed.
-
-| pattern | FC3_d3d11.dll | FC3.dll | farcry3.exe |
-|---|---|---|---|
-| `F3 0F 10 40 10 F3 0F 11 85 48` (INJECT, 10 B) | **0** | 0 | 0 |
-| `F3 0F 10 4F 28 F3 0F 10 46` (FOV, 9 B) | **0** | 0 | 0 |
-| `F3 0F 10 40 10` (INJECT prefix, 5 B) | 273 | 273 | 0 |
-| `F3 0F 10 4F 28` (FOV prefix, 5 B) | 29 | 29 | 0 |
-
-The 5-byte prefixes are abundant, but the bytes that follow are unrelated — the most common
-continuation after `F3 0F 10 4F 28` is `0F 2E C1 9F F6 C4 44 7B` (a `comiss`), and nothing
-is followed by the `F3 0F` the table expects. There is no near-miss to relax toward.
-
-**Conclusion: the table targets a different build of Far Cry 3.** The idea behind option 1 is
-not wrong; the byte patterns simply are not present in this install. Only one copy of
-`FC3_d3d11.dll` exists in `bin/`, dated with the rest of the 2026-12-06 install.
-
-Option 1 is therefore exhausted as written. The reviewer's stated fallback is option 3 —
-the CBREAD machinery, reading the constants at draw time rather than recovering the upload
-path.
-
-### Session 35b — the lifecycle experiment, and what it settled
-
-The reviewer's decision tree asked for this before anything else, because the persistent-map
-probe's 155-of-517 hit rate is *consistent with* "never unmapped" but does not prove it.
-
-`MapLife` in `lib.rs` tracks Map/Unmap by **resource identity**, records a Map that arrives
-while the previous mapping is still open, and records the shader stage/slot separately from
-the mapping so `cb_seen()`'s weaker meaning ("was bound at some point") is not conflated with
-"is bound now". No mapped memory is read or written by the lifecycle counters themselves.
-
-**Result: Unmap fires normally. Hypothesis A is refuted.**
-
-```
-ml: totals maps=10400000 unmaps=10399999 remap=0
-ml: totals maps=8300000  unmaps=8299999  remap=0
-```
-
-Maps and unmaps balance to within one event across 10.4 million pairs, and
-`remap_before_unmap = 0` — no resource is ever mapped twice before its previous mapping
-closes. So the resource is not being left mapped, and the stale-record theory is dead.
-
-**The width histogram then found the 896-byte buffers** — the camera's own size — mapped and
-unmapped in-world at roughly 17,000 per 100,000 maps:
-
-```
-widths[min_len=624] 896:17232 288:12898 16:11309 192:6169 64:5765 144:5350 ...
-```
-
-So `note()` *is* reached on camera-sized shader-bound buffers during gameplay. Which means
-the decode is rejecting them, not that they never arrive.
-
-**But they are empty.** `ml: explain` on the first 30 such rejections:
-
-```
-ml: explain res=0xf0d68a8 w=896 type=4 ERR pos_w head=[00000000 ... x8]
-ml: explain res=0xf0d68a8 w=896 type=4 ERR norms head=[00000000 ... x8]
-ml: explain res=0xf0d78f8 w=928 type=4 ERR pos_w head=[3f800000 80000000 80000000 80000000 ...]
-```
-
-The 896-byte ones are **all zeros** at Unmap time — mapped with `type=4` (WRITE_DISCARD) and
-never written. They are decoys, not the camera. The one non-zero buffer seen (928 bytes) holds
-`[1.0, -0.0, -0.0, -0.0, -0.0, -0.0456, -0.0, 1.0]`, which is too small to be the camera
-layout at all.
-
-### Net conclusion
-
-The camera does not arrive through any path examined so far:
-
-| path | verdict |
-|---|---|
-| Map/Unmap of the camera CB | fires in the menu only; in-world the camera-sized CBs are mapped but all zeros |
-| UpdateSubresource | probe fired, zero camera decodes |
-| texture map skips (width unknown) | 7.9M of them, all `ID3D11_BUFFER` QueryInterface failures — not buffers |
-| persistent-mapped records | records exist but stop holding a valid camera after present ~2280 |
-
-The engine maps constant buffers it never fills. Either the live camera is written through a
-pointer the hook does not see, or it reaches the GPU without a CPU-side constant-buffer upload
-at all.
-
-This is the point at which the reviewer's step 3 — draw-time CBREAD acquisition, reading the
-constants where the GPU consumes them — becomes the strongest remaining option, since it does
-not depend on recovering the upload path.
-
----
-
-## Session 36 — code review of camera.rs and lib.rs: three real defects fixed
-
-An outside review of `camera.rs` and `lib.rs` was triaged claim by claim against the source and,
-where possible, against the SDK header and MSDN. Most claims did not survive contact with the
-build; three did, and are fixed.
-
-### Fixed — confirmed real
-
-**1. `subresource_byte_bound` overread a row and a slice.** `lib.rs` computed
-`rows = bottom - top + 1` and `depth = back - front + 1`. MSDN is explicit that D3D11_BOX
-right/bottom/back are *exclusive*: "the values for right, bottom, and back are each one pixel
-past the end of the pixels that are included in the box region." The `+1` therefore
-overestimated, and this value sizes a slice built straight from `p_src_data` — so it could read
-past the caller's array. Both are now plain differences. Diagnostic path only, but a genuine
-memory-safety defect.
-
-**2. The jitter patch wrote into read-only mappings.** `patch_jitter` was called on every
-camera-shaped Unmap with no check of how the buffer was mapped. D3D11_MAP (d3d11.h:1273) is
-READ=1, WRITE=2, READ_WRITE=3, WRITE_DISCARD=4, WRITE_NO_OVERWRITE=5, and
-`D3D11_MAP_FLAG_DO_NOT_WAIT=0x100000` is OR'd in as a *flag*, not a type — so the flag must be
-masked off before comparing. The patch is now gated on a writable kind.
-
-This is not theoretical. The verification run logged `jitter patch refused res=0x4b4ef178
-type=1` — a real read-only mapping reaching the patch path. Map-type census over one run:
-`type=4` ×34838, `type=1` ×199, `type=5` ×94, `type=2` ×30. Previously all of those would have
-been written to.
-
-**3. Two comments described code that no longer exists.**
-- `lib.rs` claimed the CB readback "stays at Present" because copying from inside a
-  SetConstantBuffers hook faulted. The logs disprove it: several runs carry thousands of
-  successful `hook vsslot`/`hook psslot` reads with no fault. Bind-time readback is live.
-- A comment gave `WRITE_NO_OVERWRITE` as 8 and `DO_NOT_WAIT` as 1. Both are wrong; 5 and
-  0x100000 respectively.
-
-### Added — cheap, and answers a question on the reviewer's P0 list
-
-**Publication frame stamp (`OFF_PUBFRAME`, offset 100).** `cam_frame` reports the frame the
-resolve consumed the camera *for*; nothing reported the frame it was captured *during*. Publish
-now stamps `frame_index()`, and the `cam #N` line carries `pubframe=` beside `nxt=`. A frozen
-`pubframe` under a running `nxt` is a stale camera, visible on one line. Occupies padding
-between `OFF_NXT` (96..100) and `OFF_WH` (104), so the section layout is unchanged.
-
-**`CAM_PREV` and its frame index are now one structure under one lock.** They were a
-`Mutex<Option<M4>>` beside an independent `AtomicU32`, so a reader could pair a matrix from one
-frame with an index from another. Present is serialised in practice, but that was an assumption
-the code did not enforce.
-
-**Compile-time 32-bit assertion** next to `cbslots_write`, whose u32 pointer serialisation is
-only lossless on the i686 target this ships as.
-
-### Claims checked and rejected
-
-| claim | verdict |
-|---|---|
-| `CreateFileMappingW` needs `INVALID_HANDLE_VALUE`, not NULL | **Wrong.** MSDN: a NULL `hFile` means the section is backed by the system paging file — legal. Empirically the section works: `section=ok`, and `decodes`/`patch=ok` are non-zero and read across both images. |
-| CB slot pointers truncated to u32 | **Not a bug here.** Target is i686; `usize as u32` is lossless. Guarded with a compile-time assert so it stays true. |
-| `OFF_VALID` never reset | **Harmless.** A fresh pagefile-backed section is zeroed by the OS. |
-| `patched_frames` grows without bound | **Bounded in practice.** Keyed by resource address, and addresses are recycled. |
-
-### Evidence for the reviewer's camera-selection concern
-
-The review's biggest structural point — that `publish()` is last-write-wins across roughly
-twenty decoding buffers per frame, so shadow and reflection cameras can win — is **confirmed by
-this run**. Three distinct projections published at the same camera position:
-
-```
-m00=0.804380 m11=1.430009
-m00=1.303225 m11=2.316845
-m00=1.569685 m11=2.790552
-```
-
-All three share `m22=-1.000013`, `m23=-0.100001` and the same position, and differ only in
-`m00`/`m11` — different FOV or aspect, i.e. genuinely different cameras, not noise. Which one
-the resolve gets is decided by arrival order. `res_bound_at_stage` is already collected but is
-diagnostic only; it does not influence selection.
-
-This is a real correctness risk, but it is **not** the cause of the frozen camera: nothing
-publishes after present ~2280 at all, so no selection policy can rescue it.
-
-### Verification
-
-Clean `cargo clean` build, deployed to all four DLL names (md5 `4d631c03…` identical across
-source, `smoketest_bin/d3d11.dll`, `smoketest_bin/dxgi.dll`, and both game copies), smoketest
-PASS. In-game run (`logs/proxy_codefix_verify.log`) confirmed all three new paths:
-
-- `pubframe=115 nxt=116` then `pubframe=415 nxt=416` — coherent, one behind as expected.
-- `jitter patch applied res=0x4bad1fc8 jx=-3.906e-4 jy=-6.944e-4`, `patch=ok:1451` — the
-  writable guard does **not** block the real camera.
-- `jitter patch refused … type=1` — the guard fires on a genuine read-only mapping.
-
-### Not done, deliberately
-
-Two review items are left alone rather than fixed blind:
-
-- **Jitter accumulation on a reused buffer.** Real risk, but whether FC3 rewrites the projection
-  before every patch is unmeasured. Note the decode's own orthonormality check is accidentally
-  self-limiting here: a second application puts `row0·row2` at ~7.8e-4, still under
-  `ORTHO_TOL = 1e-3`, but a third exceeds it and the buffer is rejected. Measurement first.
-- **Dedup consumes a resource before the shape check passes.** Moving the `insert` after the
-  cheap hint would let a later Unmap in the same frame retry, but the hint would then run on
-  every Unmap — and the 7× framerate regression (110 → 15.6 FPS) came from exactly this kind
-  of per-Unmap cost. Not worth it without a measurement.
-## Session 37 — the camera is reachable at draw time, and the window that never closed
-
-Two results. The first is the most important finding of the project so far: **a camera-shaped
-constant buffer was read back in-world, and its contents agree with the camera the resolve was
-publishing at the same instant.** The second is that the run which produced it was measuring
-itself badly, for a reason that took a while to see.
-
-### The breakthrough, and what it does not prove
-
-In-world, inside Dr. Earnhardt's Mansion, a dense bind-time CBREAD run produced 526 payloads of
-which 24 decoded as a valid camera:
-
-```
-frame=9933 b1 hook vsslot1  cb=0x288688f8 m00=0.804380 m11=1.430009
-  m22=-1.000013 m23=-0.100001 pos=(-1926.6,2391.2,188.9)
-```
-
-Slot `vsslot1` on the same buffer `cb=0x288688f8` carried 19 OK of 46 reads; `psslot1` 3 of 90.
-Rejections were `short: 409`, `pos_w: 92`, `w_col: 1` — no `norms` or `ortho` rejections among
-the ones that passed. The decoded position `(-1926.6, 2391.2, 188.9)` **matches the CPU-side
-camera the resolve published in the same run**, which is an independent cross-check: a garbage
-payload does not reproduce another subsystem's camera position to one decimal place.
-
-Three distinct projections were published at that one position (`m00/m11` = 0.804380/1.430009,
-1.303225/2.316845, 1.569685/2.790552), all sharing `m22=-1.000013`, `m23=-0.100001`. They differ
-only in the diagonal, so they are different FOV or aspect — genuinely different cameras, not
-corruption. Which one the resolve receives is decided by arrival order. That selection problem is
-real and separately recorded, but it is **not** the frozen camera: nothing publishes after
-present ~2280, so no selection policy rescues a camera that never arrives.
-
-**What this does not prove.** Every one of the 26 decodes carries the *same* position, and every
-read in the burst carries the same frame stamp. So this run establishes that a camera is
-reachable at draw time and that its contents are consistent with the CPU camera. It does **not**
-establish whether that buffer is updated per frame, because the measurement could not tell
-"updates to the same value" from "never updates". That distinction is the whole question, and it
-is still open.
-
-### The window that never closed
-
-`tools/camdecode.py` (a faithful Python port of `camera.rs::decode`, self-tested by reproducing
-173 logged decodes with zero mismatches) found the run's structure:
-
-| burst | reads | span | distinct `frame=` |
-|---|---|---|---|
-| 0 | 526 | 140 ms | 1 (9933) |
-| 1 | 1388 | 325 ms | 2 (9933, 9934) |
-
-1914 readbacks in half a second, every one a forced GPU sync. The reason is visible in the log:
-
-```
-taa: [cbcan] window open from frame=9933 for 40 frames
-```
-
-and **no `window closed` line anywhere in a 715-second log.** `cbcan_gate()` bounded the dense
-window with `camera::frame_index()`, which reads `OFF_NXT` from the shared section and is advanced
-by `advance_frame()` in Present. That counter stalled. With it stalled, `cur.wrapping_sub(start)`
-never reached 40, the window stayed open, `scan` stayed true, and the throttle was silently off —
-every bind read, with no dedup, for the rest of the run.
-
-So the dense scan's own termination condition depended on the one counter that was broken. A
-bounded window has to be bounded by something that cannot stall.
-
-**Fix.** The window is now bounded by a local bind counter (`FC3_TAA_CBCAN_BINDS`, default 4000)
-and a wall-clock deadline (`FC3_TAA_CBCAN_MS`, default 2000), whichever lands first. Both edges
-log the reason, and both still log `frame_index()` — because a stalled counter is itself worth
-seeing, and the old design hid it behind a window that never closed. `frame_index()` is no longer
-a *bound*, only an observation.
-
-**Second fix.** Every logged payload now carries `seq=`, a plain monotonic readback counter.
-`frame=` alone cannot order reads, as the table above shows. With `seq=` the reads stay orderable
-and their spacing measurable even when `frame_index()` does not move, which is exactly the
-measurement needed to answer "does this buffer change per frame" without depending on the
-resolve's counter. `tools/camdecode.py`'s parser treats `frame=`, `seq=` and `ms=` as three
-independent optional groups so old and new logs both parse.
-
-### A measurement trap, recorded so it is not repeated
-
-The tail of the log looked like byte-identical payloads across different `cb` pointers at
-different sizes (608/624/672/736/752/896 bytes sharing a prefix), with `ms=0`. That reads like a
-stale staging buffer being re-mapped, which would have invalidated everything downstream.
-
-It was an artifact of how I looked. Comparing the *last* payload retained per size shows the
-sizes genuinely differ — 896 begins `a2d14a3f…`, 624 begins `053a293f…`. The identical-looking
-tail lines were repeated reads of the *same* buffer at the same instant. `readback_cb` copies
-`CopyResource(staging, cb)` in the right direction and `Map(READ)` on a staging buffer is a sync
-point, so there is no staleness bug here. The conclusion: **do not judge payload identity from a
-tail; compute it.**
-
-### Four defects fixed earlier in the session
-
-**1. `cbslots_write` did a full `std::fs::write` on every `SetConstantBuffers` bind, unguarded by
-`DUMP_OPEN`.** With CBREAD enabled and the gate closed that was dozens of disk writes per frame
-and held the game at about **1 FPS**. The comment on `CBSLOTS_PATH` had always claimed the I/O was
-"bounded to the burst"; nothing enforced it. Both hook sites are now gated on
-`cbread_enabled() && DUMP_OPEN`. Verified: the menu returned to 120 FPS after the fix.
-
-*Measurement trap:* `present #` is logged only **every 120th** present, so 1000 ms between those
-lines means 120 FPS, not 1 FPS. My first FPS estimate from that was wrong by two orders of
-magnitude.
-
-**2. `cbcan_gate()` was called before the `DUMP_OPEN` check**, so it burned its whole frame
-window on binds that read nothing. The first CBCAN run logged `window open from frame=0` then
-`window closed at frame=25 after 0 reads`. The gate is now asked only once the dump gate is open.
-
-**3. Injected keypresses do not register with the F10 poll.** `GetAsyncKeyState(VK_F10)` did not
-see an injected `0x79`; no `MARKER` line appeared. Added a timed arm, `FC3_TAA_DUMPARM_MS`, with
-`arm_dump_burst(why)` shared by the F10 path and the marker thread, preserving the
-`### MARKER {why} ts_ms=…` format so existing greps still match.
-
-**4. CRASH from a stale `logs/cbslots.bin`.** The record was 140 bytes with no ownership stamp and
-the file outlives the process, so a later run's dxgi image read `dev`/`ctx` pointers belonging to
-a *previous* process and called `CopyResource`/`Map` on them. Two runs died about a second after
-the gate opened, right after `taa: [cbread] took published slots dev=… ctx=…`. Fixed by writing
-`std::process::id()` at `CBSLOTS_PID_OFF = 140`, raising `CBSLOTS_SIZE` to 144, and rejecting on
-mismatch. Growing the record also rejects old files on length. Verified: the next run survived
-and produced the 526 payloads.
-
-`CBREAD_HOOK_MAX` is now configurable via `FC3_TAA_CBREAD_MAX` (default 4000). The compiled-in
-4000 was entirely spent during the menu phase, leaving an in-world run with nothing to sample.
-
-### Menu navigation — solved, use this exact sequence
-
-Clicking SELECT by coordinate failed twice. **Enter-twice worked.**
+Two corrections to earlier notes in the file: "camera frame adjacency confirmed,
+stale-matrix pairing ruled out" was **wrong** — `cam_frame` is a local present counter, so
+its adjacency was true by construction and proved nothing about buffer freshness; and the
+rejection histogram **does not certify reprojection**, having been measured with a camera
+that was neither moving nor matching the scene.
+
+What the probes ruled out: the `UpdateSubresource` probe fired but produced **zero** camera
+decodes; the 7,924,000 width-unknown skips in Unmap are all `ID3D11_BUFFER` QueryInterface
+failures, i.e. textures, not the camera CB; and persistent-mapped records do exist (the
+engine does call `Map` repeatedly in-world) but 511 of 517 scans returned `ERR pos_w`.
+
+**Session 35b — the lifecycle experiment refuted the "never unmapped" hypothesis.** Maps and
+unmaps balance to within one event across 10.4 million pairs, with
+`remap_before_unmap = 0`. The width histogram then found the 896-byte buffers — the
+camera's own size — mapped and unmapped in-world at ~17,000 per 100,000 maps. **But they are
+empty:** all zeros at Unmap time, mapped with `type=4` (WRITE_DISCARD) and never written.
+They are decoys, not the camera.
+
+### Session 36 — code review: three real defects fixed
+
+Most review claims did not survive contact with the build; three did.
+
+1. **`subresource_byte_bound` overread a row and a slice.** MSDN is explicit that
+   `D3D11_BOX` right/bottom/back are *exclusive* — "one pixel past the end of the pixels
+   that are included". The `+1` overestimated a value that sizes a slice built straight
+   from `p_src_data`, so it could read past the caller's array. Diagnostic path only, but a
+   genuine memory-safety defect.
+2. **The jitter patch wrote into read-only mappings.** Now gated on a writable kind, with
+   the `DO_NOT_WAIT` flag masked off before comparing the type. Not theoretical: the
+   verification run logged `jitter patch refused … type=1` — a real read-only mapping
+   reaching the patch path. Map-type census over one run: `type=4` ×34838, `type=1` ×199,
+   `type=5` ×94, `type=2` ×30. Previously all of those would have been written to.
+3. **Two comments described code that no longer exists** — one claimed CB readback "stays at
+   Present" because bind-time readback faulted (logs disprove it: thousands of successful
+   reads), and one gave wrong enum values.
+
+Added: a publication frame stamp (`OFF_PUBFRAME`=100), so a frozen `pubframe` under a
+running `nxt` is a stale camera visible on one line; `CAM_PREV` and its frame index made one
+structure under one lock, because a reader could pair a matrix from one frame with an index
+from another; and a compile-time 32-bit assertion next to the u32 pointer serialisation.
+
+Claims checked and **rejected**: `CreateFileMappingW` needs `INVALID_HANDLE_VALUE` not NULL
+(**wrong** — a NULL `hFile` means the section is backed by the system paging file, which is
+legal, and the section empirically works); CB slot pointers truncated to u32 (not a bug on
+an i686 target); `OFF_VALID` never reset (harmless — a fresh pagefile-backed section is
+zeroed by the OS); `patched_frames` grows unbounded (bounded in practice, addresses are
+recycled).
+
+Left alone rather than fixed blind: jitter accumulation on a reused buffer (whether FC3
+rewrites the projection before every patch is unmeasured; note the decode's orthonormality
+check is accidentally self-limiting here — a second application puts `row0·row2` at ~7.8e-4,
+still under `ORTHO_TOL = 1e-3`, but a third exceeds it); and moving the dedup `insert` after
+the shape check (the 7x regression came from exactly this kind of per-Unmap cost).
+
+### Session 37 — the camera is reachable at draw time, and the window that never closed
+
+A dense bind-time CBREAD run produced 526 payloads of which 24 decoded as a valid camera,
+and the decoded position **matched the CPU-side camera the resolve published in the same
+run** — an independent cross-check, because a garbage payload does not reproduce another
+subsystem's camera position to one decimal place.
+
+**What it does not prove:** every decode carried the *same* position and every read in the
+burst carried the same frame stamp, so the run establishes that a camera is reachable at
+draw time but **not** whether that buffer is updated per frame. It could not tell "updates to
+the same value" from "never updates" — and that distinction is the whole question.
+
+**The window that never closed.** 1914 readbacks in half a second, every one a forced GPU
+sync, because the dense window's termination condition depended on `camera::frame_index()` —
+the one counter that was broken. With it stalled, `cur.wrapping_sub(start)` never reached the
+limit, the window stayed open, and the throttle was silently off for the rest of the run.
+Fix: bound the window by a local bind counter and a wall-clock deadline, whichever lands
+first; `frame_index()` becomes an observation, not a bound. Every logged payload also gained
+a `seq=`, a plain monotonic readback counter, because `frame=` alone cannot order reads.
+
+**A measurement trap, recorded so it is not repeated.** The log tail looked like
+byte-identical payloads across different `cb` pointers at different sizes with `ms=0`, which
+reads like a stale staging buffer being re-mapped. It was an artifact of how it was looked
+at: comparing the *last* payload retained per size shows the sizes genuinely differ. The
+identical-looking tail lines were repeated reads of the *same* buffer at the same instant.
+
+Four defects fixed earlier in the session: `cbslots_write` did a full `std::fs::write` on
+every bind, unguarded by the dump gate — dozens of disk writes per frame, holding the game
+at ~1 FPS (the comment had always claimed the I/O was bounded; nothing enforced it);
+`cbcan_gate()` was called before the dump-gate check and burned its whole frame window on
+binds that read nothing; injected keypresses do not register with the F10 poll, so a timed
+arm was added; and a **crash from a stale `logs/cbslots.bin`** — the record outlived the
+process, so a later run read `dev`/`ctx` pointers belonging to a *previous* process and
+called `CopyResource`/`Map` on them. Fixed by writing the PID into the record and rejecting
+on mismatch.
+
+**Menu navigation — solved, use this exact sequence.** Clicking SELECT by coordinate failed
+twice; **Enter-twice worked**.
 
 ```bash
 P=./harness/.venv/Scripts/python.exe
@@ -2443,1122 +715,376 @@ sleep 3; $P tools/ui_click.py $PID 662 293 --settle 600   # CONTINUE -> save dia
 sleep 2; Enter ; sleep 3; Enter ; sleep 3; Enter
 ```
 
-Loading takes about 2–3 minutes; in-world by roughly 150–175 s. The save dialog reads
-SAVE 3 / CHAPTER 9 / 19:37 / DR. EARNHARDT'S MANSION / SURVIVOR. **Never click NEW GAME** — it
-is visible on that menu. SELECT is at screen (1037,683), CANCEL at (1162,681).
-
-### Still open
-
-- **Is `cb=0x288688f8` live or frozen?** The central question. Needs the `seq=` stamp plus actual
-  camera movement. Neither exists yet.
-- **Why does `frame_index()` stall?** Not investigated. The bind/count fix removes the symptom's
-  consequences but not the cause, and the cause may matter for the resolve's own frame pairing.
-- **Do the WASD scancodes move the camera?** `ui_click.py` gained W/A/S/D/Q/E scancodes; they are
-  untested. If injection does not work, the user has to move — that is what produced the decisive
-  stale-camera evidence in the wing-suit run.
-- The reviewer's four gates still stand, so sky reprojection, the Halton change, rejection
-  thresholds and sharpening all remain blocked behind camera acquisition.
-
-### Tooling added
-
-`tools/camdecode.py` (decode port + CBREAD log parsing, `--selftest` reproduces 173 logged
-decodes exactly), `tools/cbfingerprint.py` (projection-signature search; on s24 it returned 0 hits, which
-correctly ruled out that buffer pair but would not rule out a view matrix — `camdecode.py` is the
-better instrument), and `tools/input/cap_rect.py` now defaults to the primary monitor rather than a
-hardcoded rectangle, because the desktop geometry changed when a monitor was switched off.
-
-Built and verified: md5 `b41d697c8d2ab1445bc56f2df8526850` across all four DLL copies,
-`SMOKE TEST PASS` on that exact binary.### Addendum to Session 37 — the dense scan hangs the game, which explains the stalled counter
-
-Written after the next run, and it **supersedes part of the diagnosis above.**
-
-The follow-up run armed the gate, came in-world, and the now-bounded window opened correctly:
-
-```
-taa: [cbcan] window open for 20000 binds / 6000 ms at frame=6973
-```
-
-It produced 1348 readbacks in about 356 ms and then **everything stopped** — the reads, the
-`taa: cam` lines, and every other log line from both DLL images, for 178 seconds.
-
-The game was not merely quiet. Two screenshots taken three seconds apart are **byte-identical**
-(`46e2ee0c…`), the process is `Responding=True` but stopped accumulating CPU (343 s → 374 s and
-flat), and the NVIDIA overlay's `67.0 FPS` is stale. The overlay's own frame graph independently
-reported `max: 240019.3 ms` — a single 240-second frame. **The render thread is hung, not idle.**
-
-Ruled out before concluding that: the line budget (run 3 reached only 48 256 of its 200 000, and
-no `### LOG BUDGET EXHAUSTED` line was written), and a full disk (116 GB free). `log()` discards
-write errors with `let _ =`, so a full disk would have looked exactly like this — worth knowing,
-but it is not what happened.
-
-**Mechanism, stated as a hypothesis and not a verified fact.** `readback_cb` issues
-`Map(READ)` on a staging buffer from *inside* a `SetConstantBuffers` hook. That is a blocking sync
-issued while the command list is still being recorded on the same thread. The GPU cannot finish
-work the CPU has not finished submitting, and the CPU will not submit until the sync returns. It
-does not always deadlock — 526 and 1348 reads completed before it did — so the failure depends on
-GPU state, which is the worst kind: a probe that usually works and occasionally freezes the game.
-
-**What this changes about the earlier diagnosis.** The note above reported that
-`camera::frame_index()` "stalled at 9933 for a whole 715-second run" and left the cause uninvestigated.
-The likelier cause is now this hang, not an independent defect in the counter: `frame_index()` reads
-`OFF_NXT`, which only `advance_frame()` in Present moves, so a hung render loop stops the counter as
-a consequence. The 1914 reads "in half a second" were the reads that landed *before* the freeze.
-
-The window-bound fix is still correct and still necessary — it is what stops a stalled counter from
-turning into an unbounded read storm — but **it does not address the hang**, and it should not be
-read as a fix for it.
-
-**Consequence for the approach.** Bind-time readback with a blocking map is not safe where it is.
-Before the dense scan can be used again, the copy has to move to a point where a sync is legal
-(end of frame / Present), or the staging has to be non-blocking with the read deferred. Until then
-any run that enables `-CbRead 1 -CbCan 1` risks freezing the game, and a frozen game produces a log
-that looks like a quiet one.
-
-**Operational rule this forces:** when a run goes silent, check whether the game is actually still
-rendering before interpreting the log. Two screenshots three seconds apart is cheap and decisive.
-A silent log from a hung process is not evidence about anything.### Course correction — the CPU-side camera is live, so the CBREAD detour may be unnecessary
-
-This is the most consequential finding of the session and it **reopens the project's direction.**
-
-The entire CBREAD investigation exists to answer one premise: that the camera acquisition
-"stops working after the loading phase", so nothing publishes in-world and the resolve is
-reprojecting against a frozen camera. That premise was the stated reason for hunting a camera
-at draw time instead of using the CPU-side one.
-
-**The premise does not hold in the current build.** Parsing every `taa: cam` line in
-`logs/proxy.log`:
-
-| run | in-world span | cam lines | `camframe` cur/prev consecutive | `pubframe` advance |
-|---|---|---|---|---|
-| 0 | 608 s | 130 | **130 / 130 — zero gaps** | 214 → 38914 |
-| 1 | 106 s | 23 | **23 / 23 — zero gaps** | 279 → 6879 |
-
-Not one gap in 153 samples across nearly eleven minutes of in-world rendering. The camera is
-published every frame, and the cur/prev stamps are consecutive throughout. `patch=ok` reaches
-220 743 in run 0, so the jitter patch is being applied, not skipped.
-
-Gate 3 was verified separately by driving the game: idle holds position exactly while
-`pubframe` advances, W moves it Δ=(-1.7,+4.7,0), S moves it Δ=(+2.0,−7.7,0) — opposite sign,
-and position returns to stable after each. So the camera **changes when the player moves**,
-which is what gate 3 asks.
-
-What this means, stated carefully:
-
-- Gates 1 and 2 have strong evidence at the level of the *frame stamps*. Consecutive
-  cur/prev across 153 samples is not proof that the matrix *values* belong to the right
-  frames, but it removes the "the camera stopped updating" hypothesis that motivated CBREAD.
-- Gate 4 — whether reprojection is geometrically correct — is **not** established by this.
-  `tools/analysis/check_reproject.py` is the test for it: with the previous matrices equal to the
-  current ones, a pixel must reproject onto exactly itself. It needs a `-Dump 1` payload log,
-  which has not been generated for this build.
-- The CBREAD hang found earlier is a real defect and is still worth fixing, but it is a defect
-  in a subsystem whose necessity is now in doubt. Fixing it does not unblock anything until
-  someone establishes that the CPU camera is insufficient.
-
-**Consequence.** The remaining aliasing — the stair edges, the 41.2 % sky rejection, the weak
-2×2 jitter pattern — is now more likely a *reconstruction quality* problem than a camera
-problem. That is the opposite of the working assumption for most of this project.
-
-The reviewer's prohibition on shader tuning stood until the four gates pass. This evidence
-bears on gates 1–3 but does not close gate 4, so the prohibition is **not** lifted by this
-finding alone. It should be revisited once `check_reproject.py` runs against a current
-payload dump.
-
-## Session 38 — all four gates close, and the camera never stopped working
-
-This session closes the question that has blocked the project since Session 35: **is the camera
-the resolve receives live, and correctly paired with the frame being rendered?** The answer is
-yes on every count, and the "acquisition stops working after the loading phase" premise that
-motivated the whole CBREAD detour is finally disproved rather than merely doubted.
-
-Run: game PID 7696, `-Taa 1 -Dump 1 -Cam 1 -Hw 0.9 -Jit 1 -Rb 0 -CbRead 0`, md5
-`b41d697c8d2ab1445bc56f2df8526850` verified uniform across all five DLL paths before launch.
-`-CbRead 0` deliberately: the dense bind-time scan is known to hang the render thread.
-Evidence extract: `evidence/s38_camera_holds.txt`.
-
-### The warm-up is real, and it is not a failure
-
-The first ~1030 resolves publish no camera at all:
-
-```
-taa: cam #1    none (watch=true section=ok valid=0 decodes=0 rejects=0)     camframe=none/none patch=ok:0 skip=0
-taa: cam #900  none (watch=true section=ok valid=0 decodes=0 rejects=20692) camframe=none/none patch=ok:0 skip=13
-taa: cam #1200 cam res=0x2f0ae9e0 pubframe=167 nxt=168 ...  camframe=167/166 patch=ok:630  skip=8406
-taa: cam #1500 cam res=0x2f0ae9e0 pubframe=467 nxt=468 ...  camframe=467/466 patch=ok:1824 skip=22017
-taa: cam #1800 cam res=0x2f0ae9e0 pubframe=767 nxt=768 ...  camframe=767/766 patch=ok:3024 skip=34665
-taa: cam #2100 cam res=0x2f0ae9e0 pubframe=1067 nxt=1068 ...
-taa: cam #2400 cam res=0x2f0ae9e0 pubframe=1367 nxt=1368 ...
-```
-
-`decodes=0` throughout the warm-up reads like a permanent failure and is not one. The camera is
-first consumed somewhere between resolve #900 and #1200; `pubframe=167` at #1200 puts it near
-**#1032**. Before that, `subscribe()` returns `None` and `take_for_present()` returns early.
-
-**After acquisition it holds, and it holds exactly.** `pubframe` advances
-167 → 467 → 767 → 1067 → 1367: **+300 per 300-resolve step across five consecutive samples**,
-precisely one increment per resolve, with no stalls and no `valid` flipping back to 0. This run
-is slow (the game was at ~1 FPS), but frame count is frame count.
-
-### The `pubframe` vs `present` gap was two counters, not a bug
-
-`pubframe=167` against `present #1200` looked like the publisher was running ~1000 frames behind.
-It is not. `present #N` is `FRAME_COUNT`, a separate atomic incremented on every `Present` call
-(`lib.rs:2112`). `pubframe` and `nxt` both read `OFF_NXT` (`camera.rs:708`, `camera.rs:900`),
-which only `advance_frame()` moves — and that call sits at the *end* of `take_for_present()`
-(`camera.rs:649`), after the `subscribe()` early return. So the camera counter starts at zero and
-only begins ticking at first acquisition, while the present counter runs from process start.
-
-The code comment states the intent: *"Advance only once the frame has been consumed, so a present
-that finds no camera does not skip an index the patcher is still using."* The gap is that design
-working as written. **Nothing to fix.**
-
-### Gates 1–4, with the evidence for each
-
-| gate | claim | evidence |
-|---|---|---|
-| 1 | previous camera ↔ previous frame | `camframe=167/166`, `467/466`, `767/766` — cur/prev differ by exactly 1 in every post-warm-up sample |
-| 2 | current camera ↔ current frame | same lines; `patch=ok` climbs 630 → 1824 → 3024, so the patcher is applying with the same index |
-| 3 | the camera changes when it moves | `fwd=(-0.136,+0.717,-0.683)` → `(+0.073,+0.325,-0.943)`; yaw −101.3° → −85.6°; pitch −45.8° → −18.9°. `pos` unchanged because the player had stopped moving |
-| 4 | reprojection is geometrically correct | **NOT ESTABLISHED — see the correction below.** The `PASS` reported for this was vacuous. |
-
-### CORRECTION — gate 4 was never verified, and the PASS above was vacuous
-
-Written later in the same session, after adding a sky round-trip test to
-`tools/analysis/check_reproject.py`. **This supersedes the gate-4 row and the claims built on it.**
-
-The tool printed `PASS: round-trip stable to 0.000e+00` for `0x2f0af4c0` and `0x2f0af690`.
-It had tested **nothing**. Every accumulator in the script starts at `0.0`, and the loop body
-is guarded by:
-
-```python
-if nf <= POS_IDX + 3:   # POS_IDX = 152, so a payload needs > 155 floats = > 624 bytes
-    continue
-```
-
-Measured payload sizes for the resources used:
-
-| resource | payload size | verdict |
-|---|---|---|
-| `0x2f0af4c0` | 608 bytes (152 floats) | **skipped** — too short |
-| `0x2f0af690` | 128 bytes | **skipped** — too short |
-| `0x2f0ae9e0` | 896 bytes (224 floats) | long enough, but see below |
-
-So all payloads were skipped, the loop never ran, and the script printed a PASS composed
-entirely of initial zeros. **A vacuous pass is worse than a failure**, and this one was
-reported as verification of a gate.
-
-`0x2f0ae9e0` is the resource the resolve names as the camera (`cam res=0x2f0ae9e0`), and it is
-long enough to decode — but it does not decode, and the reason is more interesting than a
-truncation. Its 224 floats contain only 21 nonzero values, and they are not a matrix:
-
-```
-f[144] = 0.25          f[148] = 1280        f[150] = 0.00078125   (= 1/1280)
-f[145] = 1024          f[149] = 720         f[151] = 0.00138889   (= 1/720)
-f[146] = 1023.75       f[104] = 4095        f[105] = -4094
-```
-
-`1280`, `720`, `1/1280` and `1/720` are the render resolution and its inverse. **That buffer
-is a viewport/resolution constant buffer, not a camera.** `check_vp.py:72` raises
-`ZeroDivisionError` on it (`n3 = 0` because floats 12–14 are zero), which had been read as
-"not a camera" — that reading was right, but the consequence was missed: it is the resource
-the resolve is *publishing as the camera*.
-
-**Fixed:** `check_reproject.py` now counts what it tested and refuses to pass on zero payloads,
-reporting how many were found and skipped instead.
-
-**What this does and does not undo.**
-
-- Gates 1–3 stand. They rest on `camframe` adjacency, the climbing `patch=ok`, and the camera's
-  orientation changing (`fwd` −0.136,+0.717,−0.683 → +0.073,+0.325,−0.943) — none of which
-  depends on `check_reproject.py`.
-- Gate 4 does **not** stand. There is no dumped payload from this run that contains a full
-  camera matrix, so the geometric round-trip has never been exercised on the current build.
-- The camera *decodes* are still happening — `decodes` climbs to 154 645 — so the CPU-side path
-  is producing camera values. What is missing is an offline payload to test them against.
-
-The live self-check in `report()` also passes: `vp*pos=(1.22e-4, 0.00e0, -0.099854, 0.00e0)` and
-`(-1.22e-4,-2.44e-4,-0.100067,0.00e0)` — x, y and w all ≈ 0, z ≈ `m23`, exactly as
-`camera.rs:878` predicts for a camera transformed by its own view-projection.
-
-Note `0x2f0ae9e0` and `0x2f0af2f0` raise `ZeroDivisionError` in `check_vp.py:72` (`m22 = -sum(...)/n3`).
-Those resources are not cameras. That is expected for non-camera constant buffers, not a defect.
-
-### What this changes
-
-The reviewer's prohibition — no sky reprojection, no Halton change, no rejection thresholds, no
-sharpening, no resolve-shader tuning — was conditioned on demonstrating those four things.
-~~All four are now demonstrated on the current build.~~ **Corrected above: gates 1–3 are
-demonstrated, gate 4 is not.** The user was asked and chose sky reprojection as the next
-milestone, so that work proceeded on the strength of gates 1–3.
-
-The remaining aliasing (the stair edges, the 41.2 % sky rejection, the weak 2×2 jitter pattern)
-is therefore a **reconstruction quality** problem. That inverts the working assumption of most of
-this project, and it is the second time the evidence has forced that inversion (the first was the
-Session 37 course correction).
-
-**Sky reprojection has since been implemented** (user chose it from the options offered):
-`ReprojectSky()` in `tools/taa_resolve.hlsl` reprojects a sky pixel as a *direction* with
-`w = 0`, so the translation column of the matrix contributes nothing and only rotation moves
-it. New reason codes `R_SKYDIR` (white, accumulates) and `R_SKYHIT` (orange, sky ray landing on
-geometry) split the old unconditional `R_SKY`, so the histogram keeps sky separable. Build
-md5 `53977a289438e32f0e93bf6c9797cf7c`, `SMOKE TEST PASS`. **Not yet validated in-world.**
-
-The 8-sample Halton with a *measured* amplitude and previous-depth history remain queued.
-
-### Still open, and stated as open
-
-- **Whether `-Dump 1` affects acquisition speed.** Runs 0 and 1 (which showed 153/153 consecutive
-  `camframe`) used `-Dump 0`; this run used `-Dump 1`. Not established as causal, and not
-  load-bearing — acquisition holds either way.
-- **Whether the warm-up can be shortened.** ~1030 frames of no history is ~17 s at 60 FPS. Whether
-  that is inherent to the acquisition path or an artifact of when the camera-shaped buffer is
-  first unmapped is unknown.
-- **The dense CBREAD hang** is unfixed. It is now also unnecessary: the CPU-side camera is
-  sufficient, so CBREAD has no remaining purpose unless gate-level evidence later shows the
-  CPU camera insufficient.
-
-### Operational notes from this run
-
-- `F10` must be pressed for real. `GetAsyncKeyState` does not see injected keypresses, so
-  `ui_click.py --key` cannot open the dump gate; a human press can.
-- `present #N` and `pubframe` are different counters. Do not compare them directly — this cost
-  time tonight chasing a gap that does not exist.
-
-
-### Session 38b — camera provenance: why the dump cannot answer the question
-
-The correction above left the sharpest open question in the project: **if the resource the
-resolve names is a viewport buffer, what actually produced the camera?** This section records
-what was established about that, and the diagnostic built to settle it.
-
-#### The dumped payloads cannot decode as a camera — verified, not assumed
-
-`0x2f0ae9e0` has 12 distinct dumped payloads, all 896 bytes. Checked against the decoder's own
-guards (`decode()` at `camera.rs:465` requires `f[155] == 1.0`; orthonormality at `ORTHO_TOL`
-= 1e-3):
-
-| payload | `f[155]` | `m00 = |rows[0][:3]|` | `pos = f[152:155]` |
-|---|---|---|---|---|
-| 00–01 | 0.0 | 0 | (0, 0, 0) |
-| 02–11 | 1.0 | 0 | (0, 0, 0) |
-
-Every one has `m00 = 0` and `pos = (0,0,0)`. **None can decode.** The nonzero floats are a
-viewport/resolution buffer — `1280`, `720`, `1/1280`, `1/720`, `4095`, `-4094`.
-
-So the camera values the resolve publishes (`m00=0.804380`, `pos=(-1928.7,2392.1,188.9)`) did
-**not** come from any payload in this log. The dump is heavily sampled — 127 payload lines out
-of 12 233 `map` lines for that resource — so the camera-bearing mapping was simply never
-captured. **The absence of evidence here is a limitation of the dump, not proof of a defect.**
-
-That is exactly why a purpose-built diagnostic is needed rather than more dump sampling.
-
-#### The diagnostic: `FC3_TAA_CAMPROV=1`
-
-Rate-limited to the `taa: cam` cadence (every 300), because at 120 FPS a per-frame line would
-trip the line budget before saying anything useful. One line per sample, carrying:
-
-- `res=` — the resource the camera bytes were decoded from
-- `camframe=cur/prev` — the frame pair the matrices belong to
-- `m=` and `pos=` — the decoded scalars, tying the matrices to their source
-- `cb_vs_struct_maxdiff` — the mapped buffer read back and compared against the struct that
-  filled it. **This is the cross-check**: it is not the struct compared with itself, so it
-  covers the memcpy and the transpose, and establishes what the GPU will actually read.
-- `invVxV_minus_I` — `max |V * inv(V) - I|`. Not tautological: `inv_view` builds from `r`/`pos`
-  while `V` is composed separately by `build_v`.
-- `VP_at_pos` — must be `(0, 0, m23, 0)`. A nonzero x or y means the rotation and translation
-  do not describe the same camera.
-- `finite`, `temporal=on|off`.
-
-`build_v()` was extracted from `build_vp()` so the inverse check has a `V` to compare against
-rather than re-deriving one. Provenance fields ride on `PresentMatrices` rather than being
-re-read from the shared section afterwards, so the values cannot drift between decode and
-upload. `take_for_present()` now borrows (`if let Some(ref m) = prov`) because the provenance
-block reads it after the CB fill.
-
-Build md5 `8e649897aee3346e0ed0d3552d7c9037`, `SMOKE TEST PASS` with `FC3_TAA_CAMPROV=1`.
-**Not yet run in-world** — it needs a camera to be acquired first.
-
-#### `check_reproject.py` — four defects fixed, and its scope narrowed
-
-- **Vacuous PASS** (already recorded): now counts `tested` and fails on zero.
-- **Per-payload figures were cumulative.** `worst_rt` and friends were initialised outside the
-  loop, so with `--limit > 1` each payload's printed line reported the running worst across
-  all payloads so far. Locals and globals are now both maintained: locals for diagnosis,
-  globals for the verdict.
-- **Docstring now states what the script is not.** It is partly self-consistent rather than
-  independent — reconstruction and projection share decoded assumptions, so a convention error
-  in both can cancel. The sky rotation test proves *sensitivity*, not correctness. And jitter
-  conventions are untested: `reproject_sky` accepts `jx`/`jy` but nothing calls it with
-  nonzero values, so "accounted for exactly once" is not covered.
-- **The near-plane plausibility band** (`0.001 < |zn| < 10`) is documented as a heuristic. It
-  can only say the parameters look camera-like; it cannot establish they belong to the game.
-
-**Consequence:** `check_reproject.py` must not be promoted to engine-camera verification. Its
-PASS is a unit test. Provenance is the `FC3_TAA_CAMPROV` run.
-
-
-### Session 38c — provenance CLOSED: the shader consumes exactly the decoded camera
-
-Run: game PID 19748, build md5 `8e649897aee3346e0ed0d3552d7c9037`, `FC3_TAA_CAMPROV=1`,
-`-Taa 1 -Dump 0 -Cam 1 -Hw 0.9 -Jit 1 -Rb 0`. Evidence: `evidence/s38c_provenance.txt`.
-
-The question Session 38b left open was whether the matrices the production shader consumes are
-the ones the decoder produced. **They are, exactly.** 59 samples, and every one of them:
-
-```
-taa: prov #15000 res=0xf05ac70 camframe=15000/14999 \
-     m=(0.804380,1.430009,-1.000013,-0.100001) pos=(-1926.6,2391.2,188.9) \
-     cb_vs_struct_maxdiff=0.000e0 invVxV_minus_I=1.192e-7 \
-     VP_at_pos=(0.00e0,0.00e0,-0.100098,0.00e0) finite=true temporal=on
-```
-
-| check | result across 59 samples | what it rules out |
-|---|---|---|
-| `cb_vs_struct_maxdiff` | **0.000e0, 59/59** | a transpose, memcpy or ordering slip between the decoder and the buffer the GPU reads |
-| `invVxV_minus_I` | **1.192e-7, 59/59** | a sign or transpose error in `inv_view`; this is float32 epsilon |
-| `VP_at_pos` | **(0, 0, −0.100098, 0)** | rotation and translation describing *different* cameras |
-| `finite` | true, 59/59 | NaN/Inf reaching the shader |
-| `temporal` | on, 59/59 | the shader silently taking the jitter-only fallback |
-| `res` | `0xf05ac70`, 59/59 | the winner changing between frames |
-
-`cb_vs_struct_maxdiff` is the one that answers the question. It reads the mapped buffer **back
-out** and compares it against the struct that filled it, so it covers the transpose and the
-copy — it is not the struct compared with itself. Zero means what the GPU reads is byte-for-byte
-what the decoder produced.
-
-`VP_at_pos` landing on `(0, 0, m23, 0)` with x and y *exactly* zero is the strongest single
-number here: it says the rotation matrix and the translation are mutually consistent, which a
-mismatched pair would not produce.
-
-**The camera is live in this run as well**, independently re-checked rather than inherited from
-the earlier runs: holding W moved `pos` from `(-1926.6,2391.2,188.9)` to `(-1927.2,2393.8,189.0)`.
-
-#### What this resolves, and what it does not
-
-**Resolved:** the decoded camera matrices *are* the matrices the production resolve consumes.
-The chain `resource -> decode -> publish -> constant buffer` is intact and lossless.
+Loading takes 2–3 minutes; in-world by roughly 150–175 s. The save dialog reads
+SAVE 3 / CHAPTER 9 / DR. EARNHARDT'S MANSION / SURVIVOR. SELECT is at screen (1037,683),
+CANCEL at (1162,681).
+
+**Addendum — the dense scan hangs the game.** The follow-up run produced 1348 readbacks in
+about 356 ms and then everything stopped for 178 seconds. The game was not merely quiet: two
+screenshots three seconds apart were **byte-identical**, the process was `Responding=True`
+but stopped accumulating CPU, and the NVIDIA overlay's own frame graph reported
+`max: 240019.3 ms` — a single 240-second frame. **The render thread is hung, not idle.**
+Ruled out first: the line budget (no `LOG BUDGET EXHAUSTED` line was written) and a full
+disk (116 GB free) — though note `log()` discards write errors with `let _ =`, so a full
+disk would have looked exactly like this.
+
+Mechanism, stated as a hypothesis and not a verified fact: `readback_cb` issues `Map(READ)`
+on a staging buffer from *inside* a `SetConstantBuffers` hook. That is a blocking sync issued
+while the command list is still being recorded on the same thread. The GPU cannot finish work
+the CPU has not finished submitting, and the CPU will not submit until the sync returns.
+
+This also **revises the earlier diagnosis**: the likelier cause of the stalled
+`frame_index()` is this hang, not an independent defect in the counter — `OFF_NXT` is only
+moved by `advance_frame()` in Present, so a hung render loop stops it as a consequence. The
+window-bound fix is still correct and necessary, but it does not address the hang and should
+not be read as a fix for it.
+
+**Course correction — the CPU-side camera is live.** Parsing every `taa: cam` line: 130/130
+and 23/23 consecutive `camframe` samples across nearly eleven minutes of in-world
+rendering, **zero gaps**, with `patch=ok` reaching 220,743. Gate 3 verified separately by
+driving the game: idle holds position exactly while `pubframe` advances, W moves it
+Δ=(−1.7,+4.7,0), S moves it Δ=(+2.0,−7.7,0) — opposite sign, and position returns to stable
+after each. The premise that motivated CBREAD does not hold.
+
+What this does **not** establish: consecutive frame stamps are not proof that the matrix
+*values* belong to the right frames, and gate 4 (geometric correctness) is untouched. The
+remaining aliasing is therefore more likely a *reconstruction quality* problem than a camera
+problem — the opposite of the working assumption for most of the project.
+
+### Session 38 — the camera never stopped working; gate 4 was vacuous
+
+The first ~1030 resolves publish no camera at all, which reads like a permanent failure and
+is not one: the camera is first consumed between resolve #900 and #1200, and before that
+`subscribe()` returns `None`. After acquisition it holds **exactly** — `pubframe` advances
++300 per 300-resolve step across five consecutive samples, one increment per resolve, no
+stalls, `valid` never flipping back.
+
+**The `pubframe` vs `present` gap was two counters, not a bug.** `present #N` is
+`FRAME_COUNT`, incremented on every Present from process start; `pubframe` and `nxt` both
+read `OFF_NXT`, which only `advance_frame()` moves — and that call sits at the *end* of
+`take_for_present()`, after the `subscribe()` early return. So the camera counter starts at
+zero and only begins ticking at first acquisition. The code comment states the intent:
+*"Advance only once the frame has been consumed, so a present that finds no camera does not
+skip an index the patcher is still using."* Nothing to fix.
+
+**CORRECTION — gate 4 was never verified.** `check_reproject.py` printed
+`PASS: round-trip stable to 0.000e+00` having tested **nothing**: every accumulator starts
+at `0.0`, and the loop body skips any payload under 156 floats (>624 bytes). The resources
+used were 608 bytes and 128 bytes, so all were skipped and the loop never ran. **A vacuous
+pass is worse than a failure**, and this one was reported as verification of a gate.
+
+The resource the resolve names as the camera is 896 bytes and long enough to decode — but it
+does not decode, and the reason is more interesting than truncation. Its 224 floats contain
+only 21 nonzero values, and they are not a matrix: `1280`, `720`, `1/1280`, `1/720`, `4095`,
+`-4094`. **That buffer is a viewport/resolution constant buffer, not a camera.** The fix:
+`check_reproject.py` now counts what it tested and refuses to pass on zero payloads.
+
+Gates 1–3 stand (they rest on `camframe` adjacency, the climbing `patch=ok`, and the
+camera's orientation changing — none of which depends on that script). Gate 4 does not:
+there is no dumped payload from that run containing a full camera matrix.
+
+**Sky reprojection was implemented** on the strength of gates 1–3: `ReprojectSky()`
+reprojects a sky pixel as a *direction* with `w = 0`, so the translation column contributes
+nothing and only rotation moves it. New reason codes `R_SKYDIR` (white, accumulates) and
+`R_SKYHIT` (orange, sky ray landing on geometry) split the old unconditional `R_SKY` so the
+histogram keeps sky separable. Not validated in-world at the time.
+
+**Session 38b — provenance diagnostic.** The dumped payloads cannot decode as a camera
+(verified against the decoder's own guards: every one has `m00 = 0` and `pos = (0,0,0)`),
+so the camera values the resolve publishes did not come from any payload in that log. The
+dump is heavily sampled — 127 payload lines out of 12,233 `map` lines for that resource — so
+the camera-bearing mapping was simply never captured. **The absence of evidence here is a
+limitation of the dump, not proof of a defect.** Hence `FC3_TAA_CAMPROV=1`, rate-limited to
+the `taa: cam` cadence, carrying `cb_vs_struct_maxdiff` (the mapped buffer read *back* and
+compared against the struct that filled it — not the struct compared with itself, so it
+covers the memcpy and the transpose), `invVxV_minus_I`, and `VP_at_pos`.
+
+`check_reproject.py` also had its per-payload figures fixed (they were cumulative, so each
+payload's printed line reported the running worst across all payloads so far) and its scope
+narrowed in the docstring: it is partly self-consistent rather than independent, the sky
+rotation test proves *sensitivity* not correctness, and jitter conventions are untested
+because nothing calls `reproject_sky` with nonzero `jx`/`jy`.
+
+**Session 38c — provenance CLOSED.** Across 59 samples: `cb_vs_struct_maxdiff` **0.000e0
+59/59** (rules out a transpose, memcpy or ordering slip), `invVxV_minus_I` **1.192e-7 59/59**
+(float32 epsilon), `VP_at_pos` `(0, 0, −0.100098, 0)` with x and y *exactly* zero (the
+strongest single number here — rotation and translation are mutually consistent, which a
+mismatched pair would not produce), `finite` true 59/59, `temporal` on 59/59, and a stable
+`res`. **The chain `resource -> decode -> publish -> constant buffer` is intact and
+lossless.**
 
 **Not resolved:** whether those matrices are the ones the *game* rendered the frame with.
-Provenance proves the pipeline is faithful; it cannot prove the source is the rendering camera.
-That is the remaining gap, and it is a different claim — the same distinction the reviewer drew
-between "acquisition working" and "camera data being fresh".
-
-**Also still open:** gate 4. `check_reproject.py` remains a unit test and still has no payload
-that decodes, so the geometric round-trip is unverified on real matrices.
-
-Note `res=0xf05ac70` differs from the `0x2f0ae9e0` of the previous run. That is ASLR across
-processes, not a different buffer — the projection scalars are identical
-(`m00=0.804380 m11=1.430009 m22=-1.000013 m23=-0.100001`).
-### Session 39 — Ghidra targeted RE of FC3_d3d11.dll: Q1–Q4 answered
-
-Ran a structural (not signature-based) reverse-engineering session against `FC3_d3d11.dll`
-(40.9 MB, i386) per docs/CURRENT-ISSUES.md §7. Ghidra 12.2 headless, project
-`C:\vibedev\ghidra_fc3\fc3`; full analysis ~32 min on 6 cores, then phases E/F re-run against
-the saved program with `-noanalysis` (~12 s each). **All results, pseudocode, and verified-vs-
-inferred marks are in `docs/GHIDRA_FINDINGS.md`** — this entry is the summary only.
-
-**Method that worked:** PE imports → IAT xrefs (phase A) → shader-parameter registry strings →
-manual `.text`/`.rdata` byte-scan for the string addresses (phase E) → block-base-global xrefs
-(phase F). Ghidra's reference manager had **no** refs to the registry strings (custom engine
-pointer table), so the manual byte-scan was what actually found the code. PyGhidra gotchas fixed
-along the way: postScript `monitor` undefined → `ConsoleTaskMonitor`; `DecompiledFunction.getC()`
-not `.getCCode()`; `Memory.getBytes` needs a JPype `JArray`; `getReferencesTo` needs a real
-`Address`. Also corrected an earlier address bug: the first raw scan reported **file offsets as
-RVAs** (`.rdata` rva = file_off + 0x1a00); `tools/research/fix_rva.py` re-derives them from the section table.
-
-**Q1 — camera buffer: answered (structural).** The camera matrices live in the
-`CViewportShaderParameterProvider` block (ctor `FUN_11a20f80`, registration `FUN_101aa240`,
-~2 KB). Registration maps names→offsets: `ViewProjectionMatrix`@0x090, `ViewRotProjectionMatrix`
-@0x220 (the proxy's P·R), `CameraRight/Up/Direction_FOVDeg`@0x370/390, `CameraNearPlaneSize`@0x410,
-and **`CullingViewProjectionMatrix`@0x740** — scene VP *and* culling VP in one block. The proxy's
-896-byte CB is a packed upload subset (block offsets ≠ CB layout). A second
-`CViewportShaderParameterProviderDirect` variant exists (`FUN_11a20f40`/`FUN_101ab6d0`). The exact
-`Map`/`UpdateSubresource`/`VSSetConstantBuffers` site is **not statically traceable** — every D3D11
-call is a COM vtable invocation (only `D3D11CreateDevice`+`CreateDXGIFactory1` are direct imports).
-
-**Q2 — matrix construction: verified dead end statically.** The registration function builds only
-metadata; the per-frame fill function does not touch the block-base global (phase F: only 3
-functions reference `_DAT_128bb0e8` — ctor, init, registration), so it is reached via the provider
-object (method/callback). The imported D3DX matrix functions have **0 code callers** — hot-path
-matrix math is inline/SSE or via pointers. The runtime proxy is the practical source of truth.
-
-**Q3 — jitter: settled, the game never jitters.** AA is spatial FXAA only
-(`CAARendererParameterProvider`: FXAAParams/TexelSizeRcp/RcpFrame, no temporal params);
-previous-frame matrices (`PreviousViewMatrix` etc.) feed **motion-blur** velocity reprojection
-(`CPostFxMotionBlurParameterProvider`), not TAA; `WorldViewProjectionMatrix` belongs to a post-FX
-region-blur provider (ruled out as a camera). No TAA/temporal/jitter parameter surface exists.
-**The proxy's `Unmap` patch is the only jitter source — no double-application risk.**
-
-**Q4 — depth: partially answered.** Provider carries `DepthVPSampler`@0x4d0 /
-`ResolvedDepthVPSampler`@0x4e0 + depth textures; registry has `OffscreenDepthStencil`,
-`ReloadDepthStencil`, `gfx_useFastHiZStencilReload`. Creation/clear chain not statically traceable
-(vtable). Proxy depth capture remains the instrument.
-
-**Three-cameras (§4) explained:** scene VP + culling VP (+ Direct variant + water/reflection
-provider) exist by design; the widest runtime FOV (102.4°) is almost certainly the **culling**
-camera, not the scene camera. **Proxy recommendation (docs/GHIDRA_FINDINGS.md §6, not implemented):**
-jitter *every* decoded camera CB (harmless for culling/reflection), or select by gameplay FOV
-(~65°) and exclude the widest. Leading candidate explanation for §2a.
-
-**Tooling:** `tools/research/fix_rva.py`, `tools/ghidra_scan.py` (A–D), `tools/ghidra_phase_e.py`,
-`tools/ghidra_phase_f.py`, `tools/research/peimports.py`. REA (rea-agents MCP) validated as an alternative
-interactive engine (warm session ~0 s/repeat query; heap honors `GHIDRA_HEADLESS_MAXMEM`) but it
-imports into a *temporary* project and cannot attach to the `fc3` DB, so the headless pipeline is
-cheaper for bulk work. Outputs: `logs/ghidra_{iat,decomp,strings,phase_e,phase_f}.txt`.
-### Session 40 — gated camera-selection experiment built (`FC3_TAA_CAMSEL`)
-
-Following the Ghidra session, the one change docs/GHIDRA_FINDINGS.md §6 calls for that was *not*
-already true of the proxy: **which camera the resolve reprojects against**. Jitter already covers
-every decoded camera CB (`patch_jitter` is per-resource), so selection was the only open question.
-
-**Change (`taaproxy/src/camera.rs`, gated, default off):**
-- `cam_select_enabled()` reads `FC3_TAA_CAMSEL` (any value other than `0`; unset = off), mirroring
-  `watch_enabled()`.
-- In `note()`'s `Ok(cam)` branch the bound flag and the per-resource decode count are now computed
-  *before* the publish decision. With the gate on, `publish()` runs **only** for resources where
-  `crate::res_bound_at_stage(res)` is true — i.e. the driver bound the buffer to a hooked VS/PS
-  constant-buffer stage — instead of every decode winning by arrival order. Off: unchanged, still
-  last-write-wins.
-- `camsel_skip_logged()`: one `cam: camsel skip res=…` line per distinct never-bound buffer, so a
-  run names the candidates the filter discards instead of silently dropping them.
-- `camsel_account()` / `CAMSEL_FRAME`: per-frame tally of decodes vs bound publishes. A frame that
-  decoded cameras but published none logs `cam: camsel frame N …, published none — the scene camera
-  may not be bound to a hooked stage`, at most 3 times. This is the hedge for the unverified
-  assumption that the scene camera is in `CB_SEEN`; a last-write fallback would just reintroduce
-  the ambiguity the gate exists to remove, so the warning is preferred.
-- No tiebreak added. The decode count `n` is logged precisely so a "highest count among bound
-  candidates" policy can be added later *with data*, if more than one bound candidate remains.
-
-**Build/deploy:** `cargo clean`, then `RUSTFLAGS="-C target-feature=+crt-static" cargo build
---release --target i686-pc-windows-msvc`. Artifact md5 `85281b4283808bb7dbe05eb121469e24`, all
-four deployed copies equal to it (previous build was `be76f2b8…`): game
-`bin/d3d11.dll` + `bin/dxgi.dll` and `smoketest_bin/d3d11.dll` + `dxgi.dll`. Game closed before
-and after; no game run performed for this deploy. No new compiler warnings (the 4 remaining are
-pre-existing: `taa.rs:71,750`, `lib.rs:187,270`).
-
-**Verified:** clean build; offline gate `smoketest_bin/smoketest.exe` → `SMOKE TEST PASS`,
-`exit=0`, both plain and with `FC3_TAA_CAM=1 FC3_TAA_CAMSEL=1 FC3_TAA_JITTER=1`.
-
-**Not verified — the gate's own path.** The smoketest never Unmaps a camera-shaped buffer (no
-`cam:` line appears even with `FC3_TAA_CAM=1`), so the bound-filter branch is compiled and the
-surrounding path is unchanged, but the branch itself has never executed. It needs an in-world run,
-and that run only means something if §2b yields `decodes>0` — the last recorded run had
-`decodes=0` with `rejects≈32.9M`. **Do not read a null result from this experiment as evidence
-about camera selection until a run actually decodes.**
-
-**Test recipe for the user:** set `FC3_TAA_CAM=1`, `FC3_TAA_CAMSEL=1`, `FC3_TAA_JITTER=1`, do one
-short in-world run, then read `logs/proxy.log` for (a) `decodes>0`, (b) which resources are marked
-`bound=1`, (c) whether any `camsel … published none` warning fires.
-
-#### Session 40 run results (`logs/proxy_s40.log` → re-grepped from `logs/proxy.log`)
-
-Run: `-Taa 1 -Cam 1 -Camsel 1 -Hw 0.9 -Jit 1`, ~102 s wall (first log line 1796759158728, last
-1796759261205). Resolve ran 6300+ times, `depth=true`, `history_w=0.9`, `mode=off` (= the real
-resolve; `mode` here is `diag_mode()`, not an on/off switch — `off` is the normal state).
-
-**§2b is answered for this run: `decodes=20328`, `rejects=5154156`.** Acquisition is not dead.
-But every decode happened in a **single 1.1 s burst** (1796759199566 → 1796759200669, i.e. ~41 s
-after launch), and **nothing decoded again** for the remaining ~60 s, while `probe: unmap` kept
-running to the end and `rejects` climbed ~68 k/s.
-
-**The camera went stale, and that is decisive on its own.** The last resolve line reads
-`pubframe=57 nxt=4013`: the camera the resolve reprojects against was published at frame 57 and
-never replaced, for the other ~98% of the run. `pos=(-1928.0,2398.6,188.3)` is the **only** camera
-position in the entire log — it never moved. A reprojection against a 4000-frame-old camera cannot
-do anything but reproduce the current frame, which is §2a's no-op, independent of *which* camera
-it is.
-
-**The bound filter did not discriminate — design flaw, not a result.** Every resource logs
-`bound=0` on decode #1 and `bound=1` on decode #2, because `CB_SEEN` is a **lifetime** `HashSet`
-("ever bound"), not a per-frame signal. `FC3_TAA_CAMSEL` therefore filtered exactly 4 events — the
-first upload of each of 4 buffers (`0x4ab6d648`, `0x4aa65850`, `0x4aa65f90`, `0x4ab6cff0`) — and
-published everything else. As built it cannot separate the three projections. The fix is a
-per-resource **last-bind frame** stamp written at the two `cb_seen()` insert sites
-(`lib.rs:1953`, `lib.rs:2050`) and compared against `frame_index()`; `CB_SEEN` itself must stay a
-lifetime set, since six other call sites use it that way for dump gating.
-
-**The winner was `m00=0.804380`, not the widest `1.569685`** — so the "culling camera wins by
-arrival order" worry did not materialise here; the winner is simply the last publisher of the boot
-burst. No `camsel … published none` warning fired. `patch=ok:173 skip=226533`: jitter was applied
-173 times, all in that burst.
-
-**Open, and it decides the next step:** whether the run was actually in-world. The decode burst
-coincides with a scene-init window (512×512 and 1280×720 depth textures created at
-1796759199530–1796759200795), and session 39 *did* see a moving camera while holding W — so
-"the camera never uploads after init" is only true if this run never reached gameplay. If it did,
-then the per-frame camera is **not** delivered through a decodable `Unmap` after scene init, and
-the acquisition path itself needs rethinking rather than tuning.
-
-#### Session 40b — per-frame bind stamp + recurring reject log (built, not yet run)
-
-The user confirmed the run **was** in-world (walked around, pressed F9 several times, no visible
-change), so "the camera stopped uploading after scene init" is a real observation, not a menu
-artifact. Two changes follow from that, both built and deployed, neither runtime-verified.
-
-**1. The bound filter is now per-frame.** `CB_SEEN` answered "ever bound", which every
-camera-shaped buffer stops answering no after its second upload — the run proved it: every resource
-logged `bound=0` on decode #1 and `bound=1` on decode #2. Added `CB_BIND_FRAME`
-(`lib.rs`), stamped at the two `cb_seen()` insert sites in the PS/VS `SetConstantBuffers` hooks
-with `frame_index()`, exposed as `res_bound_frame(res) -> Option<u32>`. `CB_SEEN` itself is
-unchanged — six other call sites gate dump budgets on the lifetime question. Under
-`FC3_TAA_CAMSEL=1`, `publish()` now requires the last bind to be within one frame of
-`frame_index()`; the decode log line gained `bindf=`/`now=` beside the lifetime `bound=`, and the
-camsel skip line now says whether a buffer was "ever bound, not this frame" or "never bound".
-
-**2. Rejects are attributable now.** 5.15M rejects were spread over 315 resources with only
-first-rejections logged, so the run could not say what was being rejected *during gameplay* — and
-a buffer that decodes at scene init and starts failing in-world is precisely what a first-only log
-hides, since the resource is already in the set. `REJECT_LOG_EVERY = 4096` re-logs each resource's
-rejection with its current guard values and a `#{rn}` counter; bounded at ~1.3k lines for a run of
-this size.
-
-**Lead this surfaced, unverified:** two 896-byte type=4 buffers *were* rejected during steady
-gameplay at 1796759222234, carrying camera-shaped content — `m00=1.569685` and `m00=0.804380`, the
-same two projections as the decoded cameras — but failing `why=pos_w` with `pos_w=1.0698775` where
-the accepted cameras have `1.0000299`. If the in-world camera buffer trips that guard, the guard
-is wrong, not the buffer. The recurring reject log is what will confirm or kill this.
-
-**Build/deploy:** clean rebuild, md5 `35e9f673a966c26447bad15f32286c50`, all five copies equal
-(artifact + game `bin/d3d11.dll` + `bin/dxgi.dll` + both `smoketest_bin` copies); previous build
-was `85281b42…`. No new compiler warnings. Both offline gates pass: `SMOKE TEST PASS`, `exit=0`,
-plain and with `FC3_TAA_CAM=1 FC3_TAA_CAMSEL=1`. Game closed.
-
-### Session 41 — root cause of the stale camera: the `pos_w` guard (VERIFIED, fixed behind `FC3_TAA_POSW`)
-
-**The bug.** `decode()` opened with `if f[POS_IDX + 3] != 1.0 { return Err("pos_w") }`
-(`camera.rs:595`) — an *exact* float equality. The recurring reject log added in session 40b
-attributed 6.3M rejects to a single 896-byte `type=4` buffer (`res=0xf1c0af0`, then `0xef95690`
-in the next run), failing **only** that test, while carrying exactly the scene camera's projection
-scalars (`m00=0.804380 m11=1.430009`, `n3=1.0`, `f11=-0.100001`).
-
-**Proof that the field is not a `w` component.** The reject line now prints `posrow=` (floats
-152..156). Decoded:
-
-```
-c4f0b988 -> -1925.7979   } exactly the camera position
-4516072e ->  2400.4487   } (-1925.9, 2400.5, 188.2)
-433c2eec ->   188.1833   }
-3f8afebe ->     1.08590   <- the "w" the guard demands be exactly 1.0
-3f77d3a8 ->     0.96807
-```
-
-Floats 152..154 **are** the position. Float 155 is not a `w`: it *changes every sample*
-(1.0858991, 1.0859094, …, differing in the last mantissa bit), and the buffer that decoded during
-scene init had it at exactly 1.0 only by coincidence. The guard was passing on a coincidence and
-failing on the real camera. `pos_w_tol()` (`FC3_TAA_POSW`, default `0` = the original exact test)
-replaces it.
-
-**Verified result — `FC3_TAA_POSW=0.25`, in-world, camera driven:**
-
-| | before | after |
-|---|---|---|
-| `decodes` | 15,933 (one burst, then nothing) | **1,464,711 and climbing** |
-| `pubframe` / `nxt` | `45` / `6451` — 4000 frames stale | **`6327` / `6328` — fresh every frame** |
-| camera on drive | frozen at `pos=(-1925.9,2400.5,188.2)` | `yaw -72.9 -> -0.3`, `pitch -89.9 -> +66.3`, pos moved |
-
-The camera is live and tracks the player for the first time. This is the explanation for §2a: the
-resolve had been reprojecting against a scene-init camera for ~98% of every run.
-
-**Second bug, same root.** `camera_shape_hint()` (`camera.rs:1083`) carried the identical
-`== 1.0` test, so `patch_jitter` logged `jitter patch skipped … shape hint failed` **on the very
-buffer that decodes** and `patch=ok:0` every run — the sub-pixel offset was never written to the
-camera at all. Fixed to honour the same tolerance. **Not yet runtime-verified**: the run after the
-fix decoded nothing (below), so `patch=ok` is still 0.
-
-**New, unexplained — camera upload is intermittent per run.** With `FC3_TAA_POSW=0.25` one run
-uploaded the camera every frame (above); two others uploaded **nothing at all** — `decodes=0`, and
-their rejects are dominated by a buffer whose position row is entirely zeros (`why=norms`, an
-unwritten CB), not by `pos_w`. Same build, same env, same in-world state, different outcome. So
-the `pos_w` fix removed one blocker and there is a **second, separate** cause of "the camera stops
-updating", still unidentified. Do not treat the fix as finished.
-
-**Reproducibility:** `-Posw` added to `tools/launch_game.ps1` (echoes `POSW=`); the run that
-worked was `-Taa 1 -Cam 1 -Camsel 1 -Posw 0.25 -Hw 0.9 -Jit 1`.
-
-**Builds this session:** `35e9f673` (per-frame bind stamp + recurring reject log) →
-`2486bbf5` (`pos_w` tolerance + `posrow=` in the reject line) → `38f54ff4` (shape-hint fix,
-current, deployed to all four copies, smoketest `PASS`). Logs: `proxy_s40.log` (user run),
-`proxy_s40c.log`, `proxy_s40d.log` (**the run that worked**), `proxy_s40e_posw.log`.
-
-### Session 42 — the scene camera is identified: it tracks the FOV setting (VERIFIED)
-
-The user changed `X:\Documents\My Games\Far Cry 3\GamerProfile.xml`
-(`RenderProfile`, 1280×720, `UseWidescreenFOV="1"`) from `FOVScaleFactor` giving **100.1** to
-**0.9975** ≈ **73.15**, and relaunched. Every projection reported before this session was
-measured at FOV 100.1, which invalidates the "widest FOV = culling camera" reading.
-
-| FOV setting | m00 | m11 | fov_x | fov_y |
-|---|---|---|---|---|
-| 100.1 | 0.804380 | 1.430009 | 102.4° | 69.9° |
-| 0.9975 (73.15) | **1.307650** | **2.324711** | **74.8°** | 46.6° |
-| unchanged in both | 1.569685 | 2.790552 | 65.0° | 39.4° |
-
-**The projection that moves with the setting is the one we publish.** Ratio of measured `fov_x`
-to the setting is **1.0230** and **1.0226** — consistent to 0.04%, i.e. a constant convention
-offset, not a coincidence. The 102.4° camera was never a culling camera; it was simply the
-player's FOV set to 100.1.
-
-**Consequences:**
-- `docs/GHIDRA_FINDINGS.md` §6's leading explanation for §2a — *"the widest runtime FOV (102.4°) is
-  almost certainly the culling camera"* — is **wrong** and should not be used to justify FOV-based
-  selection. The width was the user's own setting.
-- The 65.0° projection did **not** move when the setting changed, so it is a fixed-FOV camera:
-  culling, shadow, or reflection. It is not the player camera.
-- **Camera selection was never the problem.** The buffer we publish is the scene camera. Whatever
-  makes the resolve a no-op — and whatever makes distant mountains jitter — has another cause.
-- The stale camera (session 41's `pos_w` fix) remains the one real defect found so far, and it is
-  fixed: this run shows `pubframe=6732 nxt=6733`, `decodes=834063`, `patch=ok=16095`.
-
-**Still open:** the orientation decode. The same driven camera reported `pitch=-79.4` in one run
-while the screen showed a level horizon, and `pitch=+40.2` here after a horizontal-only turn.
-Rows 0/1 of this buffer are projection scales, so treating row 2 as the view axis is an unverified
-assumption; if the orientation is wrong, reprojection is displaced off-centre and grows with
-distance — which is the shape of the mountain artifact. **Unverified.**
-
-**Run:** `-Taa 1 -Cam 1 -Camsel 1 -Posw 0.25 -Hw 0.9 -Jit 1`, automated (STORY click, Enter ×2,
-`look_around.py` horizontal turn). Log `logs/proxy.log`; the FOV-100.1 run is `proxy_s41_fov100.log`.
-
-### Session 43 — every observable gate passes, yet the resolve still does not cancel the jitter
-
-With the session-41 fixes in, the mod has a visible effect for the first time: the user sees
-distant mountains jitter and **F9 toggles that jitter**. §2a ("visual no-op") is obsolete. The
-jitter is ours and uncancelled, so the question is now *why the accumulation does not cancel it*.
-Five gates tested, all passing:
-
-| gate | test | result |
-|---|---|---|
-| resolve output reaches the screen | `-Diag const` (solid magenta) | **screen goes magenta** — the draw path works |
-| depth rejection is the blocker | `-Dt 100` (rejection disabled) | **no visual change** — not the blocker |
-| depth SRV holds geometry | `FC3_TAA_SHOWDEPTH=2` validity mask | **green over all terrain, magenta only in the sky** — healthy; the "almost entirely magenta" failure the shader comment warns about is NOT happening |
-| reprojection rejects the geometry | `FC3_TAA_SHOWDEPTH=5` reason map | **geometry green = accepted**, sky rejected — the reprojection is NOT discarding geometry |
-| bindings | `[trace] PS slots after bind` | `n_srvs=3 wanted=(cur,hist,depth) bound=(1,1,1)`; CB bound at PS slot 0 under `if !diag`; `upload_params` never logs a `Map(cb) hr` failure |
-
-**Correction to an earlier claim in this session:** the `-Rb 1` readback showed `in` / `resolved` /
-`back` with identical byte means and maxima — but it only sampled frames 0, 1, 49 and 299, all
-**menu** frames taken before the in-world click sequence. It says nothing about gameplay and must
-not be read as "the output equals the input".
-
-**Leading remaining hypothesis — `vp_prev` does not carry the jitter the frame actually used.**
-In the Unmap hook `note()` decodes the buffer *before* `patch_jitter()` writes the offset into it.
-If the camera stored for the resolve is therefore the **un-jittered** one, while the frame was
-rendered **with** the offset, every history sample is misplaced by ~0.25 px — the accumulation
-adds jitter instead of cancelling it. `taa.rs`'s own comment states the intent ("each stored matrix
-already carries the offset its own frame used"), so this is a checkable mismatch rather than a
-design gap.
-
-**Not yet tested:** whether the jitter actually reaches the *scene* pass's constant buffer rather
-than only a probe/culling copy, and the `gJitterPrev`-stays-zero assumption
-(`taa_resolve.hlsl:218`).
-
----
-
-## Session 43 — the jitter bookkeeping is correct, and history simply never comes back
-
-Two questions were asked of this session: whether `vp_prev` carries the jitter its frame used, and
-why the resolve cancels nothing. The first is answered **no bug**; the second is answered
-**one link, and it is history**.
-
-### The `vp_prev` hypothesis is dead — do not revisit
-
-`take_for_present()` (`camera.rs:807`) reads the frame index, builds `cur = build_vp(cam,
-jitter_ndc(k))` and stores it as `CAM_PREV`, so the next frame's `vp_prev` does carry the offset its
-own frame was rendered with. The patch sign agrees with it: `patch_jitter` writes
-`row0[j] -= jx*r2[j]`, which yields `ndc.x += jx`, and `build_vp`'s `P[0][2] = -jx` yields the same
-`ndc.x += jx`. Both were checked by hand against the buffer's actual `P*R` layout (w column zero,
-position stored separately at float 152), so they describe the same transform. The shader's undo
-(`taa_resolve.hlsl:162`) uses the same NDC quantity, the ping-pong parity is correct, and the resolve
-draws *before* the real `Present` (`lib.rs:2208`), so what is drawn is what is presented. No change
-was made here.
-
-### What the logs say about the jitter patch
-
-Patch rate per resolve, from the last two `taa: cam #` lines of five runs: **exactly 4.0** in every
-one (`proxy_s41_fov100`, `proxy_s42_fov73`, `proxy_s42_dt100`, `proxy_s42_depthmask`,
-`proxy_s42_reasonmap`). Four distinct camera-shaped buffers are jittered every frame; the dedup is
-per-resource-per-frame, so these are four resources, not one buffer twice. Which of the four drives
-the scene pass is still unknown, but all four move together, so this is not obviously the defect.
-`proxy_s40d` (`patch=ok` frozen at 101 over 3300 resolves) and `proxy_s40e_posw` (`patch=ok:0`,
-jitter off) say nothing about the current build.
-
-### History does not feed — measured three ways
-
-The mode-3 pulse had never been measured at a rate that could see it. This time a single-process
-capture loop ran at 55 captures/s against a ~85 resolves/s game, so the 45-frame pulse period was
-resolved rather than aliased:
-
-- **220 captures, `w=0.9`** — pulses at captures 2, 31, 60, 88, 118, 147, 175, 204; spacing 28–30,
-  i.e. exactly `PULSE_PERIOD`. Every other frame is pure scene with **zero** magenta residue. At
-  `w=0.9` a pulse leaves `0.1*cur + 0.9*magenta`, which should hold magenta for ~45 frames
-  (~28 captures). It holds for ~1.5.
-- **`w=1.0`** — `lerp(cur,hist,1) = hist`, so the screen *is* history. It still showed the live
-  current view through a continuous pan. A feeding loop at `w=1.0` cannot do that; it would freeze.
-- **Pan during capture, `w=0.9`** — no ghost, no trail. Identical-UV history sampling at 0.9 would
-  smear the entire frame.
-
-`-Rb 1` with `FC3_TAA_RBFRAMES` spread across the in-world window backs this up at the byte level:
-on the pulse frame `resolved` reads `(255,0,255)` while `hist` reads the scene; on every other
-sampled frame `in` == `resolved` == `hist` == `back`, identical means *and* maxima. The camera did
-rotate during that window (yaw −0.1 … −179.9), so the readbacks were not all landing on one view.
-
-### Ruled out by direct measurement — do not re-investigate
-
-| candidate | how it was ruled out |
-|---|---|
-| resource aliasing | new `[ident]` line: `render_tex != hist_tex`, `hist_tex != src_tex`, all four distinct |
-| SRV binding | `bound=(1,1,1)`, and `hist_srv` alternates between the two parity slots frame to frame |
-| double run per frame | `present #28560` vs `resolve #28500` — 1:1; one swapchain, one image |
-| cbuffer layout | `TaaParams` matches the HLSL order exactly, and `gResolve.z` demonstrably lands (every SHOWDEPTH mode renders), so `gResolve.x` cannot be zero alone |
-| draw state | `rt=(matches)`, shaders/vp/scissor all match, `Draw(3,0)` returns |
-| stale bytecode | `.cso` 11:51 predates the deployed DLL 17:06 |
-| history weight | log prints `history_w` from the same variable assigned to `p.resolve[0]` |
-
-### What is left
-
-The history texture's contents equal the current frame, and nothing in the proxy writes them except
-the resolve draw — which is self-consistent only if it started that way. Two candidates survive and
-no existing instrument separates them: `ClearRenderTargetView` (`CTX_CLEAR_RT`, slot 50) has never
-been verified (`clear_history()` logging "cleared" only proves it ran past the null-`CTX` guard), so
-the textures may be holding VRAM that aliases memory the game previously rendered into; or an
-RT-write → SRV-read transition is not being resolved.
-
-Build `56e29cf2` carries the `[ident]` line and the `hist` readback. Nothing else changed.
-
-**Not yet tested:** whether the jitter reaches the *scene* pass's CB rather than only a probe/culling
-copy, and the `gJitterPrev`-stays-zero assumption at `taa_resolve.hlsl:218`.
-
----
-
-## Session 44 — the `FC3_TAA_HISTCOPY` role-separation fix: built, run, **did not work**
-
-Build `9bf0e8b3` (gate on) then `11288c10` (instrumentation cleanup). Both deployed to all five
-names and smoketested (`SMOKE TEST PASS`, `exit=0`).
-
-### What was built
-
-`FC3_TAA_HISTCOPY=1` gives history its own texture with a single role: created with
-`BIND_SHADER_RESOURCE` only (`taa.rs`, `ensure_hist_copy`), never bound as a render target, written
-once per frame by `CopyResource(histcopy <- render_tex)` after the resolve draw, and bound as the
-history SRV instead of a ping-pong slot. Rationale: the ping-pong textures are each written and read
-as the same resource across frames, so if an RT-write → SRV-read transition were not being resolved,
-the sample would hand back the current frame.
-
-### The measurement
-
-Game running in-world at ~97 fps, `SHOWDEPTH=3`, `w=0.9`. Capture loop cropped to the **game window**
-(rect `(0,0)-(1286,749)`, interior 386,225 560x300), 220 grabs:
-
-```
-mag>0.001 at: [(80, 0.9936), (81, 0.9936), (159, 0.9936)]
-```
-
-Magenta reaches 99.4% coverage on the pulse, then is **gone the next frame**. Pulse spacing 79–80
-grabs ≈ 45 game frames at 97 fps, so the injector is firing correctly. At `w=0.9` a retained marker
-should decay as `0.9^n` and stay above the detector for ~20–45 frames. It holds ~1.
-
-**The fix did not change the behaviour.** The copy executes (it logged), the texture is created once
-and not recreated per frame, and the SRV matches the texture — so the transition hypothesis is dead
-too. Do not re-try role separation.
-
-### Two real defects found while verifying
-
-1. **`CopyResource` returns `void`, not `HRESULT`.** Declaring it `-> HRESULT` reads whatever the
-   callee leaves in EAX, so every copy logged a pointer-shaped "failure" (`hr=0x2ea4d670`). That
-   looked like a wall of errors and meant nothing. Reverted to `()`. `ClearRenderTargetView` really
-   does return `HRESULT` and stays as-is.
-2. **The `hist` readback read the wrong texture** when the gate was on — it reported `HIST_TEX[other]`
-   while the shader sampled `HIST_COPY_TEX`. Now follows the gate.
-
-### The finding that matters most: `SHOWDEPTH=3` disables real TAA entirely
-
-`taa_resolve.hlsl:424` — the mode-3 branch **returns before the reprojection and history logic at
-line 462+**. While `FC3_TAA_SHOWDEPTH=3` is set, the resolve is a passthrough plus a magenta pulse
-every 45 frames; none of the real temporal machinery runs.
-
-Consequences:
-
-- **The mountains jittering during a `SHOWDEPTH=3` run is expected, not evidence of a regression.**
-  There is no TAA in that configuration to cancel the jitter.
-- The pulse test is still a valid test of *history feedback* (mode 3 samples `gHistTex` at identical
-  UVs and blends by `gResolve.x`), and it says feedback does not happen.
-- **Every run in sessions 42–44 used `SHOWDEPTH=3`.** The real TAA path has never been observed with
-  the current build.
-
-### What the two surviving hypotheses now predict
-
-`gResolve.x` is assigned `history_weight` (`taa.rs:2726`) and the log prints 0.9, but the log prints
-the Rust variable, not the buffer.
-
-- **A — history never holds the previous frame.** Then the scene would be visibly contaminated by
-  stale/blank history at `w=0.9`. It is not: the frame looks like a clean normal render.
-- **B — `gResolve.x` does not reach the shader.** Then the resolve is a pure copy of the current
-  frame, which matches the clean image, the single-frame pulse, and the jitter, with no contradictions.
-
-B is the better-supported hypothesis. The cheapest discriminator is a run at `w=1.0` with
-`SHOWDEPTH=3`: a working feedback loop at `w=1.0` outputs the previous frame and the image freezes;
-a pure copy stays live. **Not run** — the user reserved this as their last test.
-
-The next run should drop `FC3_TAA_SHOWDEPTH` entirely so the real path at line 462+ executes.
-
-### Session 44b — two ABI/init defects fixed on review (build `ec831b8a`)
-
-1. **`ClearRenderTargetView` also returns `void`.** The session-44 comment claimed it returned
-   `HRESULT` and `ClearRtvFn` was declared that way. Confirmed against `d3d11.h`: `CopyResource`
-   (line 6398) and `ClearRenderTargetView` (line 6415) are both `virtual void STDMETHODCALLTYPE`.
-   No practical effect — the single call site (`taa.rs`, the `const`/`vb` diag green clear) ignores
-   the return — but the declaration and the comment were wrong. Both types now return `()`.
-2. **`HIST_COPY_TEX` was undefined before its first sample.** `ensure_history` clears only the two
-   ping-pong RTVs; `ensure_hist_copy` creates the SRV-only texture afterwards, so the first resolve
-   sampled whatever VRAM the allocation reused. `clear_history()` likewise never reset it, so a
-   pause/reset could leave stale history in the texture the shader reads.
-
-   Fixed by adding `seed_hist_copy(ctx)`, which `CopyResource`s the freshly-cleared ping-pong slot 0
-   into `HIST_COPY_TEX`. It is called at the end of `ensure_hist_copy` (after `ensure_history` has
-   cleared, so it seeds zeros) and at the end of `clear_history`. The copy texture carries
-   `BIND_SHADER_RESOURCE` only and so cannot be cleared through a render target — copying from the
-   cleared ping-pong is the equivalent that keeps the two roles separate. Both calls no-op when
-   either texture is absent.
-
-No behavioural change was expected or measured: the gate was already shown not to fix the feedback
-problem. This is correctness of the instrument, not a new candidate fix.
-
----
-
-## Session 45 — the jitter is introduced by the resolve, not by the game (MEASURED)
-
-Build `57cad560` (comment correction only). Run with **`SHOWDEPTH` unset**, so the real TAA path at
-`taa_resolve.hlsl:462+` executed for the first time — `mode=off`, `depth=true`, `history_w=0.9`.
-
-**Camera acquisition is solid this run**, which it was not in sessions 42–44:
-`decodes=1339089`, `pubframe=6623` tracking `nxt=6624` every frame, `camframe=6623/6622`,
-`patch=ok:26459`. So a null result would have been meaningless here; this one is not.
-
-### The measurement
-
-Region 350,120 450x130 (mountains + sky), mean absolute difference between consecutive captures,
-game window static:
-
-| resolve pass | mean consecutive MAD |
-|---|---|
-| **ON** | **0.388** (measured twice, independently) |
-| **OFF** | **0.045** |
-
-A continuous 48-window trace showed two clean plateaus — 0.32–0.41 for 4.5 s, then 0.038–0.056 for
-2 s, then back to 0.29–0.33 — consistent with two F9 presses during it. The ON level was then
-confirmed twice more by checking the log showed resolves still running before each measurement.
-
-### What this means
-
-**The game's own render is stable.** With the resolve off, consecutive frames differ by 0.045 —
-essentially nothing. With the resolve on, they differ by 0.388, roughly **8x more**.
-
-So the sub-pixel shimmer the operator sees is **produced by the resolve pass and is not being
-cancelled by it**. Turning the resolve off removes it. That is consistent with history never
-feeding: each frame emits the current jittered sample verbatim, so the 2x2 jitter grid makes
-consecutive frames land on different sub-pixel offsets and the image shimmers instead of averaging.
-
-It also means the earlier framing was wrong in an important way: *"the mountains jitter"* was never
-evidence that the game lacked TAA. It is evidence that our resolve pass oscillates.
-
-### Two corrections to earlier assumptions
-
-1. **F9 toggles the resolve pass, not the jitter** (`lib.rs:65` `TOGGLE_VK = 0x78`, `lib.rs:138`).
-   Resolve off exposes the raw game render; resolve on applies our resolve. From the operator's seat
-   that reads as "F9 toggles the jitter", which is why it was recorded that way.
-2. **Injected keypresses do not register.** `lib.rs:139` polls `GetAsyncKeyState`; the comment says
-   to drive it from a real keyboard. An early `SendInput` F9 in this session did nothing, which is
-   why no toggle appeared in the log and why the first two measurements were both taken with the
-   resolve on. The A/B only became valid once the operator pressed it physically.
-
-### Not yet established
-
-Whether the injected jitter reaches the scene pass at all. The raw render being stable at 0.045
-suggests the jitter patch may not be affecting the scene geometry — consistent with the open
-question in §12 about the four camera-shaped buffers being patched. The decisive cheap run is
-**`JITTER=0` with the resolve on**: if the shimmer disappears, the jitter injection is the source
-and the resolve is failing to average it away; if it persists, the resolve is oscillating on its own.
-
----
-
-## Session 46 — three temporal-accumulation defects fixed (build `e96b4a50`)
-
-All three were real and are now addressed. **None of them is the cause of the shimmer.**
-
-### 1. Stale cameras accepted as current (`camera.rs`)
-
-`take_for_present()` rebuilt `inv_view_cur` from the last published camera on every Present whether
-or not a new upload had arrived, and `cam_frame`/`prev_frame` could not see it because both advance
-from `frame_index()` rather than from the publication.
-
-Added `cam_pub_stamp()` (reads `OFF_DECODES`, the counter `publish()` increments) and
-`LAST_PUB_STAMP`, so `PresentMatrices` now carries `stale: bool` — true when the publication count
-is unchanged since the previous Present. `upload_params` then forces `resolve[0] = 0` for that frame
-and re-arms the weight-0 gate, so a stale camera stops accumulating instead of blending history
-reprojected against a camera the game never rendered with. Reported as `stale=yes|no` on the cam line.
-
-**Verified in the run:** `stale=no` throughout, with `decodes=1043984` and `pubframe` tracking `nxt`.
-The camera is genuinely fresh every frame this run, so the guard is live and correctly not firing —
-it is not silently always-true or always-false.
-
-### 2. Cleared history blended as valid (`taa.rs`)
-
-`clear_history()` fills black and the shader blends it as soon as reprojection succeeds, so startup,
-resize and resume rendered at roughly `(1 - history_weight)` brightness and converged over frames.
-
-Added `HIST_VALID`. `upload_params` uses `swap(true)`: the first resolve after any clear or
-(re)creation gets weight 0, the next uses the real weight. `clear_history()` re-arms it.
-
-The ordering works out correctly rather than by luck: `upload_params` runs before the deferred clear,
-so frame 1 is weight 0, the clear then re-arms, frame 2 samples the freshly-cleared texture and is
-also weight 0, and frame 3 blends a real resolve. **Verified indirectly:** the frame is neither dark
-nor dimmed in the screenshot.
-
-### 3. `clear_history()` leaked OM state (`taa.rs`)
-
-It binds its own render targets and leaves the OM target null, and both call sites ran before
-`save_state()` — so the snapshot captured the nulled OM and `restore_state` put it back over the
-game's.
-
-Deferred the clear via `HIST_CLEAR_PENDING`, performed immediately after `save_state`. This works
-because `save_state` really does capture the OM (`OMGetRenderTargets`, slot **89**, line 2540) and
-`restore_state` really does put it back (line 2668). Worth recording that the slot is 89 — guessing
-from the `OMSetRenderTargets`-adjacent numbering would have produced 39 and a wrong pointer read.
-
-**Verified:** `history buffers cleared` appears exactly once per run, after the snapshot.
-
-### Result
-
-Jitter re-measured with the same instrument and region as session 45: **MAD 0.3745**, against
-**0.388** before. Unchanged within noise.
-
-So these are correctness fixes to the accumulation path, and they do not touch the symptom. The
-session-45 finding stands and is now the primary question: **the resolve ON produces ~8x more
-frame-to-frame change than the game's own render (0.045), so the resolve is not averaging the jitter
-it is given.** The decisive next run is `JITTER=0` with the resolve on — if the shimmer disappears
-the injection is the source; if it persists the resolve oscillates on its own.
-
-### Known diagnostic gap
-
-The resolve line prints `history_w` from the Rust variable, which is now sometimes overridden to 0
-by the valid-gate or the stale guard. It does not print the *effective* weight, so a run cannot tell
-from the log which of the two overrides fired.
-
----
-
-## Session 47 — correction: TAA is applying, and the MAD argument that said otherwise was confounded
-
-The operator supplied a labelled pair — 1280x720, resolve on vs off, same scene — and measured
-gradient energy per region:
-
-| region | resolve ON | resolve OFF | ON/OFF |
-|---|---|---|---|
-| ridge | 5.26 | 5.70 | 0.92 |
-| grass right | 2.72 | 4.10 | 0.66 |
-| HUD text | 44.2 | 47.9 | 0.92 |
-| rock | 1.83 | 5.94 | 0.31 (outlier, framing) |
-
-**TAA is applying.** ON is softer than OFF in every region. A pure passthrough cannot produce that.
-
-### The MAD comparison is withdrawn
-
-Session 45 reported "resolve ON changes the image ~8x more than OFF" (MAD 0.3745 vs 0.045) and it was
-used to argue the resolve oscillates without cancelling the jitter. **That argument does not hold:**
-
-- The resolve costs about 10 fps (operator's HUD reads ~50 fps on, ~60 fps off), so consecutive
-  captures span a *different number of game frames* in each arm. MAD measures capture cadence as much
-  as image change.
-- The MAD regions came from 1286x749 window captures while the operator's pair is 1280x720, so the
-  coordinates were not comparable across the two measurements either.
-
-The measurement was not clean enough to carry that conclusion. Do not re-run it as an A/B without
-first equalising frame rate and capture geometry.
-
-### The behavioural check is what actually settles it
-
-Operator observation on a slow pan: **no smearing on the scene**, a little ghosting on the gun (the
-nearest, highest-contrast geometry), and nothing else. Misaligned reprojection blurs *and* trails;
-there is no trail. Ghosting on near high-contrast geometry is ordinary TAA behaviour.
-
-Read together: history is being read (the blur proves it) and the reprojection is landing where it
-should (no trail). The session 43-44 conclusion "history never feeds" rested on the mode-3 pulse,
-which samples history at identical UVs and bypasses reprojection — it does not describe the real path
-at `taa_resolve.hlsl:462+`, which is demonstrably blending.
-
-### Still open
-
-- Whether the mountains still jitter at all. Nothing has been re-measured since the session 46 fixes.
-- The UI is inside the resolve (full-target scissor, `taa.rs:3413-3420`). Blending a *static* HUD
-  against its own history is identity, so this should be benign; it only matters if static HUD text
-  visibly degrades.
-
-## Session 48 — DXVK removed; the mod runs on native Windows D3D11 (2026-12-09)
-
-**Why.** DXVK was never a requirement for the TAA implementation — it was assumed to be one at
-the start. In practice it made things harder: its legacy `CreateSwapChain` path needed an
-API-level shim (sessions 44-45), its back buffers report `bind=0` so the HUD needed the
-copy-over path, and its strictness about `D3D11_FILTER` bits and NULL binds shaped code the
-native chain does not need. The migration to native D3D11 was completed on branch
-`remove-dxvk` (not merged, not pushed).
-
-**Architecture now.** The proxy (`taaproxy`, deployed as `d3d11.dll` + `dxgi.dll`) resolves the
-native DLLs **by full path** — `system_dll_path()` reads `SystemRoot` and appends
-`SysWOW64\d3d11.dll` / `SysWOW64\dxgi.dll`. Loading by name would re-enter the proxy itself.
-The log line `resolved D3D11CreateDevice from … [C:\WINDOWS\System32\d3d11.dll]` is the native
-32-bit DLL: WOW64 reports SysWOW64 paths as System32 to 32-bit processes. Hooks (D3D11CreateDevice,
-factory CreateSwapChain slot 10, context slots, Present slot 8), the TAA resolve, and the ImGui
-HUD are unchanged and all run against native DXGI->D3D11.
-
-**Native strictness found and fixed** (verified against SDK 10.0.26100.0 headers and by a matrix
-probe, `tools/sc_matrix.rs` — native dxgi loaded directly, no proxy):
-
-- `DXGI_USAGE_RENDER_TARGET_OUTPUT = 0x20` (dxgi.h:169), not `0x2`. The smoketest had used `2`,
-  which is not a usage bit at all; native `CreateSwapChain` returned `E_INVALIDARG` for every
-  combo carrying it and succeeded with `0x20`/`0x60`. The game's own desc carries `0x60`
-  (RT_OUTPUT|BACK_BUFFER) — which is why the game always worked and the probe never did.
-- `DXGI_MODE_DESC` field order is Width, Height, RefreshRate, **Format, ScanlineOrdering,
-  Scaling** (dxgitype.h:83-91) — Format comes first. The proxy's `LegacyModeDesc` had the old
-  order, so the legacy->DESC1 fallback read `format=0`; fixed.
-- `D3D11CreateDevice` DriverType: `1` = HARDWARE, `2` = REFERENCE. The smoketest had `2`.
-- The smoketest also needed `FC3_TAA_VERBOSE=1` set in its own environment, because the
-  `present #N` lines its PASS check looks for are verbose-gated.
-
-**Deletions (targeted, no `rm -rf`).** Game bin: `dxvk_d3d11.dll`, `dxvk_dxgi.dll`, and the four
-stale DXVK logs (`farcry3_d3d11_{d3d11,dxgi}.log`, `FC3UpdaterSteam_{d3d11,dxgi}.log`).
-`smoketest_bin/`: both `dxvk_*.dll`. Repo: `dxvk-3.2/` (untracked), `dxvk.conf` (`git rm`).
-`tools/`: `DXVK_CONFIG_FILE` removed from `launch_game.ps1`; `dxgitest.rs` now loads the proxy
-`dxgi.dll`; `loadtest.rs` lost its dxvk load block. `rg -i dxvk taaproxy/src tools/` = zero hits.
-Historical evidence (`evidence/dxvk_*.png`, `logs/` DXVK logs, `bin_backup_*.dll`, `proxy_v3*.dll`)
-left untouched as the historical record.
-
-**Verified.** Clean rebuild (`cargo clean`, i686-pc-windows-msvc) md5
-`9e1880080b66d924043bf9ae4cf2c2ab`, deployed identically to all four copies (game bin
-`d3d11.dll`+`dxgi.dll`, `smoketest_bin/` both), different from the previous `7bf315d9...`.
-`SMOKE TEST PASS` against native: factory->CreateSwapChain->Present hook chain, four presents
-hr=0x0, depth-texture notices exercised. In-game run on native (logs rotated to `proxy_s51.log`
-first): native resolved, hooks active, resolve running to `#1200+`, camera decode active,
-**zero panics**, ImGui HUD over the rendered scene — `evidence/native_ingame_hud.png`.
-
-**Launch recipe (the "game exits after 4 s" mystery was never native — it was launchers + a
-Ubisoft password gate).** 1) Steam running and logged in
-(`C:\Program Files (x86)\Steam\steam.exe`, auto-login). 2) Ubisoft Connect running and logged in
-(`upc.exe`; if it shows "re-enter your Ubisoft account password", the operator must type it —
-injected input does not register). 3) `pwsh -NoProfile -File tools/launch_game.ps1`. The game
-sits at the launcher/menu before D3D11 init, so `logs/proxy.log` only appears then.
-
-**Runtime flags.** Two shared sections, easy to confuse: settings live in `Local\FC3TAA_Cfg`
-(FLAGS_A word at offset 4: B_TAA=1<<0, B_CAM=1<<8, B_JITTER=1<<10; `cfg.rs`), the resolve pause
-in `Local\FC3TAA_Cam` (offset 128; `tools/taa_toggle.py`). Writing the Cfg section from outside
-arms the resolve without touching the game; the HUD's "Enable resolve" checkbox does the same
-in-process and also auto-arms jitter + camera decode.
+Provenance proves the pipeline is faithful; it cannot prove the source is the rendering
+camera. Note `res=` differing between runs is ASLR across processes, not a different buffer —
+the projection scalars are identical.
+
+### Session 39 — Ghidra targeted RE of FC3_d3d11.dll
+
+Full results, pseudocode and verified-vs-inferred marks are in `docs/GHIDRA_FINDINGS.md`;
+this is the summary only. Ghidra 12.2 headless, full analysis ~32 min on 6 cores, then
+phases E/F re-run against the saved program with `-noanalysis` (~12 s each).
+
+**Method that worked:** PE imports → IAT xrefs → shader-parameter registry strings → manual
+`.text`/`.rdata` byte-scan for the string addresses → block-base-global xrefs. Ghidra's
+reference manager had **no** refs to the registry strings (custom engine pointer table), so
+the manual byte-scan is what actually found the code.
+
+- **Q1 — camera buffer (structural).** The camera matrices live in the
+  `CViewportShaderParameterProvider` block. Registration maps names→offsets:
+  `ViewProjectionMatrix`@0x090, `ViewRotProjectionMatrix`@0x220 (the proxy's P·R),
+  `CameraRight/Up/Direction_FOVDeg`@0x370/390, `CameraNearPlaneSize`@0x410, and
+  **`CullingViewProjectionMatrix`@0x740** — scene VP *and* culling VP in one block. The
+  proxy's 896-byte CB is a packed upload subset (block offsets ≠ CB layout). The exact
+  `Map`/`UpdateSubresource`/`VSSetConstantBuffers` site is **not statically traceable**.
+- **Q2 — matrix construction: verified dead end statically.** The registration function
+  builds only metadata; the per-frame fill function does not touch the block-base global.
+  The imported D3DX matrix functions have **0 code callers**.
+- **Q3 — jitter: settled, the game never jitters.** AA is spatial FXAA only; previous-frame
+  matrices feed **motion-blur** velocity reprojection, not TAA; `WorldViewProjectionMatrix`
+  belongs to a post-FX region-blur provider. No TAA/temporal/jitter parameter surface
+  exists. **The proxy's `Unmap` patch is the only jitter source — no double-application
+  risk.**
+- **Q4 — depth: partially answered.** The provider carries `DepthVPSampler`@0x4d0 /
+  `ResolvedDepthVPSampler`@0x4e0; the registry has `OffscreenDepthStencil`,
+  `ReloadDepthStencil`, `gfx_useFastHiZStencilReload`. The creation/clear chain is not
+  statically traceable.
+
+Also corrected an address bug: the first raw scan reported **file offsets as RVAs**
+(`.rdata` rva = file_off + 0x1a00); `tools/research/fix_rva.py` re-derives them from the
+section table.
+
+### Sessions 40–40b — the gated camera-selection experiment, and its design flaw
+
+`FC3_TAA_CAMSEL` made `publish()` run only for resources the driver bound to a hooked
+VS/PS constant-buffer stage, instead of every decode winning by arrival order. Jitter
+already covered every decoded camera CB, so selection was the only open question.
+
+**The bound filter did not discriminate — a design flaw, not a result.** Every resource
+logged `bound=0` on decode #1 and `bound=1` on decode #2, because `CB_SEEN` is a
+**lifetime** `HashSet` ("ever bound"), not a per-frame signal. The gate therefore filtered
+exactly 4 events and published everything else; as built it cannot separate the three
+projections. The fix is a per-resource **last-bind frame** stamp compared against
+`frame_index()`, while `CB_SEEN` itself stays a lifetime set (six other call sites gate dump
+budgets on that question).
+
+**Rejects became attributable.** 5.15M rejects were spread over 315 resources with only
+first-rejections logged, so the run could not say what was being rejected *during gameplay*
+— and a buffer that decodes at scene init and starts failing in-world is precisely what a
+first-only log hides. `REJECT_LOG_EVERY = 4096` re-logs each resource's rejection with its
+current guard values.
+
+**The lead this surfaced:** two 896-byte type=4 buffers *were* rejected during steady
+gameplay carrying camera-shaped content — the same two projections as the decoded cameras —
+but failing `why=pos_w` with `pos_w=1.0698775` where the accepted cameras have `1.0000299`.
+If the in-world camera buffer trips that guard, the guard is wrong, not the buffer.
+
+**Not verified — the gate's own path.** The smoketest never Unmaps a camera-shaped buffer, so
+the bound-filter branch has never executed. Do not read a null result from this experiment
+as evidence about camera selection until a run actually decodes.
+
+### Session 41 — root cause of the stale camera: the `pos_w` guard
+
+`decode()` opened with an **exact** float equality: `if f[POS_IDX + 3] != 1.0`. The
+recurring reject log attributed 6.3M rejects to a single 896-byte buffer failing **only**
+that test, while carrying exactly the scene camera's projection scalars.
+
+**Proof that the field is not a `w` component.** Printing floats 152..156 shows
+`-1925.7979, 2400.4487, 188.1833` — exactly the camera position — followed by `1.08590` and
+`0.96807`. Floats 152–154 **are** the position. Float 155 is not a `w`: it *changes every
+sample*, differing in the last mantissa bit, and the buffer that decoded during scene init
+had it at exactly 1.0 **only by coincidence**. The guard was passing on a coincidence and
+failing on the real camera. `pos_w_tol()` (`FC3_TAA_POSW`, default 0 = the original exact
+test) replaces it.
+
+**Verified, `FC3_TAA_POSW=0.25`, in-world, camera driven:** `decodes` went from 15,933 (one
+burst, then nothing) to **1,464,711 and climbing**; `pubframe`/`nxt` from `45`/`6451` (4000
+frames stale) to `6327`/`6328` (fresh every frame); the camera tracks the player for the
+first time.
+
+**Second bug, same root:** `camera_shape_hint()` carried the identical `== 1.0` test, so
+`patch_jitter` logged `shape hint failed` **on the very buffer that decodes** and `patch=ok:0`
+every run — the sub-pixel offset was never written to the camera at all.
+
+**New, unexplained at the time:** camera upload was intermittent per run — one run uploaded
+every frame, two others uploaded nothing at all, with rejects dominated by a buffer whose
+position row is entirely zeros (`why=norms`, an unwritten CB). Same build, same env, same
+in-world state, different outcome. So the `pos_w` fix removed one blocker and there was a
+second, separate cause still unidentified. (Sessions 37–38 later disproved the "stops
+working" premise outright.)
+
+### Session 42 — the scene camera is identified
+
+See "Verified facts" for the FOV table. **The projection that moves with the setting is the
+one we publish**, and the ratio of measured to set FOV is constant to 0.04% — a convention
+offset, not a coincidence.
+
+Consequences: `docs/GHIDRA_FINDINGS.md` §6's leading explanation for the three-cameras
+question is **wrong** and should not be used to justify FOV-based selection; the 65.0°
+projection is a fixed-FOV camera (culling, shadow or reflection), not the player camera; and
+**camera selection was never the problem.**
+
+**Still open:** the orientation decode. The same driven camera reported `pitch=-79.4` in one
+run while the screen showed a level horizon, and `pitch=+40.2` after a horizontal-only turn.
+Rows 0/1 of this buffer are projection scales, so treating row 2 as the view axis is an
+unverified assumption; if the orientation is wrong, reprojection is displaced off-centre and
+grows with distance — which is the shape of the mountain artifact. **Unverified.**
+
+### Session 43 — every observable gate passes, yet the jitter is not cancelled
+
+With the session-41 fixes the mod has a visible effect for the first time: distant mountains
+jitter and F9 toggles it. Five gates tested, all passing: resolve output reaches the screen
+(`-Diag const` → magenta); depth rejection is not the blocker (`-Dt 100` → no visual
+change); the depth SRV holds geometry (`SHOWDEPTH=2` green over all terrain, magenta only in
+sky); reprojection does not discard geometry (`SHOWDEPTH=5`); and bindings are correct
+(`n_srvs=3 wanted=(cur,hist,depth) bound=(1,1,1)`).
+
+**Correction to an earlier claim in that session:** the `-Rb 1` readback showing identical
+`in`/`resolved`/`back` only sampled frames 0, 1, 49 and 299 — all **menu** frames taken
+before the in-world click sequence. It says nothing about gameplay and must not be read as
+"the output equals the input".
+
+**The `vp_prev` hypothesis is dead** (see dead ends). The jitter bookkeeping is correct.
+
+**History does not feed — measured three ways.** The mode-3 pulse had never been measured at
+a rate that could see it; a 55-captures/s loop against a ~85-resolves/s game resolved the
+45-frame period rather than aliasing it. At `w=0.9` the pulse holds for ~1.5 frames where a
+retained marker should hold ~28. At `w=1.0` the screen *is* history, yet it still showed the
+live current view through a continuous pan — a feeding loop at `w=1.0` cannot do that; it
+would freeze. Panning during capture at `w=0.9` produced no ghost and no trail, which
+identical-UV history sampling at 0.9 would smear.
+
+Ruled out by direct measurement: resource aliasing (a new `[ident]` line shows all four
+textures distinct), SRV binding (`bound=(1,1,1)`, and `hist_srv` alternates between parity
+slots frame to frame), double run per frame (`present #28560` vs `resolve #28500`, 1:1),
+cbuffer layout, draw state, stale bytecode, and history weight.
+
+Two surviving hypotheses: **A** — history never holds the previous frame, in which case the
+scene would be visibly contaminated by stale/blank history at `w=0.9`; it is not. **B** —
+`gResolve.x` does not reach the shader, in which case the resolve is a pure copy of the
+current frame, matching the clean image, the single-frame pulse and the jitter with no
+contradictions. **B is the better-supported one.**
+
+### Session 44 — `FC3_TAA_HISTCOPY` role separation: did not work
+
+History got its own texture with a single role: `BIND_SHADER_RESOURCE` only, never bound as
+a render target, written once per frame by `CopyResource(histcopy <- render_tex)` after the
+resolve draw. Rationale: the ping-pong textures are each written *and* read as the same
+resource across frames, so if an RT-write→SRV-read transition were not resolved, the sample
+would hand back the current frame.
+
+**The fix did not change the behaviour.** Magenta reaches 99.4% coverage on the pulse and is
+gone the next frame; the copy executes, the texture is created once, the SRV matches. So the
+transition hypothesis is dead too. **Do not re-try role separation.**
+
+Two real defects found while verifying: `CopyResource` returns `void`, not `HRESULT`, so
+declaring it `-> HRESULT` read whatever the callee left in EAX and every copy logged a
+pointer-shaped "failure" (`hr=0x2ea4d670`) that looked like a wall of errors and meant
+nothing; and the `hist` readback read the wrong texture when the gate was on.
+
+**The finding that matters most: `SHOWDEPTH=3` disables real TAA entirely.** The mode-3
+branch returns before the reprojection and history logic. While it is set, the resolve is a
+passthrough plus a magenta pulse; none of the real temporal machinery runs. Consequences:
+mountains jittering during a `SHOWDEPTH=3` run is **expected, not a regression**; the pulse
+test is still valid for *history feedback*; and **every run in sessions 42–44 used
+`SHOWDEPTH=3`**, so the real TAA path had never been observed with the current build.
+
+**Session 44b — two ABI/init defects fixed.** `ClearRenderTargetView` also returns `void`
+(confirmed against `d3d11.h`; no practical effect, but the declaration and comment were
+wrong). And `HIST_COPY_TEX` was undefined before its first sample — `ensure_history` clears
+only the two ping-pong RTVs while `ensure_hist_copy` creates the SRV-only texture
+afterwards, so the first resolve sampled whatever VRAM the allocation reused, and
+`clear_history()` never reset it. Fixed with `seed_hist_copy()`, which copies the freshly
+cleared ping-pong slot 0 into the copy texture; called at the end of `ensure_hist_copy` and
+at the end of `clear_history`.
+
+### Sessions 45–47 — the MAD argument, and its withdrawal
+
+Session 45 ran with **`SHOWDEPTH` unset** so the real TAA path executed for the first time,
+with camera acquisition solid (`decodes=1339089`, `pubframe` tracking `nxt` every frame). It
+measured mean consecutive MAD over a mountains+sky region: **ON 0.388, OFF 0.045** — and
+concluded the resolve was oscillating without cancelling the jitter.
+
+**That argument is withdrawn** (session 47). The resolve costs about 10 fps, so consecutive
+captures span a *different number of game frames* in each arm; MAD measures capture cadence
+as much as image change. The regions also came from 1286×749 window captures against the
+operator's 1280×720 pair, so the coordinates were not comparable.
+
+Session 46 fixed three real temporal-accumulation defects — **none of them the cause of the
+shimmer**, and MAD was unchanged within noise (0.3745 vs 0.388):
+
+1. **Stale cameras accepted as current.** `take_for_present()` rebuilt `inv_view_cur` from
+   the last published camera whether or not a new upload had arrived. Added a publication
+   stamp so `PresentMatrices` carries `stale: bool`, and `upload_params` forces
+   `resolve[0] = 0` for that frame. Verified live: `stale=no` throughout with
+   `decodes=1043984`, so the guard is live and correctly not firing rather than
+   silently always-true or always-false.
+2. **Cleared history blended as valid.** `clear_history()` fills black and the shader blends
+   it as soon as reprojection succeeds, so startup, resize and resume rendered at roughly
+   `(1 - history_weight)` brightness. Added `HIST_VALID` with a `swap(true)` gate: the first
+   resolve after any clear gets weight 0, the next uses the real weight. The ordering works
+   out correctly rather than by luck — `upload_params` runs before the deferred clear.
+3. **`clear_history()` leaked OM state.** It binds its own render targets and leaves the OM
+   target null, and both call sites ran before `save_state()`, so the snapshot captured the
+   nulled OM and `restore_state` put it back over the game's. Deferred the clear via
+   `HIST_CLEAR_PENDING`, performed immediately after `save_state`.
+
+**Session 47 — correction: TAA is applying.** The operator supplied a labelled
+resolve-on/off pair at 1280×720 and measured gradient energy per region: ridge 5.26 vs 5.70,
+grass right 2.72 vs 4.10, HUD text 44.2 vs 47.9, rock 1.83 vs 5.94 (framing outlier).
+**ON is softer than OFF in every region — a pure passthrough cannot produce that.**
+
+The behavioural check is what actually settles it: on a slow pan there is **no smearing on
+the scene**, a little ghosting on the gun (the nearest, highest-contrast geometry), and
+nothing else. Misaligned reprojection blurs *and* trails; there is no trail. Ghosting on
+near high-contrast geometry is ordinary TAA behaviour. Read together: history is being read
+(the blur proves it) and the reprojection is landing where it should (no trail).
+
+The sessions 43–44 conclusion "history never feeds" rested on the mode-3 pulse, which samples
+history at identical UVs and **bypasses reprojection** — it does not describe the real path,
+which is demonstrably blending.
+
+Two corrections carried forward: **F9 toggles the resolve pass, not the jitter** (resolve off
+exposes the raw game render, resolve on applies ours — from the operator's seat that reads
+as "F9 toggles the jitter"); and injected keypresses do not register, which is why the first
+two measurements were both taken with the resolve on and the A/B only became valid once the
+operator pressed it physically.
+
+### Session 48 — DXVK removed; the mod runs on native Windows D3D11 (2026-12-09)
+
+DXVK was never a requirement; it was assumed to be one at the start. In practice it made
+things harder: its legacy `CreateSwapChain` path needed an API-level shim, its back buffers
+report `bind=0`, and its strictness about `D3D11_FILTER` bits and NULL binds shaped code the
+native chain does not need.
+
+**Architecture.** The proxy resolves the native DLLs **by full path** — `system_dll_path()`
+reads `SystemRoot` and appends `SysWOW64\d3d11.dll` / `SysWOW64\dxgi.dll`. Loading by name
+would re-enter the proxy itself. The log line `resolved D3D11CreateDevice from …` is the
+native 32-bit DLL: WOW64 reports SysWOW64 paths as System32 to 32-bit processes.
+
+**Native strictness found and fixed** (verified against SDK headers and by a matrix probe
+that loads native dxgi directly, no proxy): `DXGI_USAGE_RENDER_TARGET_OUTPUT` is `0x20`, not
+`0x2`; `DXGI_MODE_DESC` puts Format fourth; `D3D11CreateDevice` DriverType `1` is HARDWARE.
+The game's own desc carries `0x60` (RT_OUTPUT|BACK_BUFFER), which is why the game always
+worked and the probe never did.
+
+**Launch recipe** (the "game exits after 4 s" mystery was never native — it was launchers
+plus a Ubisoft password gate): Steam running and logged in; Ubisoft Connect running and
+logged in (if it asks to re-enter the password, the operator must type it — injected input
+does not register); then `pwsh -NoProfile -File tools/launch_game.ps1`. The game sits at the
+launcher/menu before D3D11 init, so `logs/proxy.log` only appears then.
+
+**Runtime flags.** Two shared sections, easy to confuse: settings live in
+`Local\FC3TAA_Cfg` (a FLAGS_A word at offset 4), the resolve pause in `Local\FC3TAA_Cam`.
 
 **Game state in the camera section.** `taaproxy/src/gamestate.rs` reads the engine's five
-lazily-registered state-class name objects in process (`GetModuleHandleA("FC3_d3d11.dll")`
-plus a Ghidra-derived offset) and publishes two words into `Local\FC3TAA_Cam`:
-`OFF_STATE`=132 (0 unknown, 1 main menu, 3 in-game) and `OFF_PAUSE_SEEN`=136. Both sit in
-the free gap between `OFF_TAA_OFF` (128) and `OFF_DSV` (200), so no existing offset moves.
-Polled every 30th Present from `thunk_present` and logged on change
-(`gamestate: state=... endofgame=...`). The discriminator is the `CFCXGRStateEndOfGame`
-name object: null at the main menu, filled once the world flow has run; `pause` is a
-one-way latch, so it means "pause menu opened at least once", not "paused now". Verified on
-two separate game processes; `tools/fc3_ctl.py status` reads the section and the process
-memory independently and reports whether they agree. RE derivation: GHIDRA_FINDINGS §10;
-runtime evidence and the harness: docs/INPUT_INVENTORY.md.
+lazily-registered state-class name objects in process and publishes `OFF_STATE`=132
+(0 unknown, 1 main menu, 3 in-game) and `OFF_PAUSE_SEEN`=136. The discriminator is the
+`CFCXGRStateEndOfGame` name object: null at the main menu, filled once the world flow has
+run. `pause` is a **one-way latch** — it means "pause menu opened at least once", not
+"paused now". Verified on two separate game processes. RE derivation:
+`docs/GHIDRA_FINDINGS.md` §10; harness: `docs/INPUT_INVENTORY.md`.
+
+**Verified.** Clean rebuild deployed identically to all copies, md5 differing from the
+previous build; `SMOKE TEST PASS` against native; in-game run with native resolved, hooks
+active, resolve running to `#1200+`, camera decode active, zero panics, ImGui HUD over the
+rendered scene (`evidence/native_ingame_hud.png`).

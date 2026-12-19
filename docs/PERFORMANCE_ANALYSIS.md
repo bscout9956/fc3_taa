@@ -1,5 +1,12 @@
 # PERFORMANCE_ANALYSIS.md — static analysis of mod performance cost
 
+> **Staleness notice (added 2026-12-19).** Every `file:line` citation predates the
+> stage-7 depth rewrite and no longer resolves. Findings **9** and **10** describe code
+> that no longer exists: `reshade_depth::run` and its selection tracker were deleted in
+> stage 7 (`reshade_depth.rs` is now 576 lines, observation only), and
+> `readback_stats` is gone with it. Findings 1–8 and 11–12 are still the live picture of
+> the resolve and Unmap paths; re-derive their coordinates before acting on them.
+
 Date: 2026-12-13. Method: pure static code analysis of `taaproxy/src/` (no game runs, no
 profiling). Every finding cites `file:line`. Impact estimates are reasoning from call
 frequency and per-call work, **not measurements** — items that need runtime numbers to be

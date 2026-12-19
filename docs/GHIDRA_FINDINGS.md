@@ -699,23 +699,13 @@ the camera or makes it drift cannot be settled statically without tracing the co
 > below the message layer, so the DirectInput-wrap idea is the smaller half of a problem that has no
 > message-layer solution. Read §9i instead.
 
-The single creation point is attractive: wrap `DirectInput8Create`, take the `IDirectInput8*`, and wrap
+Its two open questions — whether the game polls through `GetDeviceState`/`GetDeviceData` or
+reads device state directly, and whether FC3 has an internal "gameplay input disabled" flag —
+are settled further down: §9i proves both channels are polled, and §9l locates the actual
+readers (`FUN_116094c0` for the mouse, `FUN_1160e140` for the keyboard), reached by vtable
+call rather than by any wrap point.
 
-The single creation point is attractive: wrap `DirectInput8Create`, take the `IDirectInput8*`, and wrap
-the devices it hands out so their polled state reads neutral while the HUD is open. That is surgical —
-it touches only FC3.dll's own calls, needs no system-wide hook and no third shipped DLL.
-
-Two things are **not** established and decide whether it is viable:
-
-1. Whether the game polls through `GetDeviceState`/`GetDeviceData` (buffered, interceptable) or reads
-   device state directly in a way a vtable wrapper cannot see.
-2. Whether FC3 already has an internal "gameplay input disabled" flag — the pause-menu path must
-   suppress input somehow, and reusing that would beat wrapping COM. The `CGSFInputManager` strings
-   hint an input manager exists, but 9c shows they cannot be traced, so this needs the decompiler.
-
-Proxy-side test once either is found: toggle it from the HUD and confirm in a capture that the game
-stops reacting to a held key while the HUD is open, without the proxy logging any camera or resolve
-change.### 9l. The mouse reader was found — and it was never a cursor poll (2026-12-09)
+### 9l. The mouse reader was found — and it was never a cursor poll (2026-12-09)
 
 Three mouse-suppression strategies had failed in game before this. The log settled two of them
 definitively rather than by reasoning:

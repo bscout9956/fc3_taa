@@ -65,45 +65,33 @@ Per-mapping caching is documented here and deliberately not implemented; it adds
 bookkeeping the goal forbids for zero count reduction. The counter (§5) will
 confirm this empirically.
 
-## 4. Proposed design (evaluated, superseded by §6 — not shipped)
+## 4. Proposed design (evaluated, superseded by §6 — **not shipped**)
 
-1. **Narrow the Unmap verification** from `w` to `READ_LEN = 628` —
-   `region_readable(data, camera::READ_LEN)` in `thunk_unmap`. Every byte the
-   decode/jitter/reject-log path reads is verified committed and readable before
-   any read touches it; the mapping is live (original Unmap runs after the decode).
-2. **Keep slice creation in bounds.** `note()` currently builds
-   `from_raw_parts(data, w)` — formally UB if `w` exceeds the real mapping. Pass
-   the verified-window slice for reads while size gating/logging keeps using the
-   cached `w` (a `claimed_len`-style parameter, so all `note` behavior — obs
-   filter, log fields, decode — is byte-identical to today). Decide the exact
-   shape at implementation; the requirement is: reads bounded by verified bytes,
-   gates/logs unchanged.
+Retained because §6's rejection rests on it. Four parts:
+
+1. **Narrow the Unmap verification** from `w` to `READ_LEN = 628`
+   (`region_readable(data, camera::READ_LEN)` in `thunk_unmap`), so every byte the
+   decode/jitter/reject-log path reads is verified committed and readable before any
+   read touches it, with the mapping live (original Unmap runs after the decode).
+2. **Keep slice creation in bounds.** `note()` builds `from_raw_parts(data, w)` —
+   formally UB if `w` exceeds the real mapping. Pass the verified-window slice for
+   reads while size gating/logging keeps the cached `w` (a `claimed_len`-style
+   parameter, so all `note` behavior is byte-identical).
 3. **Fix the overflow hole** in `region_readable`/`describe_unreadable`:
    `ptr.wrapping_add(len)` wraps on i686 (ptr up to 4 GiB + len up to u32::MAX),
    making `end < ptr` and the loop return `true` for an unwalkable range. Use
-   `checked_add` → reject on overflow; harden the region advance likewise.
-4. **Diag-gated `VirtualQuery` counter** (total + Unmap-path), for the
-   before/after measurement in §5.
+   `checked_add` → reject on overflow; harden the region advance likewise. **This
+   part was shipped** (§7).
+4. **Diag-gated `VirtualQuery` counter** (total + Unmap-path) for §5's measurement.
 
-Stale widths stop mattering for safety at the root: reads no longer depend on `w`
-at all — `w` only gates eligibility (`w >= MIN_LEN`), and a stale `w` can no
-longer produce an over-read because the verified window and the slices are
-fixed-size.
-
-### Safety implications / behavior deltas
-
-- Guarantee preserved: no byte is read on the Unmap path unless verified
-  committed + readable (MEM_COMMIT, no `PAGE_NOACCESS`/`PAGE_GUARD`, readable
-  protect) at check time, with the mapping live. The crash class (stale width →
-  read past commit cliff) is eliminated.
-- Intended delta: a buffer whose bytes past 628 are unreadable but whose first
-  628 are valid now decodes instead of being skipped. Today's full-`w` check is
-  over-strict — it rejects buffers the readers never touch beyond 628 B. All
-  reads stay inside verified bytes; nothing weaker.
-- Diagnostic deltas only where noted in §4.2 (none if `claimed_len` is done as
-  specified).
-- `probe_persistent`, `taa.rs` probes, camera decode math, and jitter patching
-  are untouched.
+The safety argument: stale widths stop mattering at the root, because reads no longer
+depend on `w` at all — `w` only gates eligibility (`w >= MIN_LEN`), and the verified
+window and slices are fixed-size. Guarantee preserved (no byte read unless verified
+MEM_COMMIT, no `PAGE_NOACCESS`/`PAGE_GUARD`, readable protect, at check time, mapping
+live); the crash class (stale width → read past the commit cliff) is eliminated. Intended
+delta: a buffer whose bytes past 628 are unreadable but whose first 628 are valid now
+decodes instead of being skipped — today's full-`w` check is over-strict.
+`probe_persistent`, the `taa.rs` probes, camera decode math and jitter patching untouched.
 
 ## 5. Measurement — baseline run (2026-12-13, current code + counter)
 

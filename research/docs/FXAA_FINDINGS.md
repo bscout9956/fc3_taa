@@ -10,6 +10,10 @@ Method per REVERSE-TIPS.md §5: offline string/byte scan first (authoritative, c
 Ghidra decompile of the referencing functions second. Addresses are Ghidra addresses
 (0x10000000 + file rva). Verified vs. inferred is marked per finding.
 
+> **Archived 2026-12-19.** The investigation is closed and the shipped lever is §5f.
+> §4 is the original plan; §5a records where its claims were wrong. Kept as the
+> reverse-engineering record — see `docs/CURRENT-ISSUES.md` for current state.
+
 ---
 
 ## 1. The FXAA string surface (verified, offline byte scan 2026-12-09)
@@ -52,7 +56,7 @@ Each hit confirmed by the preceding `68` (`push imm32`) opcode, per GHIDRA_FINDI
 | 0x18a5e24 | `FXAA` @0x11f6f118 | data ref (preceded by `00 00`, not a push) — likely a name/registry table |
 
 The five `0x1511xxx–0x1515xxx` refs sit in one ~16 KB code region — the settings
-parser. Decompilation of the containing functions: **pending** (Ghidra run in progress).
+parser. Decompiled in §2a/§2b.
 
 ## 2. The `<Post>` parser and the FXAA decision
 
@@ -311,18 +315,6 @@ sensitivity (medium vs ultra static-region delta 0.08–0.13, same magnitude as 
 same-config repeat). The cvar help text ("0=off, 1=normal, 2=ultra") plus this result
 is consistent with low→0, medium→1, high+→2, but that mapping is inference.
 
-### 3e. Boot blocker for the remaining levels (unresolved)
-
-After the low/medium captures, every subsequent launch attempt (probes 2 and 3, and a
-manual foreground launch) dies within seconds: `Start-Process` returns a pid, the
-process is gone ≤2 s, DXVK's log (`bin/farcry3_d3d11_d3d11.log`) is not touched, the
-proxy log is never created, no crash dump is written, exit code 0, Steam running, no
-game window or dialog on screen (`evidence/fxaa/diag_launch_t8/t22.png`). The same
-launch path worked for low/medium at 06:24–06:27 and for all earlier runs today, so
-this is an environment-state change after 06:27, not a config or profile problem
-(the profile was verified byte-identical to the as-found backup). high/veryhigh/
-ultrahigh therefore remain unmeasured; the "on" entries above are inference.
-
 **Result — the toggle demonstrably controls FXAA in-world.** Metric: mean gradient
 energy (|dx|+|dy| of luma) per region; FXAA removes high-frequency edge energy, so a
 working FXAA switch must *lower* it when enabled.
@@ -348,6 +340,18 @@ from GamerProfile.xml into cvar slot 0x3c, gates the per-frame post-state bytes
 `+0x1f/+0x20`, and thereby whether `FUN_115bc9a0` constructs the AA renderer and
 `FUN_115be8b0` draws the FXAA composite. With `FXAALevel="0"` the engine runs its own
 FXAA-off path — which is exactly the state the §4a hook stub forces.
+
+### 3e. Boot blocker for the remaining levels (unresolved)
+
+After the low/medium captures, every subsequent launch attempt (probes 2 and 3, and a
+manual foreground launch) dies within seconds: `Start-Process` returns a pid, the
+process is gone ≤2 s, DXVK's log (`bin/farcry3_d3d11_d3d11.log`) is not touched, the
+proxy log is never created, no crash dump is written, exit code 0, Steam running, no
+game window or dialog on screen (`evidence/fxaa/diag_launch_t8/t22.png`). The same
+launch path worked for low/medium at 06:24–06:27 and for all earlier runs today, so
+this is an environment-state change after 06:27, not a config or profile problem
+(the profile was verified byte-identical to the as-found backup). high/veryhigh/
+ultrahigh therefore remain unmeasured; the "on" entries above are inference.
 
 ### 3c. Post-experiment state (verified)
 

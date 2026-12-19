@@ -1,5 +1,22 @@
 # Depth candidate & capture system — full architectural review
 
+> **Staleness notice (added 2026-12-19).** This review describes the architecture *as it
+> stood before the rewrite*. Stage 7 has since landed: `publish_depth_source` and the
+> `DEPTH_TEX`/`DEPTH_SRV`/`DEPTH_MODE` statics are deleted, and `depthsys.rs` is the sole
+> depth authority (see `AGENTS.md` and `STAGE7_REPORT.md`). Consequently:
+>
+> - Every `file:line` citation in **§1–§3** predates the rewrite and no longer resolves —
+>   `taa.rs` is now 3,599 lines (this review cites 4,523) and `reshade_depth.rs` is 576
+>   (cited as 1,019). Read those sections as the *pre-rewrite* picture, not as a map of
+>   the current tree.
+> - **§4 (F1–F13 established facts, A1–A11 assumptions) and §5 (ranked problems) are the
+>   live evidence base** — they are what `REDESIGN_SPEC.md`'s K1/K2/K3 hard requirements
+>   rest on, and they still hold.
+> - **§6 and §7 were superseded** by `REDESIGN_SPEC.md` (the proposed architecture, as
+>   built) and by `STAGE1_INVESTIGATION.md`–`STAGE7_REPORT.md` (what each stage actually
+>   did). §6.2's two honest caveats — the observability gap is not architectural, and async
+>   validation needs its own correctness discipline — are still the right reading.
+
 Date: 2026-12-14. Method: static analysis only (no game runs, no builds, no code changes).
 Every factual claim cites `file:line` in the current working tree. Experimental facts are
 cited to the repo's own evidence documents (`docs/CURRENT-ISSUES.md`, `docs/PERF_REGRESSION_VERDICT.md`,

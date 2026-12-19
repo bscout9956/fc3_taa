@@ -1,17 +1,17 @@
 # TAA_AUDIT — end-to-end audit of the FC3 TAA implementation
 
+> **Archived 2026-12-19.** Superseded by `docs/CURRENT-ISSUES.md`, which is the single
+> living document. Kept as the record of the 2026-12-09 audit and its follow-on
+> sessions. `file:line` citations are as of build `9387b0e1…` and no longer resolve.
+
 Started 2026-12-09. Goal: audit the current state of `taaproxy`, answer the six open
 questions with evidence, commit known-good HUD defaults, and produce a prioritized
-direction for the next phase.
+direction for the next phase. Status: **complete** — code-level audit, in-game
+verification, and committed defaults all done.
 
-Status: **complete** — code-level audit, in-game verification, and committed
-defaults all done. Rev 2 (2026-12-09): §3/§4 mechanism revised after operator
-evidence that the game's FXAA was already off. Rev 3 (2026-12-09, branch
-`reaudit-no-dxvk`): re-audit after DXVK removal — see §9. This file supersedes nothing; where it disagrees with
-`docs/CURRENT-ISSUES.md`, the code citations here are current
-as of build `9387b0e182ece86cc30c51f792b0b8be` (deployed on all five paths:
-`smoketest_bin/d3d11.dll`, `smoketest_bin/dxgi.dll`, game `bin/d3d11.dll`,
-game `bin/dxgi.dll`, plus the build artifact — all five md5s verified equal).
+Revisions: Rev 2 revised §3/§4's mechanism after operator evidence that the game's FXAA
+was already off. Rev 3 (branch `reaudit-no-dxvk`) re-ran the audit after DXVK removal —
+§9.
 
 ---
 
@@ -242,7 +242,7 @@ history-copy unchecked, camera decode unchecked, Position-W 0.200.
   game's FXAA + jitter interaction, upstream of DXVK. Removal stays out of scope;
   re-evaluate only if a future step needs true temporal rejection on the back buffer.
 
-## 7. Prioritized next steps (ordered by expected impact per effort)
+## 7. Prioritized next steps as of the audit (ordered by expected impact per effort)
 
 1. **Fix history registration — both symptoms share one mechanism (§3/§4).**
    Start with the missing controls, same static scene and crops: (i) TAA-off baseline
@@ -263,8 +263,8 @@ history-copy unchecked, camera decode unchecked, Position-W 0.200.
 5. **Repo cleanup** (logs/evidence/evidence-of-evidence, file sprawl) as a separate
    goal; explicitly deferred by this audit.
 
-Motion vectors: not before 1-3. They add machinery whose benefit cannot be measured
-while the base convergence is broken.
+Motion vectors were deferred behind 1–3: they add machinery whose benefit cannot be
+measured while base convergence is broken.
 
 ## 8. Experiment log (2026-12-09 audit session)
 
@@ -360,12 +360,12 @@ Open question: native run 2's hw-scaling blur shows accumulation happening on th
 real path, while the reason map says every pixel is sky-accepted. Whether the
 real-path reprojection is also running sky-only on native is unresolved. Next
 experiment: run modes 2/5 in the same session as the hw sweep (or add a depth
-readback) to confirm whether real-path depth sampling is degraded too.## 10. Native depth read — root cause narrowed to read *timing*, not resource identity
+readback) to confirm whether real-path depth sampling is degraded too.
 
-Session of 2026-12-09, goal "fix the native depth read". Build deployed for every
-experiment below: md5 `6c3c4e645a0b4a79147a2cf8f0c5dd2e`, identical on all five
-loaded copies (`taaproxy/target/.../taaproxy.dll`, `smoketest_bin/d3d11.dll`,
-`smoketest_bin/dxgi.dll`, game `bin/d3d11.dll`, game `bin/dxgi.dll`); smoketest PASS.
+## 10. Native depth read — root cause narrowed to read *timing*, not resource identity
+
+Session of 2026-12-09, goal "fix the native depth read". One build served every experiment
+below (md5 `6c3c4e64…`); smoketest PASS.
 
 ### 10.1 The vtable question is closed — the proxy's slots are correct
 

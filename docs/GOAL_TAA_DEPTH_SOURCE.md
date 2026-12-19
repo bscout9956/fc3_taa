@@ -3,6 +3,13 @@
 Approved draft (rev. 3), 2026-12-12. This file is the authoritative goal text; the
 `/goal` objective references it.
 
+> **Superseded 2026-12-19.** The goal was reached and then the machinery it targeted was
+> rebuilt: stage 7 (2026-12-14) deleted `DEPTH_SRV`, `DEPTH_TEX`, `DEPTH_MODE` and the
+> tracker's selection authority, so the "tracker candidate vs. validated capture"
+> distinction this goal is written around no longer exists. Kept as the record of the
+> 2026-12-12/13 investigation and its acceptance evidence. Current depth authority is
+> `depthsys.rs`; see `docs/depth_architecture_review/STAGE7_REPORT.md`.
+
 ## End state
 
 With SHOWDEPTH off, the TAA resolve's reprojection binds the proxy capture whose

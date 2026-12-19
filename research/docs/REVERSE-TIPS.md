@@ -3,8 +3,9 @@
 Instructions for a new session that needs to learn something about the game by reading
 its binaries. General method, but aimed at what this project actually needs.
 
-Read `docs/CURRENT-ISSUES.md` and `TAA_MOD_NOTES.md` first — most of the obvious questions
-are already answered, and re-deriving them is the most common waste of a session.
+Read `docs/CURRENT-ISSUES.md` first, then `research/docs/TAA_MOD_NOTES.md` (archived — its
+"Durable rules" and "Dead ends" sections are the parts worth reading) — most of the obvious
+questions are already answered, and re-deriving them is the most common waste of a session.
 
 ---
 
