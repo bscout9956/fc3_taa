@@ -1617,6 +1617,9 @@ fn draw_panel(ui: &Ui) {
                 if let Some(_tab) = ui.tab_item("TAA") {
                     taa_section(ui);
                 }
+                if let Some(_tab) = ui.tab_item("Post FX") {
+                    post_fx_section(ui);
+                }
                 if let Some(_tab) = ui.tab_item("Stats") {
                     stats_section(ui);
                 }
@@ -1772,6 +1775,29 @@ fn stats_section(ui: &Ui) {
 
 const JPAT_MODES: [&str; 2] = ["rook 2x2 (+-0.25 px)", "halton (2,3)"];
 
+fn post_fx_section(ui: &Ui) {
+    const EFFECTS: [&str; 4] = ["Motion blur", "Gameplay depth of field", "Cinematic depth of field", "FXAA"];
+    const CHOICES: [&str; 3] = ["Game preset", "Off", "On"];
+    ui.text_wrapped("Live overrides for this session.");
+    for (i, label) in EFFECTS.into_iter().enumerate() {
+        ui.text(label);
+        ui.same_line_with_pos(200.0);
+        let mode = if i == 3 { Some(crate::gamepatch::fxaa_mode()) } else { crate::gamepatch::post_fx_mode(i) };
+        let Some(mut selected) = mode else {
+            ui.text_colored(WARN, "Unsupported game build");
+            continue;
+        };
+        ui.set_next_item_width(ui.content_region_avail_width());
+        if ui.combo_simple_string(format!("##{label}"), &mut selected, &CHOICES) {
+            if i == 3 {
+                crate::gamepatch::set_fxaa_mode(selected);
+            } else {
+                unsafe { crate::gamepatch::set_post_fx_mode(i, selected) };
+            }
+        }
+    }
+}
+
 fn taa_section(ui: &Ui) {
     section(ui, "Resolve");
     let mut enabled = cfg::taa_enabled();
@@ -1788,13 +1814,14 @@ fn taa_section(ui: &Ui) {
     }
     tip(ui, "Freeze the resolve. The last resolved frame stays on screen.");
 
+    section(ui, "Legacy resolve and fallback");
     let mut hw = cfg::history_weight();
     row(ui, "History weight", || {
         if ui.slider_f32("##history_weight", &mut hw, 0.0, 1.0) {
             cfg::set_history_weight(hw);
         }
     });
-    tip(ui, "Blend of the previous frame into the new one. Higher is smoother, more prone to ghosting.");
+    tip(ui, "Blend of the previous resolved frame in the legacy resolve and fallback. Motion Grid and Cyclic Raw use a fixed frame ring.");
 
     let mut dt = cfg::depth_threshold();
     row(ui, "Depth-reject threshold", || {
@@ -1802,8 +1829,9 @@ fn taa_section(ui: &Ui) {
             cfg::set_depth_threshold(dt);
         }
     });
-    tip(ui, "Reprojected pixels whose depth differs by more than this are rejected.");
+    tip(ui, "Legacy depth rejection. Motion Grid uses its own per-sample depth check.");
 
+    section(ui, "Jitter and Motion Grid");
     let mut jitter = cfg::jitter();
     if ui.checkbox("Jitter", &mut jitter) {
         cfg::set_jitter(jitter);
@@ -1816,6 +1844,25 @@ fn taa_section(ui: &Ui) {
             cfg::set_motion_clarity(clarity);
         }
         tip(ui, "Use depth-checked motion history everywhere. Off lets repeating stationary samples accumulate.");
+        let mut mask = cfg::weapon_mask();
+        if ui.checkbox("Protect weapon and arms", &mut mask) {
+            cfg::set_weapon_mask(mask);
+        }
+        tip(ui, "Motion Grid uses current color within 1.5 world units and rejects older samples in this range. Nearby scenery can also fall inside the mask.");
+        let available = enabled && !paused && jitter && !cfg::cyclic() && !clarity
+            && cfg::jitter_pattern() == cfg::JPAT_ROOK;
+        let mut longer = cfg::long_static_history();
+        {
+            let _disabled = ui.begin_disabled_with_cond(!available);
+            if ui.checkbox("8-frame static history", &mut longer) {
+                cfg::set_long_static_history(longer);
+            }
+        }
+        if available {
+            tip(ui, "Use both four-phase cycles where the camera is still and each phase repeats. Off averages the latest four. Moving pixels still use at most four samples.");
+        } else {
+            ui.text_disabled("Requires active adaptive Motion Grid with Rook jitter.");
+        }
     }
 
     // Index into JPAT_MODES, which is ordered JPAT_ROOK=0, JPAT_HALTON=1.
@@ -1836,7 +1883,7 @@ fn taa_section(ui: &Ui) {
     section(ui, "FXAA override");
     let mut fxaa_off = cfg::fxaa_off();
     if ui.checkbox("FXAA off (force engine's AA-disabled state)", &mut fxaa_off) {
-        cfg::set_fxaa_off(fxaa_off);
+        crate::gamepatch::set_fxaa_mode(usize::from(fxaa_off));
     }
     tip(ui, "On (default): the game's FXAA pass runs disabled, whatever the PostFX preset says — it would compete with the TAA resolve. Off: FXAA follows the game's own PostFX setting.");
 
