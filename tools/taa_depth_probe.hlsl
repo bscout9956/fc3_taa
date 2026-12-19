@@ -6,8 +6,9 @@ float4 MainPS(VSOut i) : SV_Target
     if (gCyclic.z > 0.5)
     {
         float2 weights;
-        ResolveMotionGrid(i, gCurTex.Load(int3(int2(i.pos.xy), 0)), depth, weights);
-        return float4(depth, weights, 1.0);
+        uint historyMask;
+        ResolveMotionGrid(i, gCurTex.Load(int3(int2(i.pos.xy), 0)), depth, weights, historyMask);
+        return float4(depth, weights, float(historyMask));
     }
     float2 previousUv;
     uint reason = ClassifyReason(i.uv, depth, previousUv);
