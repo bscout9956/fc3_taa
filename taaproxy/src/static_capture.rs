@@ -7,6 +7,7 @@ const SAMPLES: u32 = 12;
 const PROBE_SAMPLES: u32 = 8;
 const FIXED_AB_SAMPLES: u32 = 28;
 const MOTION_SAMPLES: u32 = 64;
+const WEAPON_SAMPLES: u32 = 32;
 const BLOCK: u32 = SETTLE + SAMPLES;
 static DIRECTORY: OnceLock<Option<PathBuf>> = OnceLock::new();
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
@@ -15,9 +16,24 @@ static SECOND_TRIAL_DIR: OnceLock<PathBuf> = OnceLock::new();
 static COMPARISON_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 static DEPTH_PROBE: OnceLock<bool> = OnceLock::new();
 static MOTION_COMPARISON: OnceLock<bool> = OnceLock::new();
+static WEAPON_PROBE: OnceLock<bool> = OnceLock::new();
+static HUD_DOF_PROBE: OnceLock<bool> = OnceLock::new();
+static HUD_DOF_DIRS: OnceLock<[PathBuf; 2]> = OnceLock::new();
+static HUD_DOF_SEQUENCES: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 
 pub(super) fn completed_pairs() -> u32 {
+    if HUD_DOF_PROBE.get() == Some(&true) {
+        return hud_dof_index().map_or(0, |index| HUD_DOF_SEQUENCES[index].load(Ordering::Relaxed));
+    }
     COMPARISON_SEQUENCE.load(Ordering::Relaxed)
+}
+
+fn hud_dof_index() -> Option<usize> {
+    match crate::gamepatch::post_fx_mode(1)? {
+        2 => Some(0),
+        1 => Some(1),
+        _ => None,
+    }
 }
 
 fn directory() -> Option<&'static Path> {
@@ -153,11 +169,15 @@ pub(super) unsafe fn read_staging(
 pub(super) struct Comparison {
     dir: &'static Path,
     sequence: u32,
+    counter: &'static AtomicU32,
     frame: u32,
+    present: u32,
     depth_probe: bool,
     limit: u32,
     configuration: &'static str,
     report_progress: bool,
+    weapon_probe: bool,
+    hud_dof_probe: bool,
 }
 
 fn comparison_directory() -> Option<&'static Path> {
@@ -196,25 +216,36 @@ pub(super) fn begin_same_camera_motion_grid() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn comparison_start() -> Option<Comparison> {
+pub(super) fn comparison_start(present: u32) -> Option<Comparison> {
     let dir = SECOND_TRIAL_DIR.get().map(PathBuf::as_path).or_else(comparison_directory)?;
-    let sequence = COMPARISON_SEQUENCE.load(Ordering::Relaxed);
+    let hud_dof_probe = *HUD_DOF_PROBE.get_or_init(|| std::env::var("FC3_TAA_HUD_DOF_PROBE").as_deref() == Ok("1"));
+    let (dir, counter) = if hud_dof_probe {
+        let index = hud_dof_index()?;
+        let dirs = HUD_DOF_DIRS.get_or_init(|| [dir.join("on"), dir.join("off")]);
+        (dirs[index].as_path(), &HUD_DOF_SEQUENCES[index])
+    } else {
+        (dir, &COMPARISON_SEQUENCE)
+    };
+    let sequence = counter.load(Ordering::Relaxed);
     let depth_probe = *DEPTH_PROBE
         .get_or_init(|| std::env::var("FC3_TAA_DEPTH_PROBE").as_deref() == Ok("1"));
     let fixed_ab = fixed_grid::requested();
     let moving = motion_comparison();
-    let limit = if moving { MOTION_SAMPLES } else if fixed_ab { FIXED_AB_SAMPLES } else if depth_probe { PROBE_SAMPLES } else { SAMPLES };
+    let weapon_probe = *WEAPON_PROBE.get_or_init(|| std::env::var("FC3_TAA_WEAPON_PROBE").as_deref() == Ok("1"));
+    let limit = if weapon_probe { WEAPON_SAMPLES } else if moving { MOTION_SAMPLES } else if fixed_ab { FIXED_AB_SAMPLES } else if depth_probe { PROBE_SAMPLES } else { SAMPLES };
     if sequence >= limit || (sequence == 0 && !dir.join("start").is_file()) {
         return None;
     }
     let configuration = if motion_grid::active() { "motion-grid" }
         else if fixed_ab && (moving || sequence >= SAMPLES) { "prototype" } else { "shipping" };
-    Some(Comparison { dir, sequence, frame: unsafe { crate::camera::frame_index() }, depth_probe, limit, configuration, report_progress: moving })
+    Some(Comparison { dir, sequence, counter, frame: unsafe { crate::camera::frame_index() }, present,
+        depth_probe, limit, configuration, report_progress: moving || weapon_probe || hud_dof_probe,
+        weapon_probe, hud_dof_probe })
 }
 
 impl Comparison {
-    pub(super) fn depth_probe_enabled(&self, motion_ready: bool) -> bool {
-        self.depth_probe || (motion_ready && self.report_progress && matches!(self.sequence, 5 | 9 | 17 | 21 | 31 | 40))
+    pub(super) fn depth_probe_enabled(&self, pre_ui: bool, motion_ready: bool) -> bool {
+        self.weapon_probe || (!pre_ui && (self.depth_probe || (motion_ready && self.report_progress && matches!(self.sequence, 5 | 9 | 17 | 21 | 31 | 40))))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -235,11 +266,18 @@ impl Comparison {
     ) {
         let limit = self.limit;
         let result = (|| -> Result<(), String> {
-            if (desc.width, desc.height, desc.sample_count) != (1280, 720, 1)
+            let (width, height) = if self.weapon_probe || self.hud_dof_probe { (2560, 1440) } else { (1280, 720) };
+            if (desc.width, desc.height, desc.sample_count) != (width, height, 1)
                 || !matches!(desc.format, 28 | 29 | 87 | 88 | 91 | 93)
             {
-                return Err(format!("expected 1280x720 single-sampled color, got {}x{} samples={} fmt={}",
+                return Err(format!("expected {width}x{height} single-sampled color, got {}x{} samples={} fmt={}",
                     desc.width, desc.height, desc.sample_count, desc.format));
+            }
+            if self.weapon_probe && (pre_ui_scene.is_none() || params.cyclic[2] <= 0.5 || probe.is_none()) {
+                return Err("weapon probe requires pre-HUD Motion Grid with depth".into());
+            }
+            if self.hud_dof_probe && (pre_ui_scene.is_none() || params.cyclic[2] <= 0.5) {
+                return Err("HUD DoF probe requires pre-HUD Motion Grid with depth".into());
             }
             if params.resolve[2] != 0.0 {
                 return Err(format!("expected shipping color resolve, got SHOWDEPTH={}", params.resolve[2]));
@@ -257,10 +295,10 @@ impl Comparison {
                 String::new()
             };
             let raw = readback(dev, ctx, raw, desc)?;
-            let resolved = readback(dev, ctx, resolved, desc)?;
+            let resolved = readback(dev, ctx, pre_ui_scene.filter(|_| self.weapon_probe).map_or(resolved, |(scene, _)| scene), desc)?;
             std::fs::write(self.dir.join(format!("{stem}-raw.bgra")), raw).map_err(|e| e.to_string())?;
             std::fs::write(self.dir.join(format!("{stem}-resolved.bgra")), resolved).map_err(|e| e.to_string())?;
-            if let Some((scene, _)) = pre_ui_scene {
+            if let Some((scene, _)) = pre_ui_scene.filter(|_| !self.weapon_probe) {
                 let scene = readback(dev, ctx, scene, desc)?;
                 std::fs::write(self.dir.join(format!("{stem}-pre-ui-resolved.bgra")), scene)
                     .map_err(|e| e.to_string())?;
@@ -292,10 +330,10 @@ impl Comparison {
             let adaptive_ready = params.motion_static[3] > 0.5;
             let hud_fallback = pre_ui_scene.is_some_and(|(_, fallback)| fallback);
             let metadata = format!(
-                "width={} height={} format={} frame={} phase={phase} resolve={resolve} shader={shader} branch={branch} configuration={} placement={placement} depth={depth:?}{bound_srv} history_weight={} history_read_slot={} cam_cur={cam_cur:?} cam_prev={cam_prev:?} stale={} jitter_px={:?} jitter_prev={:?} patch_ok={patch_ok} patch_skip={patch_skip} adaptive_ready={adaptive_ready} hud_fallback={hud_fallback} proj_cur={:?} inv_view={:?}\n",
-                desc.width, desc.height, desc.format, self.frame, self.configuration, params.resolve[0], 1 - history_index,
+                "width={} height={} format={} frame={} present={} phase={phase} resolve={resolve} shader={shader} branch={branch} configuration={} placement={placement} depth={depth:?}{bound_srv} history_weight={} history_read_slot={} cam_cur={cam_cur:?} cam_prev={cam_prev:?} stale={} jitter_px={:?} jitter_prev={:?} patch_ok={patch_ok} patch_skip={patch_skip} adaptive_ready={adaptive_ready} hud_fallback={hud_fallback} proj_cur={:?} inv_view={:?} motion_static={:?} foreground_cutoff={}\n",
+                desc.width, desc.height, desc.format, self.frame, self.present, self.configuration, params.resolve[0], 1 - history_index,
                 camera && CAM_STALE.load(Ordering::Relaxed), params.jitter_cur, params.jitter_prev,
-                params.proj_cur, transpose_for_hlsl(params.inv_view_cur),
+                params.proj_cur, transpose_for_hlsl(params.inv_view_cur), params.motion_static, params.inv_res[3],
             );
             std::fs::write(self.dir.join(format!("{stem}.txt")), &metadata).map_err(|e| e.to_string())?;
             if self.report_progress {
@@ -307,13 +345,13 @@ impl Comparison {
         })();
         match result {
             Ok(()) => {
-                COMPARISON_SEQUENCE.store(self.sequence + 1, Ordering::Relaxed);
+                self.counter.store(self.sequence + 1, Ordering::Relaxed);
                 if self.sequence + 1 == limit {
                     let _ = std::fs::write(self.dir.join("done"), format!("{limit} raw/resolved pairs\n"));
                 }
             }
             Err(err) => {
-                COMPARISON_SEQUENCE.store(limit, Ordering::Relaxed);
+                self.counter.store(limit, Ordering::Relaxed);
                 let _ = std::fs::write(self.dir.join("error"), &err);
                 log::warn!("static comparison: {err}");
             }
