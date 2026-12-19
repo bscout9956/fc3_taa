@@ -62,6 +62,9 @@ const OFF_DT: usize = 24; // f32 bits
 const OFF_POSW: usize = 28; // f32 bits
 /// Jitter pattern selector (`JPAT_*`), u32.
 const OFF_JPAT: usize = 32;
+/// Runtime toggle for accepting sky-onto-geometry history taps, f32 bits.
+/// Default 1.0 (accepted); 0.0 restores the guarded behaviour. `FC3_TAA_SKYGEOM`.
+const OFF_SKYGEOM: usize = 36;
 const OFF_LOGBUDGET: usize = 56;
 /// Bumped by the HUD whenever the log budget changes, so the logger re-opens
 /// its line counter ("start a fresh capture" applies to the log as well).
@@ -171,6 +174,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
     w[OFF_SHOWDEPTH / 4] = env_f32("FC3_TAA_SHOWDEPTH").unwrap_or(0.0).to_bits();
+    w[OFF_SKYGEOM / 4] = env_f32("FC3_TAA_SKYGEOM").unwrap_or(1.0).to_bits();
     // 0.5, not 0.0: measured softening grows monotonically with history weight
     // over jittered FXAA'd frames (gradient energy 4.52 / 3.38 / 2.34 at
     // hw 0 / 0.5 / 0.9 — TAA_AUDIT.md §3). 0.5 halves that at the cost of some
@@ -363,6 +367,8 @@ fn log_defaults_line() {
     if flag(B_CRASHLOG) { parts.push("crashlog=1".into()); }
     let sd = rd_f32(OFF_SHOWDEPTH);
     if sd != 0.0 { parts.push(format!("showdepth={sd}")); }
+    let sg = rd_f32(OFF_SKYGEOM);
+    if sg != 1.0 { parts.push(format!("skygeom={sg}")); }
     let hw = rd_f32(OFF_HW);
     if hw != 0.5 { parts.push(format!("hw={hw}")); }
     let dt = rd_f32(OFF_DT);
@@ -440,6 +446,8 @@ pub fn jitter_pattern_name() -> &'static str {
 
 #[must_use]
 pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
+#[must_use]
+pub fn skygeom() -> f32 { rd_f32(OFF_SKYGEOM) }
 #[must_use]
 pub fn depth_debug_range() -> f32 {
     let range = rd_f32(OFF_DEPTH_DEBUG_RANGE);
