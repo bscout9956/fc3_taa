@@ -583,18 +583,10 @@ viewmodel coverage mask. [Reflex color, depth, and mask](../evidence/fc3_render_
 The **History weight** slider controls the legacy blend and its fallback.
 The TAA HUD groups it with the legacy depth threshold. Motion Grid defaults
 to at most four colors and uses four older samples to validate the stationary
-phase cycle. **8-frame static history** or `-LongStaticHistory` also averages
-those older colors when the camera is still and the four phases repeat. All
-eight inputs stay on the fixed grid. When the foreground mask identifies an
-older tap, the eight-frame path falls back to four samples. Motion still uses
-the usual depth-checked four-sample window. The checkbox requires active
-adaptive Motion Grid with Rook jitter and is disabled otherwise.
-At 2560×1440, the pre-HUD probe confirmed seven accepted history taps and a
-current sample on the eight-frame path. Reconstructing the average from the
-captured inputs agreed within 0.563 RGB8 levels per channel across 560,926
-checked pixel samples. [HUD option](../evidence/fc3_long_history/eight-controls.png) ·
-[Inactive state](../evidence/fc3_long_history/inactive-controls.png) ·
-[Tap verification](../evidence/fc3_long_history/eight-sample-verification.json).
+phase cycle. Motion still uses the usual depth-checked four-sample window.
+The eight-frame static-history experiment was removed after review: its taps
+verified correctly against captured inputs, but no visible difference was
+observed, so the code and its HUD option are gone.
 
 ### Motion Grid against the TAA references
 

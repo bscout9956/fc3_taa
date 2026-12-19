@@ -88,7 +88,7 @@ cbuffer TaaParams : register(b0)
     // x = 1 enables the cyclic accumulation (box average over one jitter cycle, each
     // history slot reprojected); y = fixed grid; z = motion grid; w = static edge trial.
     float4 gCyclic;
-    // xyz = older cameras stationary relative to current; w = ready mode (1: four, 2: eight).
+    // xyz = older cameras stationary relative to current; w = two stationary cycles ready.
     float4 gMotionStatic;
 };
 
@@ -118,10 +118,6 @@ Texture2D gPreviousPhase0 : register(t9);
 Texture2D gPreviousPhase1 : register(t10);
 Texture2D gPreviousPhase2 : register(t11);
 Texture2D gPreviousPhase3 : register(t12);
-Texture2D gPreviousDepth0 : register(t13);
-Texture2D gPreviousDepth1 : register(t14);
-Texture2D gPreviousDepth2 : register(t15);
-Texture2D gPreviousDepth3 : register(t16);
 #endif
 
 // Point: current frame, depth, and the 3x3 neighbourhood gather.
@@ -489,22 +485,6 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
             float3 sum = SdrToLinear(cur.rgb) + SdrToLinear(a) + SdrToLinear(b) + SdrToLinear(c);
             weights.x = 3.0;
             historyMask = 15; // alternate path: all three taps passed the phase-repeat check
-            if (gMotionStatic.w > 1.5)
-            {
-                bool olderMasked = gInvRes.w > 0.0 &&
-                    (IsMaskedForeground(gPreviousDepth0.Load(texel).r) ||
-                     IsMaskedForeground(gPreviousDepth1.Load(texel).r) ||
-                     IsMaskedForeground(gPreviousDepth2.Load(texel).r) ||
-                     IsMaskedForeground(gPreviousDepth3.Load(texel).r));
-                if (!olderMasked)
-                {
-                    sum += SdrToLinear(older0) + SdrToLinear(older1) +
-                           SdrToLinear(older2) + SdrToLinear(older3);
-                    weights.x = 7.0;
-                    historyMask |= 64;
-                    return float4(saturate(LinearToSdr(sum * .125)), cur.a);
-                }
-            }
             return float4(saturate(LinearToSdr(sum * .25)), cur.a);
         }
     }

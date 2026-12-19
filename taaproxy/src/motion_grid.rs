@@ -100,7 +100,7 @@ pub(super) fn advance(
         if RING_LEN.load(Ordering::Relaxed) == REPEAT_RING_LEN
             && window.stationary_frames == REPEAT_RING_LEN
         {
-            params.motion_static[3] = if depth_len() == REPEAT_RING_LEN { 2.0 } else { 1.0 };
+            params.motion_static[3] = 1.0;
             if crate::cfg::static_edge_trial() {
                 params.cyclic[3] = 1.0;
             }
@@ -122,15 +122,14 @@ pub(super) fn advance(
 struct DepthRing {
     size: (u32, u32),
     device: usize,
-    len: usize,
-    textures: [SyncPtr; REPEAT_RING_LEN],
-    views: [SyncPtr; REPEAT_RING_LEN],
+    textures: [SyncPtr; BASIC_RING_LEN],
+    views: [SyncPtr; BASIC_RING_LEN],
 }
 
 impl DepthRing {
     const fn new() -> Self {
-        Self { size: (0, 0), device: 0, len: 0, textures: [SyncPtr(std::ptr::null_mut()); REPEAT_RING_LEN],
-               views: [SyncPtr(std::ptr::null_mut()); REPEAT_RING_LEN] }
+        Self { size: (0, 0), device: 0, textures: [SyncPtr(std::ptr::null_mut()); BASIC_RING_LEN],
+               views: [SyncPtr(std::ptr::null_mut()); BASIC_RING_LEN] }
     }
 
     unsafe fn clear(&mut self) {
@@ -142,7 +141,7 @@ impl DepthRing {
 }
 
 pub(super) unsafe fn source(
-    dev: *mut c_void, desc: &Tex2DDesc, depth: Option<crate::depthsys::PublishedDepth>, len: usize,
+    dev: *mut c_void, desc: &Tex2DDesc, depth: Option<crate::depthsys::PublishedDepth>,
 ) -> Option<OwnedRef> {
     let depth = depth?;
     let size = (desc.width, desc.height);
@@ -167,7 +166,7 @@ pub(super) unsafe fn source(
     }
 
     let mut ring = DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if ring.size == size && ring.device == dev as usize && ring.len == len {
+    if ring.size == size && ring.device == dev as usize {
         return Some(texture);
     }
     ring.clear();
@@ -178,7 +177,7 @@ pub(super) unsafe fn source(
         format: FMT_R24_UNORM_X8_TYPELESS, view_dimension: SRV_DIM_TEXTURE2D,
         mip_levels: 1, ..Default::default()
     };
-    for slot in 0..len {
+    for slot in 0..BASIC_RING_LEN {
         let hr = create_tex(dev, &raw const d, std::ptr::null_mut(), &raw mut ring.textures[slot].0);
         if hr < 0 || ring.textures[slot].0.is_null() {
             ring.clear();
@@ -192,22 +191,16 @@ pub(super) unsafe fn source(
     }
     ring.size = size;
     ring.device = dev as usize;
-    ring.len = len;
     Some(texture)
 }
 
-pub(super) fn depth_len() -> usize {
-    DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len
-}
-
-pub(super) fn views() -> (usize, [SyncPtr; REPEAT_RING_LEN]) {
-    let ring = DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    (ring.len, ring.views)
+pub(super) fn views() -> [SyncPtr; BASIC_RING_LEN] {
+    DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).views
 }
 
 pub(super) fn texture(frame: u32) -> SyncPtr {
     let ring = DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    ring.textures[frame as usize % ring.len]
+    ring.textures[frame as usize % BASIC_RING_LEN]
 }
 
 pub(super) unsafe fn release_ring() {

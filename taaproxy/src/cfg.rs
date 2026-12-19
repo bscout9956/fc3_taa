@@ -112,7 +112,6 @@ pub const B_DUMP: u32 = 1 << 21;
 const B_MOTION_CLARITY: u32 = 1 << 22;
 const B_STATIC_EDGE_TRIAL: u32 = 1 << 23;
 const B_WEAPON_MASK: u32 = 1 << 24;
-const B_LONG_STATIC_HISTORY: u32 = 1 << 25;
 /// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, the persistent-map
 /// and UpdateSubresource probes, and the per-hook discovery lines (`omset_rt#`,
 /// `dsvcreate#`, …). Pure observability — gating it off removes the periodic
@@ -168,7 +167,6 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_eq1("FC3_TAA_MOTION_CLARITY") { flags |= B_MOTION_CLARITY; }
     if env_eq1("FC3_TAA_STATIC_EDGE_TRIAL") { flags |= B_STATIC_EDGE_TRIAL; }
     if env_ne0("FC3_TAA_WEAPON_MASK_TRIAL", true) { flags |= B_WEAPON_MASK; }
-    if env_eq1("FC3_TAA_LONG_STATIC_HISTORY") { flags |= B_LONG_STATIC_HISTORY; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
@@ -360,7 +358,6 @@ fn log_defaults_line() {
     if flag(B_CYCLIC) { parts.push("cyclic=1".into()); }
     if flag(B_STATIC_EDGE_TRIAL) { parts.push("static_edge_trial=1".into()); }
     if !flag(B_WEAPON_MASK) { parts.push("weapon_mask=0".into()); }
-    if flag(B_LONG_STATIC_HISTORY) { parts.push("long_static_history=1".into()); }
     if flag(B_VALIDATE) { parts.push("validate=1".into()); }
     if flag(B_VSAMPLE) { parts.push("vsample=1".into()); }
     if flag(B_CRASHLOG) { parts.push("crashlog=1".into()); }
@@ -397,12 +394,7 @@ pub fn weapon_mask() -> bool { flag(B_WEAPON_MASK) }
 
 pub fn set_weapon_mask(v: bool) { set_flag(B_WEAPON_MASK, v); log::info!("cfg: weapon_mask = {v}"); }
 
-pub fn long_static_history() -> bool { flag(B_LONG_STATIC_HISTORY) }
 
-pub fn set_long_static_history(v: bool) {
-    set_flag(B_LONG_STATIC_HISTORY, v);
-    log::info!("cfg: long_static_history = {v}");
-}
 
 /// Whether the FXAA-off override is requested.
 #[must_use]
@@ -728,7 +720,7 @@ mod tests {
         // free against every existing bit when it was added.
         let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE,
                     B_CRASHLOG, B_DUMP, B_FXAA_OFF, B_MOTION_CLARITY, B_STATIC_EDGE_TRIAL,
-                    B_WEAPON_MASK, B_LONG_STATIC_HISTORY];
+                    B_WEAPON_MASK];
         for (i, a) in bits.iter().enumerate() {
             for b in &bits[i + 1..] {
                 assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");

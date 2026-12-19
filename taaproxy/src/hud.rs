@@ -1849,20 +1849,6 @@ fn taa_section(ui: &Ui) {
             cfg::set_weapon_mask(mask);
         }
         tip(ui, "Motion Grid uses current color within 1.5 world units and rejects older samples in this range. Nearby scenery can also fall inside the mask.");
-        let available = enabled && !paused && jitter && !cfg::cyclic() && !clarity
-            && cfg::jitter_pattern() == cfg::JPAT_ROOK;
-        let mut longer = cfg::long_static_history();
-        {
-            let _disabled = ui.begin_disabled_with_cond(!available);
-            if ui.checkbox("8-frame static history", &mut longer) {
-                cfg::set_long_static_history(longer);
-            }
-        }
-        if available {
-            tip(ui, "Use both four-phase cycles where the camera is still and each phase repeats. Off averages the latest four. Moving pixels still use at most four samples.");
-        } else {
-            ui.text_disabled("Requires active adaptive Motion Grid with Rook jitter.");
-        }
     }
 
     // Index into JPAT_MODES, which is ordered JPAT_ROOK=0, JPAT_HALTON=1.
