@@ -46,6 +46,19 @@ done
 ./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status "$pid"   # confirm in-game
 ```
 
+### If the game does not launch
+
+Look at the screen before reading logs — `logs/proxy.log` only appears once the game
+reaches D3D11 init, so its absence proves nothing. The usual wall is **Ubisoft Connect
+sitting on a login prompt** in front of the game, which makes the launch look like a
+crash. The operator's credential for that account **is** in Windows Credential Manager, as
+a generic entry named `ubiconnect` (verified 2026-12-19; `cmdkey /list` shows its user as a
+gmail address, and `cmdkey` never prints the password). Search for **`ubiconnect`**, not
+"ubisoft"/"uplay" — the entry is named neither, so a grep on those terms reports it missing
+when it is present. Read the password out of Credential Manager for that target when the
+prompt needs it; do not type a guess. See `docs/CURRENT-ISSUES.md` for the 2026-12-08/12-13
+instances of this gate and what did and did not clear it.
+
 ### Logging
 
 The proxy logs through the `log` crate facade (`info!`/`warn!`/`error!`/`debug!`) with an
