@@ -635,6 +635,29 @@ the normal Motion Grid branch, so a jitter-pattern comparison needs to hold
 the resolve algorithm constant first. Defer global sharpening, wider history
 filters, and pre-tone-map work until captures identify a specific need.
 
+### Pre-HUD boundary with Gameplay DoF on and off
+
+The pre-HUD boundary now recognizes both depth-free world composites: the
+DoF variant and the previously unrecognized no-DoF variant, both verified
+against the first HUD draw. A forced Gameplay DoF override
+(`gameplay-dof on|off|preset`, mirrored by the Post FX HUD tab) selects which
+composite the engine emits.
+
+Verified at 2560×1440 in the loaded campaign with the HUD DoF probe
+(`-HudDofProbe -ResolveComparison`, on/off subfolders). `capture_modes.py`
+drove twelve pairs per mode with a forced primary miss armed after four pairs
+in each run. All 24 captures recorded `branch=motion-grid`,
+`placement=pre-ui`, 2560×1440, and consecutive presents (43682–43693 across
+both modes). The forced miss landed in pair 04 of each run with
+`hud_fallback=true`, and the proxy logged exactly two forced primary misses.
+The presented HUD marker showed zero drift from the first frame across all
+twelve frames in both modes, and the on/off presented minimap differed by
+0.003 mean RGB8: the resolve runs before the HUD in both DoF settings, the
+fallback path resolves too, and the HUD stays sharp.
+
+[Comparison](../evidence/fc3_dof_boundary_1440/verify/comparison.png) ·
+[Measurements](../evidence/fc3_dof_boundary_1440/verify/metrics.json)
+
 ### Resolve-off jitter
 
 The HUD's **Enable resolve** checkbox previously bypassed the resolve while

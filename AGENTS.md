@@ -34,11 +34,16 @@ Canonical run, from a clean process:
 ```bash
 cd /c/vibedev/fc3_taa
 pwsh -NoProfile -File tools/launch_game.ps1     # the only supported launcher
-sleep 55                                        # wait before polling state
-tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" //FO CSV //NH   # get the pid
-./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status <pid>
-./harness/.venv/Scripts/python.exe tools/fc3_ctl.py enter  <pid>   # polls until in-game
-./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status <pid>   # confirm in-game
+# Poll for the process, then poll for state — never sleep a fixed span.
+# Startup time varies with load; a fixed sleep is either wasted or too short.
+for i in $(seq 60); do
+  pid=$(tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" //FO CSV //NH | awk -F'","' 'NR==1{gsub(/"/,"",$2); print $2}')
+  [ -n "$pid" ] && break
+  sleep 2
+done
+./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status "$pid"   # exit 2 until state is readable
+./harness/.venv/Scripts/python.exe tools/fc3_ctl.py enter  "$pid"   # polls until in-game
+./harness/.venv/Scripts/python.exe tools/fc3_ctl.py status "$pid"   # confirm in-game
 ```
 
 ### Logging
