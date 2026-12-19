@@ -184,6 +184,14 @@ is stale for this build. Open: why sources rotate in some runs and stay stable i
 all candidates report `first=0 last=0`, i.e. binds are never recorded through the hook's view
 path. Details: `depth_architecture_review/STAGE7_REPORT.md` §7 runs 9–10.
 
+2026-12-19 instance: outdoors in the Amanaki village the published depth slot reads `1.0`
+at every geometry pixel — `SHOWDEPTH=4` paints white, `=6` paints black (the `depth < 1.0`
+guard fails) — while `logs/proxy.log` reports `resolve … depth=true` and two capture sources
+(`0x6d50f064`, `0x6d509624`) copy into the same slot (`dst=0x6df790e4`) every frame. With no
+usable depth the depth-checked motion path *and* the motion-vector stage are both blind
+there (`SearchMotion` skips every candidate as sky). Evidence: `evidence/fc3_mv_fan`,
+`docs/MOTION_VECTOR.md` §4.
+
 ### 9. Game-side index-buffer crash under address-space pressure (unattributed)
 
 `FC3_d3d11.dll+0x18a14ae` dereferences a null `ID3D11Buffer*` at wrapper offset `+0x20` in a
@@ -329,6 +337,7 @@ Headline results; each row's evidence directory holds the captures, metrics and 
 | 12-19 | confidence-weighted history A/B, 1080p | inert in the safehouse interior: all metrics within 0.5% on/off, moving-phase mean diff 0.39 RGB8 | `evidence/fc3_confidence_1080` |
 | 12-19 | sky accumulation + `SKYGEOM` toggle | mode-5 outdoors: accept 65.92%, skydir 30.88%, skyhit 1.61%; toggle on → skyhit 0.00%, off → 0.41%; sky crisp at the canopy edges | `evidence/skydiag` |
 | 12-19 | motion-vector stage A/B, 1080p hut interior | inert as designed: off-vs-on MAD 0.4442 vs same-arm control 0.4410; HUD frame time 12.14 vs 12.25 ms avg; MV field byte-identical — no object motion in the scene to compensate | `evidence/fc3_motionvec_1080` |
+| 12-19 | motion-vector stage, Amanaki save | indoor fan static (blade-box MAD 0.0000 over 0.4 s); outdoor motion present (canopy MAD 1.1407, NPC 1.5431) but depth reads 1.0 at every pixel (mode 4 white, mode 6 black) → stage depth-blind outdoors | `evidence/fc3_mv_fan` |
 
 ## Constraints
 

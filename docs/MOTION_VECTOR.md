@@ -86,6 +86,26 @@ The inertness is the design working as intended, not a failure: with exact camer
 reprojection the early-out suppresses the search wherever the direct tap already matches.
 It also means a static-scene A/B can never show either a benefit or the search's cost.
 
+### Second attempt — the Amanaki save (2026-12-19, operator-loaded, 2560×1440)
+
+Two scenes, each blocking the measurement for a different reason
+(`evidence/fc3_mv_fan/`):
+
+- **Indoor, fan in frame.** The ceiling fan is *static* in this session: the blade box
+  (990,550)–(1580,880) is byte-identical between frames 0.4 s apart (MAD 0.0000), full
+  frame MAD 0.0043, and the MV field is flat olive. A 360° sweep found a second fan that
+  also does not move. Inert again, correctly — no object motion to find.
+- **Outdoor village.** Real object motion is present: over 0.4 s the canopy box
+  (1700,40)–(2500,420) differs by MAD 1.1407 (3.9% of pixels >8 levels) and an NPC box
+  by 1.5431 (5.4%). But the resolve's depth reads `1.0` at every pixel there:
+  `SHOWDEPTH=4` paints white and `=6` paints black (the `depth < 1.0` guard fails), while
+  `logs/proxy.log` reports `resolve … depth=true` and two capture sources
+  (`0x6d50f064`, `0x6d509624`) copying into the same slot (`dst=0x6df790e4`) every frame.
+  With no usable depth, `SearchMotion` skips every candidate as sky and returns zero, so
+  the stage cannot fire outdoors in that session — and the depth-checked motion path is
+  equally blind there. This is the depth-capture rotation of
+  `docs/CURRENT-ISSUES.md` open issue 8, not a motion-vector problem.
+
 ## 5. Verdict and the blocker
 
 - The stage is implemented, compiles, runs, and is verified inert-and-free on static
@@ -98,8 +118,11 @@ It also means a static-scene A/B can never show either a benefit or the search's
   resolve.
 - **Decision:** ship off by default; keep as an opt-in experiment (`-MotionVec`,
   `FC3_TAA_MOTIONVEC=1`). Do not enable it as a default until an object-motion scene can
-  be captured and the A/B repeated on it. **Blocker:** object-motion validation is
-  unreachable with the saves present on this machine.
+  be captured and the A/B repeated on it. **Blocker:** validation is unreachable on two
+  independent conditions — the indoor scenes reachable have no moving geometry, and the
+  outdoor scenes that do have motion read depth `1.0` at every pixel, which disables both
+  the stage and depth rejection there (open issue 8). Fixing the outdoor depth capture is
+  the prerequisite for any outdoor motion-vector measurement.
 
 ## 6. Re-running
 
