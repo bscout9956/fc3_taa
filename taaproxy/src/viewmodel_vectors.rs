@@ -25,6 +25,7 @@ const DESC: Tex2DDesc = Tex2DDesc {
 };
 static ENABLED: OnceLock<bool> = OnceLock::new();
 static FAN_ENABLED: OnceLock<bool> = OnceLock::new();
+static LIVE_FAN: OnceLock<bool> = OnceLock::new();
 static MATCHED_SHADERS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 static STATE: Mutex<Option<ReplayState>> = Mutex::new(None);
 pub(crate) static DRAWING: AtomicBool = AtomicBool::new(false);
@@ -36,7 +37,11 @@ pub(super) fn enabled() -> bool {
 }
 
 fn fan_enabled() -> bool {
-    *FAN_ENABLED.get_or_init(|| std::env::var("FC3_TAA_FAN_PROBE").as_deref() == Ok("1"))
+    live_fan() || *FAN_ENABLED.get_or_init(|| std::env::var("FC3_TAA_FAN_PROBE").as_deref() == Ok("1"))
+}
+
+pub(super) fn live_fan() -> bool {
+    *LIVE_FAN.get_or_init(|| std::env::var("FC3_TAA_FAN_RESOLVE").as_deref() == Ok("1"))
 }
 
 pub(super) fn record_shader(shader: usize, bytecode: &[u8]) {
@@ -79,11 +84,17 @@ struct Mesh {
     pose: Pose,
 }
 
+struct Target {
+    texture: OwnedRef,
+    rtv: OwnedRef,
+    srv: OwnedRef,
+    present: Option<u32>,
+}
+
 struct ReplayState {
     ctx: SyncPtr,
     dev: SyncPtr,
-    texture: OwnedRef,
-    rtv: OwnedRef,
+    targets: Vec<Target>,
     _depth: OwnedRef,
     dsv: OwnedRef,
     vs: OwnedRef,
@@ -105,7 +116,7 @@ struct ReplayState {
 // context thread. The mutex guards the handoff between draw and Present callbacks.
 unsafe impl Send for ReplayState {}
 
-unsafe fn make_texture(dev: *mut c_void, desc: &Tex2DDesc) -> Option<OwnedRef> {
+pub(super) unsafe fn make_texture(dev: *mut c_void, desc: &Tex2DDesc) -> Option<OwnedRef> {
     let entry = *vt(dev).add(DEV_CREATE_TEXTURE2D);
     let original = if entry == crate::thunks::thunk_create_texture2d as *mut c_void {
         crate::hooks::ORIG_CREATE_TEX2D.load(Ordering::Relaxed)
@@ -118,7 +129,7 @@ unsafe fn make_texture(dev: *mut c_void, desc: &Tex2DDesc) -> Option<OwnedRef> {
     (hr >= 0 && !out.is_null()).then(|| OwnedRef(out))
 }
 
-unsafe fn make_view(dev: *mut c_void, slot: usize, texture: *mut c_void) -> Option<OwnedRef> {
+pub(super) unsafe fn make_view(dev: *mut c_void, slot: usize, texture: *mut c_void) -> Option<OwnedRef> {
     type CreateView = unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT;
     let entry = *vt(dev).add(slot);
     let original = if entry == crate::thunks::thunk_create_dsv as *mut c_void {
@@ -148,13 +159,21 @@ unsafe fn make_cb(dev: *mut c_void, byte_width: u32) -> Option<OwnedRef> {
 }
 
 unsafe fn make_state(dev: *mut c_void, ctx: *mut c_void) -> Option<ReplayState> {
-    let texture = make_texture(dev, &DESC)?;
-    let rtv = make_view(dev, DEV_CREATE_RTV, texture.0)?;
+    let live = live_fan();
+    let count = if live { 4 } else { 1 };
+    let mut targets = Vec::with_capacity(count);
+    let desc = Tex2DDesc { bind_flags: DESC.bind_flags | if live { BIND_SHADER_RESOURCE } else { 0 }, ..DESC };
+    for _ in 0..count {
+        let texture = make_texture(dev, &desc)?;
+        let rtv = make_view(dev, DEV_CREATE_RTV, texture.0)?;
+        let srv = if live { make_view(dev, DEV_CREATE_SRV, texture.0)? } else { OwnedRef(std::ptr::null_mut()) };
+        targets.push(Target { texture, rtv, srv, present: None });
+    }
     let depth_desc = Tex2DDesc { format: 40, bind_flags: BIND_DEPTH_STENCIL, ..DESC };
     let depth = make_texture(dev, &depth_desc)?;
     let dsv = make_view(dev, 10, depth.0)?;
     Some(ReplayState {
-        ctx: SyncPtr(ctx), dev: SyncPtr(dev), texture, rtv, _depth: depth, dsv,
+        ctx: SyncPtr(ctx), dev: SyncPtr(dev), targets, _depth: depth, dsv,
         vs: make_shader(dev, DEV_CREATE_VS, VS)?,
         rigid_vs: make_shader(dev, DEV_CREATE_VS, RIGID_VS)?,
         ps: make_shader(dev, DEV_CREATE_PS, PS)?,
@@ -167,7 +186,7 @@ unsafe fn make_state(dev: *mut c_void, ctx: *mut c_void) -> Option<ReplayState> 
     })
 }
 
-pub(super) unsafe fn advance(swapchain: *mut c_void) {
+pub(super) unsafe fn advance(swapchain: *mut c_void, present: u32) {
     if !enabled() {
         return;
     }
@@ -184,7 +203,7 @@ pub(super) unsafe fn advance(swapchain: *mut c_void) {
         }
     }
     if let Some(state) = slot.as_mut() {
-        state.frame = state.frame.wrapping_add(1);
+        state.frame = present.wrapping_add(1);
         state.draw_count = 0;
         state.matched_count = 0;
         state.fan_candidates = 0;
@@ -239,6 +258,10 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     }
     let mut guard = STATE.lock().unwrap();
     let Some(state) = guard.as_mut().filter(|s| s.ctx.0 == ctx) else { return };
+    if live_fan() && ui_boundary::pending_present(ctx) != Some(state.frame) {
+        return;
+    }
+    let target_index = state.frame as usize % state.targets.len();
     let vtable = vt(ctx);
     let vs = get_shader(ctx, CTX_VS_GET_SHADER);
     let hash = MATCHED_SHADERS.lock().unwrap().iter()
@@ -298,6 +321,7 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
         // same mesh. Discard this frame's output and break the pose chain.
         if state.fan_candidates > 1 {
             state.meshes.clear();
+            state.targets[target_index].present = None;
             return;
         }
     }
@@ -329,7 +353,8 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     let mesh_id = id as f32 * if matched { 1.0 } else { -1.0 };
     let info = [1.0 / WIDTH as f32, 1.0 / HEIGHT as f32, mesh_id, 0.0];
     let replay_vs = if rigid { state.rigid_vs.0 } else { state.vs.0 };
-    replay(state, draw, count, start, base, &source.buffers, &info, &rts, dsv.0, vs.0, replay_vs);
+    replay(state, state.targets[target_index].rtv.0, draw, count, start, base, &source.buffers, &info, &rts, dsv.0, vs.0, replay_vs);
+    state.targets[target_index].present = Some(state.frame);
     state.draw_count += 1;
     state.matched_count += u32::from(matched);
     if previous.is_none() {
@@ -341,7 +366,7 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
 }
 
 unsafe fn replay(
-    state: &ReplayState, draw: IndexedDraw, count: u32, start: u32, base: i32,
+    state: &ReplayState, target: *mut c_void, draw: IndexedDraw, count: u32, start: u32, base: i32,
     previous: &[OwnedRef; 3], info: &[f32; 4], rts: &[*mut c_void; 8], dsv: *mut c_void,
     vs: *mut c_void, replay_vs: *mut c_void,
 ) {
@@ -380,10 +405,10 @@ unsafe fn replay(
             std::mem::transmute(*vtable.add(50));
         let clear_depth: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
             std::mem::transmute(*vtable.add(53));
-        clear_rt(ctx, state.rtv.0, [0.0f32; 4].as_ptr());
+        clear_rt(ctx, target, [0.0f32; 4].as_ptr());
         clear_depth(ctx, state.dsv.0, 1, 1.0, 0);
     }
-    set_rt(ctx, 1, &state.rtv.0, state.dsv.0);
+    set_rt(ctx, 1, &target, state.dsv.0);
     set_ds(ctx, std::ptr::null_mut(), 0); // Default D3D11 depth test and writes, no stencil.
     set_blend(ctx, std::ptr::null_mut(), factor.as_ptr(), u32::MAX);
     set_vs(ctx, replay_vs, std::ptr::null(), 0);
@@ -411,7 +436,8 @@ pub(super) unsafe fn save(ctx: *mut c_void, directory: &std::path::Path, stem: &
     let file = directory.join(format!("{stem}-{label}.f32"));
     let unique = !fan || state.fan_candidates == 1;
     if unique && state.draw_count > 0 {
-        let data = static_capture::readback(state.dev.0, ctx, state.texture.0, &DESC)?;
+        let target = &state.targets[state.frame as usize % state.targets.len()];
+        let data = static_capture::readback(state.dev.0, ctx, target.texture.0, &DESC)?;
         std::fs::write(file, data).map_err(|err| err.to_string())?;
     }
     if fan {
@@ -420,4 +446,20 @@ pub(super) unsafe fn save(ctx: *mut c_void, directory: &std::path::Path, stem: &
     } else {
         Ok(format!(" viewmodel_draws={} viewmodel_matched_draws={}", state.draw_count, state.matched_count))
     }
+}
+
+pub(super) unsafe fn bind_fan(ctx: *mut c_void, present: u32) -> bool {
+    let slot = STATE.lock().unwrap();
+    let Some(state) = slot.as_ref().filter(|s| s.ctx.0 == ctx && s.targets.len() == 4) else { return false };
+    let srvs: [_; 4] = std::array::from_fn(|age| {
+        let stamp = present.wrapping_sub(age as u32);
+        let target = &state.targets[stamp as usize % 4];
+        if target.present == Some(stamp) { target.srv.0 } else { std::ptr::null_mut() }
+    });
+    if srvs.iter().all(|srv| srv.is_null()) {
+        return false;
+    }
+    let set: PsSrvSetFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SRV));
+    set(ctx, 14, 4, srvs.as_ptr());
+    true
 }

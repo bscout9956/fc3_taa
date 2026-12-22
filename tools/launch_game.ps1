@@ -30,6 +30,8 @@
 #   -MotionVecProbe         capture the 1440p weapon probe in motion-vector on/off subfolders
 #   -ViewmodelProbe         capture native viewmodel vectors alongside the masked pre-HUD resolve
 #   -FanProbe               capture Amanaki fan vectors at 2560x1440 with the weapon mask on
+#   -FanResolve             enable fan vectors in the live 2560x1440 Motion Grid resolve
+#   -FanClip path           save paired 1440p pre-HUD crops when a start marker is written
 #   -SightProbe             add the experimental reflex-sight resolve to -ViewmodelProbe
 #   -NoWeaponMask           disable Motion Grid's default 1.5-unit foreground mask
 #   -WeaponMaskTrial        explicitly enable the mask (compatible with older test commands)
@@ -104,6 +106,8 @@ param(
     [switch]$MotionVecProbe,
     [switch]$ViewmodelProbe,
     [switch]$FanProbe,
+    [switch]$FanResolve,
+    [string]$FanClip = '',
     [switch]$SightProbe,
     [switch]$WeaponMaskTrial,
     [switch]$NoWeaponMask,
@@ -190,6 +194,21 @@ if ($FanProbe) {
     $WeaponProbe = $true
     $WeaponMaskTrial = $true
     $env:FC3_TAA_FAN_PROBE = '1'
+}
+if ($FanClip -ne '' -and -not $FanResolve) { throw '-FanClip requires -FanResolve' }
+if ($FanResolve) {
+    if ($NoWeaponMask -or $Shipping -or $FixedGrid -or $CyclicRaw -or $MotionClarity -or $MotionVec -or
+        $FanProbe -or $ViewmodelProbe -or $MotionVecProbe -or $RoofTrace -or $HudDofProbe -or
+        $ResolveComparison -ne '' -or $StaticCapture -ne '') {
+        throw '-FanResolve requires adaptive Motion Grid with the weapon mask on and no other capture'
+    }
+    $MotionGrid = $true
+    $WeaponMaskTrial = $true
+    $env:FC3_TAA_FAN_RESOLVE = '1'
+    if ($FanClip -ne '') {
+        $env:FC3_TAA_FAN_CLIP = [IO.Path]::GetFullPath($FanClip)
+        $env:FC3_TAA_LOG = 'info'
+    }
 }
 if ($SightProbe) {
     if (-not $ViewmodelProbe) { throw '-SightProbe requires -ViewmodelProbe' }

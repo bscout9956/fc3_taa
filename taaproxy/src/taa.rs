@@ -40,6 +40,8 @@ pub(crate) mod viewmodel_vectors;
 mod depth_probe;
 #[path = "sight_probe.rs"]
 mod sight_probe;
+#[path = "fan_clip.rs"]
+mod fan_clip;
 
 #[path = "fixed_grid.rs"]
 mod fixed_grid;
@@ -651,6 +653,7 @@ static READY: AtomicU32 = AtomicU32::new(0);
 
 static VS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static PS_FAN_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static VS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -1462,6 +1465,16 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
         return false;
     }
     PS_DEPTH_OBJ.store(ps, Ordering::Relaxed);
+    if viewmodel_vectors::live_fan() {
+        let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_fan_ps_depth.cso"));
+        let mut fan = std::ptr::null_mut();
+        let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut fan);
+        if hr >= 0 && !fan.is_null() {
+            PS_FAN_OBJ.store(fan, Ordering::Relaxed);
+        } else {
+            log::warn!("[fan] live resolve shader unavailable: {}", hr_name(hr));
+        }
+    }
 
     let mut vs = std::ptr::null_mut();
     let hr = fvs(dev, VS_NODEPTH.as_ptr(), VS_NODEPTH.len(), nulls.as_ptr(), &raw mut vs);
@@ -2155,7 +2168,7 @@ struct SavedState {
     gs: *mut c_void,
     hs: *mut c_void,
     ds_shader: *mut c_void,
-    ps_srvs: [*mut c_void; 16],
+    ps_srvs: [*mut c_void; 18],
     ps_samplers: [*mut c_void; 16],
     ps_cbs: [*mut c_void; CB_SLOTS as usize],
     vs_cbs: [*mut c_void; CB_SLOTS as usize],
@@ -2282,7 +2295,7 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
 
     step(trace, "ps_get_srv");
     let f_get_srv: PsSrvFn = std::mem::transmute(*v.add(CTX_PS_GET_SRV));
-    f_get_srv(ctx, 0, 16, s.ps_srvs.as_mut_ptr());
+    f_get_srv(ctx, 0, s.ps_srvs.len() as u32, s.ps_srvs.as_mut_ptr());
 
     step(trace, "ps_get_samplers");
     let f_get_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_GET_SAMPLERS));
@@ -2373,7 +2386,7 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
     }
 
     let f_srv: PsSrvSetFn = std::mem::transmute(*v.add(CTX_PS_SRV));
-    f_srv(ctx, 0, 16, s.ps_srvs.as_ptr());
+    f_srv(ctx, 0, s.ps_srvs.len() as u32, s.ps_srvs.as_ptr());
 
     let f_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_SAMPLERS));
     f_samp(ctx, 0, 16, s.ps_samplers.as_ptr());
@@ -3210,7 +3223,7 @@ pub unsafe fn on_present(swapchain: *mut c_void, present: u32) {
     daylight::on_present(swapchain, present);
     roof_trace::on_present(swapchain);
     let pre_ui_handled = ui_boundary::at_present(swapchain, present);
-    viewmodel_vectors::advance(swapchain);
+    viewmodel_vectors::advance(swapchain, present);
     if pre_ui_handled {
         return;
     }
@@ -3388,7 +3401,8 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
 
     let history_weight = history_weight();
     let comparison = static_capture::comparison_start(present);
-    let mut captured_params = comparison.as_ref().map(|_| TaaParams::new(desc.width, desc.height));
+    let mut captured_params = (comparison.is_some() || viewmodel_vectors::live_fan())
+        .then(|| TaaParams::new(desc.width, desc.height));
     if !upload_params(ctx, desc.width, desc.height, history_weight, captured_params.as_mut(),
                       fixed_mode.then_some(grid_eligible), motion_mode.then_some(motion_source.is_some()), present) {
         return;
@@ -3411,10 +3425,14 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
 
     set_resolve_om_state(ctx, r.render_rtv);
 
-    bind_resolve_shaders(ctx, vs, ps, &saved);
-
     bind_resolve_srvs(ctx, &r, use_depth, n_srvs, published,
                       grid_eligible || (cyclic && use_depth), motion_source.is_some());
+    let fan_shader = PS_FAN_OBJ.load(Ordering::Relaxed);
+    let fan_bound = pre_ui && motion_source.is_some() && use_depth && !fan_shader.is_null()
+        && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.resolve[2] == 0.0)
+        && (desc.width, desc.height) == (2560, 1440) && viewmodel_vectors::bind_fan(ctx, present);
+    let active_ps = if fan_bound { fan_shader } else { ps };
+    bind_resolve_shaders(ctx, vs, active_ps, &saved);
 
     if n < 3 {
         trace_srv_bind(ctx, &r, use_depth, n_srvs);
@@ -3429,12 +3447,15 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
 
     let trace = n < 3;
     if trace {
-        trace_state_readback(ctx, &r, vs, ps, desc.width, desc.height);
+        trace_state_readback(ctx, &r, vs, active_ps, desc.width, desc.height);
         log::debug!("taa: [trace] state set, drawing");
     }
     draw_resolve(ctx, trace);
 
     copy_resolve_out(ctx, surface, r.render_tex, trace);
+    if fan_bound && crate::cfg::weapon_mask() {
+        fan_clip::capture(dev, ctx, &r, &desc, ps, present);
+    }
     let probe = match (comparison.as_ref(), captured_params.as_ref()) {
         (Some(comparison), Some(params)) if comparison.depth_probe_enabled(pre_ui, params.cyclic[2] > 0.5) => {
             Some(depth_probe::draw(dev, ctx, &desc, use_depth, published, params))

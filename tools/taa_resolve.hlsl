@@ -132,6 +132,31 @@ Texture2D gPreviousPhase3 : register(t12);
 Texture2DArray<float4> gSightContribution : register(t13);
 #endif
 
+#if defined(FAN_RESOLVE)
+Texture2D<float4> gFanNow : register(t14);
+Texture2D<float4> gFanBefore0 : register(t15);
+Texture2D<float4> gFanBefore1 : register(t16);
+Texture2D<float4> gFanBefore2 : register(t17);
+
+bool VisibleFan(float4 packed, float sceneDepth)
+{
+    return packed.w != 0.0 && sceneDepth >= 0.0 && sceneDepth < 1.0 && abs(packed.z - sceneDepth) <= 0.002;
+}
+#endif
+
+bool FanHistoryAt(int2 pixel, uint age, float depth)
+{
+#if defined(FAN_RESOLVE)
+    float4 packed;
+    if (age == 1u) packed = gFanBefore0.Load(int3(pixel, 0));
+    else if (age == 2u) packed = gFanBefore1.Load(int3(pixel, 0));
+    else packed = gFanBefore2.Load(int3(pixel, 0));
+    return VisibleFan(packed, depth);
+#else
+    return false;
+#endif
+}
+
 bool SightAt(int2 pixel, uint age)
 {
 #if defined(SIGHT_PROBE)
@@ -465,7 +490,7 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
                 if (!masked && oldDepth < 1.0 && distance > 0.0 &&
                     abs(distance - clip.w) <= max(0.025, 0.02 * clip.w))
                 {
-                    if (SightAt(pixel, age))
+                    if (SightAt(pixel, age) || FanHistoryAt(pixel, age, oldDepth))
                     {
                         historyMask |= 1024u;
                         rejected += tap;
@@ -650,6 +675,41 @@ float2 ObjectMotion(float4 world, float3 curLin, out bool searched)
     return SearchMotion(centerPx, px, clip.w, curLin, gRing0, gDepthRing0, gMotionVec.y, directCost);
 }
 
+#if defined(FAN_RESOLVE)
+float4 ResolveFan(int2 pixel, float4 cur, float4 velocity, out float historyWeight)
+{
+    historyWeight = 0.0;
+    if (velocity.w <= 0.0 || !all(isfinite(velocity))) return cur;
+    float2 size = rcp(gInvRes.xy);
+    float2 previous = float2(pixel) + velocity.xy * size;
+    if (any(previous < -1.0) || any(previous >= size)) return cur;
+    int2 base = int2(floor(previous));
+    float2 fraction = frac(previous);
+    float id = floor(velocity.w);
+    float expectedDepth = (velocity.w - id) * 2.0;
+    float weight = 0.0;
+    float3 sum = 0.0;
+    [unroll] for (int y = 0; y < 2; ++y)
+    {
+        [unroll] for (int x = 0; x < 2; ++x)
+        {
+            int2 tap = base + int2(x, y);
+            if (any(tap < 0) || any(tap >= int2(size + 0.5))) continue;
+            float depth = gDepthRing0.Load(int3(tap, 0)).r;
+            float4 old = gFanBefore0.Load(int3(tap, 0));
+            if (!VisibleFan(old, depth) || IsMaskedForeground(depth) ||
+                floor(abs(old.w)) != id || abs(old.z - expectedDepth) > 0.002) continue;
+            float w = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
+            sum += w * SdrToLinear(gRing0.Load(int3(tap, 0)).rgb);
+            weight += w;
+        }
+    }
+    if (weight < 0.8) return cur;
+    historyWeight = 1.0;
+    return float4(saturate(LinearToSdr((SdrToLinear(cur.rgb) + sum / weight) * 0.5)), cur.a);
+}
+#endif
+
 float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, out uint historyMask)
 {
     weights = 0.0;
@@ -665,6 +725,17 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         historyMask = 16;
         return cur;
     }
+#if defined(FAN_RESOLVE)
+    float4 fan = gFanNow.Load(int3(pixel, 0));
+    if (VisibleFan(fan, depth))
+    {
+        float accepted;
+        float4 resolved = ResolveFan(pixel, cur, fan, accepted);
+        weights.x = accepted;
+        historyMask = accepted > 0.0 ? 1u : 0u;
+        return resolved;
+    }
+#endif
     if (gMotionStatic.w > 0.5)
     {
         int3 texel = int3(pixel, 0);
@@ -672,7 +743,11 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
             (IsMaskedForeground(gDepthRing0.Load(texel).r) ||
              IsMaskedForeground(gDepthRing1.Load(texel).r) ||
              IsMaskedForeground(gDepthRing2.Load(texel).r));
-        bool sightHistory = SightAt(pixel, 1) || SightAt(pixel, 2) || SightAt(pixel, 3);
+        bool rejectedHistory = SightAt(pixel, 1) || SightAt(pixel, 2) || SightAt(pixel, 3);
+#if defined(FAN_RESOLVE)
+        rejectedHistory = rejectedHistory || FanHistoryAt(pixel, 1, gDepthRing0.Load(texel).r) ||
+            FanHistoryAt(pixel, 2, gDepthRing1.Load(texel).r) || FanHistoryAt(pixel, 3, gDepthRing2.Load(texel).r);
+#endif
         float3 a = gRing0.Load(texel).rgb;
         float3 b = gRing1.Load(texel).rgb;
         float3 c = gRing2.Load(texel).rgb;
@@ -692,7 +767,7 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         float3 older1 = gPreviousPhase1.Load(texel).rgb;
         float3 older2 = gPreviousPhase2.Load(texel).rgb;
         float3 older3 = gPreviousPhase3.Load(texel).rgb;
-        if (!maskedHistory && !sightHistory && all(abs(cur.rgb - older0) <= tolerance) &&
+        if (!maskedHistory && !rejectedHistory && all(abs(cur.rgb - older0) <= tolerance) &&
             all(abs(a - older1) <= tolerance) && all(abs(b - older2) <= tolerance) &&
             all(abs(c - older3) <= tolerance))
         {

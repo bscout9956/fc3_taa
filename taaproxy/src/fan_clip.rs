@@ -1,0 +1,123 @@
+//! Same-frame pre-HUD A/B, armed separately from the live fan resolve.
+use super::*;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const LIMIT: u32 = 180;
+static DIRECTORY: OnceLock<Option<PathBuf>> = OnceLock::new();
+static CAPTURE: Mutex<Option<Clip>> = Mutex::new(None);
+static FINISHED: AtomicBool = AtomicBool::new(false);
+
+struct Clip {
+    _baseline: OwnedRef,
+    rtv: OwnedRef,
+    staging: OwnedRef,
+    crop_desc: Tex2DDesc,
+    region: [u32; 6],
+    normal: BufWriter<File>,
+    live: BufWriter<File>,
+    raw: BufWriter<File>,
+    times: BufWriter<File>,
+    start: Instant,
+    count: u32,
+    previous_present: Option<u32>,
+}
+
+unsafe impl Send for Clip {}
+
+impl Clip {
+    unsafe fn open(dev: *mut c_void, desc: &Tex2DDesc, dir: &Path) -> Result<Self, String> {
+        let crop = fs::read_to_string(dir.join("start")).map_err(|e| e.to_string())?;
+        let coordinates: Vec<u32> = crop.split_whitespace().map(str::parse).collect::<Result<_, _>>()
+            .map_err(|_| "expected an integer crop rectangle")?;
+        let [left, top, right, bottom] = coordinates.as_slice() else {
+            return Err("expected left top right bottom in start marker".into());
+        };
+        if left >= right || top >= bottom || *right > desc.width || *bottom > desc.height
+            || (right - left) % 2 != 0 || (bottom - top) % 2 != 0 || !matches!(desc.format, 87 | 91) {
+            return Err("invalid BGRA8 crop rectangle".into());
+        }
+        let baseline_desc = Tex2DDesc { bind_flags: BIND_RENDER_TARGET, ..*desc };
+        let baseline = viewmodel_vectors::make_texture(dev, &baseline_desc).ok_or("baseline texture")?;
+        let rtv = viewmodel_vectors::make_view(dev, DEV_CREATE_RTV, baseline.0).ok_or("baseline RTV")?;
+        let crop_desc = Tex2DDesc {
+            width: right - left, height: bottom - top, mip_levels: 1, array_size: 1,
+            sample_count: 1, format: desc.format, usage: USAGE_STAGING,
+            cpu_access_flags: CPU_ACCESS_READ, ..Tex2DDesc::default()
+        };
+        let staging = viewmodel_vectors::make_texture(dev, &crop_desc).ok_or("crop staging texture")?;
+        fs::write(dir.join("crop.txt"), format!("{} {} {} {}\n", left, top, crop_desc.width, crop_desc.height))
+            .map_err(|e| e.to_string())?;
+        let output = |name| File::create(dir.join(name)).map(BufWriter::new).map_err(|e| e.to_string());
+        Ok(Self { _baseline: baseline, rtv, staging, crop_desc, region: [*left, *top, 0, *right, *bottom, 1],
+            normal: output("normal.bgra")?, live: output("fan.bgra")?, raw: output("raw.bgra")?,
+            times: output("timing.csv")?, start: Instant::now(), count: 0, previous_present: None })
+    }
+
+    unsafe fn crop(&self, ctx: *mut c_void, source: *mut c_void) -> Result<Vec<u8>, String> {
+        type CopyRegion = unsafe extern "system" fn(
+            *mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const u32,
+        );
+        let copy: CopyRegion = std::mem::transmute(*vt(ctx).add(46));
+        copy(ctx, self.staging.0, 0, 0, 0, 0, source, 0, self.region.as_ptr());
+        static_capture::read_staging(ctx, self.staging.0, &self.crop_desc)
+    }
+
+    unsafe fn append(&mut self, ctx: *mut c_void, r: &ResolveRes, normal_ps: *mut c_void, present: u32) -> Result<(), String> {
+        if self.previous_present.is_some_and(|prev| present != prev.wrapping_add(1)) {
+            return Err("pre-HUD capture missed a present".into());
+        }
+        let elapsed = self.start.elapsed().as_secs_f64();
+        set_resolve_om_state(ctx, self.rtv.0);
+        let set: SetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SHADER));
+        set(ctx, normal_ps, std::ptr::null(), 0);
+        draw_resolve(ctx, false);
+        let normal = self.crop(ctx, self._baseline.0)?;
+        let live = self.crop(ctx, r.render_tex)?;
+        let raw = self.crop(ctx, r.src_tex)?;
+        self.normal.write_all(&normal).and_then(|()| self.live.write_all(&live))
+            .and_then(|()| self.raw.write_all(&raw)).and_then(|()| writeln!(self.times, "{present},{elapsed:.6}"))
+            .map_err(|e| e.to_string())?;
+        self.previous_present = Some(present);
+        self.count += 1;
+        Ok(())
+    }
+
+    fn finish(&mut self) -> std::io::Result<()> {
+        self.normal.flush()?;
+        self.live.flush()?;
+        self.raw.flush()?;
+        self.times.flush()
+    }
+}
+
+pub(super) unsafe fn capture(dev: *mut c_void, ctx: *mut c_void, r: &ResolveRes, desc: &Tex2DDesc,
+                             normal_ps: *mut c_void, present: u32) {
+    if FINISHED.load(Ordering::Relaxed) { return; }
+    let Some(dir) = DIRECTORY.get_or_init(|| std::env::var_os("FC3_TAA_FAN_CLIP").map(PathBuf::from)) else { return };
+    let mut slot = CAPTURE.lock().unwrap();
+    let result = (|| -> Result<bool, String> {
+        if slot.is_none() {
+            if !dir.join("start").is_file() { return Ok(false); }
+            *slot = Some(Clip::open(dev, desc, dir)?);
+            log::info!("[fan] started paired live capture present={present}, weapon mask on");
+        }
+        let clip = slot.as_mut().unwrap();
+        clip.append(ctx, r, normal_ps, present)?;
+        if clip.count < LIMIT { return Ok(false); }
+        clip.finish().map_err(|e| e.to_string())?;
+        fs::write(dir.join("done"), format!("{} consecutive pre-HUD pairs\n", clip.count)).map_err(|e| e.to_string())?;
+        log::info!("[fan] completed {} paired clip frames", clip.count);
+        Ok(true)
+    })();
+    if !matches!(result, Ok(false)) {
+        FINISHED.store(true, Ordering::Relaxed);
+        *slot = None;
+        if let Err(error) = result {
+            let _ = fs::write(dir.join("error"), &error);
+            log::warn!("[fan] clip capture stopped: {error}");
+        }
+    }
+}
