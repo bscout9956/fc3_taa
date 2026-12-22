@@ -23,6 +23,10 @@ Usage
   fc3_ctl.py enter   <pid> [--wait S]           # focus -> Enter x2 -> wait -> confirm
   fc3_ctl.py key     <pid> <hex-vk> [--hold MS] # one held key press (SendInput)
   fc3_ctl.py click   <pid> <x> <y>              # parked SendInput click
+  fc3_ctl.py menu-click <pid> <x> <y>            # absolute SendInput menu click
+  fc3_ctl.py menu-drag <pid> <x> <y> <to-x> <to-y> # pan the campaign map
+  fc3_ctl.py menu-wheel <pid> <x> <y> <ticks>    # zoom in (+), out (-), or center (0)
+  fc3_ctl.py menu-hover <pid> <x> <y>            # show a map marker label
   fc3_ctl.py turn-capture <pid> <directory> [dx] # paced relative mouse turn during capture
   fc3_ctl.py look <pid> <dx> <dy>                # one relative in-game mouse movement
   fc3_ctl.py geometry <pid>                    # read the game window's DPI and client size
@@ -58,8 +62,15 @@ KEY_UP = 0x0002
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
 
 VK_ENTER = 0x0D
 SCAN_ENTER = 0x1C
@@ -364,6 +375,48 @@ def click_at(hwnd: int, x: int, y: int, settle_ms: int = 250) -> None:
     user32.SendInput(1, (_INPUT * 1)(mv(MOUSEEVENTF_LEFTUP)), ctypes.sizeof(_INPUT))
 
 
+def menu_pointer_at(hwnd: int, x: int, y: int, settle_ms: int = 250,
+                    destination: tuple[int, int] | None = None, wheel_ticks: int | None = None,
+                    hover: bool = False) -> None:
+    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    origin = wt.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+    vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    def send(px, py, flags, data=0):
+        nx = int((origin.x + px - vx) * 65535 / max(vw - 1, 1))
+        ny = int((origin.y + py - vy) * 65535 / max(vh - 1, 1))
+        event = _INPUT(0, _INPUT._U(mi=_MOUSEINPUT(
+            nx, ny, data, flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, 0)))
+        user32.SendInput(1, (_INPUT * 1)(event), ctypes.sizeof(_INPUT))
+
+    send(x, y, MOUSEEVENTF_MOVE)
+    time.sleep(settle_ms / 1000.0)
+    if hover:
+        return
+    if wheel_ticks == 0:
+        send(x, y, MOUSEEVENTF_MIDDLEDOWN)
+        time.sleep(0.15)
+        send(x, y, MOUSEEVENTF_MIDDLEUP)
+        return
+    if wheel_ticks is not None:
+        for _ in range(abs(wheel_ticks)):
+            send(x, y, MOUSEEVENTF_WHEEL, 120 if wheel_ticks > 0 else -120)
+            time.sleep(0.1)
+        return
+    send(x, y, MOUSEEVENTF_LEFTDOWN)
+    time.sleep(0.15)
+    if destination is not None:
+        end_x, end_y = destination
+        for step in range(1, 17):
+            send(round(x + (end_x - x) * step / 16), round(y + (end_y - y) * step / 16), MOUSEEVENTF_MOVE)
+            time.sleep(0.025)
+        x, y = destination
+    send(x, y, MOUSEEVENTF_LEFTUP)
+
+
 # ---------------------------------------------------------------- shared section
 
 class Section:
@@ -503,6 +556,16 @@ def main() -> int:
             print("FAIL: focus"); return 3
         click_at(h, x, y)
         print(f"clicked {x},{y}")
+        return 0
+    if cmd in {"menu-click", "menu-drag", "menu-wheel", "menu-hover"}:
+        x, y = int(sys.argv[3]), int(sys.argv[4])
+        destination = (int(sys.argv[5]), int(sys.argv[6])) if cmd == "menu-drag" else None
+        wheel_ticks = int(sys.argv[5]) if cmd == "menu-wheel" else None
+        h = focus(pid)
+        if not h:
+            print("FAIL: focus"); return 3
+        menu_pointer_at(h, x, y, destination=destination, wheel_ticks=wheel_ticks, hover=cmd == "menu-hover")
+        print(f"{cmd} from {x},{y}" + (f" to {destination}" if destination else ""))
         return 0
     print(__doc__)
     return 1
