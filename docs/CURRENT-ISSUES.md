@@ -139,10 +139,11 @@ mask removed the duplicate red scope reflection and the tattoo smear; across 32 
 frames all 13,714,969 masked pixel samples matched raw RGB exactly, and 2,268,592 of the
 2,923,267 rejected foreground samples still accepted valid world history.
 
-Open: the rectangular reflex sight's housing falls inside the default mask, but its aperture
+The rectangular reflex sight's housing falls inside the default mask, but its aperture
 reads world depths of 10.76–38.88 units and all 5,208 sampled glass-area pixels remain
-eligible for temporal history. Protecting the sight overlay independently requires identifying
-its draw or producing a matching viewmodel coverage mask. The same class of problem —
+eligible for temporal history. The circular shotgun sight's offscreen draw-based history
+rejection removed its orange trail in the 1440p swap. Trace the rectangular material
+before extending the capture-only diagnostic to it. The same class of problem —
 depth-consistent color that has changed — is the main history-validation gap once the
 phase-repeat check fails: the moving path has no separate color confidence test.
 
@@ -233,17 +234,17 @@ launcher's ~68 s process restart, and the showdepth modes 2/5 baselines predate 
 rewrite. Pre-existing, not regressions — compare against a baseline before treating one as
 new.
 
-### 12. The motion-vector stage is inert in every reachable scene; its benefit is unmeasured
+### 12. The experimental motion estimator leaves weapon ghosting
 
-FC3 exposes no velocity/flow buffer (string census, `docs/MOTION_VECTOR.md` §1), so the
-stage estimates object motion from the history ring. It early-outs wherever the
-camera-only reprojection already matches, which is every static-geometry pixel — verified
-inert at the loaded save's interior (off-vs-on MAD 0.4442 vs same-arm control 0.4410,
-frame time within noise, MV field byte-identical). Its only possible benefit is independent
-object motion, and no object-motion scene is reachable with the saves on this machine; the
-earlier fan/foliage object-motion evidence used a user-provided save that is gone. Ship
-off by default; re-measure only against a scene with moving geometry. Details and the
-re-run recipe: `docs/MOTION_VECTOR.md`; branch state and next steps: `MV_HANDOFF.md`.
+The 1440p weapon swap exercised the history-ring estimator with the foreground mask
+disabled for the diagnostic. The scope reflection and arm trails remained visible.
+The estimator stays opt-in and the weapon and arm mask stays enabled. A native render
+trace found that the motion-blur pass derives camera motion from depth and camera
+matrices. The capture-only viewmodel prototype uses the traced transforms and blend
+palettes and improves history alignment on accepted opaque weapon and arm pixels.
+The circular reflex trail was removed by sight history rejection in a later same-frame
+test. The opaque vectors added no clear visual improvement over that result. See
+`docs/MOTION_VECTOR.md` §§7–10 for measurements, scope, and files.
 
 ## Closed leads — do not redo
 
