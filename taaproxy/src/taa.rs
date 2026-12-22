@@ -33,9 +33,13 @@ mod daylight;
 
 #[path = "roof_trace.rs"]
 pub(crate) mod roof_trace;
+#[path = "viewmodel_vectors.rs"]
+pub(crate) mod viewmodel_vectors;
 
 #[path = "depth_probe.rs"]
 mod depth_probe;
+#[path = "sight_probe.rs"]
+mod sight_probe;
 
 #[path = "fixed_grid.rs"]
 mod fixed_grid;
@@ -469,6 +473,7 @@ struct TaaParams {
     /// Motion-vector stage. x = enable, y = search radius in pixels, z = depth cost
     /// weight, w = colour cost weight. See `docs/MOTION_VECTOR.md`.
     motion_vec: [f32; 4],
+    sight_slices: [f32; 4],
 }
 
 impl TaaParams {
@@ -492,6 +497,7 @@ impl TaaParams {
             motion_static: [0.0; 4],
             sky: [0.0; 4],
             motion_vec: [0.0; 4],
+            sight_slices: [-1.0; 4],
         }
     }
 }
@@ -2525,6 +2531,9 @@ unsafe fn upload_params(
     if let Some(eligible) = motion {
         let record = motion_grid::advance(prov.as_ref(), present, eligible, &mut p);
         RING_VP_PUSHED.store(record, Ordering::Relaxed);
+        if p.cyclic[2] > 0.5 {
+            p.sight_slices = sight_probe::slices(ctx, present);
+        }
     }
     if p.resolve[2] > 2.5 {
         let n = PULSE_N.fetch_add(1, Ordering::Relaxed);
@@ -3200,7 +3209,9 @@ unsafe fn report_camera(n: u32) {
 pub unsafe fn on_present(swapchain: *mut c_void, present: u32) {
     daylight::on_present(swapchain, present);
     roof_trace::on_present(swapchain);
-    if ui_boundary::at_present(swapchain, present) {
+    let pre_ui_handled = ui_boundary::at_present(swapchain, present);
+    viewmodel_vectors::advance(swapchain);
+    if pre_ui_handled {
         return;
     }
     if static_capture::present(swapchain) {

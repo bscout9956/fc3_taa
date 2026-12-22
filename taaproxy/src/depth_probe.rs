@@ -4,11 +4,13 @@ use super::*;
 
 pub(super) const FORMAT: u32 = 2; // DXGI_FORMAT_R32G32B32A32_FLOAT
 const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_probe_ps_depth.cso"));
+const SIGHT_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_sight_ps_depth.cso"));
 
 pub(super) struct Frame {
     pub(super) texture: SyncPtr,
     pub(super) desc: Tex2DDesc,
     pub(super) bound_srv: usize,
+    pub(super) sight: Option<Box<Frame>>,
 }
 
 impl Drop for Frame {
@@ -41,6 +43,17 @@ pub(super) unsafe fn draw(
         return Err(format!("shipping t2 had {srv:p}, expected {:p}", published.srv.0));
     }
 
+    let mut frame = draw_capture(dev, ctx, desc, PS, srv as usize)?;
+    if sight_probe::enabled() && params.cyclic[2] > 0.5 {
+        sight_probe::bind(ctx);
+        frame.sight = Some(Box::new(draw_capture(dev, ctx, desc, SIGHT_PS, srv as usize)?));
+    }
+    Ok(frame)
+}
+
+unsafe fn draw_capture(
+    dev: *mut c_void, ctx: *mut c_void, desc: &Tex2DDesc, bytecode: &[u8], bound_srv: usize,
+) -> Result<Frame, String> {
     let target_desc = Tex2DDesc {
         width: desc.width,
         height: desc.height,
@@ -69,7 +82,7 @@ pub(super) unsafe fn draw(
 
     let create_shader: CreateShaderFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_PS));
     let mut shader = std::ptr::null_mut();
-    let hr = create_shader(dev, PS.as_ptr(), PS.len(), std::ptr::null_mut(), &raw mut shader);
+    let hr = create_shader(dev, bytecode.as_ptr(), bytecode.len(), std::ptr::null(), &raw mut shader);
     let shader = OwnedRef(shader);
     if hr < 0 || shader.0.is_null() {
         return Err(format!("depth probe CreatePixelShader failed: {}", hr_name(hr)));
@@ -79,5 +92,5 @@ pub(super) unsafe fn draw(
     let set_shader: SetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SHADER));
     set_shader(ctx, shader.0, std::ptr::null(), 0);
     draw_resolve(ctx, false);
-    Ok(Frame { texture: SyncPtr(addref(texture.0)), desc: target_desc, bound_srv: srv as usize })
+    Ok(Frame { texture: SyncPtr(addref(texture.0)), desc: target_desc, bound_srv, sight: None })
 }

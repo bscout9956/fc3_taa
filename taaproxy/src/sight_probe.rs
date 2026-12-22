@@ -1,0 +1,168 @@
+//! Capture the identified reflex material's color contribution for a paired resolve.
+use super::*;
+
+const PIXEL_SHADER: u64 = 0x2397d27fde20d33d;
+const VERTEX_SHADER: u64 = 0xd75f2e75490bbc23;
+const INDEX_COUNT: u32 = 192;
+const WIDTH: u32 = 2560;
+const HEIGHT: u32 = 1440;
+const AGES: usize = 4;
+static ENABLED: OnceLock<bool> = OnceLock::new();
+static SHADERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static STORAGE: Mutex<Option<Storage>> = Mutex::new(None);
+
+struct Storage {
+    ctx: SyncPtr,
+    texture: OwnedRef,
+    srv: OwnedRef,
+    attempted: Option<u32>,
+    complete: [Option<u32>; AGES],
+}
+
+// The texture and view own their references. All GPU calls run on the context
+// thread, and this lock serializes draw callbacks and resolve access.
+unsafe impl Send for Storage {}
+
+pub(super) struct Draw {
+    source: OwnedRef,
+    present: u32,
+}
+
+pub(super) fn enabled() -> bool {
+    *ENABLED.get_or_init(|| std::env::var("FC3_TAA_SIGHT_PROBE").as_deref() == Ok("1"))
+}
+
+pub(super) fn record_vertex_shader(shader: usize, bytecode: &[u8]) {
+    if !enabled() {
+        return;
+    }
+    let hash = bytecode.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    let mut shaders = SHADERS.lock().unwrap();
+    shaders.retain(|ptr| *ptr != shader);
+    if hash == VERTEX_SHADER {
+        shaders.push(shader);
+    }
+}
+
+unsafe fn allocate(ctx: *mut c_void) -> Option<Storage> {
+    type GetDevice = unsafe extern "system" fn(*mut c_void, *mut *mut c_void);
+    let get_dev: GetDevice = std::mem::transmute(*vt(ctx).add(3));
+    let mut dev = std::ptr::null_mut();
+    get_dev(ctx, &raw mut dev);
+    let _dev_ref = OwnedRef(dev);
+    if dev.is_null() {
+        return None;
+    }
+    let texture_desc = Tex2DDesc {
+        width: WIDTH, height: HEIGHT, mip_levels: 1, array_size: (AGES * 2) as u32,
+        format: 9, sample_count: 1, bind_flags: BIND_SHADER_RESOURCE, ..Tex2DDesc::default()
+    };
+    let create: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+    let mut texture = std::ptr::null_mut();
+    let hr = create(dev, &texture_desc, std::ptr::null(), &raw mut texture);
+    let texture = OwnedRef(texture);
+    if hr < 0 || texture.0.is_null() {
+        return None;
+    }
+    // Legacy D3D11_SHADER_RESOURCE_VIEW_DESC starts its union at byte 8.
+    // For TEXTURE2DARRAY the union holds mip offset/count, then slice offset/count.
+    let view_desc = SrvDesc {
+        format: 10, view_dimension: 5, most_detailed_mip: 0, mip_levels: 1,
+        resource_min_lod_clamp: 0, tail: [(AGES * 2) as u32, 0, 0, 0],
+    };
+    let create_view: CreateSrvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_SRV));
+    let mut srv = std::ptr::null_mut();
+    let hr = create_view(dev, texture.0, &view_desc, &raw mut srv);
+    let srv = OwnedRef(srv);
+    if hr < 0 || srv.0.is_null() {
+        log::warn!("[sight] could not create paired HDR SRV hr={hr:#x}");
+        return None;
+    }
+    Some(Storage { ctx: SyncPtr(ctx), texture, srv, attempted: None, complete: [None; AGES] })
+}
+
+unsafe fn copy(ctx: *mut c_void, storage: &Storage, source: *mut c_void, present: u32, after: bool) {
+    type CopyRegion = unsafe extern "system" fn(
+        *mut c_void, *mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void,
+    );
+    let func: CopyRegion = std::mem::transmute(*vt(ctx).add(46));
+    let slice = (present % AGES as u32) * 2 + u32::from(after);
+    func(ctx, storage.texture.0, slice, 0, 0, 0, source, 0, std::ptr::null());
+}
+
+pub(super) unsafe fn before(ctx: *mut c_void, count: u32) -> Option<Draw> {
+    if count != INDEX_COUNT || !enabled() {
+        return None;
+    }
+    let present = ui_boundary::pending_present(ctx)?;
+    if ui_boundary::pixel_shader(ctx) != PIXEL_SHADER {
+        return None;
+    }
+    let get_vs: GetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_VS_GET_SHADER));
+    let mut vs = std::ptr::null_mut();
+    get_vs(ctx, &raw mut vs, std::ptr::null_mut(), std::ptr::null_mut());
+    let vs = OwnedRef(vs);
+    if !SHADERS.lock().unwrap().contains(&(vs.0 as usize)) {
+        return None;
+    }
+    let get_rt: GetOmRtFn = std::mem::transmute(*vt(ctx).add(CTX_OM_GET_RT));
+    let mut rtv = std::ptr::null_mut();
+    get_rt(ctx, 1, &raw mut rtv, std::ptr::null_mut());
+    let rtv = OwnedRef(rtv);
+    let source = roof_trace::resource(rtv.0);
+    let desc = roof_trace::describe_texture(source.0)?;
+    if (desc.width, desc.height, desc.format, desc.sample_count, desc.array_size) != (WIDTH, HEIGHT, 9, 1, 1) {
+        return None;
+    }
+    let mut slot = STORAGE.lock().unwrap();
+    if slot.as_ref().is_none_or(|state| state.ctx.0 != ctx) {
+        *slot = allocate(ctx);
+    }
+    let storage = slot.as_mut()?;
+    if storage.attempted == Some(present) {
+        // The tested renderer issues one rim draw. Do not silently use an
+        // incomplete mask if the same signature occurs more than once.
+        storage.complete[present as usize % AGES] = None;
+        return None;
+    }
+    storage.attempted = Some(present);
+    storage.complete[present as usize % AGES] = None;
+    copy(ctx, storage, source.0, present, false);
+    Some(Draw { source, present })
+}
+
+pub(super) unsafe fn after(ctx: *mut c_void, draw: Draw) {
+    let mut slot = STORAGE.lock().unwrap();
+    if let Some(storage) = slot.as_mut().filter(|state| state.ctx.0 == ctx) {
+        copy(ctx, storage, draw.source.0, draw.present, true);
+        storage.complete[draw.present as usize % AGES] = Some(draw.present);
+    }
+}
+
+pub(super) fn slices(ctx: *mut c_void, present: u32) -> [f32; AGES] {
+    if !enabled() {
+        return [-1.0; AGES];
+    }
+    let slot = STORAGE.lock().unwrap();
+    std::array::from_fn(|age| {
+        let age_present = present.wrapping_sub(age as u32);
+        let index = age_present as usize % AGES;
+        if slot.as_ref().is_some_and(|storage| storage.ctx.0 == ctx
+            && storage.complete[index] == Some(age_present))
+        {
+            (index * 2) as f32
+        } else {
+            -1.0
+        }
+    })
+}
+
+pub(super) unsafe fn bind(ctx: *mut c_void) {
+    let slot = STORAGE.lock().unwrap();
+    let srv = slot.as_ref().filter(|storage| storage.ctx.0 == ctx)
+        .map_or(std::ptr::null_mut(), |storage| storage.srv.0);
+    let set_srv: PsSrvSetFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SRV));
+    set_srv(ctx, 13, 1, &srv);
+}

@@ -27,6 +27,10 @@
 #   -DepthProbe             add bound depth, previous UV, and reason to the paired test
 #   -WeaponProbe            capture pre-HUD Motion Grid color and tap decisions at 2560x1440
 #   -HudDofProbe            compare pre-HUD and presented Motion Grid frames in DoF on/off subfolders
+#   -MotionVecProbe         capture the 1440p weapon probe in motion-vector on/off subfolders
+#   -ViewmodelProbe         capture native viewmodel vectors alongside the masked pre-HUD resolve
+#   -FanProbe               capture Amanaki fan vectors at 2560x1440 with the weapon mask on
+#   -SightProbe             add the experimental reflex-sight resolve to -ViewmodelProbe
 #   -NoWeaponMask           disable Motion Grid's default 1.5-unit foreground mask
 #   -WeaponMaskTrial        explicitly enable the mask (compatible with older test commands)
 #   -FixedGrid              opt in to the stationary four-phase resolve
@@ -97,6 +101,10 @@ param(
     [switch]$DepthProbe,
     [switch]$WeaponProbe,
     [switch]$HudDofProbe,
+    [switch]$MotionVecProbe,
+    [switch]$ViewmodelProbe,
+    [switch]$FanProbe,
+    [switch]$SightProbe,
     [switch]$WeaponMaskTrial,
     [switch]$NoWeaponMask,
     [switch]$FixedGrid,
@@ -163,13 +171,37 @@ if ($StaticCapture -ne '') {
     $env:FC3_TAA_STATIC_CAPTURE = [IO.Path]::GetFullPath($StaticCapture)
     $env:FC3_TAA_LOG = 'info'
 }
+if ($MotionVecProbe -and ($ResolveComparison -eq '' -or $HudDofProbe)) {
+    throw '-MotionVecProbe requires -ResolveComparison and cannot be combined with -HudDofProbe'
+}
+if ($ViewmodelProbe) {
+    if ($ResolveComparison -eq '' -or $NoWeaponMask -or $MotionVecProbe -or $HudDofProbe -or $RoofTrace) {
+        throw '-ViewmodelProbe requires -ResolveComparison with the weapon mask on and no other draw probe'
+    }
+    $WeaponProbe = $true
+    $WeaponMaskTrial = $true
+    $env:FC3_TAA_VIEWMODEL_PROBE = '1'
+}
+if ($FanProbe) {
+    if ($ResolveComparison -eq '' -or $NoWeaponMask -or $ViewmodelProbe -or $MotionVecProbe -or
+        $HudDofProbe -or $RoofTrace -or $Shipping -or $FixedGrid -or $CyclicRaw) {
+        throw '-FanProbe requires -ResolveComparison with the weapon mask on and no other draw probe or resolve mode'
+    }
+    $WeaponProbe = $true
+    $WeaponMaskTrial = $true
+    $env:FC3_TAA_FAN_PROBE = '1'
+}
+if ($SightProbe) {
+    if (-not $ViewmodelProbe) { throw '-SightProbe requires -ViewmodelProbe' }
+    $env:FC3_TAA_SIGHT_PROBE = '1'
+}
 if ($ResolveComparison -ne '') {
     $env:FC3_TAA_RESOLVE_COMPARISON = [IO.Path]::GetFullPath($ResolveComparison)
     $env:FC3_TAA_LOG = 'info'
 }
 if ($DepthProbe) { $env:FC3_TAA_DEPTH_PROBE = '1' }
 if ($FixedGrid) { $env:FC3_TAA_FIXED_GRID = '1' }
-if ($WeaponProbe -or $HudDofProbe -or $MotionGrid -or $MotionClarity) {
+if ($WeaponProbe -or $HudDofProbe -or $MotionVecProbe -or $MotionGrid -or $MotionClarity) {
     $env:FC3_TAA_MOTION_GRID = '1'
 } elseif ($Shipping -or $FixedGrid -or $CyclicRaw -or $StaticCapture -ne '' -or $ResolveComparison -ne '') {
     $env:FC3_TAA_MOTION_GRID = '0'
@@ -181,6 +213,7 @@ if ($StaticEdgeTrial) { $env:FC3_TAA_STATIC_EDGE_TRIAL = '1' }
 if ($MotionComparison) { $env:FC3_TAA_MOTION_COMPARISON = '1' }
 if ($WeaponProbe) { $env:FC3_TAA_WEAPON_PROBE = '1' }
 if ($HudDofProbe) { $env:FC3_TAA_HUD_DOF_PROBE = '1' }
+if ($MotionVecProbe) { $env:FC3_TAA_MOTION_VECTOR_PROBE = '1' }
 if ($WeaponMaskTrial) { $env:FC3_TAA_WEAPON_MASK_TRIAL = '1' }
 if ($NoWeaponMask) { $env:FC3_TAA_WEAPON_MASK_TRIAL = '0' }
 if ($CyclicRaw) { $env:FC3_TAA_CYCLIC = '1' }

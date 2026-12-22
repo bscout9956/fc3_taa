@@ -20,10 +20,14 @@ use std::path::{Path, PathBuf};
 mod shaderc;
 
 // (hlsl source, output stem) — mirrors what taa.rs include_bytes! expects.
-const SOURCES: [(&str, &str); 1] = [
+const SOURCES: [(&str, &str); 2] = [
     ("taa_resolve.hlsl", "taa"),
+    ("viewmodel_vectors.hlsl", "viewmodel_vectors"),
 ];
-const DEPTH_PROBE: &str = "taa_depth_probe.hlsl";
+const PROBES: [(&str, &str, &str); 2] = [
+    ("taa_depth_probe.hlsl", "taa_probe", ""),
+    ("taa_sight_probe.hlsl", "taa_sight", "#define SIGHT_PROBE 1\n"),
+];
 
 fn outputs_for(stem: &str) -> Vec<String> {
     let mut v = Vec::new();
@@ -40,7 +44,9 @@ fn main() {
     for (src, _) in SOURCES {
         println!("cargo:rerun-if-changed=../tools/{src}");
     }
-    println!("cargo:rerun-if-changed=../tools/{DEPTH_PROBE}");
+    for (source, _, _) in PROBES {
+        println!("cargo:rerun-if-changed=../tools/{source}");
+    }
     // OUT_DIR is a run-time variable for build scripts (env!() is compile-time).
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set")).join("shaders");
     for (_, stem) in SOURCES {
@@ -48,8 +54,10 @@ fn main() {
             println!("cargo:rerun-if-changed={}", out_dir.join(&o).display());
         }
     }
-    for name in outputs_for("taa_probe") {
-        println!("cargo:rerun-if-changed={}", out_dir.join(name).display());
+    for (_, stem, _) in PROBES {
+        for name in outputs_for(stem) {
+            println!("cargo:rerun-if-changed={}", out_dir.join(name).display());
+        }
     }
 
     if !stale(&out_dir) {
@@ -68,11 +76,13 @@ fn main() {
     // Rename only the entry point in the probe's copy of the source. This
     // compiles the same classifier without changing the shipping shader.
     let resolve = fs::read_to_string(tools.join("taa_resolve.hlsl")).expect("read resolve source");
-    let probe = fs::read_to_string(tools.join(DEPTH_PROBE)).expect("read depth probe source");
-    let combined = out_dir.join("taa_probe_combined.hlsl");
-    fs::write(&combined, format!("#define MainPS ShippingPS\n{resolve}\n#undef MainPS\n{probe}"))
-        .expect("write combined probe source");
-    compiler.compile_source(&combined, &out_dir, "taa_probe").expect("compile depth probe");
+    for (source, stem, defines) in PROBES {
+        let probe = fs::read_to_string(tools.join(source)).expect("read probe source");
+        let combined = out_dir.join(format!("{stem}_combined.hlsl"));
+        fs::write(&combined, format!("{defines}#define MainPS ShippingPS\n{resolve}\n#undef MainPS\n{probe}"))
+            .expect("write combined probe source");
+        compiler.compile_source(&combined, &out_dir, stem).expect("compile probe");
+    }
 }
 
 /// True when any expected blob is missing or older than its .hlsl source.
@@ -95,12 +105,13 @@ fn stale(out_dir: &Path) -> bool {
     let Ok(source_time) = fs::metadata(tools.join("taa_resolve.hlsl")).and_then(|m| m.modified()) else {
         return true;
     };
-    let Ok(probe_time) = fs::metadata(tools.join(DEPTH_PROBE)).and_then(|m| m.modified()) else {
-        return true;
-    };
-    outputs_for("taa_probe").into_iter().any(|name| {
-        !fs::metadata(out_dir.join(name))
-            .and_then(|m| m.modified())
-            .is_ok_and(|time| time >= source_time.max(probe_time))
+    PROBES.into_iter().any(|(source, stem, _)| {
+        let Ok(probe_time) = fs::metadata(tools.join(source)).and_then(|m| m.modified()) else {
+            return true;
+        };
+        outputs_for(stem).into_iter().any(|name| {
+            !fs::metadata(out_dir.join(name)).and_then(|m| m.modified())
+                .is_ok_and(|time| time >= source_time.max(probe_time))
+        })
     })
 }

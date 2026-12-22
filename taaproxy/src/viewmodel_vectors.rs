@@ -1,0 +1,423 @@
+//! Capture-only geometry replay for the traced viewmodels and Amanaki fan.
+
+use super::*;
+use std::collections::HashMap;
+
+const WIDTH: u32 = 2560;
+const HEIGHT: u32 = 1440;
+const GUN_VS: u64 = 0xa38f7cd233bce12b;
+const ARM_VS: u64 = 0xe8d9d3694e695620;
+const RIFLE_VS: u64 = 0xc386478f2f9495eb;
+const ARM_INDEX_COUNT: u32 = 9549;
+const FAN_INDEX_COUNT: u32 = 756;
+// Same rigid shader is shared with scene objects. Restrict this prototype to
+// the scoped rifle's observed material draw counts as well as the viewmodel CB.
+const RIFLE_INDEX_COUNTS: &[u32] = &[
+    207, 630, 666, 732, 840, 978, 1080, 1311, 2346, 2376, 3300, 3714, 4212, 6000, 8025,
+];
+const VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/viewmodel_vectors_vs_depth.cso"));
+const RIGID_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/viewmodel_vectors_vs_nodepth.cso"));
+const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/viewmodel_vectors_ps_depth.cso"));
+const DESC: Tex2DDesc = Tex2DDesc {
+    width: WIDTH, height: HEIGHT, mip_levels: 1, array_size: 1, format: depth_probe::FORMAT,
+    sample_count: 1, sample_quality: 0, usage: 0, bind_flags: BIND_RENDER_TARGET,
+    cpu_access_flags: 0, misc_flags: 0,
+};
+static ENABLED: OnceLock<bool> = OnceLock::new();
+static FAN_ENABLED: OnceLock<bool> = OnceLock::new();
+static MATCHED_SHADERS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+static STATE: Mutex<Option<ReplayState>> = Mutex::new(None);
+pub(crate) static DRAWING: AtomicBool = AtomicBool::new(false);
+
+type IndexedDraw = unsafe extern "system" fn(*mut c_void, u32, u32, i32);
+
+pub(super) fn enabled() -> bool {
+    fan_enabled() || *ENABLED.get_or_init(|| std::env::var("FC3_TAA_VIEWMODEL_PROBE").as_deref() == Ok("1"))
+}
+
+fn fan_enabled() -> bool {
+    *FAN_ENABLED.get_or_init(|| std::env::var("FC3_TAA_FAN_PROBE").as_deref() == Ok("1"))
+}
+
+pub(super) fn record_shader(shader: usize, bytecode: &[u8]) {
+    if !enabled() {
+        return;
+    }
+    let hash = bytecode.iter().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    });
+    let mut shaders = MATCHED_SHADERS.lock().unwrap();
+    shaders.retain(|(ptr, _)| *ptr != shader);
+    if matches!(hash, GUN_VS | ARM_VS | RIFLE_VS) {
+        shaders.push((shader, hash));
+    }
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct MeshKey {
+    vs: u64,
+    vertices: usize,
+    indices: usize,
+    stride: u32,
+    vertex_offset: u32,
+    index_offset: u32,
+    index_format: u32,
+    count: u32,
+    start: u32,
+    base: i32,
+}
+
+struct Pose {
+    buffers: [OwnedRef; 3],
+    frame: u32,
+}
+
+struct Mesh {
+    _vertices: OwnedRef,
+    _indices: OwnedRef,
+    id: u32,
+    pose: Pose,
+}
+
+struct ReplayState {
+    ctx: SyncPtr,
+    dev: SyncPtr,
+    texture: OwnedRef,
+    rtv: OwnedRef,
+    _depth: OwnedRef,
+    dsv: OwnedRef,
+    vs: OwnedRef,
+    rigid_vs: OwnedRef,
+    ps: OwnedRef,
+    info_cb: OwnedRef,
+    viewmodel_cb: OwnedRef,
+    viewmodel_frame: u32,
+    viewmodel_target: OwnedRef,
+    frame: u32,
+    draw_count: u32,
+    matched_count: u32,
+    fan_candidates: u32,
+    next_mesh_id: u32,
+    meshes: HashMap<MeshKey, Mesh>,
+}
+
+// All references are owned, and commands and destruction run on the immediate
+// context thread. The mutex guards the handoff between draw and Present callbacks.
+unsafe impl Send for ReplayState {}
+
+unsafe fn make_texture(dev: *mut c_void, desc: &Tex2DDesc) -> Option<OwnedRef> {
+    let entry = *vt(dev).add(DEV_CREATE_TEXTURE2D);
+    let original = if entry == crate::thunks::thunk_create_texture2d as *mut c_void {
+        crate::hooks::ORIG_CREATE_TEX2D.load(Ordering::Relaxed)
+    } else {
+        entry
+    };
+    let func: CreateTexture2DFn = std::mem::transmute(original);
+    let mut out = std::ptr::null_mut();
+    let hr = func(dev, desc, std::ptr::null(), &raw mut out);
+    (hr >= 0 && !out.is_null()).then(|| OwnedRef(out))
+}
+
+unsafe fn make_view(dev: *mut c_void, slot: usize, texture: *mut c_void) -> Option<OwnedRef> {
+    type CreateView = unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT;
+    let entry = *vt(dev).add(slot);
+    let original = if entry == crate::thunks::thunk_create_dsv as *mut c_void {
+        crate::hooks::ORIG_CREATE_DSV.load(Ordering::Relaxed)
+    } else {
+        entry
+    };
+    let func: CreateView = std::mem::transmute(original);
+    let mut out = std::ptr::null_mut();
+    let hr = func(dev, texture, std::ptr::null(), &raw mut out);
+    (hr >= 0 && !out.is_null()).then(|| OwnedRef(out))
+}
+
+unsafe fn make_shader(dev: *mut c_void, slot: usize, code: &[u8]) -> Option<OwnedRef> {
+    let func: CreateShaderFn = std::mem::transmute(*vt(dev).add(slot));
+    let mut out = std::ptr::null_mut();
+    let hr = func(dev, code.as_ptr(), code.len(), std::ptr::null(), &raw mut out);
+    (hr >= 0 && !out.is_null()).then(|| OwnedRef(out))
+}
+
+unsafe fn make_cb(dev: *mut c_void, byte_width: u32) -> Option<OwnedRef> {
+    let func: CreateBufferFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_BUFFER));
+    let desc = BufferDesc { byte_width, bind_flags: 4, ..BufferDesc::default() };
+    let mut out = std::ptr::null_mut();
+    let hr = func(dev, &desc, std::ptr::null(), &raw mut out);
+    (hr >= 0 && !out.is_null()).then(|| OwnedRef(out))
+}
+
+unsafe fn make_state(dev: *mut c_void, ctx: *mut c_void) -> Option<ReplayState> {
+    let texture = make_texture(dev, &DESC)?;
+    let rtv = make_view(dev, DEV_CREATE_RTV, texture.0)?;
+    let depth_desc = Tex2DDesc { format: 40, bind_flags: BIND_DEPTH_STENCIL, ..DESC };
+    let depth = make_texture(dev, &depth_desc)?;
+    let dsv = make_view(dev, 10, depth.0)?;
+    Some(ReplayState {
+        ctx: SyncPtr(ctx), dev: SyncPtr(dev), texture, rtv, _depth: depth, dsv,
+        vs: make_shader(dev, DEV_CREATE_VS, VS)?,
+        rigid_vs: make_shader(dev, DEV_CREATE_VS, RIGID_VS)?,
+        ps: make_shader(dev, DEV_CREATE_PS, PS)?,
+        info_cb: make_cb(dev, 16)?,
+        viewmodel_cb: OwnedRef(std::ptr::null_mut()),
+        viewmodel_frame: 0,
+        viewmodel_target: OwnedRef(std::ptr::null_mut()),
+        frame: 1, draw_count: 0, matched_count: 0, fan_candidates: 0,
+        next_mesh_id: 1, meshes: HashMap::new(),
+    })
+}
+
+pub(super) unsafe fn advance(swapchain: *mut c_void) {
+    if !enabled() {
+        return;
+    }
+    let (dev, ctx) = device_and_context(swapchain);
+    if ctx.is_null() || dev.is_null() {
+        return;
+    }
+    roof_trace::install_indexed_draw(ctx);
+    let mut slot = STATE.lock().unwrap();
+    if slot.as_ref().is_none_or(|state| state.ctx.0 != ctx) {
+        *slot = make_state(dev, ctx);
+        if slot.is_none() {
+            log::warn!("[viewmodel] could not create replay resources");
+        }
+    }
+    if let Some(state) = slot.as_mut() {
+        state.frame = state.frame.wrapping_add(1);
+        state.draw_count = 0;
+        state.matched_count = 0;
+        state.fan_candidates = 0;
+        // Absent parts cannot contribute history on reappearance. Release their
+        // geometry and pose references so visiting another weapon cannot fill the cache.
+        state.meshes.retain(|_, mesh| state.frame.wrapping_sub(mesh.pose.frame) == 1);
+    }
+}
+
+unsafe fn copy_pose(state: &ReplayState, constants: &[OwnedRef; 4], rigid: bool) -> Option<Pose> {
+    let copy: CopyResourceFn = std::mem::transmute(*vt(state.ctx.0).add(CTX_COPY_RESOURCE));
+    let mut buffers = Vec::with_capacity(3);
+    for (index, minimum) in [(0, 80), (1, 848), (3, 2304)] {
+        if rigid && index == 3 {
+            buffers.push(OwnedRef(std::ptr::null_mut()));
+            continue;
+        }
+        let source = constants[index].0;
+        let mut desc = BufferDesc::default();
+        let get: unsafe extern "system" fn(*mut c_void, *mut BufferDesc) =
+            std::mem::transmute(*vt(source).add(10));
+        get(source, &raw mut desc);
+        if desc.byte_width < minimum {
+            return None;
+        }
+        let target = make_cb(state.dev.0, desc.byte_width)?;
+        copy(state.ctx.0, target.0, source);
+        buffers.push(target);
+    }
+    Some(Pose { buffers: buffers.try_into().ok()?, frame: state.frame })
+}
+
+unsafe fn get_shader(ctx: *mut c_void, slot: usize) -> OwnedRef {
+    let getter: GetShaderFn = std::mem::transmute(*vt(ctx).add(slot));
+    let mut value = std::ptr::null_mut();
+    getter(ctx, &raw mut value, std::ptr::null_mut(), std::ptr::null_mut());
+    OwnedRef(value)
+}
+
+unsafe fn is_gbuffer(rtv: *mut c_void, format: u32) -> bool {
+    let resource = roof_trace::resource(rtv);
+    roof_trace::describe_texture(resource.0).is_some_and(|desc| {
+        (desc.width, desc.height, desc.format, desc.sample_count) == (WIDTH, HEIGHT, format, 1)
+    })
+}
+
+/// Invoked at the real DrawIndexed entry. The caller issues the game draw separately.
+pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start: u32, base: i32) {
+    let fan = fan_enabled();
+    if !enabled() || count < 24 || (fan && count != FAN_INDEX_COUNT) {
+        return;
+    }
+    let mut guard = STATE.lock().unwrap();
+    let Some(state) = guard.as_mut().filter(|s| s.ctx.0 == ctx) else { return };
+    let vtable = vt(ctx);
+    let vs = get_shader(ctx, CTX_VS_GET_SHADER);
+    let hash = MATCHED_SHADERS.lock().unwrap().iter()
+        .find_map(|&(ptr, hash)| (ptr == vs.0 as usize).then_some(hash));
+    let Some(hash) = hash else { return };
+    if fan && hash != GUN_VS {
+        return;
+    }
+    let rigid = hash == RIFLE_VS;
+    if rigid && !RIFLE_INDEX_COUNTS.contains(&count) {
+        return;
+    }
+    let get_rt: GetOmRtFn = std::mem::transmute(*vtable.add(CTX_OM_GET_RT));
+    let mut rts = [std::ptr::null_mut(); 8];
+    let mut dsv = std::ptr::null_mut();
+    get_rt(ctx, rts.len() as u32, rts.as_mut_ptr(), &raw mut dsv);
+    let rts_owned = rts.map(OwnedRef);
+    let dsv = OwnedRef(dsv);
+    // The fan trace identified the full-resolution BGRA typeless color target
+    // in slot 0. The viewmodel probe uses the slot-3 G-buffer target instead.
+    let (color_slot, format) = if fan { (0, 90) } else { (3, 60) };
+    if dsv.0.is_null() || !is_gbuffer(rts_owned[color_slot].0, format) {
+        return;
+    }
+    let get_viewports: GetViewportsFn = std::mem::transmute(*vtable.add(CTX_RS_GET_VIEWPORTS));
+    let mut viewport_count = 1;
+    let mut viewport = Viewport::default();
+    get_viewports(ctx, &raw mut viewport_count, &raw mut viewport);
+    if viewport_count != 1 || viewport.x != 0.0 || viewport.y != 0.0
+        || viewport.width != WIDTH as f32 || viewport.height != HEIGHT as f32
+        || viewport.min_depth != 0.0 || viewport.max_depth != 1.0 {
+        return;
+    }
+    let get_cb: VsCbFn = std::mem::transmute(*vtable.add(CTX_VS_GET_CB));
+    let mut buffers = [std::ptr::null_mut(); 4];
+    get_cb(ctx, 0, 4, buffers.as_mut_ptr());
+    let buffers = buffers.map(OwnedRef);
+    if buffers[..if rigid { 3 } else { 4 }].iter().any(|buffer| buffer.0.is_null()) {
+        return;
+    }
+    if hash == ARM_VS && count == ARM_INDEX_COUNT {
+        let mut camera = std::ptr::null_mut();
+        get_cb(ctx, 1, 1, &raw mut camera);
+        state.viewmodel_cb = OwnedRef(camera);
+        let mut target = std::ptr::null_mut();
+        get_rt(ctx, 1, &raw mut target, std::ptr::null_mut());
+        state.viewmodel_target = OwnedRef(target);
+        state.viewmodel_frame = state.frame;
+    }
+    if !fan && (buffers[1].0 != state.viewmodel_cb.0 || rts[0] != state.viewmodel_target.0 ||
+        state.frame.wrapping_sub(state.viewmodel_frame) > 1) {
+        return;
+    }
+    if fan {
+        state.fan_candidates += 1;
+        // Treat multiple hits as ambiguous, including two instances sharing the
+        // same mesh. Discard this frame's output and break the pose chain.
+        if state.fan_candidates > 1 {
+            state.meshes.clear();
+            return;
+        }
+    }
+    let mut vb = std::ptr::null_mut();
+    let (mut stride, mut vertex_offset) = (0, 0);
+    let get_vb: GetVbFn = std::mem::transmute(*vtable.add(CTX_IA_GET_VB));
+    get_vb(ctx, 0, 1, &raw mut vb, &raw mut stride, &raw mut vertex_offset);
+    let vertices = OwnedRef(vb);
+    let mut ib = std::ptr::null_mut();
+    let (mut index_format, mut index_offset) = (0, 0);
+    let get_ib: unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut u32, *mut u32) =
+        std::mem::transmute(*vtable.add(80)); // IAGetIndexBuffer
+    get_ib(ctx, &raw mut ib, &raw mut index_format, &raw mut index_offset);
+    let indices = OwnedRef(ib);
+    if vb.is_null() || ib.is_null() {
+        return;
+    }
+    let key = MeshKey { vs: hash, vertices: vb as usize, indices: ib as usize,
+        stride, vertex_offset, index_offset, index_format, count, start, base };
+    if state.meshes.get(&key).is_some_and(|mesh| mesh.pose.frame == state.frame)
+        || (!state.meshes.contains_key(&key) && state.meshes.len() >= 32) {
+        return;
+    }
+    let Some(pose) = copy_pose(state, &buffers, rigid) else { return };
+    let previous = state.meshes.get(&key);
+    let matched = previous.is_some_and(|mesh| mesh.pose.frame.wrapping_add(1) == state.frame);
+    let source = if matched { &previous.unwrap().pose } else { &pose };
+    let id = previous.map_or(state.next_mesh_id, |mesh| mesh.id);
+    let mesh_id = id as f32 * if matched { 1.0 } else { -1.0 };
+    let info = [1.0 / WIDTH as f32, 1.0 / HEIGHT as f32, mesh_id, 0.0];
+    let replay_vs = if rigid { state.rigid_vs.0 } else { state.vs.0 };
+    replay(state, draw, count, start, base, &source.buffers, &info, &rts, dsv.0, vs.0, replay_vs);
+    state.draw_count += 1;
+    state.matched_count += u32::from(matched);
+    if previous.is_none() {
+        state.next_mesh_id += 1;
+        let label = if fan { "fan" } else { "viewmodel" };
+        log::info!("[{label}] id={id} shader={hash:016x} indices={count} start={start} base={base}");
+    }
+    state.meshes.insert(key, Mesh { _vertices: vertices, _indices: indices, id, pose });
+}
+
+unsafe fn replay(
+    state: &ReplayState, draw: IndexedDraw, count: u32, start: u32, base: i32,
+    previous: &[OwnedRef; 3], info: &[f32; 4], rts: &[*mut c_void; 8], dsv: *mut c_void,
+    vs: *mut c_void, replay_vs: *mut c_void,
+) {
+    let ctx = state.ctx.0;
+    let vtable = vt(ctx);
+    let ps = get_shader(ctx, CTX_PS_GET_SHADER);
+    let get_cb: VsCbFn = std::mem::transmute(*vtable.add(CTX_VS_GET_CB));
+    let get_ps_cb: PsCbFn = std::mem::transmute(*vtable.add(CTX_PS_GET_CB));
+    let mut saved_cb = [std::ptr::null_mut(); 4];
+    let mut saved_ps_cb = std::ptr::null_mut();
+    get_cb(ctx, 4, 4, saved_cb.as_mut_ptr());
+    get_ps_cb(ctx, 7, 1, &raw mut saved_ps_cb);
+    let _saved_refs = saved_cb.map(OwnedRef);
+    let _saved_ps_ref = OwnedRef(saved_ps_cb);
+    let get_ds: GetOmDsFn = std::mem::transmute(*vtable.add(CTX_OM_GET_DS));
+    let get_blend: GetOmBlendFn = std::mem::transmute(*vtable.add(CTX_OM_GET_BLEND));
+    let (mut ds, mut blend) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let (mut stencil, mut mask, mut factor) = (0, 0, [0.0; 4]);
+    get_ds(ctx, &raw mut ds, &raw mut stencil);
+    get_blend(ctx, &raw mut blend, factor.as_mut_ptr(), &raw mut mask);
+    let (_ds_ref, _blend_ref) = (OwnedRef(ds), OwnedRef(blend));
+    let set_rt: OmRtFn = std::mem::transmute(*vtable.add(CTX_OM_RT));
+    let set_ds: OmDsFn = std::mem::transmute(*vtable.add(CTX_OM_DS));
+    let set_blend: OmBlendFn = std::mem::transmute(*vtable.add(CTX_OM_BLEND));
+    let set_vs: SetShaderFn = std::mem::transmute(*vtable.add(CTX_VS_SHADER));
+    let set_ps: SetShaderFn = std::mem::transmute(*vtable.add(CTX_PS_SHADER));
+    let set_cb: VsCbFn = std::mem::transmute(*vtable.add(CTX_VS_CB));
+    let set_ps_cb: PsCbFn = std::mem::transmute(*vtable.add(CTX_PS_CB));
+    type Update = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *const c_void, *const c_void, u32, u32);
+    let update: Update = std::mem::transmute(*vtable.add(48));
+    update(ctx, state.info_cb.0, 0, std::ptr::null(), info.as_ptr().cast(), 0, 0);
+
+    DRAWING.store(true, Ordering::Relaxed);
+    if state.draw_count == 0 {
+        let clear_rt: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32) =
+            std::mem::transmute(*vtable.add(50));
+        let clear_depth: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
+            std::mem::transmute(*vtable.add(53));
+        clear_rt(ctx, state.rtv.0, [0.0f32; 4].as_ptr());
+        clear_depth(ctx, state.dsv.0, 1, 1.0, 0);
+    }
+    set_rt(ctx, 1, &state.rtv.0, state.dsv.0);
+    set_ds(ctx, std::ptr::null_mut(), 0); // Default D3D11 depth test and writes, no stencil.
+    set_blend(ctx, std::ptr::null_mut(), factor.as_ptr(), u32::MAX);
+    set_vs(ctx, replay_vs, std::ptr::null(), 0);
+    set_ps(ctx, state.ps.0, std::ptr::null(), 0);
+    let cb = [previous[0].0, previous[1].0, previous[2].0, state.info_cb.0];
+    set_cb(ctx, 4, 4, cb.as_ptr());
+    set_ps_cb(ctx, 7, 1, &state.info_cb.0);
+    draw(ctx, count, start, base);
+
+    set_ps_cb(ctx, 7, 1, &saved_ps_cb);
+    set_cb(ctx, 4, 4, saved_cb.as_ptr());
+    set_ps(ctx, ps.0, std::ptr::null(), 0);
+    set_vs(ctx, vs, std::ptr::null(), 0);
+    set_blend(ctx, blend, factor.as_ptr(), mask);
+    set_ds(ctx, ds, stencil);
+    set_rt(ctx, rts.len() as u32, rts.as_ptr(), dsv);
+    DRAWING.store(false, Ordering::Relaxed);
+}
+
+pub(super) unsafe fn save(ctx: *mut c_void, directory: &std::path::Path, stem: &str) -> Result<String, String> {
+    let slot = STATE.lock().unwrap();
+    let state = slot.as_ref().filter(|s| s.ctx.0 == ctx).ok_or("viewmodel replay unavailable")?;
+    let fan = fan_enabled();
+    let label = if fan { "fan" } else { "viewmodel" };
+    let file = directory.join(format!("{stem}-{label}.f32"));
+    let unique = !fan || state.fan_candidates == 1;
+    if unique && state.draw_count > 0 {
+        let data = static_capture::readback(state.dev.0, ctx, state.texture.0, &DESC)?;
+        std::fs::write(file, data).map_err(|err| err.to_string())?;
+    }
+    if fan {
+        Ok(format!(" fan_candidates={} fan_draws={} fan_matched_draws={}", state.fan_candidates,
+            if unique { state.draw_count } else { 0 }, if unique { state.matched_count } else { 0 }))
+    } else {
+        Ok(format!(" viewmodel_draws={} viewmodel_matched_draws={}", state.draw_count, state.matched_count))
+    }
+}

@@ -543,6 +543,11 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     pp_rtvs: *const *mut c_void,
     p_dsv: *mut c_void,
 ) {
+    if taa::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
+        let original: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
+        original(this, num_views, pp_rtvs, p_dsv);
+        return;
+    }
     let incoming = if num_views != 0 && !pp_rtvs.is_null() { *pp_rtvs } else { std::ptr::null_mut() };
     crate::taa::roof_trace::render_event(this, "om", incoming as usize);
     crate::taa::ui_boundary::before_om(this, incoming, p_dsv);
@@ -630,6 +635,11 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
         // Chaining always stores the previous slot value; null would mean the
         // slot was patched out from under us. Drop the call rather than jump nowhere.
         log::info!("omset_rt_cap: chain orig null, dropping call");
+        return;
+    }
+    if taa::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
+        let original: OmSetRtFn = std::mem::transmute(orig);
+        original(this, num_views, pp_rtvs, p_dsv);
         return;
     }
     clt!("enter OMSetRenderTargets(cap) this={:p} num={} dsv_in={:p}", this, num_views, p_dsv);
@@ -795,6 +805,11 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
     num_buffers: u32,
     pp_cbs: *const *mut c_void,
 ) {
+    if taa::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
+        let original: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
+        original(this, start_slot, num_buffers, pp_cbs);
+        return;
+    }
     crate::taa::ui_boundary::before_ps_constants(this, start_slot);
     crate::taa::roof_trace::render_event(this, "ps-cb", start_slot as usize);
     crate::depthsys::note(crate::depthsys::site::PS_CB, this);
@@ -1213,6 +1228,12 @@ pub(crate) unsafe extern "system" fn thunk_clear_dsv(
     depth: f32,
     stencil: u32,
 ) {
+    if taa::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
+        let original: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
+            std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
+        original(this, dsv, clear_flags, depth, stencil);
+        return;
+    }
     crate::depthsys::note(crate::depthsys::site::CLEAR_DSV, this);
     taa::note_clear_dsv(this, dsv);
     clt!("enter ClearDepthStencilView this={:p} dsv={:p} flags={clear_flags} depth={depth} stencil={stencil}",

@@ -140,7 +140,7 @@ unsafe extern "system" fn create_ps(
     hr
 }
 
-unsafe fn pixel_shader(ctx: *mut c_void) -> u64 {
+pub(super) unsafe fn pixel_shader(ctx: *mut c_void) -> u64 {
     let get: GetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_PS_GET_SHADER));
     let mut shader = std::ptr::null_mut();
     get(
@@ -154,6 +154,12 @@ unsafe fn pixel_shader(ctx: *mut c_void) -> u64 {
         .get()
         .and_then(|map| map.lock().ok()?.get(&(shader.0 as usize)).copied())
         .unwrap_or(0)
+}
+
+pub(super) fn pending_present(ctx: *mut c_void) -> Option<u32> {
+    let present = NEXT_PRESENT.load(Ordering::Relaxed);
+    (present != 0 && CONTEXT.load(Ordering::Relaxed) == ctx
+        && RESOLVED_PRESENT.load(Ordering::Relaxed) != present).then_some(present)
 }
 
 unsafe fn target(ctx: *mut c_void) -> Option<(OwnedRef, bool)> {

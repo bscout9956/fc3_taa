@@ -18,14 +18,25 @@ static DEPTH_PROBE: OnceLock<bool> = OnceLock::new();
 static MOTION_COMPARISON: OnceLock<bool> = OnceLock::new();
 static WEAPON_PROBE: OnceLock<bool> = OnceLock::new();
 static HUD_DOF_PROBE: OnceLock<bool> = OnceLock::new();
-static HUD_DOF_DIRS: OnceLock<[PathBuf; 2]> = OnceLock::new();
-static HUD_DOF_SEQUENCES: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+static MOTION_VECTOR_PROBE: OnceLock<bool> = OnceLock::new();
+static PROBE_DIRS: OnceLock<[PathBuf; 2]> = OnceLock::new();
+static PROBE_SEQUENCES: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 
 pub(super) fn completed_pairs() -> u32 {
-    if HUD_DOF_PROBE.get() == Some(&true) {
-        return hud_dof_index().map_or(0, |index| HUD_DOF_SEQUENCES[index].load(Ordering::Relaxed));
+    if let Some(index) = paired_probe_index() {
+        return PROBE_SEQUENCES[index].load(Ordering::Relaxed);
     }
     COMPARISON_SEQUENCE.load(Ordering::Relaxed)
+}
+
+fn paired_probe_index() -> Option<usize> {
+    if MOTION_VECTOR_PROBE.get() == Some(&true) {
+        Some(usize::from(!crate::cfg::motion_vector()))
+    } else if HUD_DOF_PROBE.get() == Some(&true) {
+        hud_dof_index()
+    } else {
+        None
+    }
 }
 
 fn hud_dof_index() -> Option<usize> {
@@ -152,7 +163,11 @@ pub(super) unsafe fn read_staging(
     if hr < 0 {
         return Err(format!("staging Map failed: {}", hr_name(hr)));
     }
-    let stride = d.width as usize * if d.format == depth_probe::FORMAT { 16 } else { 4 };
+    let stride = d.width as usize * match d.format {
+        depth_probe::FORMAT => 16,
+        9 | 10 => 8, // Paired scene trace can read RGBA16F render targets.
+        _ => 4,
+    };
     if mapped.data.is_null() || (mapped.row_pitch as usize) < stride {
         unmap(ctx, stage, 0);
         return Err("staging Map returned an invalid layout".into());
@@ -219,10 +234,11 @@ pub(super) fn begin_same_camera_motion_grid() -> Result<(), String> {
 pub(super) fn comparison_start(present: u32) -> Option<Comparison> {
     let dir = SECOND_TRIAL_DIR.get().map(PathBuf::as_path).or_else(comparison_directory)?;
     let hud_dof_probe = *HUD_DOF_PROBE.get_or_init(|| std::env::var("FC3_TAA_HUD_DOF_PROBE").as_deref() == Ok("1"));
-    let (dir, counter) = if hud_dof_probe {
-        let index = hud_dof_index()?;
-        let dirs = HUD_DOF_DIRS.get_or_init(|| [dir.join("on"), dir.join("off")]);
-        (dirs[index].as_path(), &HUD_DOF_SEQUENCES[index])
+    let motion_vector_probe = *MOTION_VECTOR_PROBE.get_or_init(|| std::env::var("FC3_TAA_MOTION_VECTOR_PROBE").as_deref() == Ok("1"));
+    let (dir, counter) = if hud_dof_probe || motion_vector_probe {
+        let index = paired_probe_index()?;
+        let dirs = PROBE_DIRS.get_or_init(|| [dir.join("on"), dir.join("off")]);
+        (dirs[index].as_path(), &PROBE_SEQUENCES[index])
     } else {
         (dir, &COMPARISON_SEQUENCE)
     };
@@ -231,7 +247,7 @@ pub(super) fn comparison_start(present: u32) -> Option<Comparison> {
         .get_or_init(|| std::env::var("FC3_TAA_DEPTH_PROBE").as_deref() == Ok("1"));
     let fixed_ab = fixed_grid::requested();
     let moving = motion_comparison();
-    let weapon_probe = *WEAPON_PROBE.get_or_init(|| std::env::var("FC3_TAA_WEAPON_PROBE").as_deref() == Ok("1"));
+    let weapon_probe = motion_vector_probe || *WEAPON_PROBE.get_or_init(|| std::env::var("FC3_TAA_WEAPON_PROBE").as_deref() == Ok("1"));
     let limit = if weapon_probe { WEAPON_SAMPLES } else if moving { MOTION_SAMPLES } else if fixed_ab { FIXED_AB_SAMPLES } else if depth_probe { PROBE_SAMPLES } else { SAMPLES };
     if sequence >= limit || (sequence == 0 && !dir.join("start").is_file()) {
         return None;
@@ -290,6 +306,11 @@ impl Comparison {
                 let suffix = if params.cyclic[2] > 0.5 { "motion-depth-weights" } else { "depth-uv-reason" };
                 std::fs::write(self.dir.join(format!("{stem}-{suffix}.f32")), values)
                     .map_err(|e| e.to_string())?;
+                if let Some(sight) = &probe.sight {
+                    let sight_values = readback(dev, ctx, sight.texture.0, &sight.desc)?;
+                    std::fs::write(self.dir.join(format!("{stem}-sight-resolved.f32")), sight_values)
+                        .map_err(|e| e.to_string())?;
+                }
                 format!(" bound_depth_srv={:#x} depth_threshold={}", probe.bound_srv, params.resolve[1])
             } else {
                 String::new()
@@ -335,6 +356,14 @@ impl Comparison {
                 camera && CAM_STALE.load(Ordering::Relaxed), params.jitter_cur, params.jitter_prev,
                 params.proj_cur, transpose_for_hlsl(params.inv_view_cur), params.motion_static, params.inv_res[3],
             );
+            let metadata = metadata.trim_end();
+            let viewmodel = if viewmodel_vectors::enabled() {
+                viewmodel_vectors::save(ctx, self.dir, &stem)?
+            } else {
+                String::new()
+            };
+            let metadata = format!("{metadata} motionvec={} motion_radius={}{viewmodel} sight_slices={:?}\n",
+                params.motion_vec[0], params.motion_vec[1], params.sight_slices);
             std::fs::write(self.dir.join(format!("{stem}.txt")), &metadata).map_err(|e| e.to_string())?;
             if self.report_progress {
                 std::fs::write(self.dir.join("progress"), (self.sequence + 1).to_string())

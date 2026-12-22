@@ -36,7 +36,8 @@ pub(super) fn record_pixel_shader(shader: usize, code: &[u8]) {
 }
 
 pub(crate) unsafe fn install_vertex_capture(device: *mut c_void) {
-    if !device.is_null() && directory().is_some_and(|dir| dir.join("trace-vertex").is_file()) {
+    if !device.is_null() && (directory().is_some_and(|dir| dir.join("trace-vertex").is_file())
+        || viewmodel_vectors::enabled()) {
         crate::hooks::hook_slot(
             "roof CreateVertexShader",
             device,
@@ -63,6 +64,8 @@ unsafe extern "system" fn create_vertex(
         && size <= 64 * 1024
     {
         let code = std::slice::from_raw_parts(code, size);
+        viewmodel_vectors::record_shader(*shader as usize, code);
+        sight_probe::record_vertex_shader(*shader as usize, code);
         if directory().is_some_and(|dir| dir.join("trace-vertex").is_file()) {
             let mut saved = VERTEX_SHADERS.get_or_init(Mutex::default).lock().unwrap();
             if saved.len() < 4096 {
@@ -100,7 +103,12 @@ unsafe extern "system" fn indexed(ctx: *mut c_void, count: u32, start: u32, base
     };
     let draw: unsafe extern "system" fn(*mut c_void, u32, u32, i32) = std::mem::transmute(original);
     render_event(ctx, "native-indexed-before", count as usize);
+    viewmodel_vectors::draw(ctx, draw, count, start, base);
+    let sight = sight_probe::before(ctx, count);
     draw(ctx, count, start, base);
+    if let Some(sight) = sight {
+        sight_probe::after(ctx, sight);
+    }
     render_event(ctx, "native-indexed-after", count as usize);
 }
 trace_draw!(instanced, INLINE_INSTANCED, "native-instanced", instances: u32, start: u32, first_instance: u32);

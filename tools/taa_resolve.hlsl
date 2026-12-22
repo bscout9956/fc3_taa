@@ -97,6 +97,8 @@ cbuffer TaaParams : register(b0)
     // Motion-vector stage. x = enable, y = search radius in pixels, z = depth cost
     // weight, w = colour cost weight. See docs/MOTION_VECTOR.md.
     float4 gMotionVec;
+    // Pre/post draw texture-array offsets for this frame and its three predecessors.
+    float4 gSightSlices;
 };
 
 Texture2D gCurTex : register(t0);
@@ -125,6 +127,24 @@ Texture2D gPreviousPhase0 : register(t9);
 Texture2D gPreviousPhase1 : register(t10);
 Texture2D gPreviousPhase2 : register(t11);
 Texture2D gPreviousPhase3 : register(t12);
+
+#if defined(SIGHT_PROBE)
+Texture2DArray<float4> gSightContribution : register(t13);
+#endif
+
+bool SightAt(int2 pixel, uint age)
+{
+#if defined(SIGHT_PROBE)
+    int slice = int(gSightSlices[age]);
+    if (slice >= 0)
+    {
+        float3 before = gSightContribution.Load(int4(pixel, slice, 0)).rgb;
+        float3 after = gSightContribution.Load(int4(pixel, slice + 1, 0)).rgb;
+        return all(isfinite(before)) && all(isfinite(after)) && any(abs(after - before) > 0.0001);
+    }
+#endif
+    return false;
+}
 #endif
 
 // Point: current frame, depth, and the 3x3 neighbourhood gather.
@@ -412,7 +432,7 @@ float3 LinearToSdr(float3 rgb)
 // the sample onto where the surface actually was, which is what lets a moving
 // object contribute history instead of being rejected at every tap.
 void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stationary,
-                      int2 outputPixel, float4 world, float3 curLin, float2 motionPx,
+                      uint age, int2 outputPixel, float4 world, float3 curLin, float2 motionPx,
                       float motionScale, inout float3 sum,
                       inout float weight, inout float rejected, inout uint historyMask)
 {
@@ -445,6 +465,12 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
                 if (!masked && oldDepth < 1.0 && distance > 0.0 &&
                     abs(distance - clip.w) <= max(0.025, 0.02 * clip.w))
                 {
+                    if (SightAt(pixel, age))
+                    {
+                        historyMask |= 1024u;
+                        rejected += tap;
+                        continue;
+                    }
                     // Color confidence: stale color under valid depth (weapon poses,
                     // lighting changes) disagrees with the current sample and loses
                     // weight; agreeing taps keep full weight.
@@ -472,8 +498,8 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
 // misses everything there, so the slot's colour is the same sky. A tap that lands on
 // geometry is history belonging to something that moved out from behind this ray --
 // gSky.x > 0.5 accepts those taps as well (smearing risk accepted, runtime toggle).
-void SkyTap(Texture2D color, Texture2D depths, float4x4 vp, float2 uv,
-            inout float3 sum, inout float weight)
+void SkyTap(Texture2D color, Texture2D depths, float4x4 vp, float2 uv, uint age,
+            inout float3 sum, inout float weight, inout uint historyMask)
 {
     float jxNdc = gJitterCur.x * gInvRes.x * 2.0;
     float jyNdc = gJitterCur.y * gInvRes.y * 2.0;
@@ -494,6 +520,11 @@ void SkyTap(Texture2D color, Texture2D depths, float4x4 vp, float2 uv,
         return;
     if (gSky.x > 0.5 || depths.Load(int3(px, 0)).r < 1.0)
     {
+        if (SightAt(px, age))
+        {
+            historyMask |= 1024u;
+            return;
+        }
         sum += SdrToLinear(color.Load(int3(px, 0)).rgb);
         weight += 1.0;
     }
@@ -532,17 +563,23 @@ float MotionCost(float3 candLin, float distCand, float distCur, float3 curLin)
     return relDepth * gMotionVec.z + max(max(diff.r, diff.g), diff.b) * gMotionVec.w;
 }
 
+bool MotionDepthMatches(float depth, float expected, out float distance)
+{
+    distance = gProjCur.w / (depth + gProjCur.z);
+    return depth < 1.0 && !IsMaskedForeground(depth) && distance > 0.0 &&
+        abs(distance - expected) <= max(0.025, 0.02 * expected);
+}
+
 // Search a (2r+1)^2 window of one history frame centred on `centerPx` (texel-center
 // coordinates) and return the winning offset from that centre, in pixels. The
 // centre is itself a candidate, so a pixel whose direct tap already matches best
 // returns zero rather than a noise-driven offset.
-float2 SearchMotion(float2 centerPx, float distCur, float3 curLin,
-                    Texture2D color, Texture2D depths, float radius)
+float2 SearchMotion(float2 centerPx, int2 base, float expectedDepth, float3 curLin,
+                    Texture2D color, Texture2D depths, float radius, float directCost)
 {
     float2 size = rcp(gInvRes.xy);
-    int2 base = int2(floor(centerPx));
     int rad = int(radius);
-    float best = 1e20;
+    float best = min(directCost - 0.02, 0.075);
     float2 bestOff = float2(0.0, 0.0);
     for (int dy = -rad; dy <= rad; ++dy)
     {
@@ -553,21 +590,18 @@ float2 SearchMotion(float2 centerPx, float distCur, float3 curLin,
             {
                 continue;
             }
-            float d = depths.Load(int3(px, 0)).r;
-            if (d >= 1.0)
+            float distance;
+            if (!MotionDepthMatches(depths.Load(int3(px, 0)).r, expectedDepth, distance))
             {
-                continue; // history is sky here: no surface to match against
+                continue;
             }
-            // The same depth -> view-distance recovery IsMaskedForeground uses.
-            // The jitter patch edits the projection's x/y rows only, so z and w --
-            // and therefore this mapping -- are identical across the ring.
-            float dist = gProjCur.w / (d + gProjCur.z);
             float3 cand = SdrToLinear(color.Load(int3(px, 0)).rgb);
-            float cost = MotionCost(cand, dist, distCur, curLin);
+            float2 offset = float2(px) - centerPx;
+            float cost = MotionCost(cand, distance, expectedDepth, curLin) + 0.004 * length(offset);
             if (cost < best)
             {
                 best = cost;
-                bestOff = (float2(px) + 0.5) - centerPx;
+                bestOff = offset;
             }
         }
     }
@@ -575,11 +609,11 @@ float2 SearchMotion(float2 centerPx, float distCur, float3 curLin,
 }
 
 // Object motion for the pixel at world position `world`, in pixels relative to
-// where the camera-only reprojection of ring slot 0 puts it. Zero whenever that
-// reprojection already lands on geometry at a matching depth -- the common case,
-// and the reason the search only runs where the direct tap would be rejected.
-float2 ObjectMotion(float4 world, float distCur, float3 curLin)
+// where the camera-only reprojection of ring slot 0 puts it. Keep the direct
+// sample if depth and color both agree, or the search finds no reliable match.
+float2 ObjectMotion(float4 world, float3 curLin, out bool searched)
 {
+    searched = false;
     if (gMotionVec.x < 0.5)
     {
         return float2(0.0, 0.0);
@@ -596,21 +630,24 @@ float2 ObjectMotion(float4 world, float distCur, float3 curLin)
         return float2(0.0, 0.0);
     }
     float2 centerPx = uv * size - 0.5;
-    int2 px = int2(floor(centerPx));
+    int2 px = int2(floor(centerPx + 0.5));
     if (any(px < 0) || any(px >= int2(size + 0.5)))
     {
         return float2(0.0, 0.0);
     }
-    float d0 = gDepthRing0.Load(int3(px, 0)).r;
-    if (d0 < 1.0)
+    float directCost = 1e20;
+    float directDepth;
+    if (MotionDepthMatches(gDepthRing0.Load(int3(px, 0)).r, clip.w, directDepth))
     {
-        float dist0 = gProjCur.w / (d0 + gProjCur.z);
-        if (abs(dist0 - distCur) <= max(0.025, 0.02 * distCur))
+        float3 direct = SdrToLinear(gRing0.Load(int3(px, 0)).rgb);
+        directCost = MotionCost(direct, directDepth, clip.w, curLin);
+        if (directCost <= 0.055)
         {
-            return float2(0.0, 0.0); // direct tap already lands on matching geometry
+            return float2(0.0, 0.0);
         }
     }
-    return SearchMotion(centerPx, distCur, curLin, gRing0, gDepthRing0, gMotionVec.y);
+    searched = true;
+    return SearchMotion(centerPx, px, clip.w, curLin, gRing0, gDepthRing0, gMotionVec.y, directCost);
 }
 
 float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, out uint historyMask)
@@ -618,6 +655,11 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
     weights = 0.0;
     historyMask = 0;
     int2 pixel = int2(i.pos.xy);
+    if (SightAt(pixel, 0))
+    {
+        historyMask = 512u;
+        return cur;
+    }
     if (IsMaskedForeground(depth))
     {
         historyMask = 16;
@@ -630,6 +672,7 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
             (IsMaskedForeground(gDepthRing0.Load(texel).r) ||
              IsMaskedForeground(gDepthRing1.Load(texel).r) ||
              IsMaskedForeground(gDepthRing2.Load(texel).r));
+        bool sightHistory = SightAt(pixel, 1) || SightAt(pixel, 2) || SightAt(pixel, 3);
         float3 a = gRing0.Load(texel).rgb;
         float3 b = gRing1.Load(texel).rgb;
         float3 c = gRing2.Load(texel).rgb;
@@ -649,7 +692,7 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         float3 older1 = gPreviousPhase1.Load(texel).rgb;
         float3 older2 = gPreviousPhase2.Load(texel).rgb;
         float3 older3 = gPreviousPhase3.Load(texel).rgb;
-        if (!maskedHistory && all(abs(cur.rgb - older0) <= tolerance) &&
+        if (!maskedHistory && !sightHistory && all(abs(cur.rgb - older0) <= tolerance) &&
             all(abs(a - older1) <= tolerance) && all(abs(b - older2) <= tolerance) &&
             all(abs(c - older3) <= tolerance))
         {
@@ -667,11 +710,11 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         // sky instead; with none of them landing on sky the average falls back to cur.
         float3 skySum = curLin;
         float skyWeight = 1.0;
-        SkyTap(gRing0, gDepthRing0, gViewProjM2[0], i.uv, skySum, skyWeight);
-        SkyTap(gRing1, gDepthRing1, gViewProjM2[1], i.uv, skySum, skyWeight);
-        SkyTap(gRing2, gDepthRing2, gViewProjM2[2], i.uv, skySum, skyWeight);
+        SkyTap(gRing0, gDepthRing0, gViewProjM2[0], i.uv, 1, skySum, skyWeight, historyMask);
+        SkyTap(gRing1, gDepthRing1, gViewProjM2[1], i.uv, 2, skySum, skyWeight, historyMask);
+        SkyTap(gRing2, gDepthRing2, gViewProjM2[2], i.uv, 3, skySum, skyWeight, historyMask);
         weights.x = skyWeight - 1.0;
-        historyMask = skyWeight > 1.0 ? 1u : 0u;
+        historyMask |= skyWeight > 1.0 ? 1u : 0u;
         return float4(saturate(LinearToSdr(skySum / skyWeight)), cur.a);
     }
     float2 screenJitter = float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
@@ -685,14 +728,17 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
     // Estimated once against the most recent history frame, then scaled by each
     // slot's frame gap. Zero when the stage is off or the direct tap already
     // matches, so an unchanged scene pays one depth load and no search.
-    float2 motionPx = ObjectMotion(world, gProjCur.w / (depth + gProjCur.z), curLin);
-    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, pixel, world, curLin, motionPx, 1.0, sum, weight, rejected, historyMask);
+    bool searched;
+    float2 motionPx = ObjectMotion(world, curLin, searched);
+    historyMask |= searched ? 128u : 0u;
+    historyMask |= any(motionPx != 0.0) ? 256u : 0u;
+    AddMotionHistory(gRing0, gDepthRing0, gViewProjM2[0], gMotionStatic.x > 0.5, 1, pixel, world, curLin, motionPx, 1.0, sum, weight, rejected, historyMask);
     historyMask |= weight > 1.0 ? 1 : 0;
     float lastWeight = weight;
-    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, pixel, world, curLin, motionPx, 2.0, sum, weight, rejected, historyMask);
+    AddMotionHistory(gRing1, gDepthRing1, gViewProjM2[1], gMotionStatic.y > 0.5, 2, pixel, world, curLin, motionPx, 2.0, sum, weight, rejected, historyMask);
     historyMask |= weight > lastWeight ? 2 : 0;
     lastWeight = weight;
-    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, pixel, world, curLin, motionPx, 3.0, sum, weight, rejected, historyMask);
+    AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, 3, pixel, world, curLin, motionPx, 3.0, sum, weight, rejected, historyMask);
     historyMask |= weight > lastWeight ? 4 : 0;
     weights = float2(weight - 1.0, rejected);
     return weight > 1.0 ? float4(saturate(LinearToSdr(sum / weight)), cur.a) : cur;
@@ -732,8 +778,8 @@ float4 MainPS(VSOut i) : SV_Target
             if (all(isfinite(mvView)) && mvView.z < 0.0)
             {
                 float4 mvWorld = mul(gInvViewCur, float4(mvView, 1.0));
-                float2 mv = ObjectMotion(mvWorld, gProjCur.w / (depth + gProjCur.z),
-                                         SdrToLinear(cur.rgb));
+                bool searched;
+                float2 mv = ObjectMotion(mvWorld, SdrToLinear(cur.rgb), searched);
                 float rad = max(gMotionVec.y, 1.0);
                 return float4(saturate(0.5 + mv.x / (2.0 * rad)),
                               saturate(0.5 - mv.y / (2.0 * rad)),
