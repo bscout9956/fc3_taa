@@ -127,6 +127,7 @@ unsafe extern "system" fn create_ps(
     let hr = f(dev, code, len, linkage.cast(), out);
     if hr >= 0 && !out.is_null() && !(*out).is_null() && !code.is_null() {
         let code = std::slice::from_raw_parts(code, len);
+        super::roof_trace::record_pixel_shader(*out as usize, code);
         let hash = code.iter().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
         });

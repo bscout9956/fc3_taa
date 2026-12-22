@@ -1,6 +1,6 @@
 //! Opt-in, four-frame trace of one small color crop and outgoing depth targets.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 static DIRECTORY: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -8,6 +8,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static TRACE: Mutex<Option<Trace>> = Mutex::new(None);
 static COMPLETED: AtomicBool = AtomicBool::new(false);
 static VERTEX_SHADERS: OnceLock<Mutex<HashMap<usize, Vec<u8>>>> = OnceLock::new();
+static PIXEL_SHADERS: OnceLock<Mutex<HashMap<usize, Vec<u8>>>> = OnceLock::new();
+static GEOMETRY_TRACE: OnceLock<bool> = OnceLock::new();
 static ORIG_CREATE_VERTEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static INLINE_DRAW: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static INLINE_INDEXED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -20,9 +22,21 @@ fn directory() -> Option<&'static std::path::Path> {
         .as_deref()
 }
 
+fn geometry_enabled() -> bool {
+    *GEOMETRY_TRACE.get_or_init(|| directory().is_some_and(|dir| dir.join("trace-geometry").is_file()))
+}
+
+pub(super) fn record_pixel_shader(shader: usize, code: &[u8]) {
+    if geometry_enabled() && code.len() <= 64 * 1024 {
+        let mut shaders = PIXEL_SHADERS.get_or_init(Mutex::default).lock().unwrap();
+        if shaders.len() < 4096 {
+            shaders.insert(shader, code.to_vec());
+        }
+    }
+}
+
 pub(crate) unsafe fn install_vertex_capture(device: *mut c_void) {
-    let Some(dir) = directory() else { return };
-    if dir.join("trace-vertex").is_file() && !device.is_null() {
+    if !device.is_null() && directory().is_some_and(|dir| dir.join("trace-vertex").is_file()) {
         crate::hooks::hook_slot(
             "roof CreateVertexShader",
             device,
@@ -48,15 +62,12 @@ unsafe extern "system" fn create_vertex(
         && !code.is_null()
         && size <= 64 * 1024
     {
-        let mut saved = VERTEX_SHADERS
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .unwrap();
-        if saved.len() < 4096 {
-            saved.insert(
-                *shader as usize,
-                std::slice::from_raw_parts(code, size).to_vec(),
-            );
+        let code = std::slice::from_raw_parts(code, size);
+        if directory().is_some_and(|dir| dir.join("trace-vertex").is_file()) {
+            let mut saved = VERTEX_SHADERS.get_or_init(Mutex::default).lock().unwrap();
+            if saved.len() < 4096 {
+                saved.insert(*shader as usize, code.to_vec());
+            }
         }
     }
     result
@@ -81,13 +92,37 @@ macro_rules! trace_draw {
 }
 
 trace_draw!(draw, INLINE_DRAW, "native-draw", start: u32);
-trace_draw!(indexed, INLINE_INDEXED, "native-indexed", start: u32, base: i32);
+unsafe extern "system" fn indexed(ctx: *mut c_void, count: u32, start: u32, base: i32) {
+    let original = loop {
+        let address = INLINE_INDEXED.load(Ordering::Acquire);
+        if !address.is_null() { break address; }
+        std::hint::spin_loop();
+    };
+    let draw: unsafe extern "system" fn(*mut c_void, u32, u32, i32) = std::mem::transmute(original);
+    render_event(ctx, "native-indexed-before", count as usize);
+    draw(ctx, count, start, base);
+    render_event(ctx, "native-indexed-after", count as usize);
+}
 trace_draw!(instanced, INLINE_INSTANCED, "native-instanced", instances: u32, start: u32, first_instance: u32);
 trace_draw!(indexed_instanced, INLINE_INDEXED_INSTANCED, "native-indexed-instanced", instances: u32, start: u32, base: i32, first_instance: u32);
 
+pub(super) unsafe fn install_indexed_draw(ctx: *mut c_void) {
+    install_draw(ctx, 12, "DrawIndexed", indexed as *mut c_void, &INLINE_INDEXED);
+}
+
+unsafe fn install_draw(ctx: *mut c_void, slot: usize, label: &str, hook: *mut c_void, original: &AtomicPtr<c_void>) {
+    let entry = *vt(ctx).add(slot);
+    if original.load(Ordering::Relaxed).is_null() && crate::region_readable(entry as usize, 5) {
+        let trampoline = crate::dxgi_patch::patch_export("roof trace", label, entry, hook);
+        if !trampoline.is_null() {
+            original.store(trampoline, Ordering::Release);
+        }
+    }
+}
+
 unsafe fn trace_native_draws(ctx: *mut c_void) {
+    install_indexed_draw(ctx);
     for (slot, label, thunk, original) in [
-        (12, "DrawIndexed", indexed as *mut c_void, &INLINE_INDEXED),
         (13, "Draw", draw as *mut c_void, &INLINE_DRAW),
         (
             20,
@@ -102,13 +137,7 @@ unsafe fn trace_native_draws(ctx: *mut c_void) {
             &INLINE_INSTANCED,
         ),
     ] {
-        let entry = *vt(ctx).add(slot);
-        if original.load(Ordering::Relaxed).is_null() && crate::region_readable(entry as usize, 5) {
-            let trampoline = crate::dxgi_patch::patch_export("roof trace", label, entry, thunk);
-            if !trampoline.is_null() {
-                original.store(trampoline, Ordering::Release);
-            }
-        }
+        install_draw(ctx, slot, label, thunk, original);
     }
 }
 
@@ -146,6 +175,15 @@ struct Trace {
     frame: u32,
     depth_images: usize,
     inputs: Vec<DrawInputs>,
+    geometry: Option<GeometryTrace>,
+}
+
+struct GeometryTrace {
+    width: u32,
+    height: u32,
+    draw_counts: HashSet<usize>,
+    seen_passes: HashSet<(usize, [usize; 8], usize)>,
+    paired_from_event: Option<usize>,
 }
 
 struct DrawInputs {
@@ -261,7 +299,7 @@ pub(crate) fn camera_patch(resource: usize, map_kind: u32) {
     }
 }
 
-unsafe fn resource(view: *mut c_void) -> OwnedRef {
+pub(super) unsafe fn resource(view: *mut c_void) -> OwnedRef {
     if view.is_null() {
         return OwnedRef(view);
     }
@@ -270,6 +308,60 @@ unsafe fn resource(view: *mut c_void) -> OwnedRef {
     let mut value = std::ptr::null_mut();
     get(view, &raw mut value);
     OwnedRef(value)
+}
+
+pub(super) unsafe fn describe_texture(texture: *mut c_void) -> Option<Tex2DDesc> {
+    let texture = OwnedRef(qi(texture, &IID_ID3D11_TEXTURE2D));
+    if texture.0.is_null() {
+        return None;
+    }
+    let get: TexGetDescFn = std::mem::transmute(*vt(texture.0).add(TEX_GET_DESC));
+    let mut desc = Tex2DDesc::default();
+    get(texture.0, &raw mut desc);
+    Some(desc)
+}
+
+unsafe fn describe_views(views: &[OwnedRef]) -> String {
+    views.iter().enumerate().filter_map(|(index, view)| {
+        let texture = resource(view.0);
+        let desc = describe_texture(texture.0)?;
+        Some(format!("{index}:{:p}/{}x{}/fmt{}/{}s",
+            texture.0, desc.width, desc.height, desc.format, desc.sample_count))
+    }).collect::<Vec<_>>().join(",")
+}
+
+unsafe fn geometry_pass(
+    trace: &mut GeometryTrace,
+    ctx: *mut c_void,
+    targets: &[OwnedRef; 8],
+    depth: *mut c_void,
+    vs: *mut c_void,
+) -> Option<String> {
+    let get_ps: GetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_PS_GET_SHADER));
+    let mut ps = std::ptr::null_mut();
+    get_ps(ctx, &raw mut ps, std::ptr::null_mut(), std::ptr::null_mut());
+    let ps = OwnedRef(ps);
+    let targets_key = std::array::from_fn(|index| targets[index].0 as usize);
+    if !trace.seen_passes.insert((ps.0 as usize, targets_key, depth as usize)) {
+        return trace.paired_from_event.map(|_| format!("ps={:p}", ps.0));
+    }
+    let get_srv: PsSrvFn = std::mem::transmute(*vt(ctx).add(CTX_PS_GET_SRV));
+    let mut srvs = [std::ptr::null_mut(); 128];
+    get_srv(ctx, 0, srvs.len() as u32, srvs.as_mut_ptr());
+    let srvs = srvs.map(OwnedRef);
+    if let Some(dir) = directory() {
+        for (stage, shader, cache) in [("ps", ps.0, &PIXEL_SHADERS), ("vs", vs, &VERTEX_SHADERS)] {
+            if let Some(cache) = cache.get() {
+                let path = dir.join(format!("{stage}-{shader:p}.dxbc"));
+                if !path.is_file() {
+                    if let Some(code) = cache.lock().unwrap().get(&(shader as usize)) {
+                        let _ = std::fs::write(path, code);
+                    }
+                }
+            }
+        }
+    }
+    Some(format!("ps={:p} rtvs={} ps_srvs={}", ps.0, describe_views(targets), describe_views(&srvs)))
 }
 
 unsafe fn snapshot(
@@ -285,7 +377,8 @@ unsafe fn snapshot(
     let get: TexGetDescFn = std::mem::transmute(*vt(texture.0).add(TEX_GET_DESC));
     let mut desc = Tex2DDesc::default();
     get(texture.0, &raw mut desc);
-    if (desc.width, desc.height, desc.sample_count, desc.array_size) != (1280, 720, 1, 1) {
+    let (width, height) = trace.geometry.as_ref().map_or((1280, 720), |g| (g.width, g.height));
+    if (desc.width, desc.height, desc.sample_count, desc.array_size) != (width, height, 1, 1) {
         return Some(desc.format);
     }
     let format = desc.format;
@@ -293,7 +386,9 @@ unsafe fn snapshot(
         trace.depth_images < 12 && matches!(format, 39 | 40 | 41 | 44 | 45 | 46)
     } else {
         trace.images.len() < 1050
-            && matches!(format, 24 | 26 | 27 | 28 | 29 | 87 | 88 | 90 | 91 | 93)
+            && (matches!(format, 24 | 26 | 27 | 28 | 29 | 87 | 88 | 90 | 91 | 93)
+                || trace.geometry.as_ref().is_some_and(|g| g.paired_from_event.is_some())
+                    && matches!(format, 9 | 10))
     };
     if !allowed {
         return Some(format);
@@ -369,7 +464,10 @@ pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
     }
     let mut guard = TRACE.lock().unwrap();
     let Some(trace) = guard.as_mut() else { return };
-    if trace.events.len() >= 3500 {
+    if trace.events.len() >= if trace.geometry.is_some() { 16000 } else { 3500 } {
+        return;
+    }
+    if trace.geometry.is_some() && !kind.starts_with("native-") && kind != "command-list" {
         return;
     }
     let index = trace.events.len();
@@ -382,15 +480,23 @@ pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
     type GetTargets =
         unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void);
     let get_rt: GetTargets = std::mem::transmute(*vt(ctx).add(CTX_OM_GET_RT));
-    let mut rtv = std::ptr::null_mut();
+    let mut rtvs = [std::ptr::null_mut(); 8];
     let mut dsv = std::ptr::null_mut();
-    get_rt(ctx, 1, &raw mut rtv, &raw mut dsv);
-    let rtv = OwnedRef(rtv);
+    let num_rtvs = if trace.geometry.is_some() { 8 } else { 1 };
+    get_rt(ctx, num_rtvs, rtvs.as_mut_ptr(), &raw mut dsv);
+    let rtvs = rtvs.map(OwnedRef);
     let dsv = OwnedRef(dsv);
-    let color = resource(rtv.0);
+    let color = resource(rtvs[0].0);
     let depth = resource(dsv.0);
     let native = !INLINE_INDEXED.load(Ordering::Relaxed).is_null();
-    let format = if color.0.is_null() || (native && kind == "ps-cb") {
+    let skip_snapshot = trace.geometry.as_ref().is_some_and(|g| {
+        if let Some(start) = g.paired_from_event {
+            index < start || !(kind.ends_with("-before") || kind.ends_with("-after"))
+        } else {
+            !kind.ends_with("-after") || !g.draw_counts.is_empty()
+        }
+    });
+    let format = if color.0.is_null() || (native && kind == "ps-cb") || skip_snapshot {
         None
     } else {
         snapshot(trace, color.0, index, false)
@@ -413,9 +519,16 @@ pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
     let mut buffers = [std::ptr::null_mut(); 8];
     get_cb(ctx, 0, 8, buffers.as_mut_ptr());
     let buffers = buffers.map(OwnedRef);
-    if detail == 480 && kind == "native-indexed-before" && !dsv.0.is_null() {
+    let capture_inputs = trace.geometry.as_ref().map_or(
+        detail == 480 && kind == "native-indexed-before",
+        |g| kind.ends_with("-before") && g.draw_counts.contains(&detail),
+    );
+    if capture_inputs && !dsv.0.is_null() {
         vertex_inputs(trace, index, shader.0, &buffers);
     }
+    let pass = trace.geometry.as_mut().filter(|_| kind.ends_with("-before"))
+        .and_then(|geometry| geometry_pass(geometry, ctx, &rtvs, depth.0, shader.0))
+        .map_or(String::new(), |pass| format!(" {pass}"));
     let bound = buffers
         .iter()
         .enumerate()
@@ -433,7 +546,7 @@ pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
         })
         .collect::<Vec<_>>()
         .join(",");
-    trace.events.push(format!("{index} {kind} detail={detail:x} ctx={ctx:p} color={:p} format={format:?} dsv={:p} depth={:p} depth_format={depth_format:?} vs={:p} vs_cb={bound}", color.0, dsv.0, depth.0, shader.0));
+    trace.events.push(format!("{index} {kind} detail={detail:x} ctx={ctx:p} color={:p} format={format:?} dsv={:p} depth={:p} depth_format={depth_format:?} vs={:p} vs_cb={bound}{pass}", color.0, dsv.0, depth.0, shader.0));
 }
 
 pub(super) unsafe fn on_present(swapchain: *mut c_void) {
@@ -500,10 +613,12 @@ pub(super) unsafe fn on_present(swapchain: *mut c_void) {
     let [left, top, right, bottom] = crop.as_slice() else {
         return;
     };
+    let geometry = geometry_enabled();
+    let (width, height) = if geometry { (2560, 1440) } else { (1280, 720) };
     if left >= right
         || top >= bottom
-        || *right > 1280
-        || *bottom > 720
+        || *right > width
+        || *bottom > height
         || right - left > 160
         || bottom - top > 160
     {
@@ -513,7 +628,7 @@ pub(super) unsafe fn on_present(swapchain: *mut c_void) {
     if ctx.is_null() || device.is_null() {
         return;
     }
-    if dir.join("trace-native").is_file() {
+    if geometry || dir.join("trace-native").is_file() {
         trace_native_draws(ctx);
     }
     *guard = Some(Trace {
@@ -533,6 +648,15 @@ pub(super) unsafe fn on_present(swapchain: *mut c_void) {
         frame: upcoming_frame(),
         depth_images: 0,
         inputs: Vec::new(),
+        geometry: geometry.then(|| GeometryTrace {
+            width,
+            height,
+            draw_counts: std::fs::read_to_string(dir.join("trace-geometry")).unwrap_or_default()
+                .split_whitespace().filter_map(|value| value.parse().ok()).collect(),
+            seen_passes: HashSet::new(),
+            paired_from_event: std::fs::read_to_string(dir.join("trace-start-event"))
+                .ok().and_then(|text| text.trim().parse().ok()),
+        }),
     });
     ACTIVE.store(true, Ordering::Relaxed);
 }
