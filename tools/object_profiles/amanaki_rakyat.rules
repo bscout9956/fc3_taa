@@ -1,0 +1,48 @@
+# Amanaki villager variants at traced mesh LODs (2560x1440 captures).
+# vertex-hash        layout   count  start  base  identity
+e8d9d3694e695620     skinned  2649   6840   0     bone-cb
+e8d9d3694e695620     skinned  5664   1176   0     bone-cb
+e8d9d3694e695620     skinned  8670   1362   0     bone-cb
+e8d9d3694e695620     skinned  1530   10032  0     bone-cb
+e8d9d3694e695620     skinned  3948   2220   0     bone-cb
+# Additional body parts from the green-shirted villager trace.
+e8d9d3694e695620     skinned  7863   2316   0     bone-cb
+e8d9d3694e695620     skinned  1104   10179  0     bone-cb
+e8d9d3694e695620     skinned  5112   1068   0     bone-cb
+# These draws omit the object-position offset, observed to be zero here.
+d891ad7e48b5bad9     skinned  4125   0      0     bone-cb
+d891ad7e48b5bad9     skinned  1314   0      0     bone-cb
+d891ad7e48b5bad9     skinned  2088   132    0     bone-cb
+d891ad7e48b5bad9     skinned  1506   0      0     bone-cb
+d891ad7e48b5bad9     skinned  3660   0      0     bone-cb
+d891ad7e48b5bad9     skinned  1128   0      0     bone-cb
+d891ad7e48b5bad9     skinned  936    132    0     bone-cb
+d891ad7e48b5bad9     skinned  2316   0      0     bone-cb
+d891ad7e48b5bad9     skinned  816    0      0     bone-cb
+# Yellow-shirted walker. The cloth and skin parts share the same pose layouts.
+d891ad7e48b5bad9     skinned  564    0      0     bone-cb
+d891ad7e48b5bad9     skinned  1860   564    0     bone-cb
+d891ad7e48b5bad9     skinned  2082   0      0     bone-cb
+770c83a8fe827e31     skinned  2439   2424   0     bone-cb
+770c83a8fe827e31     skinned  5508   0      0     bone-cb
+770c83a8fe827e31     skinned  216    5508   0     bone-cb
+# Gray T-shirt at the distant mesh LOD. Shirt and exposed arm draws.
+d891ad7e48b5bad9     skinned  702    0      0     bone-cb
+770c83a8fe827e31     skinned  2358   702    0     bone-cb
+770c83a8fe827e31     skinned  90     3060   0     bone-cb
+# Distant head, face details, trousers, and shoes.
+770c83a8fe827e31     skinned  2022   0      0     bone-cb
+770c83a8fe827e31     skinned  66     2022   0     bone-cb
+770c83a8fe827e31     skinned  60     0      0     bone-cb
+d891ad7e48b5bad9     skinned  786    0      0     bone-cb
+d891ad7e48b5bad9     skinned  708    0      0     bone-cb
+# Gray T-shirt close up. These ranges replace the distant shirt and arms.
+d891ad7e48b5bad9     skinned  2466   0      0     bone-cb
+e8d9d3694e695620     skinned  6288   2466   0     bone-cb
+# Close head, face details, and trousers.
+e8d9d3694e695620     skinned  1128   0      0     bone-cb
+e8d9d3694e695620     skinned  6522   1128   0     bone-cb
+e8d9d3694e695620     skinned  252    7650   0     bone-cb
+d891ad7e48b5bad9     skinned  3360   0      0     bone-cb
+d891ad7e48b5bad9     skinned  2604   0      0     bone-cb
+e8d9d3694e695620     skinned  2328   0      0     bone-cb

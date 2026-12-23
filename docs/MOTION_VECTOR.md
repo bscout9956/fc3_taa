@@ -415,3 +415,127 @@ the measurements, and `source-frames.zip` with the three lossless raw streams.
 The side-by-side clip uses the same shadow lift on both sides. Extract the
 archive in that directory, then regenerate with
 `evidence/fc3_rigid_prop_1440/review_live_fan.py evidence/fc3_rigid_prop_1440/live-resolve`.
+
+### Reusing native vectors for world objects
+
+`-FanResolve` uses the built-in Amanaki rule. To enable a custom profile, use
+`-ObjectVectorRules <file>` with one traced draw per line. Both switches are
+opt-in and select adaptive Motion Grid with the weapon mask on. If the mask is
+turned off during play, the native object resolve falls back to normal Motion
+Grid.
+
+```text
+# vertex-hash        layout   index-count start-index base-vertex instance-source
+a38f7cd233bce12b     skinned  756         0           0           single
+```
+
+Use the hexadecimal FNV-1a vertex shader hash and the exact parameters of the
+indexed draw. `rigid` uses the object and camera constants. `skinned` also uses
+the current and previous three-weight bone palettes. Both layouts require the
+traced packed vertex data, projection conventions, and full-size slot-0 world
+G-buffer pass at 2560×1440. Position paths that add wind, morph targets, or other
+deformation need their own replay support.
+
+Use `single` for a draw known to occur only once per frame. For shared geometry,
+use `object-cb` or, on skinned draws, `bone-cb` after verifying that the chosen
+constant buffer is stable across frames and distinct per object. Geometry and
+buffer identities are retained across consecutive presents. Duplicate identities
+and excess draws invalidate the vector target and restart pose history. The
+resolve checks both current and previous scene depth before accepting object
+history. Profiles can mix supported rigid and skinned draws. Additional draws
+need their own trace and visual validation before use in gameplay.
+
+### Amanaki Rakyat trial
+
+`tools/object_profiles/amanaki_rakyat.rules` lists the 17 draw ranges traced
+on the blue- and green-shirted villager variants. The 1440p crop traces isolated
+their materials by the pixels each draw changed. The observed skinned layouts
+used three blend weights and a 48-matrix palette. For example, the green-shirt
+torso used `e8d9d3694e695620`, 7,863 indices starting at 2,316, and the same
+slot-3 buffer across four consecutive frames while all 48 matrices changed.
+The `d891ad7e48b5bad9` materials omit an object-position offset that was zero
+in both traces. The profile is scoped to these traced draws and mesh LODs.
+
+For the same-frame A/B, launch with `-ObjectVectorRules
+tools/object_profiles/amanaki_rakyat.rules -ObjectClip <directory>`. Write
+the crop rectangle into `start` once the NPC enters the walking lane. The
+recorder keeps the 1440p pre-HUD inputs identical, uses the normal Motion Grid
+shader for A, and saves the live result as B. The timing CSV identifies frames
+where vector textures were available. The weapon mask remains on for both draws.
+
+The initial walking sequence in `evidence/fc3_rakyat_1440/walk-ab/` contained
+180 paired frames. Normal and experimental RGB were identical in the walking
+lane, including the 86 frames with object textures bound. A subsequent
+published-depth probe at the same viewpoint measured depth values from
+0.940586 to 0.999432 across 32 frames, with no far-plane pixels in the walking
+crop. The separate full-screen depth marker read white in this area, so the
+marker alone did not establish what the normal resolve was sampling.
+
+The follow-up in `evidence/fc3_rakyat_1440/matched-ab/` captured 180 paired
+frames with object vector textures bound throughout. The outputs differed on
+another villager behind the planter. Across the walking lane, all 49,989,600
+pixel samples had identical RGB in both outputs. Texture binding is tracked
+per frame, and the capture did not establish whether the walking villager's
+draw supplied vectors accepted by the resolve. The folder contains the paired
+clip, detail still, difference image, and measurements.
+
+To diagnose whether a live vector reaches the resolve, create an
+`object-diagnostic` marker in the `-ObjectClip` directory before writing
+`start`. The paired recorder saves an extra BGRA8 crop per present. Its
+red byte records the outcome and green/blue carry the low/high bytes of
+the replay mesh ID. Reason 0 means bindings unavailable, 1 no replay
+coverage, 2 the foreground or sight mask, 3 current depth disagreement,
+4 no valid previous pose, 5 invalid previous position, 6 insufficient
+history due to previous depth, 7 insufficient previous coverage or mesh
+identity, and 8 accepted history. The diagnostic draws separately from
+both A/B outputs.
+
+The follow-up in `evidence/fc3_rakyat_1440/diagnostic-ab/` showed zero
+replay coverage on a yellow-shirted walker, even though object textures
+were bound in all 180 pairs. The draw trace isolated its torso, pants,
+and head across four presents. Their six draw ranges were missing from
+the original 17-rule profile. The updated profile adds those ranges using
+the traced three-weight layouts and each part's bone buffer for identity.
+
+The 1440p same-frame rerun in `evidence/fc3_rakyat_1440/fixed-walker-ab/`
+propagated the added draw IDs into the resolve. It accepted 942,250
+pixel samples across 149 of 180 paired frames with the weapon mask on.
+The gray shirt variant in this run still had no torso replay coverage.
+The detail image shows accepted head and leg history alongside silhouette
+rejections. The current and previous depth checks retain their thresholds.
+
+The gray T-shirt coverage traces isolated the shirt draw and separate
+arm materials. The distant trace used 702 shirt indices and 2,358 arm
+indices. The close trace used 2,466 shirt indices with shader
+`d891ad7e48b5bad9` and 6,288 arm indices starting at 2,466 with shader
+`e8d9d3694e695620`. Both near draws kept their slot-3 buffer identity
+across the four traced presents and their bone data changed. The profile
+includes the traced close and distant ranges. Trace evidence is in
+`evidence/fc3_rakyat_1440/gray-torso-near/` and `gray-torso-far/`.
+
+The close walking A/B in `evidence/fc3_rakyat_1440/gray-torso-ab/` saved
+180 same-present 2560×1440 pairs with the weapon mask on. The 2,466-index
+shirt draw accepted 2,634,803 pixel samples across 92 presents. Of the
+90 frames with at least 1,200 accepted shirt pixels, 83 had less RGB
+error to the current raw frame in the measured silhouette band. Median
+per-frame error there fell from 4.00 to 2.27 on the 8-bit RGB scale.
+`torso-zoom.png` shows present 7553, and `torso-comparison.mp4` shows
+the full paired sequence. The distant draws were traced separately.
+
+The follow-up added eleven ranges for the gray-shirted walker. The
+distant trace supplies three head/face ranges and two lower-body ranges.
+At close range the wider, count-filtered trace isolated the 1,128-,
+6,522-, and 252-index face and head materials. It also identified the
+2,604-index lower-body variant in the same draw group. The earlier close
+trace supplies the 3,360- and 2,328-index lower-body ranges. The profile
+now contains 39 rules, within the 64-rule limit. The separate limit on
+draws replayed per frame remains 32.
+
+`evidence/fc3_rakyat_1440/gray-full-ab/` contains 180 paired pre-HUD
+2560×1440 frames of the gray-shirted villager sweeping, with a fixed
+camera and the weapon mask on. The new head and 2,604-index lower-body
+draw used reprojected history in every pair. The measured head and
+lower-body edges were closer to the current raw frame with the
+expanded profile in all 180 pairs. The zoom shows present 17293 and
+the clip uses the same inputs in both panels. This run exercised one
+close lower-body variant.
