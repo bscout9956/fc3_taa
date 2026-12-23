@@ -102,14 +102,14 @@ unsafe extern "system" fn indexed(ctx: *mut c_void, count: u32, start: u32, base
         std::hint::spin_loop();
     };
     let draw: unsafe extern "system" fn(*mut c_void, u32, u32, i32) = std::mem::transmute(original);
-    render_event(ctx, "native-indexed-before", count as usize);
+    render_event_inner(ctx, "native-indexed-before", count as usize, Some((start, base)));
     viewmodel_vectors::draw(ctx, draw, count, start, base);
     let sight = sight_probe::before(ctx, count);
     draw(ctx, count, start, base);
     if let Some(sight) = sight {
         sight_probe::after(ctx, sight);
     }
-    render_event(ctx, "native-indexed-after", count as usize);
+    render_event_inner(ctx, "native-indexed-after", count as usize, Some((start, base)));
 }
 trace_draw!(instanced, INLINE_INSTANCED, "native-instanced", instances: u32, start: u32, first_instance: u32);
 trace_draw!(indexed_instanced, INLINE_INDEXED_INSTANCED, "native-indexed-instanced", instances: u32, start: u32, base: i32, first_instance: u32);
@@ -192,6 +192,8 @@ struct GeometryTrace {
     draw_counts: HashSet<usize>,
     seen_passes: HashSet<(usize, [usize; 8], usize)>,
     paired_from_event: Option<usize>,
+    trace_skinned: bool,
+    saved_skinned_shaders: HashSet<usize>,
 }
 
 struct DrawInputs {
@@ -467,6 +469,10 @@ fn upcoming_frame() -> u32 {
 }
 
 pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
+    render_event_inner(ctx, kind, detail, None);
+}
+
+unsafe fn render_event_inner(ctx: *mut c_void, kind: &str, detail: usize, indexed_range: Option<(u32, i32)>) {
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -497,18 +503,6 @@ pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
     let color = resource(rtvs[0].0);
     let depth = resource(dsv.0);
     let native = !INLINE_INDEXED.load(Ordering::Relaxed).is_null();
-    let skip_snapshot = trace.geometry.as_ref().is_some_and(|g| {
-        if let Some(start) = g.paired_from_event {
-            index < start || !(kind.ends_with("-before") || kind.ends_with("-after"))
-        } else {
-            !kind.ends_with("-after") || !g.draw_counts.is_empty()
-        }
-    });
-    let format = if color.0.is_null() || (native && kind == "ps-cb") || skip_snapshot {
-        None
-    } else {
-        snapshot(trace, color.0, index, false)
-    };
     let depth_format = if kind == "om" && !depth.0.is_null() {
         snapshot(trace, depth.0, index, true)
     } else {
@@ -527,9 +521,43 @@ pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
     let mut buffers = [std::ptr::null_mut(); 8];
     get_cb(ctx, 0, 8, buffers.as_mut_ptr());
     let buffers = buffers.map(OwnedRef);
+    let skinned_candidate = trace.geometry.as_ref().is_some_and(|g| g.trace_skinned)
+        && indexed_range.is_some() && !dsv.0.is_null() && !buffers[3].0.is_null()
+        && describe_texture(color.0).is_some_and(|desc| {
+            (desc.width, desc.height, desc.format, desc.sample_count) == (2560, 1440, 90, 1)
+        });
+    if skinned_candidate && kind.ends_with("-before")
+        && trace.geometry.as_mut().is_some_and(|g| g.saved_skinned_shaders.insert(shader.0 as usize))
+    {
+        // Keep each candidate's shader even when the per-frame constant-buffer
+        // capture limit is reached before its draw.
+        if let (Some(dir), Some(saved)) = (directory(), VERTEX_SHADERS.get()) {
+            if let Some(code) = saved.lock().unwrap().get(&(shader.0 as usize)) {
+                let _ = std::fs::write(dir.join(format!("vs-{:p}.dxbc", shader.0)), code);
+            }
+        }
+    }
+    let skip_snapshot = trace.geometry.as_ref().is_some_and(|g| {
+        if g.trace_skinned {
+            !skinned_candidate || (!g.draw_counts.is_empty() && !g.draw_counts.contains(&detail))
+        } else if let Some(start) = g.paired_from_event {
+            index < start || !(kind.ends_with("-before") || kind.ends_with("-after"))
+        } else {
+            !kind.ends_with("-after") || !g.draw_counts.is_empty()
+        }
+    });
+    let format = if color.0.is_null() || (native && kind == "ps-cb") || skip_snapshot {
+        None
+    } else {
+        snapshot(trace, color.0, index, false)
+    };
     let capture_inputs = trace.geometry.as_ref().map_or(
         detail == 480 && kind == "native-indexed-before",
-        |g| kind.ends_with("-before") && g.draw_counts.contains(&detail),
+        |g| kind.ends_with("-before") && if g.trace_skinned {
+            skinned_candidate && (g.draw_counts.is_empty() || g.draw_counts.contains(&detail))
+        } else {
+            g.draw_counts.contains(&detail)
+        },
     );
     if capture_inputs && !dsv.0.is_null() {
         vertex_inputs(trace, index, shader.0, &buffers);
@@ -554,7 +582,8 @@ pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
         })
         .collect::<Vec<_>>()
         .join(",");
-    trace.events.push(format!("{index} {kind} detail={detail:x} ctx={ctx:p} color={:p} format={format:?} dsv={:p} depth={:p} depth_format={depth_format:?} vs={:p} vs_cb={bound}{pass}", color.0, dsv.0, depth.0, shader.0));
+    let range = indexed_range.map_or(String::new(), |(start, base)| format!(" start={start} base={base}"));
+    trace.events.push(format!("{index} {kind} detail={detail:x} ctx={ctx:p} color={:p} format={format:?} dsv={:p} depth={:p} depth_format={depth_format:?} vs={:p} vs_cb={bound}{range}{pass}", color.0, dsv.0, depth.0, shader.0));
 }
 
 pub(super) unsafe fn on_present(swapchain: *mut c_void) {
@@ -623,12 +652,18 @@ pub(super) unsafe fn on_present(swapchain: *mut c_void) {
     };
     let geometry = geometry_enabled();
     let (width, height) = if geometry { (2560, 1440) } else { (1280, 720) };
+    let draw_counts: HashSet<usize> = std::fs::read_to_string(dir.join("trace-geometry")).unwrap_or_default()
+        .split_whitespace().filter_map(|value| value.parse().ok()).collect();
+    let trace_skinned = geometry && dir.join("trace-skinned").is_file();
+    // A filtered character trace can cover a whole standing model without
+    // taking large snapshots of every skinned draw in the scene.
+    let crop_limit = if trace_skinned && !draw_counts.is_empty() { 640 } else { 160 };
     if left >= right
         || top >= bottom
         || *right > width
         || *bottom > height
-        || right - left > 160
-        || bottom - top > 160
+        || right - left > crop_limit
+        || bottom - top > crop_limit
     {
         return;
     }
@@ -659,11 +694,12 @@ pub(super) unsafe fn on_present(swapchain: *mut c_void) {
         geometry: geometry.then(|| GeometryTrace {
             width,
             height,
-            draw_counts: std::fs::read_to_string(dir.join("trace-geometry")).unwrap_or_default()
-                .split_whitespace().filter_map(|value| value.parse().ok()).collect(),
+            draw_counts,
             seen_passes: HashSet::new(),
             paired_from_event: std::fs::read_to_string(dir.join("trace-start-event"))
                 .ok().and_then(|text| text.trim().parse().ok()),
+            trace_skinned,
+            saved_skinned_shaders: HashSet::new(),
         }),
     });
     ACTIVE.store(true, Ordering::Relaxed);
