@@ -31,7 +31,8 @@
 #   -ViewmodelProbe         capture native viewmodel vectors alongside the masked pre-HUD resolve
 #   -FanProbe               capture Amanaki fan vectors at 2560x1440 with the weapon mask on
 #   -FanResolve             enable fan vectors in the live 2560x1440 Motion Grid resolve
-#   -FanClip path           save paired 1440p pre-HUD crops when a start marker is written
+#   -ObjectVectorRules path enable live rigid and skinned world vectors from a traced draw profile
+#   -ObjectClip path        save paired 1440p pre-HUD crops when a start marker is written (-FanClip alias)
 #   -SightProbe             add the experimental reflex-sight resolve to -ViewmodelProbe
 #   -NoWeaponMask           disable Motion Grid's default 1.5-unit foreground mask
 #   -WeaponMaskTrial        explicitly enable the mask (compatible with older test commands)
@@ -107,7 +108,8 @@ param(
     [switch]$ViewmodelProbe,
     [switch]$FanProbe,
     [switch]$FanResolve,
-    [string]$FanClip = '',
+    [string]$ObjectVectorRules = '',
+    [Alias('FanClip')][string]$ObjectClip = '',
     [switch]$SightProbe,
     [switch]$WeaponMaskTrial,
     [switch]$NoWeaponMask,
@@ -195,18 +197,27 @@ if ($FanProbe) {
     $WeaponMaskTrial = $true
     $env:FC3_TAA_FAN_PROBE = '1'
 }
-if ($FanClip -ne '' -and -not $FanResolve) { throw '-FanClip requires -FanResolve' }
-if ($FanResolve) {
+if ($ObjectClip -ne '' -and -not $FanResolve -and $ObjectVectorRules -eq '') {
+    throw '-ObjectClip requires -FanResolve or -ObjectVectorRules'
+}
+if ($FanResolve -and $ObjectVectorRules -ne '') { throw 'Choose either -FanResolve or -ObjectVectorRules' }
+if ($FanResolve -or $ObjectVectorRules -ne '') {
     if ($NoWeaponMask -or $Shipping -or $FixedGrid -or $CyclicRaw -or $MotionClarity -or $MotionVec -or
         $FanProbe -or $ViewmodelProbe -or $MotionVecProbe -or $RoofTrace -or $HudDofProbe -or
         $ResolveComparison -ne '' -or $StaticCapture -ne '') {
-        throw '-FanResolve requires adaptive Motion Grid with the weapon mask on and no other capture'
+        throw 'Live object vectors require adaptive Motion Grid with the weapon mask on and no other capture'
     }
     $MotionGrid = $true
     $WeaponMaskTrial = $true
-    $env:FC3_TAA_FAN_RESOLVE = '1'
-    if ($FanClip -ne '') {
-        $env:FC3_TAA_FAN_CLIP = [IO.Path]::GetFullPath($FanClip)
+    if ($FanResolve) { $env:FC3_TAA_FAN_RESOLVE = '1' }
+    if ($ObjectVectorRules -ne '') {
+        if (-not (Test-Path -LiteralPath $ObjectVectorRules -PathType Leaf)) {
+            throw 'Object vector rules file could not be found'
+        }
+        $env:FC3_TAA_OBJECT_RULES = (Resolve-Path -LiteralPath $ObjectVectorRules).ProviderPath
+    }
+    if ($ObjectClip -ne '') {
+        $env:FC3_TAA_OBJECT_CLIP = [IO.Path]::GetFullPath($ObjectClip)
         $env:FC3_TAA_LOG = 'info'
     }
 }

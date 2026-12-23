@@ -1,7 +1,8 @@
-//! Capture-only geometry replay for the traced viewmodels and Amanaki fan.
+//! Geometry replay for traced viewmodels and opt-in world objects.
 
 use super::*;
-use std::collections::HashMap;
+use super::object_vector_rules::{self, PoseLayout};
+use std::collections::{HashMap, HashSet};
 
 const WIDTH: u32 = 2560;
 const HEIGHT: u32 = 1440;
@@ -9,7 +10,9 @@ const GUN_VS: u64 = 0xa38f7cd233bce12b;
 const ARM_VS: u64 = 0xe8d9d3694e695620;
 const RIFLE_VS: u64 = 0xc386478f2f9495eb;
 const ARM_INDEX_COUNT: u32 = 9549;
-const FAN_INDEX_COUNT: u32 = 756;
+const MAX_OBJECTS: usize = 32;
+// RGBA32F packs previous depth in the fractional bits of the positive ID.
+const MAX_MESH_ID: u32 = 4095;
 // Same rigid shader is shared with scene objects. Restrict this prototype to
 // the scoped rifle's observed material draw counts as well as the viewmodel CB.
 const RIFLE_INDEX_COUNTS: &[u32] = &[
@@ -24,8 +27,6 @@ const DESC: Tex2DDesc = Tex2DDesc {
     cpu_access_flags: 0, misc_flags: 0,
 };
 static ENABLED: OnceLock<bool> = OnceLock::new();
-static FAN_ENABLED: OnceLock<bool> = OnceLock::new();
-static LIVE_FAN: OnceLock<bool> = OnceLock::new();
 static MATCHED_SHADERS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 static STATE: Mutex<Option<ReplayState>> = Mutex::new(None);
 pub(crate) static DRAWING: AtomicBool = AtomicBool::new(false);
@@ -33,15 +34,7 @@ pub(crate) static DRAWING: AtomicBool = AtomicBool::new(false);
 type IndexedDraw = unsafe extern "system" fn(*mut c_void, u32, u32, i32);
 
 pub(super) fn enabled() -> bool {
-    fan_enabled() || *ENABLED.get_or_init(|| std::env::var("FC3_TAA_VIEWMODEL_PROBE").as_deref() == Ok("1"))
-}
-
-fn fan_enabled() -> bool {
-    live_fan() || *FAN_ENABLED.get_or_init(|| std::env::var("FC3_TAA_FAN_PROBE").as_deref() == Ok("1"))
-}
-
-pub(super) fn live_fan() -> bool {
-    *LIVE_FAN.get_or_init(|| std::env::var("FC3_TAA_FAN_RESOLVE").as_deref() == Ok("1"))
+    object_vector_rules::selected().is_some() || *ENABLED.get_or_init(|| std::env::var("FC3_TAA_VIEWMODEL_PROBE").as_deref() == Ok("1"))
 }
 
 pub(super) fn record_shader(shader: usize, bytecode: &[u8]) {
@@ -53,12 +46,16 @@ pub(super) fn record_shader(shader: usize, bytecode: &[u8]) {
     });
     let mut shaders = MATCHED_SHADERS.lock().unwrap();
     shaders.retain(|(ptr, _)| *ptr != shader);
-    if matches!(hash, GUN_VS | ARM_VS | RIFLE_VS) {
+    let eligible = match object_vector_rules::selected() {
+        Some(rules) => rules.iter().any(|rule| rule.shader == hash),
+        None => matches!(hash, GUN_VS | ARM_VS | RIFLE_VS),
+    };
+    if eligible {
         shaders.push((shader, hash));
     }
 }
 
-#[derive(Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct MeshKey {
     vs: u64,
     vertices: usize,
@@ -70,6 +67,8 @@ struct MeshKey {
     count: u32,
     start: u32,
     base: i32,
+    world_rule: Option<usize>,
+    instance: usize,
 }
 
 struct Pose {
@@ -80,6 +79,7 @@ struct Pose {
 struct Mesh {
     _vertices: OwnedRef,
     _indices: OwnedRef,
+    _instance: OwnedRef,
     id: u32,
     pose: Pose,
 }
@@ -107,9 +107,33 @@ struct ReplayState {
     frame: u32,
     draw_count: u32,
     matched_count: u32,
-    fan_candidates: u32,
+    world_candidates: u32,
+    world_frame: WorldFrame,
     next_mesh_id: u32,
     meshes: HashMap<MeshKey, Mesh>,
+}
+
+#[derive(Default)]
+struct WorldFrame {
+    keys: HashSet<MeshKey>,
+    singleton_rules: u64,
+    ambiguous: bool,
+}
+
+impl WorldFrame {
+    fn admit(&mut self, key: MeshKey, rule: usize, singleton: bool) -> bool {
+        let bit = 1u64 << rule;
+        self.ambiguous |= self.keys.len() == MAX_OBJECTS || (singleton && self.singleton_rules & bit != 0)
+            || !self.keys.insert(key);
+        if singleton { self.singleton_rules |= bit; }
+        !self.ambiguous
+    }
+
+    fn reset(&mut self) {
+        self.keys.clear();
+        self.singleton_rules = 0;
+        self.ambiguous = false;
+    }
 }
 
 // All references are owned, and commands and destruction run on the immediate
@@ -143,7 +167,7 @@ pub(super) unsafe fn make_view(dev: *mut c_void, slot: usize, texture: *mut c_vo
     (hr >= 0 && !out.is_null()).then(|| OwnedRef(out))
 }
 
-unsafe fn make_shader(dev: *mut c_void, slot: usize, code: &[u8]) -> Option<OwnedRef> {
+pub(super) unsafe fn make_shader(dev: *mut c_void, slot: usize, code: &[u8]) -> Option<OwnedRef> {
     let func: CreateShaderFn = std::mem::transmute(*vt(dev).add(slot));
     let mut out = std::ptr::null_mut();
     let hr = func(dev, code.as_ptr(), code.len(), std::ptr::null(), &raw mut out);
@@ -159,7 +183,7 @@ unsafe fn make_cb(dev: *mut c_void, byte_width: u32) -> Option<OwnedRef> {
 }
 
 unsafe fn make_state(dev: *mut c_void, ctx: *mut c_void) -> Option<ReplayState> {
-    let live = live_fan();
+    let live = object_vector_rules::live();
     let count = if live { 4 } else { 1 };
     let mut targets = Vec::with_capacity(count);
     let desc = Tex2DDesc { bind_flags: DESC.bind_flags | if live { BIND_SHADER_RESOURCE } else { 0 }, ..DESC };
@@ -181,7 +205,7 @@ unsafe fn make_state(dev: *mut c_void, ctx: *mut c_void) -> Option<ReplayState> 
         viewmodel_cb: OwnedRef(std::ptr::null_mut()),
         viewmodel_frame: 0,
         viewmodel_target: OwnedRef(std::ptr::null_mut()),
-        frame: 1, draw_count: 0, matched_count: 0, fan_candidates: 0,
+        frame: 1, draw_count: 0, matched_count: 0, world_candidates: 0, world_frame: WorldFrame::default(),
         next_mesh_id: 1, meshes: HashMap::new(),
     })
 }
@@ -206,7 +230,8 @@ pub(super) unsafe fn advance(swapchain: *mut c_void, present: u32) {
         state.frame = present.wrapping_add(1);
         state.draw_count = 0;
         state.matched_count = 0;
-        state.fan_candidates = 0;
+        state.world_candidates = 0;
+        state.world_frame.reset();
         // Absent parts cannot contribute history on reappearance. Release their
         // geometry and pose references so visiting another weapon cannot fill the cache.
         state.meshes.retain(|_, mesh| state.frame.wrapping_sub(mesh.pose.frame) == 1);
@@ -252,13 +277,15 @@ unsafe fn is_gbuffer(rtv: *mut c_void, format: u32) -> bool {
 
 /// Invoked at the real DrawIndexed entry. The caller issues the game draw separately.
 pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start: u32, base: i32) {
-    let fan = fan_enabled();
-    if !enabled() || count < 24 || (fan && count != FAN_INDEX_COUNT) {
+    let rules = object_vector_rules::selected();
+    if !enabled() || rules.map_or(count < 24, |rules| !rules.iter().any(|rule| {
+        (rule.count, rule.start, rule.base) == (count, start, base)
+    })) {
         return;
     }
     let mut guard = STATE.lock().unwrap();
     let Some(state) = guard.as_mut().filter(|s| s.ctx.0 == ctx) else { return };
-    if live_fan() && ui_boundary::pending_present(ctx) != Some(state.frame) {
+    if state.world_frame.ambiguous || (object_vector_rules::live() && ui_boundary::pending_present(ctx) != Some(state.frame)) {
         return;
     }
     let target_index = state.frame as usize % state.targets.len();
@@ -267,22 +294,25 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     let hash = MATCHED_SHADERS.lock().unwrap().iter()
         .find_map(|&(ptr, hash)| (ptr == vs.0 as usize).then_some(hash));
     let Some(hash) = hash else { return };
-    if fan && hash != GUN_VS {
-        return;
-    }
-    let rigid = hash == RIFLE_VS;
-    if rigid && !RIFLE_INDEX_COUNTS.contains(&count) {
-        return;
-    }
+    let world = match rules {
+        Some(rules) => {
+            let Some(rule) = rules.iter().enumerate().find(|(_, rule)| rule.matches(hash, count, start, base)) else { return };
+            Some(rule)
+        }
+        None => {
+            if hash == RIFLE_VS && !RIFLE_INDEX_COUNTS.contains(&count) { return; }
+            None
+        }
+    };
+    let rigid = world.map_or(hash == RIFLE_VS, |(_, rule)| rule.layout == PoseLayout::Rigid);
     let get_rt: GetOmRtFn = std::mem::transmute(*vtable.add(CTX_OM_GET_RT));
     let mut rts = [std::ptr::null_mut(); 8];
     let mut dsv = std::ptr::null_mut();
     get_rt(ctx, rts.len() as u32, rts.as_mut_ptr(), &raw mut dsv);
     let rts_owned = rts.map(OwnedRef);
     let dsv = OwnedRef(dsv);
-    // The fan trace identified the full-resolution BGRA typeless color target
-    // in slot 0. The viewmodel probe uses the slot-3 G-buffer target instead.
-    let (color_slot, format) = if fan { (0, 90) } else { (3, 60) };
+    // World rules target the full-resolution BGRA typeless G-buffer draw.
+    let (color_slot, format) = if world.is_some() { (0, 90) } else { (3, 60) };
     if dsv.0.is_null() || !is_gbuffer(rts_owned[color_slot].0, format) {
         return;
     }
@@ -311,19 +341,9 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
         state.viewmodel_target = OwnedRef(target);
         state.viewmodel_frame = state.frame;
     }
-    if !fan && (buffers[1].0 != state.viewmodel_cb.0 || rts[0] != state.viewmodel_target.0 ||
+    if world.is_none() && (buffers[1].0 != state.viewmodel_cb.0 || rts[0] != state.viewmodel_target.0 ||
         state.frame.wrapping_sub(state.viewmodel_frame) > 1) {
         return;
-    }
-    if fan {
-        state.fan_candidates += 1;
-        // Treat multiple hits as ambiguous, including two instances sharing the
-        // same mesh. Discard this frame's output and break the pose chain.
-        if state.fan_candidates > 1 {
-            state.meshes.clear();
-            state.targets[target_index].present = None;
-            return;
-        }
     }
     let mut vb = std::ptr::null_mut();
     let (mut stride, mut vertex_offset) = (0, 0);
@@ -339,17 +359,42 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     if vb.is_null() || ib.is_null() {
         return;
     }
+    let instance_slot = world.and_then(|(_, rule)| rule.instance.slot());
+    let instance = instance_slot.map_or(std::ptr::null_mut(), |slot| buffers[slot].0);
     let key = MeshKey { vs: hash, vertices: vb as usize, indices: ib as usize,
-        stride, vertex_offset, index_offset, index_format, count, start, base };
+        stride, vertex_offset, index_offset, index_format, count, start, base,
+        world_rule: world.map(|(id, _)| id), instance: instance as usize };
+    if let Some((rule, _)) = world {
+        state.world_candidates += 1;
+        if !state.world_frame.admit(key, rule, instance_slot.is_none()) {
+            // The first draw already wrote to this target. Withhold the entire
+            // frame and drop its poses when ownership of those pixels is unclear.
+            state.meshes.clear();
+            state.targets[target_index].present = None;
+            return;
+        }
+    }
     if state.meshes.get(&key).is_some_and(|mesh| mesh.pose.frame == state.frame)
-        || (!state.meshes.contains_key(&key) && state.meshes.len() >= 32) {
+        || (world.is_none() && !state.meshes.contains_key(&key) && state.meshes.len() >= MAX_OBJECTS) {
         return;
     }
     let Some(pose) = copy_pose(state, &buffers, rigid) else { return };
+    let id = if let Some(mesh) = state.meshes.get(&key) {
+        mesh.id
+    } else {
+        let mut id = state.next_mesh_id;
+        while state.meshes.values().any(|mesh| mesh.id == id) {
+            id = id % MAX_MESH_ID + 1;
+        }
+        state.next_mesh_id = id % MAX_MESH_ID + 1;
+        let label = if object_vector_rules::fan_profile() { "fan" } else if world.is_some() { "object vectors" } else { "viewmodel" };
+        log::info!("[{label}] id={id} shader={hash:016x} indices={count} start={start} base={base} present={}", state.frame);
+        id
+    };
     let previous = state.meshes.get(&key);
-    let matched = previous.is_some_and(|mesh| mesh.pose.frame.wrapping_add(1) == state.frame);
-    let source = if matched { &previous.unwrap().pose } else { &pose };
-    let id = previous.map_or(state.next_mesh_id, |mesh| mesh.id);
+    let previous = previous.filter(|mesh| mesh.pose.frame.wrapping_add(1) == state.frame);
+    let matched = previous.is_some();
+    let source = previous.map_or(&pose, |mesh| &mesh.pose);
     let mesh_id = id as f32 * if matched { 1.0 } else { -1.0 };
     let info = [1.0 / WIDTH as f32, 1.0 / HEIGHT as f32, mesh_id, 0.0];
     let replay_vs = if rigid { state.rigid_vs.0 } else { state.vs.0 };
@@ -357,12 +402,8 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     state.targets[target_index].present = Some(state.frame);
     state.draw_count += 1;
     state.matched_count += u32::from(matched);
-    if previous.is_none() {
-        state.next_mesh_id += 1;
-        let label = if fan { "fan" } else { "viewmodel" };
-        log::info!("[{label}] id={id} shader={hash:016x} indices={count} start={start} base={base}");
-    }
-    state.meshes.insert(key, Mesh { _vertices: vertices, _indices: indices, id, pose });
+    let instance = OwnedRef(addref(instance));
+    state.meshes.insert(key, Mesh { _vertices: vertices, _indices: indices, _instance: instance, id, pose });
 }
 
 unsafe fn replay(
@@ -431,26 +472,26 @@ unsafe fn replay(
 pub(super) unsafe fn save(ctx: *mut c_void, directory: &std::path::Path, stem: &str) -> Result<String, String> {
     let slot = STATE.lock().unwrap();
     let state = slot.as_ref().filter(|s| s.ctx.0 == ctx).ok_or("viewmodel replay unavailable")?;
-    let fan = fan_enabled();
+    let fan = object_vector_rules::fan_profile();
     let label = if fan { "fan" } else { "viewmodel" };
     let file = directory.join(format!("{stem}-{label}.f32"));
-    let unique = !fan || state.fan_candidates == 1;
+    let unique = !state.world_frame.ambiguous;
     if unique && state.draw_count > 0 {
         let target = &state.targets[state.frame as usize % state.targets.len()];
         let data = static_capture::readback(state.dev.0, ctx, target.texture.0, &DESC)?;
         std::fs::write(file, data).map_err(|err| err.to_string())?;
     }
     if fan {
-        Ok(format!(" fan_candidates={} fan_draws={} fan_matched_draws={}", state.fan_candidates,
+        Ok(format!(" fan_candidates={} fan_draws={} fan_matched_draws={}", state.world_candidates,
             if unique { state.draw_count } else { 0 }, if unique { state.matched_count } else { 0 }))
     } else {
         Ok(format!(" viewmodel_draws={} viewmodel_matched_draws={}", state.draw_count, state.matched_count))
     }
 }
 
-pub(super) unsafe fn bind_fan(ctx: *mut c_void, present: u32) -> bool {
+pub(super) unsafe fn bind_world(ctx: *mut c_void, present: u32) -> bool {
     let slot = STATE.lock().unwrap();
-    let Some(state) = slot.as_ref().filter(|s| s.ctx.0 == ctx && s.targets.len() == 4) else { return false };
+    let Some(state) = slot.as_ref().filter(|s| s.ctx.0 == ctx && s.targets.len() == 4 && !s.world_frame.ambiguous) else { return false };
     let srvs: [_; 4] = std::array::from_fn(|age| {
         let stamp = present.wrapping_sub(age as u32);
         let target = &state.targets[stamp as usize % 4];
@@ -462,4 +503,36 @@ pub(super) unsafe fn bind_fan(ctx: *mut c_void, present: u32) -> bool {
     let set: PsSrvSetFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SRV));
     set(ctx, 14, 4, srvs.as_ptr());
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared_mesh(instance: usize) -> MeshKey {
+        MeshKey { vs: 1, vertices: 2, indices: 3, stride: 24, vertex_offset: 0,
+            index_offset: 0, index_format: 57, count: 60, start: 0, base: 0,
+            world_rule: Some(0), instance }
+    }
+
+    #[test]
+    fn world_instances_can_share_geometry_but_not_a_pose_key() {
+        let mut frame = WorldFrame::default();
+        assert!(frame.admit(shared_mesh(100), 0, false));
+        assert!(frame.admit(shared_mesh(101), 0, false));
+        assert!(!frame.admit(shared_mesh(100), 0, false));
+        assert!(frame.ambiguous);
+        frame.reset();
+        assert!(frame.admit(shared_mesh(100), 0, false));
+    }
+
+    #[test]
+    fn singleton_rules_fail_closed_even_for_different_geometry() {
+        let mut frame = WorldFrame::default();
+        let first = shared_mesh(0);
+        let second = MeshKey { vertices: 9, ..first };
+        let rule = object_vector_rules::MAX_RULES - 1;
+        assert!(frame.admit(first, rule, true));
+        assert!(!frame.admit(second, rule, true));
+    }
 }

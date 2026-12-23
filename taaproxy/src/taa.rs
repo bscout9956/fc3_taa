@@ -35,6 +35,8 @@ mod daylight;
 pub(crate) mod roof_trace;
 #[path = "viewmodel_vectors.rs"]
 pub(crate) mod viewmodel_vectors;
+#[path = "object_vector_rules.rs"]
+mod object_vector_rules;
 
 #[path = "depth_probe.rs"]
 mod depth_probe;
@@ -653,7 +655,7 @@ static READY: AtomicU32 = AtomicU32::new(0);
 
 static VS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static PS_FAN_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static PS_OBJECT_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static VS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -1465,14 +1467,14 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
         return false;
     }
     PS_DEPTH_OBJ.store(ps, Ordering::Relaxed);
-    if viewmodel_vectors::live_fan() {
-        let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_fan_ps_depth.cso"));
-        let mut fan = std::ptr::null_mut();
-        let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut fan);
-        if hr >= 0 && !fan.is_null() {
-            PS_FAN_OBJ.store(fan, Ordering::Relaxed);
+    if object_vector_rules::live() {
+        let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_object_vectors_ps_depth.cso"));
+        let mut shader = std::ptr::null_mut();
+        let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut shader);
+        if hr >= 0 && !shader.is_null() {
+            PS_OBJECT_VECTORS.store(shader, Ordering::Relaxed);
         } else {
-            log::warn!("[fan] live resolve shader unavailable: {}", hr_name(hr));
+            log::warn!("[object vectors] live resolve shader unavailable: {}", hr_name(hr));
         }
     }
 
@@ -3401,7 +3403,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
 
     let history_weight = history_weight();
     let comparison = static_capture::comparison_start(present);
-    let mut captured_params = (comparison.is_some() || viewmodel_vectors::live_fan())
+    let mut captured_params = (comparison.is_some() || object_vector_rules::live())
         .then(|| TaaParams::new(desc.width, desc.height));
     if !upload_params(ctx, desc.width, desc.height, history_weight, captured_params.as_mut(),
                       fixed_mode.then_some(grid_eligible), motion_mode.then_some(motion_source.is_some()), present) {
@@ -3427,11 +3429,12 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
 
     bind_resolve_srvs(ctx, &r, use_depth, n_srvs, published,
                       grid_eligible || (cyclic && use_depth), motion_source.is_some());
-    let fan_shader = PS_FAN_OBJ.load(Ordering::Relaxed);
-    let fan_bound = pre_ui && motion_source.is_some() && use_depth && !fan_shader.is_null()
+    let object_shader = PS_OBJECT_VECTORS.load(Ordering::Relaxed);
+    let objects_bound = pre_ui && motion_source.is_some() && use_depth && !object_shader.is_null()
+        && crate::cfg::weapon_mask()
         && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.resolve[2] == 0.0)
-        && (desc.width, desc.height) == (2560, 1440) && viewmodel_vectors::bind_fan(ctx, present);
-    let active_ps = if fan_bound { fan_shader } else { ps };
+        && (desc.width, desc.height) == (2560, 1440) && viewmodel_vectors::bind_world(ctx, present);
+    let active_ps = if objects_bound { object_shader } else { ps };
     bind_resolve_shaders(ctx, vs, active_ps, &saved);
 
     if n < 3 {
@@ -3453,8 +3456,10 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     draw_resolve(ctx, trace);
 
     copy_resolve_out(ctx, surface, r.render_tex, trace);
-    if fan_bound && crate::cfg::weapon_mask() {
-        fan_clip::capture(dev, ctx, &r, &desc, ps, present);
+    if pre_ui && !object_shader.is_null() && (desc.width, desc.height) == (2560, 1440)
+        && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.inv_res[3] > 0.0)
+    {
+        fan_clip::capture(dev, ctx, &r, &desc, ps, present, objects_bound);
     }
     let probe = match (comparison.as_ref(), captured_params.as_ref()) {
         (Some(comparison), Some(params)) if comparison.depth_probe_enabled(pre_ui, params.cyclic[2] > 0.5) => {
