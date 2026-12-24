@@ -4,6 +4,8 @@ The living picture of the mod: what ships, what is still open, and which leads a
 Read this first, then `AGENTS.md` for the build/run/drive rules, then the evidence
 directories named below.
 
+The [1.0 release plan](RELEASE-1.0.md) tracks the candidate checklist and what can ship later.
+
 **Revision history.** Earlier revisions carried a numbered session log (§1–§20) and a long
 chronological blockquote of dated updates. Both are superseded and recoverable from git
 (`git log -p -- docs/CURRENT-ISSUES.md`). Content that moved elsewhere: the camera buffer
