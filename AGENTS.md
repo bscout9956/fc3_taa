@@ -13,6 +13,15 @@
 - **Always build clean; never trust a binary's age.** A stale artifact invalidates every conclusion drawn from it. Before a diagnostic run, force a fresh build (`cargo clean` or touch the changed sources) and confirm the deployed file's md5 differs from the previous one. The proxy ships as a **single `d3d11.dll`** — if a stale `dxgi.dll` proxy copy is ever left in the game dir it shadows the real system DXGI and splits the hook chain, so delete it (the merged build detours the real dxgi.dll's `CreateDXGIFactory*` exports in-process; `tools/run_tests.ps1` removes stale copies in `smoketest_bin/`).
 - **Close the game when not actively testing it.** Far Cry 3 and the Strata model that runs this agent share the same GPU; a running game competes for GPU resources and slows the agent down. Close the game after a measurement run (`taskkill /IM farcry3_d3d11.exe /F`) and relaunch only for the next test, not before.
 
+## Unexpected Behavior and Diagnosis
+
+- **Challenge the first explanation.** When an observation differs from expectations, consider at least one alternative explanation before investigating further.
+- **Check the observation pipeline.** Verify that captures, measurements, coordinates, and tool outputs are trustworthy before interpreting them.
+- **Check the interface itself.** For interactive applications, investigate view state, initialization, focus, zoom, and built-in recovery controls before assuming underlying application state is wrong.
+- **Use discriminating tests.** Prefer cheap, reversible actions that distinguish between competing explanations.
+- **Reconsider interpretations after corrections.** A user correction may invalidate the mental model behind an action, not merely the action itself.
+- **Don't defend a failing hypothesis.** After two unsuccessful diagnostic attempts, explicitly reconsider the explanation before continuing.
+
 ## Commit rules
 
 - **Do not ever commit or stage files that contain secrets or API keys.** This is a hard security requirement.
