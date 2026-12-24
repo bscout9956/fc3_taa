@@ -32,6 +32,7 @@
 #   -FanProbe               capture Amanaki fan vectors at 2560x1440 with the weapon mask on
 #   -FanResolve             enable fan vectors in the live 2560x1440 Motion Grid resolve
 #   -ObjectVectorRules path enable live rigid and skinned world vectors from a traced draw profile
+#   -AutoNpcVectors        match compatible NPC materials and mesh ranges automatically
 #   -ObjectClip path        save paired 1440p pre-HUD crops when a start marker is written (-FanClip alias)
 #   -SightProbe             add the experimental reflex-sight resolve to -ViewmodelProbe
 #   -NoWeaponMask           disable Motion Grid's default 1.5-unit foreground mask
@@ -109,6 +110,7 @@ param(
     [switch]$FanProbe,
     [switch]$FanResolve,
     [string]$ObjectVectorRules = '',
+    [switch]$AutoNpcVectors,
     [Alias('FanClip')][string]$ObjectClip = '',
     [switch]$SightProbe,
     [switch]$WeaponMaskTrial,
@@ -197,11 +199,14 @@ if ($FanProbe) {
     $WeaponMaskTrial = $true
     $env:FC3_TAA_FAN_PROBE = '1'
 }
-if ($ObjectClip -ne '' -and -not $FanResolve -and $ObjectVectorRules -eq '') {
-    throw '-ObjectClip requires -FanResolve or -ObjectVectorRules'
+if ($ObjectClip -ne '' -and -not $FanResolve -and $ObjectVectorRules -eq '' -and -not $AutoNpcVectors) {
+    throw '-ObjectClip requires -FanResolve, -ObjectVectorRules, or -AutoNpcVectors'
 }
 if ($FanResolve -and $ObjectVectorRules -ne '') { throw 'Choose either -FanResolve or -ObjectVectorRules' }
-if ($FanResolve -or $ObjectVectorRules -ne '') {
+if ($AutoNpcVectors -and ($FanResolve -or $ObjectVectorRules -ne '')) {
+    throw '-AutoNpcVectors cannot be combined with -FanResolve or -ObjectVectorRules'
+}
+if ($FanResolve -or $ObjectVectorRules -ne '' -or $AutoNpcVectors) {
     if ($NoWeaponMask -or $Shipping -or $FixedGrid -or $CyclicRaw -or $MotionClarity -or $MotionVec -or
         $FanProbe -or $ViewmodelProbe -or $MotionVecProbe -or $RoofTrace -or $HudDofProbe -or
         $ResolveComparison -ne '' -or $StaticCapture -ne '') {
@@ -210,6 +215,7 @@ if ($FanResolve -or $ObjectVectorRules -ne '') {
     $MotionGrid = $true
     $WeaponMaskTrial = $true
     if ($FanResolve) { $env:FC3_TAA_FAN_RESOLVE = '1' }
+    if ($AutoNpcVectors) { $env:FC3_TAA_AUTO_NPC_VECTORS = '1' }
     if ($ObjectVectorRules -ne '') {
         if (-not (Test-Path -LiteralPath $ObjectVectorRules -PathType Leaf)) {
             throw 'Object vector rules file could not be found'

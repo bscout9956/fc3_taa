@@ -34,7 +34,8 @@ pub(crate) static DRAWING: AtomicBool = AtomicBool::new(false);
 type IndexedDraw = unsafe extern "system" fn(*mut c_void, u32, u32, i32);
 
 pub(super) fn enabled() -> bool {
-    object_vector_rules::selected().is_some() || *ENABLED.get_or_init(|| std::env::var("FC3_TAA_VIEWMODEL_PROBE").as_deref() == Ok("1"))
+    object_vector_rules::selected().is_some() || object_vector_rules::automatic_npc()
+        || *ENABLED.get_or_init(|| std::env::var("FC3_TAA_VIEWMODEL_PROBE").as_deref() == Ok("1"))
 }
 
 pub(super) fn record_shader(shader: usize, bytecode: &[u8]) {
@@ -48,6 +49,7 @@ pub(super) fn record_shader(shader: usize, bytecode: &[u8]) {
     shaders.retain(|(ptr, _)| *ptr != shader);
     let eligible = match object_vector_rules::selected() {
         Some(rules) => rules.iter().any(|rule| rule.shader == hash),
+        None if object_vector_rules::automatic_npc() => object_vector_rules::npc_vertex_shader(hash),
         None => matches!(hash, GUN_VS | ARM_VS | RIFLE_VS),
     };
     if eligible {
@@ -69,6 +71,8 @@ struct MeshKey {
     base: i32,
     world_rule: Option<usize>,
     instance: usize,
+    material: u64,
+    object: usize,
 }
 
 struct Pose {
@@ -80,6 +84,7 @@ struct Mesh {
     _vertices: OwnedRef,
     _indices: OwnedRef,
     _instance: OwnedRef,
+    _object: OwnedRef,
     id: u32,
     pose: Pose,
 }
@@ -127,6 +132,16 @@ impl WorldFrame {
             || !self.keys.insert(key);
         if singleton { self.singleton_rules |= bit; }
         !self.ambiguous
+    }
+
+    fn admit_automatic(&mut self, key: MeshKey) -> bool {
+        // Distinct draws over budget have written nothing. A duplicate of an
+        // admitted draw can contaminate the target and must still withhold it.
+        if self.keys.contains(&key) {
+            self.ambiguous = true;
+            return false;
+        }
+        self.keys.len() < MAX_OBJECTS && self.keys.insert(key)
     }
 
     fn reset(&mut self) {
@@ -238,6 +253,14 @@ pub(super) unsafe fn advance(swapchain: *mut c_void, present: u32) {
     }
 }
 
+unsafe fn buffer_desc(buffer: *mut c_void) -> BufferDesc {
+    let mut desc = BufferDesc::default();
+    let get: unsafe extern "system" fn(*mut c_void, *mut BufferDesc) =
+        std::mem::transmute(*vt(buffer).add(10));
+    get(buffer, &raw mut desc);
+    desc
+}
+
 unsafe fn copy_pose(state: &ReplayState, constants: &[OwnedRef; 4], rigid: bool) -> Option<Pose> {
     let copy: CopyResourceFn = std::mem::transmute(*vt(state.ctx.0).add(CTX_COPY_RESOURCE));
     let mut buffers = Vec::with_capacity(3);
@@ -247,10 +270,7 @@ unsafe fn copy_pose(state: &ReplayState, constants: &[OwnedRef; 4], rigid: bool)
             continue;
         }
         let source = constants[index].0;
-        let mut desc = BufferDesc::default();
-        let get: unsafe extern "system" fn(*mut c_void, *mut BufferDesc) =
-            std::mem::transmute(*vt(source).add(10));
-        get(source, &raw mut desc);
+        let desc = buffer_desc(source);
         if desc.byte_width < minimum {
             return None;
         }
@@ -278,7 +298,8 @@ unsafe fn is_gbuffer(rtv: *mut c_void, format: u32) -> bool {
 /// Invoked at the real DrawIndexed entry. The caller issues the game draw separately.
 pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start: u32, base: i32) {
     let rules = object_vector_rules::selected();
-    if !enabled() || rules.map_or(count < 24, |rules| !rules.iter().any(|rule| {
+    let automatic = object_vector_rules::automatic_npc();
+    if !enabled() || rules.map_or(count < if automatic { 3 } else { 24 }, |rules| !rules.iter().any(|rule| {
         (rule.count, rule.start, rule.base) == (count, start, base)
     })) {
         return;
@@ -300,10 +321,11 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
             Some(rule)
         }
         None => {
-            if hash == RIFLE_VS && !RIFLE_INDEX_COUNTS.contains(&count) { return; }
+            if !automatic && hash == RIFLE_VS && !RIFLE_INDEX_COUNTS.contains(&count) { return; }
             None
         }
     };
+    let world_draw = automatic || world.is_some();
     let rigid = world.map_or(hash == RIFLE_VS, |(_, rule)| rule.layout == PoseLayout::Rigid);
     let get_rt: GetOmRtFn = std::mem::transmute(*vtable.add(CTX_OM_GET_RT));
     let mut rts = [std::ptr::null_mut(); 8];
@@ -312,10 +334,23 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     let rts_owned = rts.map(OwnedRef);
     let dsv = OwnedRef(dsv);
     // World rules target the full-resolution BGRA typeless G-buffer draw.
-    let (color_slot, format) = if world.is_some() { (0, 90) } else { (3, 60) };
+    let (color_slot, format) = if world_draw { (0, 90) } else { (3, 60) };
     if dsv.0.is_null() || !is_gbuffer(rts_owned[color_slot].0, format) {
         return;
     }
+    let material = if automatic {
+        let ps = ui_boundary::pixel_shader(ctx);
+        if !object_vector_rules::npc_material(hash, ps) {
+            return;
+        }
+        let get_topology: GetTopologyFn = std::mem::transmute(*vtable.add(CTX_IA_GET_TOPOLOGY));
+        let mut topology = 0;
+        get_topology(ctx, &raw mut topology);
+        if topology != 4 || !is_gbuffer(rts[1], 90) || !is_gbuffer(rts[2], 90) || !is_gbuffer(rts[3], 60) {
+            return;
+        }
+        ps
+    } else { 0 };
     let get_viewports: GetViewportsFn = std::mem::transmute(*vtable.add(CTX_RS_GET_VIEWPORTS));
     let mut viewport_count = 1;
     let mut viewport = Viewport::default();
@@ -332,7 +367,12 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     if buffers[..if rigid { 3 } else { 4 }].iter().any(|buffer| buffer.0.is_null()) {
         return;
     }
-    if hash == ARM_VS && count == ARM_INDEX_COUNT {
+    if automatic && buffers.iter().zip([352, 896, 16, 2304]).any(|(buffer, size)| {
+        buffer_desc(buffer.0).byte_width != size
+    }) {
+        return;
+    }
+    if !world_draw && hash == ARM_VS && count == ARM_INDEX_COUNT {
         let mut camera = std::ptr::null_mut();
         get_cb(ctx, 1, 1, &raw mut camera);
         state.viewmodel_cb = OwnedRef(camera);
@@ -341,7 +381,7 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
         state.viewmodel_target = OwnedRef(target);
         state.viewmodel_frame = state.frame;
     }
-    if world.is_none() && (buffers[1].0 != state.viewmodel_cb.0 || rts[0] != state.viewmodel_target.0 ||
+    if !world_draw && (buffers[1].0 != state.viewmodel_cb.0 || rts[0] != state.viewmodel_target.0 ||
         state.frame.wrapping_sub(state.viewmodel_frame) > 1) {
         return;
     }
@@ -356,26 +396,34 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
         std::mem::transmute(*vtable.add(80)); // IAGetIndexBuffer
     get_ib(ctx, &raw mut ib, &raw mut index_format, &raw mut index_offset);
     let indices = OwnedRef(ib);
-    if vb.is_null() || ib.is_null() {
+    if vb.is_null() || ib.is_null() || (automatic && (stride == 0 || !matches!(index_format, 42 | 57))) {
         return;
     }
-    let instance_slot = world.and_then(|(_, rule)| rule.instance.slot());
+    let instance_slot = if automatic { Some(3) } else { world.and_then(|(_, rule)| rule.instance.slot()) };
     let instance = instance_slot.map_or(std::ptr::null_mut(), |slot| buffers[slot].0);
+    let object = if automatic { buffers[0].0 } else { std::ptr::null_mut() };
     let key = MeshKey { vs: hash, vertices: vb as usize, indices: ib as usize,
         stride, vertex_offset, index_offset, index_format, count, start, base,
-        world_rule: world.map(|(id, _)| id), instance: instance as usize };
-    if let Some((rule, _)) = world {
+        world_rule: world.map(|(id, _)| id), instance: instance as usize, material, object: object as usize };
+    if world_draw {
         state.world_candidates += 1;
-        if !state.world_frame.admit(key, rule, instance_slot.is_none()) {
+        let admitted = if let Some((rule, _)) = world {
+            state.world_frame.admit(key, rule, instance_slot.is_none())
+        } else {
+            state.world_frame.admit_automatic(key)
+        };
+        if !admitted {
             // The first draw already wrote to this target. Withhold the entire
             // frame and drop its poses when ownership of those pixels is unclear.
-            state.meshes.clear();
-            state.targets[target_index].present = None;
+            if state.world_frame.ambiguous {
+                state.meshes.clear();
+                state.targets[target_index].present = None;
+            }
             return;
         }
     }
     if state.meshes.get(&key).is_some_and(|mesh| mesh.pose.frame == state.frame)
-        || (world.is_none() && !state.meshes.contains_key(&key) && state.meshes.len() >= MAX_OBJECTS) {
+        || (!world_draw && !state.meshes.contains_key(&key) && state.meshes.len() >= MAX_OBJECTS) {
         return;
     }
     let Some(pose) = copy_pose(state, &buffers, rigid) else { return };
@@ -387,7 +435,7 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
             id = id % MAX_MESH_ID + 1;
         }
         state.next_mesh_id = id % MAX_MESH_ID + 1;
-        let label = if object_vector_rules::fan_profile() { "fan" } else if world.is_some() { "object vectors" } else { "viewmodel" };
+        let label = if object_vector_rules::fan_profile() { "fan" } else if world_draw { "object vectors" } else { "viewmodel" };
         log::info!("[{label}] id={id} shader={hash:016x} indices={count} start={start} base={base} present={}", state.frame);
         id
     };
@@ -396,14 +444,18 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     let matched = previous.is_some();
     let source = previous.map_or(&pose, |mesh| &mesh.pose);
     let mesh_id = id as f32 * if matched { 1.0 } else { -1.0 };
-    let info = [1.0 / WIDTH as f32, 1.0 / HEIGHT as f32, mesh_id, 0.0];
+    let flags = if automatic {
+        2 + u32::from(!object_vector_rules::npc_uses_object_offset(hash))
+    } else { 0 };
+    let info = [1.0 / WIDTH as f32, 1.0 / HEIGHT as f32, mesh_id, flags as f32];
     let replay_vs = if rigid { state.rigid_vs.0 } else { state.vs.0 };
     replay(state, state.targets[target_index].rtv.0, draw, count, start, base, &source.buffers, &info, &rts, dsv.0, vs.0, replay_vs);
     state.targets[target_index].present = Some(state.frame);
     state.draw_count += 1;
     state.matched_count += u32::from(matched);
     let instance = OwnedRef(addref(instance));
-    state.meshes.insert(key, Mesh { _vertices: vertices, _indices: indices, _instance: instance, id, pose });
+    let object = OwnedRef(addref(object));
+    state.meshes.insert(key, Mesh { _vertices: vertices, _indices: indices, _instance: instance, _object: object, id, pose });
 }
 
 unsafe fn replay(
@@ -512,7 +564,7 @@ mod tests {
     fn shared_mesh(instance: usize) -> MeshKey {
         MeshKey { vs: 1, vertices: 2, indices: 3, stride: 24, vertex_offset: 0,
             index_offset: 0, index_format: 57, count: 60, start: 0, base: 0,
-            world_rule: Some(0), instance }
+            world_rule: Some(0), instance, material: 0, object: 0 }
     }
 
     #[test]
@@ -534,5 +586,35 @@ mod tests {
         let rule = object_vector_rules::MAX_RULES - 1;
         assert!(frame.admit(first, rule, true));
         assert!(!frame.admit(second, rule, true));
+    }
+
+    #[test]
+    fn automatic_keys_separate_instances_and_mesh_changes() {
+        let first = MeshKey { world_rule: None, object: 400, material: 5, ..shared_mesh(100) };
+        let mut frame = WorldFrame::default();
+        assert!(frame.admit_automatic(first));
+        for changed in [
+            MeshKey { instance: 101, ..first },
+            MeshKey { object: 401, ..first },
+            MeshKey { start: 10, ..first },
+            MeshKey { vertices: 8, ..first },
+            MeshKey { material: 6, ..first },
+        ] {
+            assert!(frame.admit_automatic(changed));
+        }
+        assert!(!frame.admit_automatic(first));
+        assert!(frame.ambiguous);
+    }
+
+    #[test]
+    fn automatic_budget_skips_new_draws_but_still_detects_duplicates() {
+        let mut frame = WorldFrame::default();
+        for instance in 1..=MAX_OBJECTS {
+            assert!(frame.admit_automatic(shared_mesh(instance)));
+        }
+        assert!(!frame.admit_automatic(shared_mesh(MAX_OBJECTS + 1)));
+        assert!(!frame.ambiguous);
+        assert!(!frame.admit_automatic(shared_mesh(MAX_OBJECTS)));
+        assert!(frame.ambiguous);
     }
 }

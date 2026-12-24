@@ -11,7 +11,7 @@ cbuffer BonesBefore : register(b6) { float4 bonesBefore[144]; };
 cbuffer Replay : register(b7) {
     float2 invSize;
     float meshId; // Negative when this draw has no matching predecessor.
-    float unused;
+    float replayFlags; // Bit 0 omits the object offset. Bit 1 checks instance continuity.
 };
 
 struct Vertex {
@@ -55,17 +55,22 @@ float3 meshPosition(Vertex v, float4 unpack, float4 palette[144]) {
 #endif
 }
 
+float3 objectOrigin(float4 objectData[5]) {
+    return float3(objectData[0].w, objectData[1].w, objectData[2].w);
+}
+
 float4 project(float3 skinned, float4 objectData[5], float4 viewportData[53],
                out float4 clipPlanePosition) {
     float3 camera = viewportData[38].xyz;
-    float3 origin = float3(objectData[0].w, objectData[1].w, objectData[2].w);
+    float3 origin = objectOrigin(objectData);
     float3 rotated = float3(dot(skinned, objectData[0].xyz),
                             dot(skinned, objectData[1].xyz),
                             dot(skinned, objectData[2].xyz));
     float4 horizon = viewportData[52];
     float horizonT = saturate((length(camera - origin) - horizon.x) * horizon.y);
     origin.z -= ((-2.0 * horizon.z * horizonT) + 3.0 * horizon.z) * horizonT * horizonT;
-    float3 relative = origin - camera + (objectData[3].xyz - viewportData[27].xyz) + rotated;
+    float3 offset = ((uint(replayFlags) & 1u) != 0u) ? 0.0 : objectData[3].xyz;
+    float3 relative = origin - camera + (offset - viewportData[27].xyz) + rotated;
     relative += normalize(relative) * viewportData[27].w;
     float4 homogeneous = float4(relative, 1.0);
     float3 absolute = origin + rotated;
@@ -79,8 +84,13 @@ VectorVertex MainVS(Vertex input) {
     float4 clipPoint;
     output.position = project(meshPosition(input, objectNow[4], bonesNow), objectNow, viewNow, clipPoint);
     output.clipDistance = dot(userClipPlane, clipPoint);
-    output.previous = project(meshPosition(input, objectBefore[4], bonesBefore),
-                              objectBefore, viewBefore, clipPoint);
+    // A recycled pose buffer can retain its address while switching actors.
+    // Start fresh on a discontinuous object-origin change.
+    bool continuous = (uint(replayFlags) & 2u) == 0u ||
+                      distance(objectOrigin(objectNow), objectOrigin(objectBefore)) <= 1.5;
+    output.previous = continuous ? project(meshPosition(input, objectBefore[4], bonesBefore),
+                                            objectBefore, viewBefore, clipPoint)
+                                 : float4(0.0, 0.0, 0.0, -1.0);
     return output;
 }
 

@@ -54,6 +54,28 @@ pub(super) const MAX_RULES: usize = u64::BITS as usize;
 static FAN_LIVE: OnceLock<bool> = OnceLock::new();
 static FAN_PROBE: OnceLock<bool> = OnceLock::new();
 static EXTERNAL: OnceLock<Option<Vec<Rule>>> = OnceLock::new();
+static AUTOMATIC_NPC: OnceLock<bool> = OnceLock::new();
+
+const NPC_SKIN: u64 = 0xe8d9d3694e695620;
+const NPC_CLOTH: u64 = 0xd891ad7e48b5bad9;
+const NPC_SKIN_VARIANT: u64 = 0x770c83a8fe827e31;
+
+pub(super) fn npc_vertex_shader(hash: u64) -> bool {
+    matches!(hash, NPC_SKIN | NPC_CLOTH | NPC_SKIN_VARIANT)
+}
+
+/// Validated opaque G-buffer material shaders. The replay pixel shader does
+/// not reproduce alpha testing or custom depth.
+pub(super) fn npc_material(vertex: u64, pixel: u64) -> bool {
+    matches!((vertex, pixel),
+        (NPC_SKIN, 0x383a1668d62c3bff | 0x42cd0fa64402bd83)
+        | (NPC_CLOTH, 0xbbba4f3a2e39257e | 0xff71df2693a9ec89)
+        | (NPC_SKIN_VARIANT, 0x29d2e0fb516d1803 | 0xdee6b2da6815278c))
+}
+
+pub(super) fn npc_uses_object_offset(vertex: u64) -> bool {
+    vertex != NPC_CLOTH
+}
 
 fn fan_live() -> bool {
     *FAN_LIVE.get_or_init(|| std::env::var("FC3_TAA_FAN_RESOLVE").as_deref() == Ok("1"))
@@ -80,7 +102,16 @@ fn external() -> Option<&'static [Rule]> {
 }
 
 pub(super) fn live() -> bool {
-    fan_live() || external().is_some()
+    fan_live() || external().is_some() || automatic_npc()
+}
+
+pub(super) fn automatic_npc() -> bool {
+    *AUTOMATIC_NPC.get_or_init(|| {
+        let enabled = std::env::var("FC3_TAA_AUTO_NPC_VECTORS").as_deref() == Ok("1")
+            && selected().is_none();
+        if enabled { log::info!("[object vectors] automatic NPC matching enabled"); }
+        enabled
+    })
 }
 
 pub(super) fn selected() -> Option<&'static [Rule]> {
@@ -151,5 +182,16 @@ mod tests {
     fn rejects_ambiguous_rules_and_invalid_bone_sources() {
         assert!(parse_rules("1 rigid 30 0 0 object-cb\n1 skinned 30 0 0 single").is_err());
         assert!(parse_rules("1 rigid 30 0 0 bone-cb").is_err());
+    }
+
+    #[test]
+    fn automatic_npc_materials_require_a_verified_shader_pair() {
+        assert!(npc_vertex_shader(NPC_CLOTH));
+        assert!(npc_material(NPC_CLOTH, 0xbbba4f3a2e39257e));
+        assert!(!npc_material(NPC_SKIN, 0xbbba4f3a2e39257e));
+        assert!(!npc_material(NPC_SKIN, 0xacad02b87125d2d9)); // Viewmodel material.
+        assert!(!npc_material(NPC_SKIN, 0));
+        assert!(!npc_uses_object_offset(NPC_CLOTH));
+        assert!(npc_uses_object_offset(NPC_SKIN_VARIANT));
     }
 }

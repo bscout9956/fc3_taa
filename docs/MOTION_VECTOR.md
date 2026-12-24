@@ -562,3 +562,39 @@ lower-body edges were closer to the current raw frame with the
 expanded profile in all 180 pairs. The zoom shows present 17293 and
 the clip uses the same inputs in both panels. This run exercised one
 close lower-body variant.
+
+### Automatic NPC matching
+
+Launch with `pwsh -NoProfile -File tools/launch_game.ps1 -AutoNpcVectors`.
+This opt-in path uses the verified opaque NPC vertex and pixel shader pairs
+and checks the full-size 2560×1440 world G-buffer, triangle topology, and
+the object, camera, clip-plane, and bone buffer sizes. A compatible draw
+can use any index range. The two manual modes remain available for
+individual objects and other verified shader layouts.
+
+The replay key uses the live vertex and index buffers, their offsets,
+the draw range, the material shader, and both the object and bone
+buffers. A new key or a frame gap starts with fresh history. A large
+object-origin jump invalidates the previous pose even when the same
+buffers were reused. Distinct draws over the 32-draw budget are skipped.
+A duplicate admitted key withholds that frame's vector target. The
+resolve still checks both depths and requires the weapon mask.
+
+Use `-ObjectClip <directory>` with the same capture markers described
+above. The log records newly matched ranges and their mesh IDs, and
+the optional diagnostic crop shows where history was accepted.
+
+The first live automatic-only capture at Gaztown used a fixed camera,
+1440p, and the weapon mask. The 180 paired pre-HUD frames show a
+villager shifting stance and raising an arm. Object history was accepted
+in every frame. Six of the eight accepted draw IDs had shader and index
+ranges absent from the Amanaki rules. The zoom shows accepted history on
+the head, torso, arms, and legs. The difference in the color output is
+subtle, and the clip does not establish the effect on a full walk cycle.
+See `evidence/fc3_gaztown_auto/diagnostic-detail.png`,
+`gaztown-npc-ab.mp4`, `diagnostic-measurements.json`, and
+`matched-draws.log` in the same directory.
+
+Two NPCs wearing the same outfit, an on-camera mesh detail transition,
+opaque materials outside the verified shader pairs, and alpha-tested
+materials still need validation.
