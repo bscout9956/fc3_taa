@@ -38,9 +38,15 @@ using System.Runtime.InteropServices;
 public class WinCap {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 }
 "@
+
+# Without DPI awareness GetWindowRect returns logical pixels (2048x1152 at 125%
+# scaling) and CopyFromScreen downscales the physical content into that bitmap.
+# Per-monitor v2 awareness makes the rect and the copy physical pixels (2560x1440).
+[WinCap]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
 
 $rect = New-Object WinCap+RECT
 [WinCap]::GetWindowRect($hwnd, [ref]$rect) | Out-Null
