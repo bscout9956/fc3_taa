@@ -1,14 +1,15 @@
 //! Capture the identified reflex material's color contribution for a paired resolve.
 use super::*;
 
-const PIXEL_SHADER: u64 = 0x2397d27fde20d33d;
-const VERTEX_SHADER: u64 = 0xd75f2e75490bbc23;
-const INDEX_COUNT: u32 = 192;
+const RIM_PS: u64 = 0x2397d27fde20d33d;
+const RIM_VS: u64 = 0xd75f2e75490bbc23;
+const GLASS_PS: u64 = 0x40d733f409eb88bb;
+const GLASS_VS: u64 = 0x985261cc30dcd0da;
 const WIDTH: u32 = 2560;
 const HEIGHT: u32 = 1440;
 const AGES: usize = 4;
 static ENABLED: OnceLock<bool> = OnceLock::new();
-static SHADERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static SHADERS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 static STORAGE: Mutex<Option<Storage>> = Mutex::new(None);
 
 struct Storage {
@@ -16,6 +17,7 @@ struct Storage {
     texture: OwnedRef,
     srv: OwnedRef,
     attempted: Option<u32>,
+    rectangular_source: Option<OwnedRef>,
     complete: [Option<u32>; AGES],
 }
 
@@ -40,9 +42,9 @@ pub(super) fn record_vertex_shader(shader: usize, bytecode: &[u8]) {
         (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
     });
     let mut shaders = SHADERS.lock().unwrap();
-    shaders.retain(|ptr| *ptr != shader);
-    if hash == VERTEX_SHADER {
-        shaders.push(shader);
+    shaders.retain(|(ptr, _)| *ptr != shader);
+    if matches!(hash, RIM_VS | GLASS_VS) {
+        shaders.push((shader, hash));
     }
 }
 
@@ -80,7 +82,10 @@ unsafe fn allocate(ctx: *mut c_void) -> Option<Storage> {
         log::warn!("[sight] could not create paired HDR SRV hr={hr:#x}");
         return None;
     }
-    Some(Storage { ctx: SyncPtr(ctx), texture, srv, attempted: None, complete: [None; AGES] })
+    Some(Storage {
+        ctx: SyncPtr(ctx), texture, srv, attempted: None, rectangular_source: None,
+        complete: [None; AGES],
+    })
 }
 
 unsafe fn copy(ctx: *mut c_void, storage: &Storage, source: *mut c_void, present: u32, after: bool) {
@@ -92,19 +97,24 @@ unsafe fn copy(ctx: *mut c_void, storage: &Storage, source: *mut c_void, present
     func(ctx, storage.texture.0, slice, 0, 0, 0, source, 0, std::ptr::null());
 }
 
-pub(super) unsafe fn before(ctx: *mut c_void, count: u32) -> Option<Draw> {
-    if count != INDEX_COUNT || !enabled() {
+pub(super) unsafe fn before(ctx: *mut c_void, count: u32, start: u32, base: i32) -> Option<Draw> {
+    let (ps, vertex_hash) = match (count, start, base) {
+        (192, _, _) | (168, 0, 0) => (RIM_PS, RIM_VS),
+        (186, 3330, 0) => (GLASS_PS, GLASS_VS),
+        _ => return None,
+    };
+    if !enabled() {
         return None;
     }
     let present = ui_boundary::pending_present(ctx)?;
-    if ui_boundary::pixel_shader(ctx) != PIXEL_SHADER {
+    if ui_boundary::pixel_shader(ctx) != ps {
         return None;
     }
     let get_vs: GetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_VS_GET_SHADER));
     let mut vs = std::ptr::null_mut();
     get_vs(ctx, &raw mut vs, std::ptr::null_mut(), std::ptr::null_mut());
     let vs = OwnedRef(vs);
-    if !SHADERS.lock().unwrap().contains(&(vs.0 as usize)) {
+    if !SHADERS.lock().unwrap().contains(&(vs.0 as usize, vertex_hash)) {
         return None;
     }
     let get_rt: GetOmRtFn = std::mem::transmute(*vt(ctx).add(CTX_OM_GET_RT));
@@ -117,19 +127,37 @@ pub(super) unsafe fn before(ctx: *mut c_void, count: u32) -> Option<Draw> {
         return None;
     }
     let mut slot = STORAGE.lock().unwrap();
+    if count == 186 && slot.as_ref().is_none_or(|state| state.ctx.0 != ctx || state.attempted != Some(present)) {
+        return None;
+    }
     if slot.as_ref().is_none_or(|state| state.ctx.0 != ctx) {
         *slot = allocate(ctx);
     }
     let storage = slot.as_mut()?;
+    let age = present as usize % AGES;
+    if count == 186 {
+        let first_source = storage.rectangular_source.take();
+        storage.complete[age] = None;
+        // The rectangular sequence starts at the rim and ends at the glass draw.
+        // The intervening edge draw shares this HDR target and is part of the mask.
+        if first_source.is_some_and(|first| first.0 == source.0) {
+            return Some(Draw { source, present });
+        }
+        return None;
+    }
     if storage.attempted == Some(present) {
-        // The tested renderer issues one rim draw. Do not silently use an
-        // incomplete mask if the same signature occurs more than once.
-        storage.complete[present as usize % AGES] = None;
+        storage.complete[age] = None;
+        storage.rectangular_source = None;
         return None;
     }
     storage.attempted = Some(present);
-    storage.complete[present as usize % AGES] = None;
+    storage.complete[age] = None;
     copy(ctx, storage, source.0, present, false);
+    if count == 168 {
+        storage.rectangular_source = Some(source);
+        return None;
+    }
+    storage.rectangular_source = None;
     Some(Draw { source, present })
 }
 

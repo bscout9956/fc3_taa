@@ -104,7 +104,7 @@ unsafe extern "system" fn indexed(ctx: *mut c_void, count: u32, start: u32, base
     let draw: unsafe extern "system" fn(*mut c_void, u32, u32, i32) = std::mem::transmute(original);
     render_event_inner(ctx, "native-indexed-before", count as usize, Some((start, base)));
     viewmodel_vectors::draw(ctx, draw, count, start, base);
-    let sight = sight_probe::before(ctx, count);
+    let sight = sight_probe::before(ctx, count, start, base);
     draw(ctx, count, start, base);
     if let Some(sight) = sight {
         sight_probe::after(ctx, sight);

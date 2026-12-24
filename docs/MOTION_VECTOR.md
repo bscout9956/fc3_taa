@@ -280,7 +280,7 @@ and the rifle and arm crops in later frames showed no clear visual win over B.
 The separate ground control saw no difference above one RGB8 level across
 4,198,400 A/B pixel samples. The exact comparison includes BGRA8 versus
 floating-point output quantization. This test covers the circular shotgun
-material. The rectangular reflex sight still needs its own draw trace.
+material.
 
 The build hash was `CE6468CDE698ED2E36A753CA3BB95B08`. All 85 Rust tests passed.
 Evidence is in `evidence/fc3_reflex_sight_1440/ab/`, including `rim-zoom.png`,
@@ -289,6 +289,29 @@ Evidence is in `evidence/fc3_reflex_sight_1440/ab/`, including `rim-zoom.png`,
 
 The outpost save's map showed no fast-travel markers, including with TAA paused.
 The operator later teleported to the spinning fan for the targeted trace below.
+
+The rectangular rifle sight was traced at the same 1440p outpost. In all four
+phases, the 168-index rim draw (`d75f2e75490bbc23` VS, `2397d27fde20d33d` PS)
+was followed by 132-index edge and 186-index glass draws (`985261cc30dcd0da`
+VS, `40d733f409eb88bb` PS, start indices 3198 and 3330). Before/after HDR
+snapshots isolate the aperture contribution in the last draw. The capture-only
+probe brackets the sequence from the rim to the glass on the same color target.
+
+The fixed-camera rifle-to-shotgun swap saved 32 paired pre-HUD frames with the
+1.5-unit weapon mask in both outputs. On pair 9, the old red rim and dark glass
+footprint visibly recede from the fence. On pair 10, 30,226 pixels rejected
+older sight history, and their mean absolute RGB8 error versus current raw fell
+from 3.48 to 0.94 levels. A separate ground crop had no sight decisions and a
+maximum A/B difference of one RGB8 level across the run. Evidence is in
+`evidence/fc3_rect_sight_1440/`, including `discovery/sight-draws.png`,
+`ab/rectangular-sight-zoom-pair-09.png`, `ab/rectangular-sight-zoom-pair-10.png`,
+and `ab/measurements.json`.
+
+The clean build (`7D5EFFB47481B651C34BB02F12ECB5C3`) passed the D3D11 smoke
+test. The sight path is still capture-only. Its paired HDR array uses 225 MiB
+at 1440p, and pixels affected by the current sight use current color without
+temporal smoothing. A live implementation needs a compact mask and a check
+for shimmer through the aperture while aiming and panning.
 
 ## 11. Amanaki spinning fan draw
 

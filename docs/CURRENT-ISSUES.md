@@ -141,9 +141,11 @@ frames all 13,714,969 masked pixel samples matched raw RGB exactly, and 2,268,59
 
 The rectangular reflex sight's housing falls inside the default mask, but its aperture
 reads world depths of 10.76–38.88 units and all 5,208 sampled glass-area pixels remain
-eligible for temporal history. The circular shotgun sight's offscreen draw-based history
-rejection removed its orange trail in the 1440p swap. Trace the rectangular material
-before extending the capture-only diagnostic to it. The same class of problem —
+eligible for temporal history. The offscreen draw-based sight mask removed visible
+trails from the circular shotgun sight and rectangular rifle glass in separate 1440p
+swaps. The prototype still uses a large HDR capture array and bypasses temporal
+smoothing under the current glass, so live integration remains open. See
+`MOTION_VECTOR.md` §10. The same class of problem —
 depth-consistent color that has changed — is the main history-validation gap once the
 phase-repeat check fails: the moving path has no separate color confidence test.
 
