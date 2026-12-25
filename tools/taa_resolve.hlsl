@@ -15,10 +15,12 @@
 // motion-vector stage below estimates the object's own screen motion by searching
 // the history frame; it is opt-in via FC3_TAA_MOTIONVEC until an A/B says otherwise.
 //
-// The depth-discontinuity test below is also not yet temporal: gDepthTex is the
-// *current* frame's depth, so comparing it at prevUv compares the current frame
-// against itself at a displaced coordinate. Real rejection needs a previous-depth
-// buffer ping-ponged alongside the colour history.
+// The depth-discontinuity test in ClassifyReason below is also not yet temporal:
+// gDepthTex is the *current* frame's depth, so comparing it at prevUv compares the
+// current frame against itself at a displaced coordinate. Real rejection there needs
+// a previous-depth buffer ping-ponged alongside the colour history. The motion-grid
+// path below does have one: AddMotionHistory tests each tap against the ring's own
+// previous-depth textures (gDepthRing0..2), so its rejection is genuinely temporal.
 //
 // The sub-pixel jitter that makes the accumulation converge is injected into
 // the projection matrix upstream (stage 2b); this pass only assumes that the
@@ -113,9 +115,12 @@ bool IsMaskedForeground(float depth)
 Texture2D gDepthTex : register(t2);
 #endif
 // Motion-correct cyclic ring: raw frames k-1 (gRing0), k-2 (gRing1), k-3 (gRing2). Bound
-// only when gCyclic.x > 0.5 and depth reprojection is on; the branch that samples them is
-// not taken otherwise, so unbound slots here are inert. Separate textures (not an array)
-// so every sample uses a literal resource index -- FXC rejects a loop-variable index here.
+// whenever a path that samples them can run -- the cyclic accumulation (gCyclic.x) or the
+// motion grid (gCyclic.z, which reads the same ring through ResolveMotionGrid) -- with
+// depth reprojection on; see bind_resolve_srvs in taaproxy/src/taa.rs. The branch that
+// samples them is not taken otherwise, so unbound slots here are inert. Separate textures
+// (not an array) so every sample uses a literal resource index -- FXC rejects a
+// loop-variable index here.
 Texture2D gRing0 : register(t3);
 Texture2D gRing1 : register(t4);
 Texture2D gRing2 : register(t5);
@@ -854,10 +859,12 @@ float4 MainPS(VSOut i) : SV_Target
     // the search radius, blue is the magnitude. Sky and a stage that is off both
     // read as neutral, so the map says both "where motion was found" and "the
     // stage is not running". Needs the Motion Grid path, because it reads the
-    // history rings.
-#if DEPTH_REJECTION == 1
+    // history rings; the nodepth permutation has no depth rings to search, so
+    // every pixel there reads neutral instead of falling through to the mode-5
+    // "no depth texture" marker.
     if (gResolve.z > 5.5)
     {
+#if DEPTH_REJECTION == 1
         if (depth < 1.0)
         {
             float2 mvJitter = float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
@@ -873,9 +880,11 @@ float4 MainPS(VSOut i) : SV_Target
                               saturate(length(mv) / rad), 1.0);
             }
         }
+#endif
+        // Neutral: sky in the depth permutation, and every pixel in the nodepth
+        // permutation, where the motion stage cannot run.
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-#endif
     //
     // Mode 3, history feedback pulse. The decisive test: does the previous resolved frame
     // actually reach the next resolve? It bypasses reprojection, depth rejection and the
@@ -943,7 +952,8 @@ float4 MainPS(VSOut i) : SV_Target
     }
 
     // Mode 2, depth validity mask. Green where the depth buffer holds geometry, magenta
-    // where it reads the cleared/far value that ProjectToPrevUv rejects as sky.
+    // where it reads the cleared/far value that ClassifyReason's sky test (depth >= 1.0)
+    // rejects.
     //
     // This is the second gate. If it comes back almost entirely magenta, the SRV is handing
     // back cleared values and the sky rejection is discarding every pixel -- which produces
