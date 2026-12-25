@@ -65,6 +65,8 @@ absence proves nothing about the launcher state.
   (`FC3_TAA_SKYGEOM`, default 1, `tools/input/cfg_set.py skygeom`).
 - **HUD (F10)** exposes the resolve, jitter pattern, history weight, depth threshold,
   depth-debug range, motion clarity, weapon mask, Gameplay DoF and the Post FX overrides.
+  While TAA is Off the jitter and weapon-mask controls show DIM inactive notices (the
+  weapon-mask release decision, 2026-12-25: keep the toggle, flag it inactive).
   F10 needs a real keypress — `GetAsyncKeyState` ignores injected keys, so unattended runs
   use `launch_game.ps1 -Hudtest 1` or the shared-section knobs.
 - **Post FX overrides** (F10 → Post FX) patch motion blur, gameplay DoF and cinematic DoF

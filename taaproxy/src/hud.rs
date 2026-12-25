@@ -1882,6 +1882,12 @@ fn taa_section(ui: &Ui) {
             cfg::set_weapon_mask(mask);
         }
         tip(ui, "Motion Grid uses current color within 1.5 world units and rejects older samples in this range. Nearby scenery can also fall inside the mask.");
+        // The mask only does work inside the resolve, so while TAA is Off the toggle
+        // stays visible (players keep it) but is flagged inactive — the same clear
+        // indication the jitter control gives while TAA is Off.
+        if !cfg::taa_enabled() {
+            ui.text_colored(DIM, "Weapon and arm protection is inactive while TAA is Off.");
+        }
     }
 
     // Index into JPAT_MODES, which is ordered JPAT_ROOK=0, JPAT_HALTON=1.
