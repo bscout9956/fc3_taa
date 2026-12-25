@@ -4,6 +4,9 @@ The whole point is to make the framerate measurable by a script, so that an A/B
 bisect of the proxy does not need the operator awake to read a number off the
 screen. Screenshots the game window, crops the HUD block, OCRs it, and reports
 the FPS samples over time.
+
+DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that
+GetWindowRect returns physical pixels, matching mss captures.
 """
 
 from __future__ import annotations
@@ -23,6 +26,22 @@ from PIL import Image, ImageOps
 import pytesseract
 
 user32 = ctypes.windll.user32
+
+
+def _init_dpi_awareness() -> None:
+    """Make this process DPI-aware so GetWindowRect returns physical pixels."""
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
+_init_dpi_awareness()
 
 # The window title carries a typo ("Far Cryr 3"), so match a substring that is
 # robust to it rather than the exact title.

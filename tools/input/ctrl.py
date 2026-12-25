@@ -11,6 +11,9 @@ game window and measures the two signatures the audit tracks:
 Capture uses PIL ImageGrab on the window rect (fast enough for a tight burst); focus is taken
 through fc3_ctl.focus so the game is foreground and not occluded.
 
+DPI awareness: importing fc3_ctl initializes the process as PER_MONITOR_AWARE_V2,
+so GetWindowRect and ImageGrab both operate in physical pixels.
+
 Usage:
   ctrl.py pick  --pid P                       propose the highest-gradient static crop
   ctrl.py cap   --pid P --out DIR --count N [--interval MS] [--crop x0,y0,x1,y1]
@@ -28,7 +31,7 @@ import numpy as np
 from PIL import Image, ImageGrab
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import fc3_ctl  # noqa: E402  (tools/ root; get_hwnd/focus)
+import fc3_ctl  # noqa: E402  (tools/ root; get_hwnd/focus, DPI awareness init)
 
 user32 = fc3_ctl.user32
 

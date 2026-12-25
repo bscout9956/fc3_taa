@@ -17,6 +17,9 @@ Design
     reads it, never guesses.
   * No vision dependency: navigation is a fixed key sequence, and the state readout
     is the confirmation.
+  * DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that
+    GetWindowRect, ClientToScreen, SetCursorPos, and SendInput all operate in
+    physical pixels, matching mss captures and the game's rendering.
 
 Usage
   fc3_ctl.py status  <pid>                      # print game state from shared section
@@ -43,6 +46,34 @@ import sys
 import time
 
 user32 = ctypes.windll.user32
+
+
+def _init_dpi_awareness() -> None:
+    """Make this process DPI-aware so all coordinates are physical pixels.
+    
+    Without this, GetWindowRect returns virtualized (logical) coordinates while
+    mss captures and the game's rendering use physical pixels. At 125% scaling,
+    a 1600x900 client appears as 1280x720 to an unaware process, causing click
+    misses and coordinate mismatches.
+    
+    Uses PER_MONITOR_AWARE_V2 (-4) which is the most modern and correct approach,
+    with fallback to SetProcessDPIAware() for older Windows versions.
+    """
+    try:
+        # PER_MONITOR_AWARE_V2 = -4 (Windows 10 1703+)
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except (AttributeError, OSError):
+        pass
+    # Fallback: system DPI aware (Windows 8.1+)
+    try:
+        user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
+# Initialize DPI awareness at module load
+_init_dpi_awareness()
 
 SHM_NAME = "Local\\FC3TAA_Cam"
 # Byte offsets into the shared section (see taaproxy/src/camera.rs for the layout).

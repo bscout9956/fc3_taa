@@ -2,6 +2,9 @@
 
 Prints everything needed to convert client coordinates to screen coordinates,
 because earlier click attempts mixed the two spaces.
+
+DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that
+GetWindowRect, ClientToScreen, and GetSystemMetrics all return physical pixels.
 """
 
 import ctypes
@@ -12,6 +15,22 @@ import sys
 import mss
 
 user32 = ctypes.windll.user32
+
+
+def _init_dpi_awareness() -> None:
+    """Make this process DPI-aware so all coordinates are physical pixels."""
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
+_init_dpi_awareness()
 
 
 def get_hwnd(pid: int) -> int:

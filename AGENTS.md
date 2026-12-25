@@ -104,6 +104,13 @@ module name) so its sibling `fc3_state.py` resolves. Exit codes:
   as soon as the state confirms and only gives up at the ceiling (default 90 s, `--wait`
   to change). A timeout is not proof of failure — confirm with a follow-up `status`
   before reporting one.
+- **Always account for DPI awareness.** Any Python tool that touches screen coordinates
+  (`GetWindowRect`, `ClientToScreen`, `SetCursorPos`, `SendInput`, `GetSystemMetrics`)
+  must initialize DPI awareness at startup via `SetProcessDpiAwarenessContext(-4)` or
+  `SetProcessDPIAware()`. Without this, coordinates are virtualized at non-100% scaling
+  (e.g., 125% makes a 1600x900 client appear as 1280x720), causing click misses and
+  coordinate mismatches with `mss` captures. `fc3_ctl.py` initializes DPI awareness at
+  module load; tools that import it inherit this. See `docs/DPI_AWARENESS_FIXES.md`.
 
 ### Reading game state
 

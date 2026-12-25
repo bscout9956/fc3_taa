@@ -7,11 +7,33 @@ The rectangle used to be hardcoded at 0,0,1286,749, which silently captured the 
 area once the desktop geometry changed — a monitor was switched off and the virtual
 desktop became 1920x1080. Defaulting to the primary monitor keeps the capture correct
 without having to re-derive pixels every time.
+
+DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that explicit
+rectangle coordinates are interpreted in physical pixels.
 """
+import ctypes
 import sys
 
 import mss
 from mss.tools import to_png
+
+user32 = ctypes.windll.user32
+
+
+def _init_dpi_awareness() -> None:
+    """Make this process DPI-aware so coordinates are physical pixels."""
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
+_init_dpi_awareness()
 
 out = sys.argv[1]
 if len(sys.argv) >= 6:

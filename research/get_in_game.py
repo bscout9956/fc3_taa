@@ -18,6 +18,10 @@ Why it is shaped like this:
 Screen coordinates: the window sits at (0,0) with the client offset by (3,26), and
 captures are of the window rect, so screenshot pixels equal screen pixels.
 
+DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that
+GetWindowRect, GetSystemMetrics, and SendInput all operate in physical pixels,
+matching mss captures.
+
 Usage: get_in_game.py <pid> [--evidence DIR] [--load-wait MS] [--story-y Y]
 """
 
@@ -31,6 +35,22 @@ import mss
 import numpy as np
 
 user32 = ctypes.windll.user32
+
+
+def _init_dpi_awareness() -> None:
+    """Make this process DPI-aware so all coordinates are physical pixels."""
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
+_init_dpi_awareness()
 
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004

@@ -4,6 +4,9 @@ Moves the cursor down a column and records how bright the menu text gets at each
 step: an item under the cursor turns white, so brightness peaks mark the rows and
 their vertical extent. Nothing is clicked, so this cannot start a game.
 
+DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that
+GetWindowRect, GetSystemMetrics, and SendInput all operate in physical pixels.
+
 Usage: hover_scan.py <pid> [--x 531] [--y0 200] [--y1 470] [--step 6]
 """
 
@@ -19,6 +22,22 @@ sys.path.insert(0, "C:/vibedev/fc3_taa/tools")
 from ui_click import get_hwnd  # noqa: E402
 
 user32 = ctypes.windll.user32
+
+
+def _init_dpi_awareness() -> None:
+    """Make this process DPI-aware so all coordinates are physical pixels."""
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
+_init_dpi_awareness()
 
 
 class MOUSEINPUT(ctypes.Structure):

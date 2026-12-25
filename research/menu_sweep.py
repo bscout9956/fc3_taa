@@ -3,6 +3,9 @@
 Every attempt is measured against a no-input baseline captured the same way, so a
 changing animated background does not get mistaken for a response.
 
+DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that
+GetWindowRect, ClientToScreen, and GetSystemMetrics all return physical pixels.
+
 Usage: menu_sweep.py <pid> [--modes post,sendinput,mouse_event] [--stop-on-change]
 """
 
@@ -39,6 +42,22 @@ def grab(hwnd):
 
 
 user32 = ctypes.windll.user32
+
+
+def _init_dpi_awareness() -> None:
+    """Make this process DPI-aware so all coordinates are physical pixels."""
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except (AttributeError, OSError):
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
+_init_dpi_awareness()
 
 # Compare only the menu column, away from the animated background and the HUD.
 # PIL crop takes (left, top, right, bottom).
