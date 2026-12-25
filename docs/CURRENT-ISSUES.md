@@ -186,6 +186,31 @@ misses both boundaries. Repair that boundary and surface its status before compa
 choices. Resolving the display-ready world composite before the HUD also cannot reconstruct
 the original HDR color or stabilize native post effects that already ran.
 
+2026-12-25 instance (both-boundary miss under forced Gameplay DoF off): with the motion grid
+armed at 2560x1440 borderless (build `EBC49EF6D638445B31C3E2DC7A875A85`), a completed DoF-on
+capture was followed by `gameplay-dof off` (`[patch] Gameplay depth of field mode=1`, the
+unconditional-JMP gate write at RVA 0x1558cfb). 31 ms later the first present claimed no
+boundary: `[pre-ui] no safe HUD boundary present=2296; suspending jitter`. Neither route fired
+again for the remaining ~9 minutes (~16k presents): both routes gate on
+`SCENE_COMPOSITE_PRESENT == present`, which only advances when the world composite binds
+slot-0, depth-free, to the back buffer with one of the two known signatures - so the mode-1
+composite either carries a third unrecognized signature or the no-DoF path skips the composite
+pass; the HUD DSV bind required by both routes is the alternative candidate. The camera
+constant-buffer decode also changes layout after the switch (`why=w_col` rejects, `f15` reads
+~1), corroborating a real post-FX render-state change. Recovery behaved exactly as designed:
+one warning per episode, jitter suspended (no sustained shaking), `FRAME_N=0` and
+`HIST_VALID=false` (no stale history), and a same-day earlier session recovered via the
+primary route ~6 s after an identical warning (present=48568 -> 48753, trigger not identified),
+proving the suspend/resume cycle closes when the boundary condition returns. **Not
+reproducible across sessions**: the 12-19 verify (`evidence/fc3_dof_boundary_1440/verify`)
+captured the same mode-1 off configuration successfully with the same boundary code
+(`ui_boundary.rs` unchanged since except additive trace hooks), so the miss is
+session/state-dependent and is documented rather than fixed. Forced mode 1 is a test-harness
+command; shipping gameplay keeps the native gate (scene 1's native-gate 64-pair run resolved
+on every present). Open: distinguish signature vs DSV with `FC3_TAA_UI_TRACE` (`draw-XX.txt`
+`ps=` hashes) on a mode-1 frame. Evidence: `evidence/fc3_hud_depth_1225` (README;
+`dof1440/off` holds only `start`; log excerpt `logs/proxy.log.1` lines 63864-63868).
+
 ### 8. Depth capture sources rotate between runs
 
 With validation off, captures trickle from rotating engine-released sources and
@@ -364,6 +389,9 @@ Headline results; each row's evidence directory holds the captures, metrics and 
 | 12-19 | sky accumulation + `SKYGEOM` toggle | mode-5 outdoors: accept 65.92%, skydir 30.88%, skyhit 1.61%; toggle on → skyhit 0.00%, off → 0.41%; sky crisp at the canopy edges | `evidence/skydiag` |
 | 12-19 | motion-vector stage A/B, 1080p hut interior | inert as designed: off-vs-on MAD 0.4442 vs same-arm control 0.4410; HUD frame time 12.14 vs 12.25 ms avg; MV field byte-identical — no object motion in the scene to compensate | `evidence/fc3_motionvec_1080` |
 | 12-19 | motion-vector stage, Amanaki save | indoor fan static (blade-box MAD 0.0000 over 0.4 s); outdoor motion present (canopy MAD 1.1407, NPC 1.5431) but depth reads 1.0 at every pixel (mode 4 white, mode 6 black) → stage depth-blind outdoors | `evidence/fc3_mv_fan` |
+| 12-25 | 720p outdoor pan re-verify (build EBC49EF6) | forced miss pair 48 recovered same-frame via fallback; HUD adjacent MAD 3-5e-5 over 21,399 px; resolved edge MAD 0.0 vs raw 4.2-6.9; settled phase swing raw 8.77 -> resolved 0.0; zero boundary warnings; depth Trusted all 64 pairs; startup missing-depth -> nodepth permutation recovered next present | `evidence/fc3_hud_depth_1225/pan720` |
+| 12-25 | 1440p DoF on re-verify | 12 pairs all `placement=pre-ui branch=motion-grid`; forced miss pair 04 `hud_fallback=true`; HUD adjacent MAD 0.007-0.016 (max 14) over 92,731 px, no spike across the miss; world MAD <0.7 | `evidence/fc3_hud_depth_1225/dof1440/on` |
+| 12-25 | 1440p DoF off (forced mode 1) | both boundaries stopped resolving 31 ms after the gate write; recovery suspended jitter + invalidated history as designed; no re-resolve in ~9 min; 12-19 captured the same config successfully - session-dependent, documented in section 7 | `evidence/fc3_hud_depth_1225/README.md` |
 
 ## Constraints
 
