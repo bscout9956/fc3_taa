@@ -23,15 +23,49 @@ static SKIP_PRIMARY_AFTER: AtomicU32 = AtomicU32::new(u32::MAX);
 static SKIPPED_PRIMARY_PRESENT: AtomicU32 = AtomicU32::new(0);
 static JITTER_SAFE: AtomicBool = AtomicBool::new(false);
 static SCENE_COMPOSITE_PRESENT: AtomicU32 = AtomicU32::new(0);
-static NO_DOF_COMPOSITE_PRESENT: AtomicU32 = AtomicU32::new(0);
+// Structural HUD transition: the first bind that puts a DSV on the back
+// buffer this present. Observed even when no claim fires, so the constants
+// fallback keeps a route when the world composite stops binding depth-free
+// mid-session (the §7 both-boundary miss). The fallback route only arms
+// once CLAIMED_PRESENT != 0: a claim requires IN_GAME, so this stays 0
+// through the menu/load transition (the world composite already runs in the
+// menu background, so "composite ever seen" is not a mid-session signal)
+// and a claim on the first in-game present would resolve a transition frame
+// and trip the no-safe warning on the next present.
+static HUD_BIND_PRESENT: AtomicU32 = AtomicU32::new(0);
+// One-shot surface for a composite bind whose shader identity is not one of
+// the two verified signatures (CURRENT-ISSUES §7).
+static UNKNOWN_COMPOSITE_LOGGED: AtomicBool = AtomicBool::new(false);
 static PRE_UI_LOGS: AtomicU32 = AtomicU32::new(0);
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 const MAX_DRAWS: u32 = 34;
-// Both depth-free world composites were verified against the first HUD draw.
+// Verified world-composite signatures (Gameplay DoF variant and no-DoF
+// variant). Diagnostic only: the boundary claims on the structural
+// depth-free slot-0 back-buffer bind itself, not on shader identity.
 const SCENE_COMPOSITE_DOF_PS: u64 = 0x825beecf8a4eef75;
 const SCENE_COMPOSITE_NO_DOF_PS: u64 = 0x6a620a60024d1b32;
 // First HUD constants bind in the captured pass, before the minimap draw.
 const HUD_ENTRY_PS: u64 = 0x52f17635245d27ba;
+
+/// Structural world-composite detection: any slot-0 constant-buffer bind
+/// whose output merger targets the back buffer depth-free is the world
+/// composite pass, whatever the pixel shader identity (CURRENT-ISSUES §7 —
+/// the boundary must not depend on a shader signature).
+fn composite_bind(slot: u32, depth_bound: bool, target_is_back: bool) -> bool {
+    slot == 0 && !depth_bound && target_is_back
+}
+
+/// Constants-fallback detection: the first HUD-entry shader bind on slot 0
+/// or 1 (the verified layouts bind it on either), targeting the back buffer
+/// with a DSV. Slot layout no longer depends on which composite variant ran.
+fn hud_fallback_bind(
+    slot: u32,
+    shader: u64,
+    depth_bound: bool,
+    target_is_back: bool,
+) -> bool {
+    slot <= 1 && shader == HUD_ENTRY_PS && depth_bound && target_is_back
+}
 
 pub(super) fn skip_primary_once(after_pairs: u32) {
     SKIP_PRIMARY_AFTER.store(after_pairs, Ordering::Relaxed);
@@ -267,10 +301,19 @@ pub(crate) unsafe fn before_om(
         return;
     }
     let present = NEXT_PRESENT.load(Ordering::Relaxed);
+    // Structural HUD transition observation (CURRENT-ISSUES §7): any bind
+    // that puts a DSV on the back buffer starts the HUD pass. Recorded even
+    // when no claim fires here, so the constants fallback keeps a route when
+    // the world composite never binds depth-free (skipped composite pass).
+    if present != 0 && rtv_texture(incoming).0 == TARGET.load(Ordering::Relaxed) {
+        HUD_BIND_PRESENT.store(present, Ordering::Relaxed);
+    }
     let previous = CLAIMED_PRESENT.load(Ordering::Relaxed);
     if present == 0
         || previous == present
         || SKIPPED_PRIMARY_PRESENT.load(Ordering::Relaxed) == present
+        // Structural composite gate: the depth-free slot-0 back-buffer bind
+        // (any shader identity) proves the world composite completed.
         || SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) != present
     {
         return;
@@ -315,7 +358,10 @@ unsafe fn resolve_before_hud(previous: u32, present: u32, fallback: bool) {
         if resolve_count() != before {
             if fallback {
                 FALLBACK_PRESENT.store(present, Ordering::Relaxed);
-                log::info!("[pre-ui] first HUD constants fallback present={present}");
+                log::info!(
+                    "[pre-ui] first HUD constants fallback present={present} composite_bind={}",
+                    SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) == present
+                );
             }
             RESOLVED_PRESENT.store(present, Ordering::Relaxed);
         } else {
@@ -346,31 +392,42 @@ pub(crate) unsafe fn before_ps_constants(ctx: *mut c_void, slot: u32) {
     if present == 0 {
         return;
     }
-    if SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) == present {
+    let Some((target, depth)) = target(ctx) else {
+        return;
+    };
+    let on_back = target.0 == TARGET.load(Ordering::Relaxed);
+    // The structural composite check runs before the fallback branch: a
+    // depth-free slot-0 back-buffer bind claims the composite even when an
+    // early HUD-transition observation (HUD_BIND_PRESENT) would otherwise
+    // make the fallback branch return first. The 2026-12-25 live trace
+    // (evidence/fc3_pre_ui_boundary_fix/trace) shows the frame opening with
+    // a back-buffer DSV bind through OMSetRenderTargets while the depth-free
+    // composite rebind goes through OMSetRenderTargetsAndUnorderedAccessViews
+    // (invisible to before_om), so the old order never set the flag and both
+    // routes died together (CURRENT-ISSUES §7).
+    if composite_bind(slot, depth, on_back) {
+        let ps = pixel_shader(ctx);
+        if ps != SCENE_COMPOSITE_DOF_PS
+            && ps != SCENE_COMPOSITE_NO_DOF_PS
+            && !UNKNOWN_COMPOSITE_LOGGED.swap(true, Ordering::Relaxed)
+        {
+            log::info!(
+                "[pre-ui] world composite present={present} ps={ps:016x} unrecognized; \
+                 structural boundary armed"
+            );
+        }
+        SCENE_COMPOSITE_PRESENT.store(present, Ordering::Relaxed);
+    }
+    if SCENE_COMPOSITE_PRESENT.load(Ordering::Relaxed) == present
+        || (HUD_BIND_PRESENT.load(Ordering::Relaxed) == present
+            && CLAIMED_PRESENT.load(Ordering::Relaxed) != 0)
+    {
         let previous = CLAIMED_PRESENT.load(Ordering::Relaxed);
-        let first_hud_slot = u32::from(NO_DOF_COMPOSITE_PRESENT.load(Ordering::Relaxed) != present);
-        if previous != present && slot == first_hud_slot
-            && pixel_shader(ctx) == HUD_ENTRY_PS
+        if previous != present
+            && hud_fallback_bind(slot, pixel_shader(ctx), depth, on_back)
             && crate::gamestate::poll() == Some(crate::gamestate::STATE_IN_GAME)
-            && target(ctx).is_some_and(|(texture, depth)| depth && texture.0 == TARGET.load(Ordering::Relaxed))
         {
             resolve_before_hud(previous, present, true);
-        }
-        return;
-    }
-    if slot != 0 {
-        return;
-    }
-    let composite = pixel_shader(ctx);
-    if !matches!(composite, SCENE_COMPOSITE_DOF_PS | SCENE_COMPOSITE_NO_DOF_PS) {
-        return;
-    }
-    if let Some((target, depth)) = target(ctx) {
-        if !depth && target.0 == TARGET.load(Ordering::Relaxed) {
-            if composite == SCENE_COMPOSITE_NO_DOF_PS {
-                NO_DOF_COMPOSITE_PRESENT.store(present, Ordering::Relaxed);
-            }
-            SCENE_COMPOSITE_PRESENT.store(present, Ordering::Relaxed);
         }
     }
 }
@@ -556,5 +613,45 @@ unsafe fn trace_present(swapchain: *mut c_void) {
                 let _ = std::fs::write(dir.join("error"), err);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Structural composite detection is identity-free (CURRENT-ISSUES §7):
+    // the 12-19 trace binds (trace-live/off draw-02 = no-DoF variant,
+    // trace-live/on draw-02 = DoF variant) and a hypothetical third
+    // signature all claim the same way.
+    #[test]
+    fn composite_bind_is_structural() {
+        assert!(composite_bind(0, false, true));
+        assert!(!composite_bind(1, false, true)); // slot 0 only
+        assert!(!composite_bind(0, true, true)); // depth bound is not the composite
+        assert!(!composite_bind(0, false, false)); // off the back buffer
+    }
+
+    // The verified composite signatures stay diagnostic; neither gates a claim.
+    #[test]
+    fn composite_signatures_do_not_gate() {
+        for ps in [SCENE_COMPOSITE_DOF_PS, SCENE_COMPOSITE_NO_DOF_PS, 0xdeadbeefcafebabe] {
+            let _ = ps; // identity never enters composite_bind
+            assert!(composite_bind(0, false, true));
+        }
+    }
+
+    // Constants fallback from the 12-19 traces: DoF-off binds the HUD entry
+    // on slot 0 (draw-04), DoF-on on slot 1 (draw-04); both target the back
+    // buffer with a DSV. The slot no longer depends on which composite
+    // variant ran, so an unrecognized composite variant cannot strand it.
+    #[test]
+    fn hud_fallback_accepts_both_verified_entry_slots() {
+        assert!(hud_fallback_bind(0, HUD_ENTRY_PS, true, true));
+        assert!(hud_fallback_bind(1, HUD_ENTRY_PS, true, true));
+        assert!(!hud_fallback_bind(2, HUD_ENTRY_PS, true, true));
+        assert!(!hud_fallback_bind(0, 0x9f2e25ce646c91c3, true, true)); // not the HUD entry
+        assert!(!hud_fallback_bind(0, HUD_ENTRY_PS, false, true)); // no DSV on the target
+        assert!(!hud_fallback_bind(0, HUD_ENTRY_PS, true, false)); // off the back buffer
     }
 }

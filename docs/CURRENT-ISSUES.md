@@ -207,9 +207,44 @@ captured the same mode-1 off configuration successfully with the same boundary c
 (`ui_boundary.rs` unchanged since except additive trace hooks), so the miss is
 session/state-dependent and is documented rather than fixed. Forced mode 1 is a test-harness
 command; shipping gameplay keeps the native gate (scene 1's native-gate 64-pair run resolved
-on every present). Open: distinguish signature vs DSV with `FC3_TAA_UI_TRACE` (`draw-XX.txt`
-`ps=` hashes) on a mode-1 frame. Evidence: `evidence/fc3_hud_depth_1225` (README;
+on every present). Evidence: `evidence/fc3_hud_depth_1225` (README;
 `dof1440/off` holds only `start`; log excerpt `logs/proxy.log.1` lines 63864-63868).
+
+**Fix (2026-12-25): the boundary no longer depends on a shader signature.** The claim gates
+in `ui_boundary.rs` are now structural:
+
+- The world composite is detected by shape, not identity: any slot-0 constant-buffer bind
+  that targets the back buffer depth-free claims the composite (`composite_bind`). The two
+  verified signatures (`SCENE_COMPOSITE_DOF_PS` / `SCENE_COMPOSITE_NO_DOF_PS`) are
+  diagnostic only; an unrecognized hash is surfaced once per run
+  (`[pre-ui] world composite … ps=… unrecognized; structural boundary armed`), which is the
+  signature-vs-DSV discriminator the open item asked for, captured live instead of in a
+  one-off trace.
+- The constants fallback gains a composite-free route: `before_om` records the observed HUD
+  DSV transition (`HUD_BIND_PRESENT`) even when the primary cannot claim, so a session whose
+  composite pass never binds depth-free (the "skipped composite" candidate) still resolves at
+  the first HUD-entry constants bind. This route arms only once a claim has already landed
+  this session (`CLAIMED_PRESENT != 0`): a claim requires the in-game state, so the route
+  stays dark through the menu/load transition (the world composite already runs in the menu
+  background, so "composite ever seen" is not a mid-session signal) and never resolves a
+  transition frame that would trip the no-safe warning on the next present. The fallback also
+  accepts the HUD entry on slot 0 or 1 regardless of which composite variant ran
+  (`hud_fallback_bind`), removing the `NO_DOF_COMPOSITE_PRESENT` slot coupling that could
+  strand it behind an unknown variant.
+- The fallback log now surfaces its status: `[pre-ui] first HUD constants fallback
+  present=… composite_bind=true|false`.
+
+Unit tests: `ui_boundary::tests::{composite_bind_is_structural,
+composite_signatures_do_not_gate, hud_fallback_accepts_both_verified_entry_slots}` (trace
+cases from `evidence/fc3_dof_boundary_1440/trace-live/{on,off}`). Live verification (build
+`D916429A43DF86E51148A3BC8AD9BAE2`, 720p windowed scene-1, 64 pairs, forced primary miss at
+pair 48): the structural gate armed on the first in-game composite
+(`present=6617 … ps=0 unrecognized; structural boundary armed`), the primary route claimed 6
+binds, the forced miss recovered same-frame via the fallback
+(`present=6877 composite_bind=true`, pair-48 `hud_fallback=true`), and **zero** `no safe HUD
+boundary` warnings (baseline parity). Analyzer: resolved edge MAD ≈0.005 vs raw ≈4.3–7.2
+across the miss, settled resolved phase swing 0.04 vs raw 9.1. Details:
+`evidence/fc3_pre_ui_boundary_fix/README.md`.
 
 ### 8. Depth capture sources rotate between runs
 
