@@ -198,6 +198,13 @@ real path was last observed in session 47 (operator pair) and the 2026-12-09 run
 Every toggle and its committed default (`cfg.rs:126-196` `init_words`), verified in-game
 on `evidence/audit/hud_defaults2.png`:
 
+> **Pre-Motion-Grid inventory (2026-12-25 note).** This table records the HUD as it
+> stood during the audit. The shipping default is now adaptive Motion Grid, whose HUD
+> exposes three resolve radios — **Adaptive / Prefer motion clarity / Off** — instead of
+> the "Enable resolve" checkbox, and Off stops jitter as well as resolve. The checkbox
+> remains only when Motion Grid is not requested (`hud.rs`). See `docs/RELEASE-1.0.md`.
+> The verdicts below still apply to the legacy resolve path they describe.
+
 | HUD control | cfg bit/word | Committed default | Verdict |
 |---|---|---|---|
 | Enable resolve | B_TAA | off | **off**: on post-FXAA frames the resolve can only soften (§3); shipping it on by default would ship the blur. Opt-in until the architecture decision (§7.1) |

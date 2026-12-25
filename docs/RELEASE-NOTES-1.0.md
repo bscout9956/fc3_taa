@@ -1,6 +1,6 @@
 # Far Cry 3 TAA 1.0 release notes
 
-Adaptive Motion Grid adds temporal anti-aliasing to Far Cry 3 in DirectX 11 mode. It smooths edges when the camera settles and uses a motion-aware resolve during turns. The game draws its HUD after the resolve, so the minimap and text stay sharp on the verified gameplay paths.
+Adaptive Motion Grid adds temporal anti-aliasing to Far Cry 3 in DirectX 11 mode. It smooths edges when the camera settles and uses a motion-aware resolve during turns. The game draws its HUD after the resolve, so the minimap and text stay sharp on the verified gameplay paths. The mod adapts to whatever resolution the game runs at; validation covered 1280x720 and 2560x1440, and no resolution-specific issues have been observed.
 
 ## Install or remove
 
@@ -9,7 +9,7 @@ Follow the [install guide](../README.md#installing) for the Large Address Aware 
 ## In-game controls
 
 - **F10** opens the settings. Adaptive Motion Grid with Rook jitter is the default.
-- **Prefer motion clarity** prioritizes clarity during movement and reduces the extra smoothing on settled edges. Turn off **Enable resolve** to turn TAA off.
+- **Prefer motion clarity** prioritizes clarity during movement and reduces the extra smoothing on settled edges. Select **Off** to turn TAA off; this also stops projection jitter.
 - **Protect weapon and arms** is enabled by default. Native motion blur starts off. The **Post FX** tab can restore the game's motion blur setting and control Gameplay and Cinematic Depth of Field independently.
 
 ## Known limitations
