@@ -246,7 +246,10 @@ boundary` warnings (baseline parity). Analyzer: resolved edge MAD ≈0.005 vs ra
 across the miss, settled resolved phase swing 0.04 vs raw 9.1. Details:
 `evidence/fc3_pre_ui_boundary_fix/README.md`.
 
-### 8. Depth capture sources rotate between runs
+### 8. Depth capture sources rotate between runs — CLOSED (2026-12-25)
+
+**Closed by operator decision (2026-12-25):** not observed to recur since the single
+2026-12-19 instance below; stable with `-Validate 1`. Reopen only if the symptom reappears.
 
 With validation off, captures trickle from rotating engine-released sources and
 `full_fresh=false`; with `-Validate 1`, captures come every frame from a stable source and the
@@ -264,7 +267,13 @@ usable depth the depth-checked motion path *and* the motion-vector stage are bot
 there (`SearchMotion` skips every candidate as sky). Evidence: `evidence/fc3_mv_fan`,
 `docs/MOTION_VECTOR.md` §4.
 
-### 9. Game-side index-buffer crash under address-space pressure (unattributed)
+### 9. Game-side index-buffer crash under address-space pressure — NON-ISSUE for the mod (game-side; operator 2026-12-25)
+
+**Marked non-issue for the mod (operator, 2026-12-25):** the crash is in the game's own
+`FC3_d3d11.dll` and reproduces proxy-free; the operator has manually confirmed the mod is not
+the cause. The Large Address Aware patch is the documented mitigation and ships in the install
+guidance. The last open question — whether mod TAA churn raises memory pressure toward the
+fault wall — is closed as a non-issue.
 
 `FC3_d3d11.dll+0x18a14ae` dereferences a null `ID3D11Buffer*` at wrapper offset `+0x20` in a
 readback helper that takes the branch skipping `CopyResource`; the setup code clears the field
@@ -273,8 +282,9 @@ trace matched the failed staging allocation (`E_OUTOFMEMORY`, null pointer) to t
 wrapper that later faulted, and the trace ran **without** the proxy. A stock proxy-free trace
 repeated the crash after reaching 1,981 MiB of virtual address space; a temporary Large
 Address Aware copy stayed responsive for 241 in-world seconds with a 1,522 MiB sampled peak.
-The exe is not large-address-aware (2 GB). Open: whether live TAA churn raises the pressure —
-the LAA control was proxy-free, so that validation is still owed. Update (2026-12-25): a
+The exe is not large-address-aware (2 GB). Whether live TAA churn raises the pressure (the
+original LAA control was proxy-free) was the last open item; closed as a non-issue, see status
+above. Update (2026-12-25): a
 modded campaign session (NoIntro ASI) on the LAA-patched exe **with the proxy active** ran
 in-world stable 90 s+ under live TAA churn (`resolve #3600→4200`, 1920x1080, `depth=true`),
 sampled VA ~1,484 MiB, no index-buffer fault — confirming the LAA + proxy + TAA combination
