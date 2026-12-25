@@ -1,9 +1,6 @@
 //! FFI shims: the hooked D3D11/DXGI methods and their per-hook diagnostic state.
-//!
 //! Every thunk forwards to the native function through its `ORIG_*` static in
-//! `hooks`, then runs the discovery logging / camera decode / dump machinery this
-//! crate exists for. The state here is private to the shims: map records,
-//! lifecycle counters, dump budgets, draw-workload tables.
+//! `hooks`, then runs the discovery logging / camera decode / dump machinery.
 
 use std::ffi::c_void;
 use std::fmt::Write;
@@ -29,10 +26,9 @@ use crate::{
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
 
 // Per-stage microseconds of the last completed present, for the HUD's
-// performance readout. Measured only while the HUD is visible (one relaxed
-// load otherwise), so a closed HUD pays no clock reads. `stage_taa_us` covers
-// the whole of `taa::on_present` — resolve, depth tracker and markers — not
-// the resolve alone.
+// performance readout. Measured only while the HUD is visible, so a closed HUD
+// pays no clock reads. `stage_taa_us` covers all of `taa::on_present`, not the
+// resolve alone.
 static STAGE_TAA_US: AtomicU64 = AtomicU64::new(0);
 static STAGE_HUD_US: AtomicU64 = AtomicU64::new(0);
 static STAGE_PRESENT_US: AtomicU64 = AtomicU64::new(0);
@@ -40,15 +36,13 @@ static STAGE_PRESENT_US: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn stage_taa_us() -> u64 { STAGE_TAA_US.load(Ordering::Relaxed) }
 pub(crate) fn stage_hud_us() -> u64 { STAGE_HUD_US.load(Ordering::Relaxed) }
 pub(crate) fn stage_present_us() -> u64 { STAGE_PRESENT_US.load(Ordering::Relaxed) }
-/// Unmaps skipped because the recorded width exceeds the readable mapping (stale
-/// `res_byte_width` cache after resource-address reuse).
+/// Unmaps skipped because the recorded width exceeds the readable mapping
+/// (stale `res_byte_width` cache after resource-address reuse).
 static BADMAP_N: AtomicU32 = AtomicU32::new(0);
 
 // VirtualQuery measurement for docs/UNMAP_VQ_OPT.md §5: `region_readable`
-// invocations from `thunk_unmap`, and the VQ iterations those invocations
-// consumed (the delta of `vq_calls()` around the check). Reported by the
-// 20 000-Unmap heartbeat below; the counts are the before/after evidence that
-// the narrowing actually removed VirtualQuery work from the hot path.
+// invocations from `thunk_unmap` and the VQ iterations they consumed, reported
+// by the 20 000-Unmap heartbeat below.
 static UNMAP_VQ_CHECKS: AtomicU64 = AtomicU64::new(0);
 static UNMAP_VQ_CALLS: AtomicU64 = AtomicU64::new(0);
 
@@ -58,15 +52,14 @@ static DEFERRED_LOGGED: AtomicU32 = AtomicU32::new(0);
 static OMSET_NONULL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static OMSET_NULL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static PRESENT_ERR_LOGGED: AtomicU32 = AtomicU32::new(0);
-// Budget for the OMSetRTUAV change line — same rationale as thunk_omset_rt's
-// 4000-line cap: OM state changes churn thousands of times per second, and an
-// uncapped line per change floods the log from the render thread.
+// Budget for the OMSetRTUAV change line: OM state changes churn thousands of
+// times per second; an uncapped line per change floods the log.
 static OMSETUAV_LOGGED: AtomicU32 = AtomicU32::new(0);
-// Map lines are logged once each; the menu run produced 12.9M of them (1.27 GB
-// log). The map_info record stays unconditional, only the log line is budgeted.
+// Map log lines are budgeted (a menu run produced 12.9M / 1.27 GB); the
+// map_info record stays unconditional.
 static MAP_LOG_BUDGET: AtomicU32 = AtomicU32::new(50000);
-// Per-resource Map record: res -> (data ptr, map type). Replaces the old global
-// LAST_MAP_PTR, which misattributed Unmaps when Maps were interleaved.
+// Per-resource Map record: res -> (data ptr, map type). A single global ptr
+// misattributed Unmaps when Maps were interleaved.
 #[derive(Clone, Copy)]
 struct MapRec {
     data: Ptr,
@@ -79,11 +72,9 @@ fn map_info() -> &'static Mutex<std::collections::HashMap<usize, MapRec>> {
     MAP_INFO.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
-// State-changing calls (viewports, OMSetRenderTargets) were logged on every
-// change, but the game alternates between a large set of configs, so "changed"
-// fired thousands of times a second and produced a 1 GB log that buried the CB
-// dumps. Logging each distinct config once instead keeps every transition that
-// matters and drops the repeats.
+// Viewport/OM config logging is deduped per distinct config: the game alternates
+// between thousands of configs per second, and logging every change produced a
+// 1 GB log that buried the CB dumps.
 #[allow(clippy::type_complexity)]  // diagnostic dedup key type; an alias would add indirection without clarity
 static SEEN_VP: OnceLock<Mutex<std::collections::HashSet<([u32; 24], u32)>>> = OnceLock::new();
 const SEEN_MAX: usize = 8192;
@@ -96,12 +87,10 @@ fn seen_vp(key: ([u32; 24], u32)) -> bool {
     s.insert(key)
 }
 
-// Return types follow um/d3d11.h exactly: Map returns HRESULT (8693) and every
-// method below it that we hook returns void — Unmap (8707),
-// PSSetConstantBuffers (8715), OMSetRenderTargets (8878),
-// OMSetRenderTargetsAndUnorderedAccessViews (8888), RSSetViewports (8978),
-// UpdateSubresource (9022). Declaring these as HRESULT does not break stdcall
-// cleanup, so it cannot cause stack drift, but it misstates the COM ABI.
+// Return types follow um/d3d11.h: Map/Present return HRESULT; Unmap,
+// PSSetConstantBuffers, OMSetRenderTargets(+UAV), RSSetViewports and
+// UpdateSubresource return void. Declaring them HRESULT misstates the COM ABI
+// (no stack drift, but wrong).
 type MapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut *mut c_void) -> HRESULT;
 type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 type OmSetRtFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void);
@@ -111,8 +100,8 @@ type UpdateSubresFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *
 type PscbFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
 type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT;
 
-/// d3d11.h:1283 `D3D11_MAP_FLAG_DO_NOT_WAIT`. A flag OR'd into the map type, not a type
-/// of its own, so it has to be masked off before comparing against `D3D11_MAP` values.
+/// d3d11.h:1283 `D3D11_MAP_FLAG_DO_NOT_WAIT`. A flag OR'd into the map type,
+/// not a type, so mask it off before comparing against `D3D11_MAP` values.
 const D3D11_MAP_DO_NOT_WAIT: u32 = 0x0010_0000;
 /// One-shot log for a camera-shaped buffer that arrived through a read-only mapping.
 static READMAP_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -130,25 +119,17 @@ struct D3D11Box {
 }
 
 /// Byte count the caller's source array must hold for an `UpdateSubresource`,
-/// derived from the box extents and row pitch (d3d11.h `UpdateSubresource` layout:
-/// `depth` slices of `rows` rows, `row_pitch` bytes each). None when the box is
-/// null (whole subresource, extents unknown), the row pitch is zero (tightly
-/// packed, pixel size unknown), or the extents are empty.
-///
-/// A null box is recoverable for buffers: the whole subresource is copied
-/// tightly packed, so the source array is exactly `ByteWidth` long. That case is
-/// handled by the caller via `res_byte_width`, not here — the box alone cannot
-/// tell us the element size.
+/// from the box extents and row pitch (d3d11.h: `depth` slices of `rows` rows).
+/// None when the box is null (whole subresource; the caller handles that via
+/// `res_byte_width`), the row pitch is zero, or the extents are empty.
 fn subresource_byte_bound(p_dst_box: *const c_void, row_pitch: u32) -> Option<usize> {
     if p_dst_box.is_null() || row_pitch == 0 {
         return None;
     }
     let b = unsafe { *p_dst_box.cast::<D3D11Box>() };
-    // D3D11_BOX right/bottom/back are EXCLUSIVE, not inclusive: MSDN states "the values
-    // for right, bottom, and back are each one pixel past the end of the pixels that are
-    // included in the box region". The +1 here therefore overestimated by a row and a
-    // depth slice, and this value sizes a slice built straight from p_src_data — so it
-    // could read past the caller's array.
+    // D3D11_BOX right/bottom/back are EXCLUSIVE (MSDN: one pixel past the end),
+    // so plain subtraction is the row/depth count; a +1 here would overestimate
+    // and could read past the caller's array.
     let rows = b.bottom.saturating_sub(b.top);
     let depth = b.back.saturating_sub(b.front);
     if rows == 0 || depth == 0 {
@@ -176,20 +157,17 @@ pub(crate) unsafe extern "system" fn thunk_map(
     let f: MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
     let hr = f(this, p_resource, sub_resource, map_type, map_flags, pp_data);
     clt!("exit Map hr={hr:#x}");
-    // The camera watch needs the mapped pointer, and the record is what attributes
-    // the Unmap-time decode; record it whenever the map succeeded.
+    // The camera watch needs the mapped pointer; the record attributes the
+    // Unmap-time decode. Record on every successful map.
     if hr == 0 && !pp_data.is_null() {
         let data = *(pp_data);
         // Cap-and-clear per the RES_MAP_CAP policy (lib.rs): persistently mapped
-        // buffers are removed only on Unmap, so without the cap this map grows
-        // with streaming churn — the unbounded-growth class that already aborted
-        // the process once (rust_oom via reserve_rehash on this path).
+        // buffers grow with streaming churn without the cap (one rust_oom abort).
         let mut g = map_info().lock().unwrap();
         cap_clear(&mut g);
         g.insert(p_resource as usize, MapRec { data: Ptr(data), map_type });
-        // Diagnostics only (B_DIAG): the lifecycle bookkeeping and the per-map
-        // line are pure observability, and at 15k-80k maps/s they are the
-        // periodic render-thread cost the frame-time graph shows.
+        // Diagnostics only (B_DIAG): the bookkeeping and per-map line are pure
+        // observability, a periodic render-thread cost at 15k-80k maps/s.
         if cfg::diag() {
             unsafe {
                 ml_map(p_resource as usize, data, map_type);
@@ -211,24 +189,11 @@ pub(crate) unsafe extern "system" fn thunk_map(
 // Map/Unmap lifecycle for shader-bound constant buffers
 // ---------------------------------------------------------------------------
 //
-// Entire section runs only when diagnostics are enabled (`cfg::diag`, B_DIAG /
-// `FC3_TAA_DIAG=1`, HUD Logging tab): at 15k-80k maps/s the bookkeeping and its
-// periodic summary are a render-thread cost, and the section exists to answer a
-// one-off investigation question, not to serve the resolve.
-//
-// One question only: does Unmap fire once the game is up, or does the resource stay
-// mapped? The persistent-map probe found the camera resource still in `map_info()` on
-// 155 of 517 scans with a changing data pointer, which is *consistent with* "never
-// unmapped" but does not prove it — a Map immediately followed by its Unmap would also
-// be caught sometimes. This measures the lifecycle instead of inferring it.
-//
-// Keyed by resource identity rather than data pointer, and it records a Map that arrives
-// before the previous mapping was closed: that is precisely the ambiguity a data-pointer
-// key hides, and it is one of the two explanations still open.
-//
-// Note what `cb_seen()` does and does not mean. It says a resource was bound to a shader
-// stage at some point; it does not say it is still bound when the mapping happens. The
-// stage and slot are recorded separately so the two facts are not conflated.
+// Runs only under diagnostics (`cfg::diag`, B_DIAG): render-thread cost, and
+// exists to answer a one-off question, not to serve the resolve — does Unmap
+// fire once the game is up, or does the resource stay mapped? Keyed by resource
+// identity; records a Map arriving before the previous mapping closed.
+// `cb_seen()` means "bound at some point", not "still bound at map time".
 #[derive(Default, Clone, Copy)]
 struct MapLife {
     maps: u64,
@@ -256,9 +221,8 @@ static ML_REMAP: AtomicU64 = AtomicU64::new(0);
 /// Distinct resources that have had a detailed line written.
 static ML_DETAIL: AtomicU64 = AtomicU64::new(0);
 
-/// Menu and gameplay are separated in analysis rather than by a flag: the log interleaves
-/// `present #N` lines from the resolve image, so any lifecycle line can be placed against
-/// the present count at the moment it was written.
+/// Menu and gameplay are separated in analysis, not by a flag: any lifecycle line
+/// can be placed against the `present #N` count written at the same moment.
 unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
     if !cb_seen().lock().is_ok_and(|s| s.contains(&res)) {
         return;
@@ -266,8 +230,7 @@ unsafe fn ml_map(res: usize, data: *mut c_void, map_type: u32) {
     let Ok(mut g) = maplife().lock() else {
         return;
     };
-    // Cap-and-clear per the RES_MAP_CAP policy, same rationale as MAP_INFO:
-    // resource addresses churn and this map is never cleared otherwise.
+    // Cap-and-clear per the RES_MAP_CAP policy, same rationale as MAP_INFO.
     cap_clear(&mut g);
     let e = g.entry(res).or_insert_with(MapLife::default);
     e.maps += 1;
@@ -331,9 +294,9 @@ unsafe fn ml_bind(res: usize, stage: u32, slot: u32) {
     }
 }
 
-/// Width histogram of the mapped shader-bound buffers. `note()` is only reached when
-/// `w >= camera::MIN_LEN`, so a camera that arrives in a smaller buffer is silently
-/// dropped and the decode counter freezes without any error. This is what would show it.
+/// Width histogram of mapped shader-bound buffers. `note()` is only reached when
+/// `w >= camera::MIN_LEN`, so a camera in a smaller buffer is silently dropped —
+/// this histogram is what would show it.
 static WIDTH_HIST: OnceLock<Mutex<std::collections::HashMap<u64, u64>>> = OnceLock::new();
 
 unsafe fn ml_summary() {
@@ -376,9 +339,9 @@ static EXPLAIN_N: AtomicU64 = AtomicU64::new(0);
 /// Unmap calls since the last persistent-mapping scan.
 static PROBE_SCAN: AtomicU64 = AtomicU64::new(0);
 
-/// A constant buffer that is mapped once and never unmapped never reaches `note()`, so
-/// the decode counter would freeze exactly as observed while the camera keeps moving.
-/// Those records survive in `map_info()`; scan them and see whether one is the camera.
+/// A constant buffer mapped once and never unmapped never reaches `note()`,
+/// freezing the decode counter while the camera keeps moving. Scan `map_info()`
+/// for such a record.
 unsafe fn probe_persistent() {
     let Ok(g) = map_info().lock() else { return };
     let mut shown = 0usize;
@@ -390,9 +353,7 @@ unsafe fn probe_persistent() {
         if !(camera::MIN_LEN..=4096).contains(&w) {
             continue;
         }
-        // Same stale-width hazard as thunk_unmap: the record can outlive the
-        // mapping (resource destroyed without Unmap, address reused), so check
-        // the pages before reading.
+        // Same stale-width hazard as thunk_unmap: check the pages before reading.
         if !region_readable(r.data.0 as usize, w) {
             continue;
         }
@@ -416,19 +377,17 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
 ) {
     clt!("enter Unmap this={:p} res={:p} sub={sub_resource}", this, p_resource);
     let f: UnmapFn = std::mem::transmute(ORIG_UNMAP.load(Ordering::Relaxed));
-    // Diagnostics only (B_DIAG). The persistent-map scan walks the whole
-    // MAP_INFO table every 20 000 Unmaps (~every 0.3 s in-world) — a render-thread
-    // spike. Caveat: with diagnostics off, a camera buffer that is mapped once and
-    // never unmapped is never decoded here; in-world evidence (CURRENT-ISSUES.md
-    // s82) says the camera arrives via UpdateSubresource, so the functional decode
-    // below is unaffected, and TAA degrades gracefully to jitter-only without it.
+    // Diagnostics only (B_DIAG). The persistent-map scan walks MAP_INFO every
+    // 20 000 Unmaps — a render-thread spike. With diagnostics off a once-mapped
+    // camera buffer is never decoded here; in-world the camera arrives via
+    // UpdateSubresource (CURRENT-ISSUES.md s82), so the functional decode below
+    // is unaffected.
     if cfg::diag() && camera::watch_enabled()
         && PROBE_SCAN.fetch_add(1, Ordering::Relaxed).is_multiple_of(20000)
     {
         unsafe { probe_persistent() };
-        // docs/UNMAP_VQ_OPT.md §5 heartbeat: Unmap-path check count, the VQ
-        // iterations those checks consumed, and the process-wide total (which
-        // also includes probe_persistent and the taa.rs readback probes).
+        // docs/UNMAP_VQ_OPT.md §5 heartbeat: check count, VQ iterations consumed,
+        // and the process-wide total.
         let checks = UNMAP_VQ_CHECKS.load(Ordering::Relaxed);
         let vqs = UNMAP_VQ_CALLS.load(Ordering::Relaxed);
         log::info!(
@@ -440,20 +399,14 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
     if cfg::diag() && camera::watch_enabled() {
         unsafe { ml_unmap(p_resource as usize) };
     }
-    // The camera watch needs only the mapped pointer, which is still valid here
-    // because the original Unmap runs at the very end of this function — so the
-    // decode runs before the mapping goes away.
+    // The camera watch needs only the mapped pointer, still valid here: the
+    // original Unmap runs at the very end of this function.
     if camera::watch_enabled() {
         let rec = map_info().lock().ok().and_then(|mut m| m.remove(&(p_resource as usize)));
         if let Some(r) = rec {
             let w = res_byte_width(p_resource).unwrap_or(0) as usize;
-            // A mapped buffer whose size we never learned is dropped here without a word.
-            // The camera freeze has exactly this shape if the in-world camera CB is a
-            // resource this image never registered, so make the drop visible rather than
-            // leaving it as an unexplained silence.
-            // The first twelve all landed before the first present, so a plain budget
-            // hides every in-world skip. Report the running count instead: the rate says
-            // whether this path is carrying anything once the game is up.
+            // A mapped buffer whose size we never learned is dropped here; make the
+            // drop visible (a plain budget hides in-world skips, so report the rate).
             if cfg::diag() {
                 let n = PROBE_NOSIZE.fetch_add(1, Ordering::Relaxed) + 1;
                 if n <= 12 || n.is_multiple_of(500) {
@@ -467,20 +420,17 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
             #[allow(clippy::collapsible_if)]
             if !r.data.0.is_null() {
                 if w >= camera::MIN_LEN {
-                    // The width can be stale: res_byte_width caches per resource
-                    // address and the streaming system reuses addresses, so the
-                    // real mapping can be smaller than w. Reading off its end is
-                    // a 0xc0000005, so check the pages before any read touches
-                    // them (see region_readable).
+                    // The width can be stale (res_byte_width caches per resource
+                    // address, reused by streaming), so check the pages before any
+                    // read (see region_readable).
                     let vq0 = vq_calls();
                     let readable = region_readable(r.data.0 as usize, w);
                     UNMAP_VQ_CHECKS.fetch_add(1, Ordering::Relaxed);
                     UNMAP_VQ_CALLS.fetch_add(vq_calls().wrapping_sub(vq0), Ordering::Relaxed);
                     if readable {
-                    // The width histogram shows 896-byte shader-bound buffers mapped and
-                    // unmapped in-world — the camera's own size — while the decode counter
-                    // stays frozen. So they arrive and are rejected. `note()` logs a
-                    // rejection only once per resource, which hides exactly this case.
+                    // In-world, camera-sized 896-byte buffers arrive and are
+                    // rejected while the decode counter stays frozen; `note()` logs
+                    // a rejection only once per resource, so explain explicitly.
                     if cfg::diag() && EXPLAIN_N.fetch_add(1, Ordering::Relaxed) < 30 {
                         let sl: &[u8] =
                             unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) };
@@ -496,23 +446,18 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                         r.data.0 as usize,
                         unsafe { std::slice::from_raw_parts(r.data.0 as *const u8, w) },
                     );
-                    // Jitter goes in after the decode, so the camera the resolve is
-                    // handed is the unjittered one and the offset cannot leak into the
-                    // reprojection's own matrices. No-op unless FC3_TAA_JITTER is set.
-                    //
+                    // Jitter goes in after the decode so the offset cannot leak into
+                    // the reprojection's matrices; no-op unless FC3_TAA_JITTER is set.
                     // Only a writable mapping may be modified in place. D3D11_MAP
-                    // (d3d11.h:1273) is READ=1 WRITE=2 READ_WRITE=3 WRITE_DISCARD=4
-                    // WRITE_NO_OVERWRITE=5, and D3D11_MAP_FLAG_DO_NOT_WAIT=0x100000 is
-                    // OR'd in as a flag rather than a type, so the flag has to be masked
-                    // off before the comparison — a WRITE_DISCARD|DO_NOT_WAIT mapping is
-                    // writable and must not be mistaken for a read-only one.
+                    // (d3d11.h:1273) READ=1..WRITE_NO_OVERWRITE=5; the
+                    // D3D11_MAP_FLAG_DO_NOT_WAIT flag (0x100000) is OR'd in, so mask
+                    // it off before comparing — WRITE_DISCARD|DO_NOT_WAIT is writable.
                     let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
                     if matches!(map_kind, 2..=5) {
                         camera::patch_jitter(p_resource as usize, r.data.0 as usize, w, map_kind);
                     } else if cfg::diag() && !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
                         // A camera arriving through a read-only map would be silently
-                        // un-jittered, so make that visible rather than leaving it as a
-                        // puzzle about why the offset never lands.
+                        // un-jittered; make that visible.
                         log::info!(
                             "cam: jitter patch refused res={:p} type={} — not a writable \
                              mapping (first of many)",
@@ -555,16 +500,14 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     note_om_event(this);
     crate::depthsys::note(crate::depthsys::site::OMSET_RT, this);
     // Stage 3 (§7): binding-driven candidate discovery. The DSV bound here
-    // resolves to its texture through the registry regardless of how FC3
-    // created it — the hooked `CreateTexture2D` path provably never sees the
-    // game's depth resources (STAGE2_REPORT §5). Observation only: no GPU
-    // work, and the enqueue-before-original ordering below is untouched.
+    // resolves to its texture through the registry regardless of how FC3 created
+    // it — the hooked `CreateTexture2D` path never sees the game's depth
+    // resources (STAGE2_REPORT §5). Observation only; ordering untouched.
     if !p_dsv.is_null() {
         crate::depthsys::note_bound_dsv(this, p_dsv);
     }
-    // [ddiag] Unknown-DSV census: after discovery ran, a non-null DSV the view
-    // map still does not know is the discovery-hole signal; a null bind is the
-    // depth-less-scene signal. Bounded, observation only (depthsys.rs).
+    // [ddiag] Unknown-DSV census: a non-null DSV the view map does not know is the
+    // discovery-hole signal; a null bind is the depth-less-scene signal. Bounded.
     if p_dsv.is_null() {
         crate::depthsys::note_null_dsv();
     } else if crate::depthsys::dsv_view_texture(p_dsv).is_null() {
@@ -577,24 +520,21 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
     clt!("enter OMSetRenderTargets this={:p} num={} rtvs={:p} dsv_in={:p} dsv_out={:p}",
         this, num_views, pp_rtvs, p_dsv, last);
-    // ReShade's unbind trigger: whatever the outgoing attachment held is gone the
-    // moment the renderer moves on, so copy it out while it is still readable.
+    // ReShade's unbind trigger: copy the outgoing attachment out while readable.
     if last != p_dsv {
         crate::taa::snapshot_dsv(this, last);
     }
-    // Phase-shifted second observation moment (taa::bind_snapshot): in the merged
-    // single-image build the unbind moment reads cleared every time, so the bound
-    // moment of a depth-candidate DSV is observed too while a marker is up.
+    // Phase-shifted second observation moment (taa::bind_snapshot): the unbind
+    // moment read cleared every time in the merged build, so also observe the
+    // bound moment of a depth-candidate DSV while a marker is up.
     crate::taa::bind_snapshot(this, p_dsv);
-    // Share the bound DSV with the resolve image: this context hook runs in
-    // `[d3d11.dll]`, but the readback/resolve runs in `[dxgi.dll]`, whose own
-    // LAST_DSV static is never set. See camera.rs OFF_DSV.
+    // Share the bound DSV with the resolve image: this hook runs in `[d3d11.dll]`
+    // but the readback/resolve runs in `[dxgi.dll]`. See camera.rs OFF_DSV.
     crate::camera::publish_dsv(p_dsv);
     // ReShade path: track the bound depth-stencil per context.
     crate::reshade_depth::on_bind(this, p_dsv);
-    // [dsv2] unconditional (capped) bind log: on native the verbose gate hid
-    // whether this thunk fires at all, and LAST_DSV staying null was ambiguous
-    // between "never called" and "shared section broken".
+    // [dsv2] unconditional (capped) bind log: a verbose gate left "never called"
+    // ambiguous with "shared section broken".
     if p_dsv.is_null() {
         if cfg::diag() {
             let k = OMSET_NULL_LOGGED.fetch_add(1, Ordering::Relaxed);
@@ -606,9 +546,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
         crate::camera::publish_dsv_nonnull(p_dsv);
         if cfg::diag() {
             let k = OMSET_NONULL_LOGGED.fetch_add(1, Ordering::Relaxed);
-            // High cap on purpose: the in-world bind sequence is the evidence for which
-            // attachment the scene draws into, and a 40-line budget was exhausted at
-            // world load before any in-world bind was ever logged.
+            // High cap on purpose: the in-world bind sequence is the evidence for
+            // which attachment the scene draws into.
             if k < 4000 {
                 log::info!("omset_rt#{k} this={this:p} num={num_views} dsv={p_dsv:p} prev={last:p}");
             }
@@ -619,11 +558,10 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
 }
 
 /// Inner capture-observer callback of the chained `OMSetRenderTargets` pair
-/// (see `hooks::chain_capture_observer`). Runs AFTER the outer `thunk_omset_rt`
-/// has queued its snapshot/probe GPU work, so this probe lands at the shifted
-/// GPU-timeline phase the two-image build observed by accident — the phase that
-/// read written scene depth (`[omic]` evidence, Phase-2 topology reproduction).
-/// Own budget/state, marker-gated inside `taa::omic_probe`; chains to native.
+/// (see `hooks::chain_capture_observer`). Runs AFTER `thunk_omset_rt` has queued
+/// its snapshot/probe GPU work, landing at the shifted GPU-timeline phase that
+/// read written scene depth (`[omic]` evidence). Own budget/state, marker-gated
+/// inside `taa::omic_probe`; chains to native.
 pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
     this: *mut c_void,
     num_views: u32,
@@ -632,8 +570,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
 ) {
     let orig = ORIG_OMSET_RT_CAP.load(Ordering::Relaxed);
     if orig.is_null() {
-        // Chaining always stores the previous slot value; null would mean the
-        // slot was patched out from under us. Drop the call rather than jump nowhere.
+        // Chaining always stores the previous slot value; null means the slot was
+        // patched out from under us. Drop the call rather than jump nowhere.
         log::info!("omset_rt_cap: chain orig null, dropping call");
         return;
     }
@@ -661,9 +599,9 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     p_uav_initial_counts: *const u32,
 ) {
     crate::depthsys::note(crate::depthsys::site::OMSET_RT_UAV, this);
-    // Stage 3 (§7): binding-driven candidate discovery — same observation role
-    // as `thunk_omset_rt`; covering both OM functions is what keeps a valid
-    // DSV binding from bypassing discovery (user decision 2026-12-14).
+    // Stage 3 (§7): binding-driven candidate discovery — same observation role as
+    // `thunk_omset_rt`; covering both OM functions keeps a valid DSV binding from
+    // bypassing discovery.
     if !p_dsv.is_null() {
         crate::depthsys::note_bound_dsv(this, p_dsv);
     }
@@ -680,8 +618,8 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
     clt!("enter OMSetRTUAV this={:p} numRTV={} dsv_in={:p} dsv_out={:p}", this, num_rtvs, p_dsv, last);
     // Unconditional, matching thunk_omset_rt: a null DSV must clear the tracked
-    // pointer, otherwise depth tracking keeps reporting a view that is no longer
-    // bound and the TAA resolve reprojects against a dead depth buffer.
+    // pointer, or depth tracking reports a view that is no longer bound and the
+    // resolve reprojects against a dead depth buffer.
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     crate::camera::publish_dsv(p_dsv);
     crate::reshade_depth::on_bind(this, p_dsv);
@@ -747,21 +685,18 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
     clt!("enter UpdateSubresource this={:p} dst={:p} sub={dst_sub_resource} row={src_row_pitch}",
         this, p_dst_resource);
     if !p_src_data.is_null() {
-        // The source array only has to hold the box extents at row pitch, which is
-        // frequently far under the old fixed 256-byte read. Two tiers: the
-        // box/row-pitch bound when the box is present, else the buffer's own
-        // ByteWidth (a null box copies the whole subresource tightly packed).
-        // Textures carry no ByteWidth and still skip.
+        // The source array only has to hold the box extents at row pitch. Two
+        // tiers: the box/row-pitch bound when the box is present, else the
+        // buffer's ByteWidth (a null box copies the whole subresource tightly
+        // packed). Textures carry no ByteWidth and still skip.
         let bound = match subresource_byte_bound(p_dst_box, src_row_pitch) {
             Some(b) => Some(b),
             None if p_dst_box.is_null() => res_byte_width(p_dst_resource).map(|w| w as usize),
             None => None,
         };
-        // Probe: once in-world the camera stops arriving through Map/Unmap (the decode
-        // counter froze around present 2040 while the view kept moving), so UpdateSubresource
-        // is the remaining candidate for how the camera reaches the GPU. Restricted to
-        // CB-sized sources that are actually bound to a shader stage, which keeps this a
-        // narrow scan instead of a decode of every upload in the frame.
+        // Probe: in-world the camera stops arriving through Map/Unmap, so
+        // UpdateSubresource is the remaining candidate for how it reaches the
+        // GPU. Restricted to CB-sized sources bound to a shader stage.
         if camera::watch_enabled()
             && cb_seen().lock().is_ok_and(|s| s.contains(&(p_dst_resource as usize)))
         {
@@ -771,10 +706,8 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
                     "probe: usr candidate res={p_dst_resource:p} bound={bound:?} row={src_row_pitch}"
                 );
             }
-            // Full rate for the first 4096, then 1-in-64 sampling instead of silence.
-            // The old hard budget died during scene init, so an in-world switch to
-            // UpdateSubresource delivery would have looked like "no camera anywhere"
-            // rather than "camera arriving by a path the probe stopped watching".
+            // Full rate for the first 4096, then 1-in-64 sampling: the old hard
+            // budget died during scene init, hiding an in-world path switch.
             let n_seen = PROBE_USR.fetch_add(1, Ordering::Relaxed);
             if cfg::diag() && n_seen == 4096 {
                 log::info!("probe: usr budget exhausted; sampling 1/64 thereafter");
@@ -841,9 +774,9 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
     clt!("exit PSSetConstantBuffers");
 }
 
-// VSSetConstantBuffers (slot 7, verified from d3d11.h ID3D11DeviceContextVtbl).
-// View/projection matrices are typically bound here, not to the PS — this hook
-// was missing in v3, which is why the menu-only run captured no FOV matrix.
+// VSSetConstantBuffers (slot 7, d3d11.h ID3D11DeviceContextVtbl). View/projection
+// matrices are typically bound here, not to the PS — this hook was missing in v3,
+// which is why the menu-only run captured no FOV matrix.
 #[allow(clippy::cast_possible_truncation)]  // cb fits usize on i686; slot is a small index
 pub(crate) unsafe extern "system" fn thunk_vscb(
     this: *mut c_void,
@@ -889,29 +822,25 @@ pub(crate) unsafe extern "system" fn thunk_present(
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     crate::depthsys::note(crate::depthsys::site::PRESENT, this);
     crate::depthsys::present_tick();
-    // Rate-limited heartbeat: the first frames and every 300th thereafter. Analysis
-    // (ml_map lifecycle lines, smoketest PASS check) places events against the
-    // present count, so these lines must exist without verbose flooding.
+    // Rate-limited heartbeat: the first frames and every 300th. Analysis places
+    // events against the present count, so these lines must exist without flooding.
     if n <= 5 || n.is_multiple_of(300) {
         log::info!("taa: present #{n} sc={this:p}");
     }
     clt!("enter Present sc={:p} n={n} sync={sync_interval} flags={flags}", this);
-    // Stage 3b: the frame is fully drawn at this point, so the resolve pass can
-    // read the back buffer and write the result back into it before DXGI takes it.
-    // Stage timing for the HUD's performance readout: six clock reads, and only
-    // while the HUD is open — a closed present pays one relaxed load.
+    // Stage 3b: the frame is fully drawn here, so the resolve pass can read the
+    // back buffer and write the result back before DXGI takes it.
+    // Stage timing for the HUD: six clock reads, only while the HUD is open.
     let perf = hud::HUD_VISIBLE.load(Ordering::Relaxed);
     let t0 = if perf { crate::now_us() } else { 0 };
     taa::on_present(this, n);
-    // Publish where the game is (main menu vs world) into the shared section, so an
-    // external automation harness can read it without opening the game. Throttled:
-    // five volatile reads per present is needless, and the words only change a
-    // handful of times per session.
+    // Publish where the game is (main menu vs world) into the shared section for
+    // external automation. Throttled: the words change only a few times per session.
     if n.is_multiple_of(30) {
         gamestate::poll();
     }
     // The HUD goes after the resolve and before the original Present, so it lands
-    // on top of the resolved output rather than under it.
+    // on top of the resolved output.
     let t1 = if perf { crate::now_us() } else { 0 };
     unsafe { hud::render_frame(this) };
     // The game finished issuing this frame's draw calls. Apply any FXAA setting
@@ -919,9 +848,8 @@ pub(crate) unsafe extern "system" fn thunk_present(
     unsafe { crate::gamepatch::sync_fxaa() };
     let t2 = if perf { crate::now_us() } else { 0 };
     let hr = f(this, sync_interval, flags);
-    // [ddiag] 2026-12-14 run-4 follow-up: a non-zero Present HRESULT would let the
-    // game retry-spin (frozen image, spinning loop) — the one proxy-adjacent way the
-    // freeze signature could be ours. Capped log, observation only.
+    // [ddiag] A non-zero Present HRESULT would let the game retry-spin (frozen
+    // image) — the one proxy-adjacent way the freeze signature could be ours.
     if hr != 0 {
         let k = PRESENT_ERR_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 8 {
@@ -940,10 +868,8 @@ pub(crate) unsafe extern "system" fn thunk_present(
     hr
 }
 
-// HRESULT ID3D11Device::CreateTexture2D(This, const D3D11_TEXTURE2D_DESC*,
-//   const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**) — slot 5.
-// Only purpose: find the game's depth-stencil texture so the TAA resolve can
-// decide whether depth-based reprojection is possible (taa.rs).
+// HRESULT ID3D11Device::CreateTexture2D (slot 5) — finds the game's
+// depth-stencil texture so the TAA resolve can decide on depth reprojection.
 pub(crate) unsafe extern "system" fn thunk_create_texture2d(
     this: *mut c_void,
     p_desc: *const taa::Tex2DDesc,
@@ -955,9 +881,8 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
         *mut c_void, *const taa::Tex2DDesc, *const c_void, *mut *mut c_void,
     ) -> HRESULT = std::mem::transmute(ORIG_CREATE_TEX2D.load(Ordering::Relaxed));
     // Rewrite depth-stencil creation descriptors to typeless + shader-resource
-    // bind (ReShade's `on_create_resource` D3D11 branch) so the selected
-    // depth-stencil can be SRV'd directly, and record it in the tracker with
-    // the game's original descriptor.
+    // bind (ReShade's `on_create_resource` D3D11 branch) so the depth-stencil can
+    // be SRV'd directly; record it in the tracker with the original descriptor.
     if !p_desc.is_null() {
         let orig = *p_desc;
         if let Some(rewritten) = crate::reshade_depth::rewrite_texture_desc(&orig) {
@@ -965,16 +890,14 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
             if hr == 0 && !pp_texture.is_null() {
                 let tex = *pp_texture;
                 crate::reshade_depth::note_texture(tex, &orig);
-                // Stage 3 auxiliary discovery path: single-sample depth-stencil
-                // textures flow through this branch (the reshade rewrite
-                // intercepts them before the BIND_DEPTH_STENCIL branch below),
-                // so the registry registration must happen here too.
+                // Stage 3 auxiliary discovery path: single-sample depth-stencils
+                // flow through this branch (the reshade rewrite intercepts them
+                // before the BIND_DEPTH_STENCIL branch below), so register here too.
                 if orig.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
                     crate::depthsys::register_from_create(this, tex, &orig);
                 }
                 // Stage 3 (§4.2): the Release hook is installed unconditionally —
-                // the registry records engine reference decrements as soft
-                // state; the crashlog line stays gated inside the thunk.
+                // soft-state recording; the crashlog line stays gated inside.
                 unsafe { ensure_release_hook_tex(tex) };
             }
             clt!("exit CreateTexture2D hr={hr:#x} (reshade-depth)");
@@ -989,31 +912,25 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
             taa::note_depth_texture(this, tex, &desc);
         }
         // Crashlog: identity at creation pairs with the Release hook below to give
-        // each texture a full create -> destroy lifetime in the trace.
+        // each texture a full create -> destroy lifetime.
         cl!("create tex={:p} {}x{} fmt={} usage={:#x} bind={:#x}",
             tex, desc.width, desc.height, desc.format, desc.usage, desc.bind_flags);
-        // Stage 3 (§4.2): observe this class's destruction unconditionally —
-        // soft-state recording, not only the crashlog trace.
+        // Stage 3 (§4.2): observe destruction unconditionally — soft-state recording.
         unsafe { ensure_release_hook_tex(tex) };
     }
     clt!("exit CreateTexture2D hr={hr:#x}");
     hr
 }
 
-// IDXGIFactory::CreateSwapChain(This, IUnknown* pDevice, const DXGI_SWAP_CHAIN_DESC*,
-// IDXGISwapChain**) — vtable slot 10 (verified from SDK dxgi.h: IUnknown 0-2,
-// IDXGIObject 3-6, EnumAdapters 7, MakeWindowAssociation 8, GetWindowAssociation 9,
-// CreateSwapChain 10; IDXGIFactory2::CreateSwapChainForHwnd is slot 15, no clash).
+// IDXGIFactory::CreateSwapChain — vtable slot 10 (SDK dxgi.h; IDXGIFactory2::
+// CreateSwapChainForHwnd is slot 15, no clash).
 //
-// The thunk forwards to the native legacy CreateSwapChain first. Native DXGI is
-// strict about the desc: BufferUsage must carry real DXGI_USAGE bits
-// (RENDER_TARGET_OUTPUT = 0x20, dxgi.h) — a bogus value like 0x2 comes back
-// E_INVALIDARG — and DXGI_MODE_DESC puts Format BEFORE ScanlineOrdering/Scaling
-// (dxgitype.h). If the native legacy call ever fails, the thunk performs the
-// legacy->DESC1 conversion itself and calls IDXGIFactory2::CreateSwapChainForHwnd,
-// obtained by QueryInterface rather than by assuming the raw object's slot 15 is
-// that method. Verified in-game: FC3's desc (1280x720 fmt=87 usage=0x60) succeeds
-// through the native legacy path with hr=0x0.
+// Forwards to the native legacy CreateSwapChain first. Native DXGI is strict
+// about the desc: BufferUsage must carry real DXGI_USAGE bits
+// (RENDER_TARGET_OUTPUT = 0x20, else E_INVALIDARG), and DXGI_MODE_DESC puts
+// Format BEFORE ScanlineOrdering/Scaling (dxgitype.h). On failure the thunk
+// converts legacy->DESC1 and calls CreateSwapChainForHwnd via QueryInterface
+// (not by assuming the raw object's slot 15). FC3's desc succeeds natively.
 type CreateScFn = unsafe extern "system" fn(
     *mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT;
 
@@ -1021,7 +938,7 @@ type CreateScFn = unsafe extern "system" fn(
 #[repr(C)]
 #[derive(Clone, Copy)]
 // DXGI_MODE_DESC (dxgitype.h): Width, Height, RefreshRate, Format,
-// ScanlineOrdering, Scaling — Format comes BEFORE the ordering/scaling fields.
+// ScanlineOrdering, Scaling — Format comes BEFORE ordering/scaling.
 struct LegacyModeDesc {
     width: u32, height: u32,
     refresh_num: u32, refresh_den: u32,
@@ -1058,8 +975,7 @@ type CreateScHwndFn = unsafe extern "system" fn(
     *mut c_void, *mut c_void, *mut c_void, *const Desc1, *const DescFs,
     *mut c_void, *mut *mut c_void) -> HRESULT;
 
-// IID_IDXGIFactory2 — dxgi1_2.h: DEFINE_GUID(IID_IDXGIFactory2, 0x50c83a1c, 0xe072,
-// 0x4c48, 0x87,0xb0,0x36,0x30,0xfa,0x36,0xa6,0xd0).
+// IID_IDXGIFactory2 — dxgi1_2.h DEFINE_GUID.
 const IID_IDXGIFACTORY2: taa::Guid = taa::Guid {
     data1: 0x50c8_3a1c,
     data2: 0xe072,
@@ -1067,10 +983,8 @@ const IID_IDXGIFACTORY2: taa::Guid = taa::Guid {
     data4: [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
 };
 
-// dxgi1_2.h IDXGIFactory2Vtbl: ... IsCurrent=13, IsWindowedStereoEnabled=14,
-// CreateSwapChainForHwnd=15. Verified two ways — the vtbl member order in the
-// header and the winapi IDXGIFactory2Vtbl field order — and independently by the
-// runtime log where slot 15 succeeded with these exact parameters.
+// dxgi1_2.h IDXGIFactory2Vtbl: CreateSwapChainForHwnd=15. Verified against the
+// header member order and by a runtime log where slot 15 succeeded.
 const FAC_CREATE_SWAP_CHAIN_FOR_HWND: usize = 15;
 
 static SC_DESC_DUMPED: AtomicBool = AtomicBool::new(false);
@@ -1080,8 +994,8 @@ unsafe fn adopt_swapchain(sc: *mut c_void) {
     SWAPCHAIN.store(sc, Ordering::Relaxed);
     let vtable = *sc.cast::<*mut c_void>();
     if !vtable.is_null() && SC_VTABLE.load(Ordering::Relaxed) != vtable {
-        // Record the vtable only once the slot is verified hooked; otherwise a
-        // failed patch would mark this vtable done and never retry it.
+        // Record the vtable only once the slot is verified hooked; a failed patch
+        // would otherwise mark this vtable done and never retry it.
         if hook_slot("Present(factory)", sc, 8, thunk_present as *mut c_void, &ORIG_PRESENT) {
             SC_VTABLE.store(vtable, Ordering::Relaxed);
         }
@@ -1103,20 +1017,17 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     }
     *pp_swap_chain = std::ptr::null_mut();
     // The creation description is the only place the game window is guaranteed to
-    // appear: IDXGISwapChain has no GetWindow. The HUD needs it to subclass.
+    // appear (IDXGISwapChain has no GetWindow); the HUD needs it to subclass.
     unsafe { hud::note_hwnd(p_desc) };
     // The device behind this swapchain is the first place this image sees the game's
-    // D3D11 device, and it is early: CreateSwapChain runs inside
-    // D3D11CreateDeviceAndSwapChain, before the renderer caches vtable entries.
-    // Hooking here puts this image's CreateTexture2D / CreateDSV / CreateSRV /
-    // GetImmediateContext thunks in the call chain for everything the game does
-    // afterwards. Hooking later instead — at the first Present, via
-    // swapchain GetDevice — misses every resource created before that, which is
-    // why the diagnostic sweep in this image saw only the HUD's own textures.
+    // D3D11 device, early (inside D3D11CreateDeviceAndSwapChain, before the
+    // renderer caches vtable entries). Hooking here puts this image's
+    // CreateTexture2D / CreateDSV / CreateSRV / GetImmediateContext thunks in the
+    // call chain for everything afterwards; hooking later misses every resource
+    // created before that.
     unsafe { ensure_device_hooks(p_device) };
-    // One-shot raw dump: DXGI_SWAP_CHAIN_DESC is 64 bytes and DESC1 is 48, so 48
-    // covers either and stays inside both. Lets the layout above be checked
-    // against real bytes instead of inferred.
+    // One-shot raw dump: 48 bytes covers both DXGI_SWAP_CHAIN_DESC (64 B) and
+    // DESC1 (48 B), letting the layout above be checked against real bytes.
     if !SC_DESC_DUMPED.swap(true, Ordering::Relaxed) {
         let bytes = unsafe { std::slice::from_raw_parts(p_desc.cast::<u8>(), 48) };
         let mut s = String::with_capacity(48 * 3);
@@ -1129,17 +1040,15 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         log::info!("thunk CreateSwapChain desc[0..48]:\n{s}");
     }
 
-    // Forward to the native legacy CreateSwapChain first, and only reach for the
-    // DESC1 conversion if that call really fails. The game's own desc succeeds
-    // through the native path (hr=0x0 in-game), so the fallback stays just that:
-    // a fallback.
+    // Forward to the native legacy CreateSwapChain first; the DESC1 conversion is
+    // only a fallback (the game's own desc succeeds natively, hr=0x0 in-game).
     let orig = ORIG_CREATE_SC.load(Ordering::Relaxed);
     if !orig.is_null() {
         let f: CreateScFn = std::mem::transmute(orig);
         let mut sc: *mut c_void = std::ptr::null_mut();
         let hr = f(this, p_device, p_desc, &raw mut sc);
-        // DXGI can create a windowed chain and return DXGI_STATUS_OCCLUDED
-        // when the requested fullscreen mode is unavailable.
+        // DXGI can create a windowed chain and return DXGI_STATUS_OCCLUDED when
+        // the requested fullscreen mode is unavailable.
         if hr >= 0 && !sc.is_null() {
             log::info!("thunk CreateSwapChain legacy-orig hr={hr:#x}");
             *(pp_swap_chain) = sc;
@@ -1175,10 +1084,9 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
         windowed: legacy.windowed,
     };
     let hwnd = legacy.output_window;
-    // Ask the factory for IDXGIFactory2 explicitly instead of assuming that slot
-    // 15 of whatever object handed us the call happens to be
-    // CreateSwapChainForHwnd. The QI proves the interface, so the slot index is
-    // meaningful rather than a guess.
+    // QI the factory for IDXGIFactory2 explicitly instead of assuming slot 15 of
+    // whatever object handed us the call is CreateSwapChainForHwnd; the QI proves
+    // the interface, so the slot index is meaningful rather than a guess.
     let fac2 = taa::qi(this, &IID_IDXGIFACTORY2);
     if fac2.is_null() {
         log::info!("thunk CreateSwapChain: factory does not QI to IDXGIFactory2; cannot convert");
@@ -1213,14 +1121,12 @@ pub(crate) unsafe extern "system" fn thunk_create_swapchain(
     hr
 }
 
-// void ID3D11DeviceContext::ClearDepthStencilView(This, ID3D11DepthStencilView*,
-//   UINT, FLOAT, UINT8) — slot 53.
+// void ID3D11DeviceContext::ClearDepthStencilView — slot 53.
 //
-// The snapshot has to be taken before the original call. On the same immediate
-// context a copy issued here is ordered ahead of the clear, so it preserves the scene
-// depth the clear is about to destroy; the clear does not retroactively change it.
-// UINT8 occupies a full slot under the x86 ABI, so it is carried as u32 to keep the
-// pass-through bit-identical to whatever the game passed.
+// The snapshot has to be taken before the original call: on the same immediate
+// context a copy issued here is ordered ahead of the clear, preserving the scene
+// depth the clear destroys. UINT8 occupies a full slot under the x86 ABI, so it
+// is carried as u32 to keep the pass-through bit-identical.
 pub(crate) unsafe extern "system" fn thunk_clear_dsv(
     this: *mut c_void,
     dsv: *mut c_void,
@@ -1259,9 +1165,8 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT =
         std::mem::transmute(ORIG_CREATE_DSV.load(Ordering::Relaxed));
     // Fix a default/typeless DSV view format to the typed depth-stencil format
-    // (ReShade's `on_create_resource_view`), so a view over the rewritten
-    // typeless depth resource gets a usable format. An explicit concrete format
-    // from the app passes through untouched.
+    // (ReShade's `on_create_resource_view`); an explicit concrete format from the
+    // app passes through untouched.
     let mut fixed_desc = [0u32; 8]; // D3D11_DEPTH_STENCIL_VIEW_DESC is 32 bytes.
     let desc_arg: *const c_void = if !p_desc.is_null() {
         std::ptr::copy_nonoverlapping(p_desc.cast::<u32>(), fixed_desc.as_mut_ptr(), 8);
@@ -1282,8 +1187,7 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     if hr == 0 && !pp_dsv.is_null() {
         note_dsv_tex(*pp_dsv, p_resource);
         crate::reshade_depth::note_dsv(*pp_dsv, p_resource);
-        // Stage 3 (§4.2): observe this class's destruction unconditionally —
-        // soft-state recording, not only the crashlog trace.
+        // Stage 3 (§4.2): observe destruction unconditionally — soft-state recording.
         unsafe { ensure_release_hook_dsv(*pp_dsv) };
     }
     clt!("exit CreateDepthStencilView hr={:#x} dsv={:p}", hr,
@@ -1301,9 +1205,8 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
 type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
 
 /// Crashlog identity for a texture being released. `GetDesc` is read-only and safe
-/// while the object is still alive inside its own Release call; a null vtable —
-/// the freed-object shape this trace hunts for — degrades to the pointer instead
-/// of faulting here.
+/// while the object is alive inside its own Release call; a null vtable (the
+/// freed-object shape this trace hunts for) degrades to the pointer.
 unsafe fn tex_identity(p: *mut c_void) -> String {
     let vt = *p.cast::<*mut *mut c_void>();
     if vt.is_null() {
@@ -1319,9 +1222,9 @@ unsafe fn tex_identity(p: *mut c_void) -> String {
     )
 }
 
-/// Texture release: stage-3 soft state first (§4.2 — a recorded engine
-/// reference decrement, never a retirement signal), then the crashlog identity
-/// line while the trace is on, then the native Release.
+/// Texture release: stage-3 soft state first (§4.2 — a recorded engine reference
+/// decrement, never a retirement signal), then the crashlog identity line, then
+/// the native Release.
 pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) -> u32 {
     crate::depthsys::note_candidate_release(this as usize);
     if crashlog::enabled() {
@@ -1345,8 +1248,8 @@ pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) -> u32
 /// [dsv2] Log every context the device hands out via `GetImmediateContext` and
 /// observation-hook it. The returned context may carry a heap vtable (the first
 /// one does), so the vtable is logged with it.
-// SRV creation and binding: the engine sampling its own depth is the moment the
-// scene depth is provably present, and it needs no draw-call hooks to observe.
+// SRV creation and binding: the engine sampling its own depth is when scene depth
+// is provably present, and needs no draw-call hooks to observe.
 pub(crate) unsafe extern "system" fn thunk_create_srv(
     this: *mut c_void,
     p_resource: *mut c_void,
@@ -1438,24 +1341,21 @@ pub(crate) unsafe extern "system" fn thunk_create_deferred(
 }
 
 // --- geometry workload per bound DSV ----------------------------------------
-// "Which attachment receives the world's depth" is a question about draw calls,
-// not about bindings: a DSV can stay bound all frame with depth writes off, and
-// the buffer that gets the scene may not be the one bound at Present. Slots come
-// from um/d3d11.h ID3D11DeviceContext, anchored on the numbering the runtime
-// already verifies (Map=14, OMSetRenderTargets=33, ClearDepthStencilView=53).
+// "Which attachment receives the world's depth" is about draw calls, not
+// bindings: a DSV can stay bound all frame with depth writes off. Slots come
+// from um/d3d11.h ID3D11DeviceContext, anchored on verified numbering
+// (Map=14, OMSetRenderTargets=33, ClearDepthStencilView=53).
 
 static LAST_DSS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static DSS_LOGGED: AtomicU32 = AtomicU32::new(0);
-// Per-context draw counters: which context actually issues geometry, and whether
-// a DSV was bound when it did. An empty table with binds present means the
-// geometry lives on a context the hooks never saw.
+// Per-context draw counters: which context issues geometry, and whether a DSV
+// was bound when it did. An empty table with binds present means the geometry
+// lives on a context the hooks never saw.
 static DRAW_PER_CTX: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
     OnceLock::new();
-// Stage 3 (§2.3/§3.1): the raw-pointer `DSV_TEX`/`SRV_TEX` maps are deleted.
-// The pairings now live in the registry's owned-reference view maps
-// (`depthsys::DSV_VIEWS`/`SRV_VIEWS`): a lookup returns a texture the registry
-// keeps alive, and cap eviction is per-entry (releasing each reference once),
-// never wipe-by-cap. These forwarders keep the existing call sites unchanged.
+// Stage 3 (§2.3/§3.1): the raw-pointer DSV_TEX/SRV_TEX maps are gone; pairings
+// live in the registry's owned-reference view maps (depthsys), with per-entry
+// cap eviction. These forwarders keep the existing call sites unchanged.
 
 pub(crate) fn note_dsv_tex(view: *mut c_void, tex: *mut c_void) {
     unsafe { crate::depthsys::note_dsv_view(view, tex) };
@@ -1472,9 +1372,9 @@ pub(crate) fn dsv_texture(view: *mut c_void) -> *mut c_void {
     crate::depthsys::dsv_view_texture(view)
 }
 
-// Per-context OMSetRenderTargets event counts: which contexts actually issue
-// output-merger state changes in-world. Paired with draw_stats() this answers
-// "is the scene-rendering context hooked and active at all".
+// Per-context OMSetRenderTargets event counts: which contexts issue output-merger
+// state changes in-world. Paired with draw_stats() this answers "is the
+// scene-rendering context hooked and active at all".
 static OM_PER_CTX: OnceLock<Mutex<std::collections::HashMap<usize, u64>>> = OnceLock::new();
 
 pub(crate) fn note_om_event(this: *mut c_void) {
@@ -1496,9 +1396,8 @@ static DSV_WORK: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>>> =
     OnceLock::new();
 
 // DrawIndexed takes no index-buffer parameter — the bound IB comes from
-// IASetIndexBuffer state. The signature was once declared with a phantom
-// leading pointer, which misaligned every stdcall cleanup through this hook
-// and crashed the first real caller (the ImGui DX11 backend's first frame).
+// IASetIndexBuffer state. A phantom leading pointer in the signature once
+// misaligned stdcall cleanup and crashed the first real caller (ImGui DX11).
 type DrawIndexedFn = unsafe extern "system" fn(*mut c_void, u32, u32, i32);
 type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32);
 type DrawIndexedInstancedFn =
@@ -1506,9 +1405,8 @@ type DrawIndexedInstancedFn =
 type DrawInstancedFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32);
 type OmSetDssFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 
-// Draw-hook visibility counters. An empty workload table is ambiguous between
-// "the hook never fires" and "draws run with no DSV bound", and the two have
-// different fixes, so count every call and every call with a bound DSV.
+// Draw-hook visibility counters: an empty workload table is ambiguous between
+// "the hook never fires" and "draws run with no DSV bound", so count both.
 static DRAWS_SEEN: AtomicU64 = AtomicU64::new(0);
 static DRAWS_WITH_DSV: AtomicU64 = AtomicU64::new(0);
 static DRAW_CTXS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
@@ -1613,8 +1511,8 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
 }
 
 // Indirect draws: the CPU never sees a vertex count, so they are counted as one
-// draw each with zero vertices. If the renderer is GPU-driven these are the only
-// geometry entry points that exist, and the direct-draw hooks would see nothing.
+// draw each with zero vertices. For a GPU-driven renderer these are the only
+// geometry entry points; the direct-draw hooks would see nothing.
 pub(crate) unsafe extern "system" fn thunk_draw_auto(this: *mut c_void) {
     let f: unsafe extern "system" fn(*mut c_void) =
         std::mem::transmute(ORIG_DRAW_AUTO.load(Ordering::Relaxed));
@@ -1649,11 +1547,11 @@ pub(crate) unsafe extern "system" fn thunk_draw_i_ind(this: *mut c_void, p_args:
     clt!("exit DrawInstancedIndirect");
 }
 
-// ExecuteCommandList census: the draw hooks see ~zero geometry on every hooked
-// context while OM state changes churn on one of them, so the scene may render
-// by replaying command lists recorded elsewhere. Slot 58 = C++ declaration
-// index 51 + 7 base methods, cross-checked against the verified anchors
-// (Map=14, OMSetRenderTargets=33, ClearDepthStencilView=53).
+// ExecuteCommandList census: the draw hooks see ~zero geometry on hooked
+// contexts while OM state changes churn, so the scene may render by replaying
+// command lists recorded elsewhere. Slot 58 = declaration index 51 + 7 base
+// methods, cross-checked against verified anchors (Map=14, OMSetRT=33,
+// ClearDSV=53).
 static ECL_SEEN: AtomicU64 = AtomicU64::new(0);
 static ECL_LOGGED: AtomicU32 = AtomicU32::new(0);
 
@@ -1671,8 +1569,7 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
         std::mem::transmute(ORIG_EXECUTE_COMMAND_LIST.load(Ordering::Relaxed));
     clt!("enter ExecuteCommandList this={:p} list={:p}", this, p_command_list);
-    // ReShade path: a recorded command list executed on a context inherits its
-    // state (ReShade's execute-command-list merge).
+    // ReShade path: a recorded command list executed on a context inherits its state.
     crate::reshade_depth::on_execute_command_list(this, p_command_list);
     crate::taa::roof_trace::render_event(this, "command-list", p_command_list as usize);
     f(this, p_command_list);

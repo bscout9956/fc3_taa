@@ -2,18 +2,17 @@
 //!
 //! The engine registers each state-class name object lazily, on first use, and
 //! registration never un-registers. Reading those five words out of the loaded
-//! `FC3_d3d11.dll` image distinguishes the main menu from the world, and records
-//! whether the pause menu has ever been opened. Verified out-of-process by
-//! `tools/fc3_state.py` on two separate game processes (2026-12-09); this module is
-//! the same read, done in-process so any consumer of the section can pick the state
-//! up without opening the game.
+//! `FC3_d3d11.dll` image distinguishes the main menu from the world and records
+//! whether the pause menu has ever been opened. This module is the in-process
+//! version of `tools/fc3_state.py`'s read, so section consumers can pick the
+//! state up without opening the game.
 //!
 //! Slot addresses are Ghidra addresses for a module based at 0x10000000, so the
 //! runtime address is `module_base + (ghidra - 0x10000000)`.
 //!
-//! Known limitation: `pause` is a latched flag, so `STATE_PAUSE_SEEN` means "the pause
-//! menu has been opened at least once this process", not "paused right now". There is
-//! no current-pause signal in these words (`INPUT_INVENTORY.md`, `GHIDRA_FINDINGS` §10c).
+//! Known limitation: `pause` is a latched flag, so `STATE_PAUSE_SEEN` means "the
+//! pause menu has been opened at least once this process", not "paused right
+//! now" (`INPUT_INVENTORY.md`, `GHIDRA_FINDINGS` §10c).
 
 use std::ffi::{c_void, c_char};
 use std::sync::atomic::{AtomicU32, Ordering};

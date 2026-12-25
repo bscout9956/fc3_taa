@@ -2,8 +2,7 @@
 
 look_around.py only calls SetForegroundWindow, which silently returns 0 when
 AttachThreadInput is refused (CURRENT-ISSUES.md §14/§10.6); fc3_ctl.focus() does
-the ALT tap and verifies GetForegroundWindow before returning. Run 20 lost the
-"rotate back" and "walk" steps exactly that way: B and D came out identical.
+the ALT tap and verifies GetForegroundWindow before returning.
 
 Usage:
   cam_probe.py <pid> rotate <dx> <steps>   # relative mouse, focused

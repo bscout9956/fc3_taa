@@ -8,8 +8,7 @@
 //!
 //! The crate ships as a single `d3d11.dll`. DXGI factory creation is not an
 //! export of this DLL any more; the real `dxgi.dll`'s `CreateDXGIFactory*`
-//! exports are detoured in-process at init (see `dxgi_patch`) so the factory
-//! hook still installs for every caller in the process.
+//! exports are detoured in-process at init (see `dxgi_patch`).
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -28,9 +27,8 @@ extern "system" {
 }
 
 /// Full path to a native system DLL. The proxy is i686, so on 64-bit Windows its
-/// 32-bit counterparts live in %SystemRoot%\SysWOW64 and on 32-bit Windows in
-/// System32. A bare name would resolve to this proxy in the app directory and
-/// recurse, so the load is always by full path.
+/// 32-bit counterparts live in %SystemRoot%\SysWOW64, else System32. A bare name
+/// would resolve to this proxy in the app directory and recurse.
 pub(crate) fn system_dll_path(dll: &str) -> PathBuf {
     let mut root = [0u8; 512];
     let n =

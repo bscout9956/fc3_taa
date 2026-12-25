@@ -1,15 +1,11 @@
 """Dump the vtable slot index of every method in a MIDL-generated Vtbl struct.
 
-The Windows SDK headers under
-  C:\\Program Files (x86)\\Windows Kits\\10\\Include\\<ver>\\um\\*.h
-are MIDL output: each COM interface gets a `typedef struct IXxxVtbl { BEGIN_INTERFACE
-<one function pointer per line> ... }` whose member order IS the vtable order.
-That is authoritative -- far better than recalling slot numbers.
+Windows SDK headers are MIDL output: each COM interface's `typedef struct IXxxVtbl`
+lists one function pointer per line, and member order IS the vtable order --
+authoritative, far better than recalling slot numbers.
 
 Usage: python tools/input/vtslot.py <header.d>... -- <InterfaceName>...
-       (interfaces default to all Vtbl structs whose name matches)
-
-Simpler form:  python tools/input/vtslot.py d3d11.h ID3D11DeviceContext ID3D11Device
+       python tools/input/vtslot.py d3d11.h ID3D11DeviceContext ID3D11Device
 """
 import re
 import sys

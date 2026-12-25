@@ -3,28 +3,22 @@
     stability.py --selftest                 # verify the shift estimator's sign
     stability.py --pid 19748 --n 60 --rect 448,180,1216,612 --out ev/on
 
-The question this answers is the user's: "the whole image jitters slightly when TAA is
-enabled". Mean absolute difference cannot answer it, because FC3 animates foliage and
-water, so every pair of frames differs no matter what. What distinguishes a *stable*
-resolve from a *moving* one is whether the difference is a **global translation**.
+Answers "the whole image jitters slightly when TAA is enabled". Mean absolute
+difference cannot answer it (FC3 animates foliage and water, so every frame pair
+differs); what distinguishes a stable resolve from a moving one is whether the
+difference is a **global translation**. Each consecutive pair is measured as:
 
-So each consecutive pair is measured two ways:
+  mad    mean |B - A| over the crop -- sensitive to any change
+  shift  (dx, dy) px of the global translation A->B, phase correlation with a
+         parabolic subpixel fit
+  conf   correlation peak height vs its mean -- how much the shift can be trusted
 
-  mad    mean |B - A| over the crop -- sensitive to any change at all
-  shift  (dx, dy) in pixels of the global translation taking A to B, from phase
-         correlation with a parabolic subpixel fit
-  conf   height of the correlation peak relative to its mean -- how much the shift
-         estimate can actually be trusted on this pair
+A converged TAA resolve with a static camera: shift ~0 on every pair, mad
+dominated by foliage. A resolve tracking the current frame's jitter instead of
+its history: shift cycling on the jitter period (4 frames, camera.rs jitter_px).
 
-A converged TAA resolve with a static camera should show shift near zero on every pair,
-with mad dominated by the animated foliage. A resolve whose output tracks the current
-frame's jitter instead of its own history shows a shift that cycles on the jitter
-period (4 frames here: camera.rs jitter_px).
-
-Frames are grabbed in one process as fast as the desktop allows, so the sample rate is
-set by the capture, not by the game. `dups` counts consecutive pairs with mad == 0,
-which is how a paused or very low framerate run reveals itself: a burst of duplicates
-means the game was not rendering between grabs, and the shifts mean nothing.
+`dups` counts pairs with mad == 0: a burst means the game was not rendering
+between grabs (paused or very low framerate) and the shifts mean nothing.
 """
 
 import argparse
@@ -58,10 +52,9 @@ def get_hwnd(pid: int) -> int:
 def window_rect(pid: int):
     """Screen rect of the process's visible window, in physical pixels, or None.
 
-    SetProcessDPIAware first, and it matters: at the 125% desktop scaling used here,
-    GetWindowRect from a DPI-unaware process reports the virtualised 1286x749 while mss
-    hands back physical pixels (client 1600x900). Mixing the two crops the wrong region
-    and every shift number downstream is meaningless.
+    SetProcessDPIAware first: at 125% scaling a DPI-unaware GetWindowRect reports
+    virtualised coordinates while mss returns physical pixels; mixing the two crops
+    the wrong region and every shift number downstream is meaningless.
     """
     user32.SetProcessDPIAware()
     hwnd = get_hwnd(pid)
@@ -91,14 +84,11 @@ UP = 4  # zero-pad factor: correlation surface resolved to 1/UP pixel. --up over
 def phase_shift(a, b, up=UP):
     """Global translation from a to b, in pixels. Positive dx means b is right of a.
 
-    A Hann window tapers the crop so the FFT does not see a hard edge, which otherwise
-    leaks energy across the whole spectrum and buries the peak.
-
-    Sub-pixel resolution comes from zero-padding the cross-spectrum, which sinc-
-    interpolates the correlation surface to 1/UP pixel. A parabolic fit on the native
-    grid was tried first and is not usable here: it read a 0.25 px shift as 0.143 px on
-    the integer grid and as 0.436 px when refitted on a 0.2 px grid, because the peak is
-    broad and asymmetric rather than quadratic. --selftest catches both.
+    A Hann window tapers the crop so the FFT does not see a hard edge (spectral leak
+    would bury the peak). Sub-pixel resolution comes from zero-padding the
+    cross-spectrum to 1/UP pixel; a parabolic fit on the native grid was tried and is
+    unusable here -- the peak is broad and asymmetric, not quadratic. --selftest
+    catches sign and scale errors.
     """
     h, w = a.shape
     win = np.outer(np.hanning(h), np.hanning(w))
@@ -217,9 +207,9 @@ def main() -> int:
     s = np.array(shifts)
     conf = np.array(confs)
     mag = np.hypot(s[:, 0], s[:, 1])
-    # Medians and quartiles, not means. Animated foliage produces the occasional
-    # multi-pixel estimate on a pair with no real global translation, and a mean turns
-    # one of those into an apparent drift of the whole image.
+    # Medians and quartiles, not means: animated foliage produces the occasional
+    # multi-pixel estimate with no real global translation, and a mean would read one
+    # as drift of the whole image.
     print(f"\ndups   = {sum(1 for m in mads if m == 0.0)}/{len(mads)}")
     print(f"mad    median={np.median(mads):.4f}  p90={np.percentile(mads, 90):.4f}  "
           f"max={np.max(mads):.4f}")

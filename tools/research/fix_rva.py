@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Authoritative string->RVA map for FC3_d3d11.dll via a correct PE section parse.
 
-The earlier raw scan was uniformly 0x1a00 too low (wrong section base). This
-parses the real section table and maps each registry string's file offset to its
-RVA, so Ghidra address = 0x10000000 + RVA.
+Parses the real section table and maps each registry string's file offset to its
+RVA, so Ghidra address = 0x10000000 + RVA. (An earlier raw scan without section
+mapping was uniformly 0x1a00 too low.)
 """
 import struct, sys
 

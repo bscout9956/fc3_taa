@@ -1,18 +1,15 @@
 """In-game control capture + measurement for the TAA accumulation study (CURRENT-ISSUES §3/§4).
 
-Complements fc3_ctl.py (navigation) and cfg_knobs.py (runtime knobs). This tool captures the
-game window and measures the two signatures the audit tracks:
+Complements fc3_ctl.py (navigation) and cfg_knobs.py (runtime knobs). Captures the
+game window and measures two signatures:
 
-  gradient energy  mean|dI/dx| + mean|dI/dy| over a crop -- the sharpness proxy. The audit's
-                   hw sweep reads this; a falling value means the accumulate is softening.
-  MAD              mean|A-B| over a crop, between consecutive burst frames -- the phase-shimmer
-                   proxy. Jitter-on cycling shows up here; a converged static output does not.
+  gradient energy  mean|dI/dx| + mean|dI/dy| over a crop -- sharpness proxy; a falling
+                   value in the hw sweep means the accumulate is softening.
+  MAD              mean|A-B| between consecutive burst frames -- phase-shimmer proxy;
+                   jitter-on cycling shows up here, a converged static output does not.
 
-Capture uses PIL ImageGrab on the window rect (fast enough for a tight burst); focus is taken
-through fc3_ctl.focus so the game is foreground and not occluded.
-
-DPI awareness: importing fc3_ctl initializes the process as PER_MONITOR_AWARE_V2,
-so GetWindowRect and ImageGrab both operate in physical pixels.
+Capture uses PIL ImageGrab on the window rect; focus via fc3_ctl.focus (which also
+initializes PER_MONITOR_AWARE_V2 DPI awareness, so coordinates are physical pixels).
 
 Usage:
   ctrl.py pick  --pid P                       propose the highest-gradient static crop

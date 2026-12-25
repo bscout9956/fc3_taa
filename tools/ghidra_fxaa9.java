@@ -1,15 +1,8 @@
 //category FC3-TAA
-// Round 9: the shipped ctor-enabled-byte patch (rva 0x15bc9ad) does not change
-// rendered pixels in-world. Two hypotheses to separate:
-//   H1: the composite call FUN_11569490's LAST argument (the per-frame
-//       post-state byte +0x20, read in FUN_115be8b0) is the real FXAA enable,
-//       and the factory path is irrelevant to the drawn result.
-//   H2: the AA ctor FUN_118a5c20 does not actually early-return on param_8 == 0,
-//       so zeroing that argument arms FXAA anyway.
-//
-// Output: full disassembly of FUN_115be8b0 and FUN_115bc9a0 (to pin exact
-// patch bytes), plus decompiles of the composite FUN_11569490 and the AA ctor
-// FUN_118a5c20.
+// Round 9: separate H1 (the composite FUN_11569490's last arg -- per-frame post-state
+// byte +0x20 -- is the real FXAA enable) from H2 (the AA ctor FUN_118a5c20 does not
+// early-return on param_8 == 0). Outputs disasm of FUN_115be8b0 / FUN_115bc9a0 plus
+// decompiles of the composite and the ctor.
 //
 //   analyzeHeadless /c/vibedev/ghidra_fc3 fc3 -process FC3_d3d11.dll -noanalysis \
 //     -scriptPath /c/vibedev/fc3_taa/tools -postScript ghidra_fxaa9.java -max-cpu 6

@@ -1,16 +1,16 @@
 // Compiles tools/*.hlsl to DXBC .cso blobs in OUT_DIR/shaders/ before the
 // crate compiles, so a fresh checkout builds with no manual steps and shader
-// syntax/type errors are caught at build time instead of inside the game.
-// taa.rs embeds the blobs with include_bytes!(concat!(env!("OUT_DIR"), ...)).
+// syntax/type errors are caught at build time. taa.rs embeds the blobs with
+// include_bytes!(concat!(env!("OUT_DIR"), ...)).
 //
-// The compile logic lives in tools/shaderc/src/lib.rs and is included here via
+// The compile logic lives in tools/shaderc/src/lib.rs, included here via
 // #[path] rather than invoking cargo inside a build script (nested cargo would
 // deadlock on the workspace target-dir lock).
 //
 // Rerun policy: rerun when any .hlsl source, build.rs, or OUT_DIR blob changes
-// (cargo treats a missing rerun-if-changed path as changed, so deleting a blob
-// -- e.g. via cargo clean -- forces a rerun). Compilation is skipped when every
-// blob exists, is newer than its source, and matches byte-for-byte.
+// (cargo treats a missing rerun-if-changed path as changed). Compilation is
+// skipped when every blob exists, is newer than its source, and matches
+// byte-for-byte.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -88,9 +88,8 @@ fn main() {
 }
 
 /// True when any expected blob is missing or older than its .hlsl source.
-/// Content edits made directly to a blob (rather than the source) are honored:
-/// the rerun-if-changed on the blob fires, and the mtime gate keeps the edited
-/// bytes instead of recompiling over them.
+/// Content edits made directly to a blob are honored: the rerun-if-changed on
+/// the blob fires, and the mtime gate keeps the edited bytes.
 fn stale(out_dir: &Path) -> bool {
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools");
     for (src, stem) in SOURCES {

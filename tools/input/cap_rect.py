@@ -3,13 +3,10 @@
     cap_rect.py out.png                 # whole primary monitor
     cap_rect.py out.png l t r b         # explicit rectangle
 
-The rectangle used to be hardcoded at 0,0,1286,749, which silently captured the wrong
-area once the desktop geometry changed — a monitor was switched off and the virtual
-desktop became 1920x1080. Defaulting to the primary monitor keeps the capture correct
-without having to re-derive pixels every time.
-
-DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that explicit
-rectangle coordinates are interpreted in physical pixels.
+Defaults to the primary monitor because a hardcoded rectangle silently captured
+the wrong area when the desktop geometry changed. DPI awareness: this process
+becomes PER_MONITOR_AWARE_V2 at startup so explicit rectangle coordinates are
+interpreted in physical pixels.
 """
 import ctypes
 import sys

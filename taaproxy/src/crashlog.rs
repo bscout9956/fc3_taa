@@ -3,19 +3,17 @@
 //! stamped with the calling thread id.
 //!
 //! Emitted through the `log` facade with `target: "crashlog"`; the logger
-//! backend routes that target to its own writer thread and its own file,
-//! `logs/crash.log` — deliberately outside the proxy.log line budget and its
+//! backend routes that target to its own writer thread and file,
+//! `logs/crash.log` — deliberately outside the proxy.log line budget and
 //! rotation: the trace that ends at a crash site must never be truncated by
-//! menu-phase line spend, and the trace must never spend the main log's
-//! budget either. Its own hard cap stops the writes with a single notice
-//! instead of rotating.
+//! menu-phase line spend. Its own hard cap stops the writes with a single
+//! notice instead of rotating.
 //!
 //! Levels: milestones use `cl!` (info), per-call enter/exit traces use `clt!`
-//! (trace) — so `RUST_LOG=info` keeps the milestones and drops the
-//! enter/exit firehose. Gated on `FC3_TAA_CRASHLOG=1` (`cfg::B_CRASHLOG`); when
-//! disabled, a call site costs one `enabled()` check and nothing else —
-//! callers must still guard any `format!` behind `enabled()`, since the
-//! format itself runs before this module can decline the line.
+//! (trace), so `RUST_LOG=info` keeps milestones and drops the firehose. Gated
+//! on `FC3_TAA_CRASHLOG=1` (`cfg::B_CRASHLOG`); callers must guard any
+//! `format!` behind `enabled()`, since the format runs before this module can
+//! decline the line.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
@@ -27,9 +25,8 @@ extern "system" {
 
 pub const CRASHLOG_PATH: &str = "C:/vibedev/fc3_taa/logs/crash.log";
 /// Hard ceiling so a long unattended run cannot grow the file without bound.
-/// The forensic value of the trace is its tail — the lines around the crash —
-/// so exceeding the cap stops the writes with a single notice instead of
-/// rotating or wrapping.
+/// The forensic value is the tail — the lines around the crash — so exceeding
+/// the cap stops writes with a single notice instead of rotating or wrapping.
 const MAX_LINES: u32 = 4_000_000;
 
 static LINES: AtomicU32 = AtomicU32::new(0);

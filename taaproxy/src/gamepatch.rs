@@ -1,39 +1,22 @@
 //! Runtime patches to `FC3_d3d11.dll`: they stop gameplay input while the HUD is
 //! up, and force the game's FXAA off by default.
 //!
-//! Why patching rather than hooking. `GHIDRA_FINDINGS.md` §9i established that gameplay
-//! input is polled below the message layer. §9l then located both readers precisely:
+//! Why patching rather than hooking: gameplay input is polled below the message
+//! layer (GHIDRA_FINDINGS.md §9i/§9l). The keyboard reader `FUN_1160e140` (file
+//! RVA `0x160e140`) and the mouse reader `FUN_116094c0` (file RVA `0x16094c0`)
+//! each read a buffered `GetDeviceData` off the DirectInput device. Parking
+//! `GetCursorPos` or swallowing `WM_MOUSEMOVE` froze the menu pointer but not the
+//! camera — the in-game look is polled, not messaged.
 //!
-//!   * **Keyboard** — `FUN_1160e140` (file RVA `0x160e140`), reached only through a
-//!     vtable, reads a buffered `GetDeviceData` off the `DirectInput` device at
-//!     `param_1 + 0x2e28` and walks a 256-slot key table at `param_1 + 8`.
-//!   * **Mouse** — `FUN_116094c0` (file RVA `0x16094c0`), vtable slot +7 of the mouse
-//!     driver's vtable at file RVA `0x1f60c18` (stored into the input manager at
-//!     offset `0x2e78` by the constructor `FUN_1161f990`). It reads a buffered
-//!     `GetDeviceData` off the device at `param_1 + 0x2c`.
+//! Both readers are `__thiscall` with one stack argument, a single `ret 4`, and
+//! the same three-byte prologue `55 8B EC`, so each patch is `C2 04 00` (`ret 4`)
+//! over three bytes; a bare `ret` would leak four bytes per call and crash the
+//! game minutes later. Reversible by construction: originals are saved before the
+//! write and restored on teardown.
 //!
-//! Both are the same shape, and that is what made the mouse fixable the same way. The
-//! earlier attempts failed because they aimed at the wrong layer:
-//!
-//!   * Parking `GetCursorPos` froze the *menu* pointer but not the camera — the in-game
-//!     deltas arrive through `GetDeviceData`, never through the cursor position.
-//!   * Swallowing every `WM_MOUSEMOVE` while the HUD was open was verified to work
-//!     (2246 seen, 2246 withheld, the game's window proc never called) and the camera
-//!     still turned — confirming the look is polled, not messaged.
-//!
-//! Both functions are `__thiscall` with one stack argument and a single `ret 4`, and both
-//! open with the same three-byte prologue `55 8B EC`. So each patch is `C2 04 00`
-//! (`ret 4`) over three bytes: nothing else has to move, and the stack is cleaned
-//! exactly as the real function would. A bare `ret` would leak four bytes per call and
-//! crash the game minutes later instead of failing cleanly.
-//!
-//! Reversible by construction: the original bytes are saved before the write and put
-//! back on teardown, and the section's protection is restored either way.
-//!
-//! Known risk, stated rather than hidden: the write is not atomic with respect to the
-//! game thread, which calls these functions once per frame. The window is microseconds,
-//! but a fault inside it would take the game down. Stubbing the mouse update also skips
-//! its first-call action-name registration, the same trade the keyboard patch makes.
+//! Known risk: the write is not atomic with respect to the game thread (window is
+//! microseconds). Stubbing the mouse update also skips its first-call action-name
+//! registration, the same trade the keyboard patch makes.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
@@ -62,18 +45,19 @@ const PAGE_READWRITE: u32 = 0x04;
 /// `ret 4` — matches both readers' own single return.
 const RET4: [u8; 3] = [0xC2, 0x04, 0x00];
 
-/// File RVAs. Ghidra addresses carry the 0x10000000 image base, so the file RVA is
-/// the Ghidra address minus that base; using the Ghidra address directly would land
-/// outside the image and fault on the first write.
+/// File RVAs. Ghidra addresses carry the 0x10000000 image base, so the file RVA
+/// is the Ghidra address minus that base; using the Ghidra address directly
+/// would fault on the first write.
 const KB_FUNC_RVA: usize = 0x0160_e140;
 const MOUSE_FUNC_RVA: usize = 0x0160_94c0;
 const PATCH_LEN: usize = RET4.len();
 
 // ---------------------------------------------------------------------------
 // The game reads FXAALevel before building the post state for the frame:
-// cmp dword ptr [edi+0x390], 0; seta al. Comparing an unsigned value with zero
-// never sets CF, so setb al always produces the engine's level-zero AA flags.
-// Change only the condition byte. The preset value stays available to the game.
+// cmp dword ptr [edi+0x390], 0; seta al. An unsigned compare against zero
+// never sets CF, so setb al always yields the engine's level-zero AA flags.
+// Change only the condition byte; the preset value stays available to the game.
+// ---------------------------------------------------------------------------
 const AA_GATE_RVA: usize = 0x015C_1987;
 const AA_GATE_EXPECT: [u8; 10] = [0x83, 0xBF, 0x90, 0x03, 0x00, 0x00, 0x00, 0x0F, 0x97, 0xC0];
 const AA_CONDITION_OFFSET: usize = 8;
@@ -311,8 +295,8 @@ pub unsafe fn sync_fxaa() {
 }
 
 // Each gate compares its native quality value with zero. The short JE is the
-// stock off branch. JMP takes it unconditionally, while JB never takes it
-// because an unsigned value cannot be below zero. Other gates still apply.
+// stock off branch; JMP takes it unconditionally, JB never (unsigned value is
+// never below zero). Other gates still apply.
 const MOTION_BLUR_GATES: &[(usize, [u8; 9])] = &[
     (0x0155_fa35, [0x83, 0xb9, 0x7c, 3, 0, 0, 0, 0x74, 3]),
     (0x0155_fc8e, [0x83, 0xb8, 0x7c, 3, 0, 0, 0, 0x74, 0x13]),
@@ -386,14 +370,13 @@ unsafe fn write_post_branch(base: usize, rva: usize, opcode: u8) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Cursor parking. Kept because it demonstrably stops the *menu* pointer: FC3's
-// menu UI reads the cursor position, and freezing it there costs nothing now that
-// the in-game reader is patched separately.
+// Cursor parking. Stops the *menu* pointer (FC3's menu UI reads the cursor
+// position); the in-game reader is patched separately.
 //
-// Returning a *constant* position rather than making the call fail is deliberate:
-// the caller's cursor block is what resets its own state fields, so skipping it
-// would leave stale deltas behind and the camera could drift on its own. A constant
-// keeps the block running every frame — just always reporting the same point.
+// Returning a *constant* position rather than failing the call is deliberate:
+// the caller's cursor block resets its own state fields, so skipping it would
+// leave stale deltas and the camera could drift. A constant keeps the block
+// running every frame — always reporting the same point.
 // ---------------------------------------------------------------------------
 
 const GETCURSORPOS_IAT_RVA: usize = 0x01BE_17A8;

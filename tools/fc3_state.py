@@ -1,18 +1,17 @@
 """fc3_state.py — game-state detection for FC3, from RE-derived engine signals.
 
 Signal (INPUT_INVENTORY.md, "Runtime probe baseline"): the engine registers each
-state-class name object lazily, on first use. Verified on pid 14204 (2026-12-09):
+state-class name object lazily, on first use, and registration is one-way (it
+never un-registers):
 
   main menu : pause == 0, endofgame == 0,   mainmenu/inprogress/gameload registered
   in-game   : endofgame registered,         pause still 0 until the pause menu opens
-  paused    : pause menu registered on first Esc -- one-way, so it records "pause has
+  paused    : pause registered on first Esc -- one-way, so it records "pause has
               been opened", not "currently paused"
 
-Registration is one-way: once a query has run, the name object stays filled for the
-life of the process. That makes "endofgame registered" a menu-vs-game discriminator
-that needs no vision and no hooks -- a plain read of FC3_d3d11.dll .data. Current
-pause state is NOT distinguishable with this signal; the nearest .data words around
-the name objects do not toggle across a pause/resume (evidence/sp_pause_dump.json).
+"endofgame registered" is therefore a menu-vs-game discriminator needing no vision
+or hooks -- a plain read of FC3_d3d11.dll .data. Current pause state is NOT
+distinguishable with this signal (INPUT_INVENTORY.md).
 
 Usage: fc3_state.py <pid>          # print classification + raw globals
 """
@@ -87,12 +86,9 @@ def read_names(pid: int):
 def classify(names):
     """Map raw name-object registration to a state.
 
-    Verified 2026-12-09 on pid 14204 (menu and in-game probes, evidence/sp_*.json):
-      main menu : endofgame == 0, mainmenu registered
-      in-game   : endofgame registered (pause still 0 until the pause menu is opened)
-    The signal is one-way: registration never un-registers, so `pause != 0` means
-    "the pause menu has been opened at least once", NOT "currently paused". Current
-    pause state is not distinguishable with this signal (see INPUT_INVENTORY.md).
+    main menu: endofgame == 0, mainmenu registered; in-game: endofgame registered.
+    `pause != 0` means "the pause menu has been opened at least once", NOT
+    "currently paused" (registration is one-way; see INPUT_INVENTORY.md).
     """
     if names is None:
         return STATE_UNKNOWN

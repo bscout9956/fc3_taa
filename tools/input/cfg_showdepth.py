@@ -12,9 +12,8 @@ import struct
 import sys
 
 kernel32 = ctypes.windll.kernel32
-# Without these the handle/view pointer is truncated to c_int and the open fails:
-# OpenFileMappingW needs FILE_MAP_WRITE|FILE_MAP_READ = 0x06 (access 0 returns
-# NULL), and MapViewOfFile's return is a 64-bit address. See cfg_set.py.
+# Without these the handle/view pointer truncates to c_int and the open fails:
+# OpenFileMappingW needs FILE_MAP_WRITE|FILE_MAP_READ = 0x06 (access 0 returns NULL).
 kernel32.OpenFileMappingW.restype = ctypes.c_void_p
 kernel32.OpenFileMappingW.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_wchar_p]
 kernel32.MapViewOfFile.restype = ctypes.c_void_p

@@ -1,27 +1,22 @@
-//! Dear `ImGui` control HUD.
+//! Dear `ImGui` control HUD, rendered over the resolved back buffer inside `thunk_present`
+//! — the single proxy image owns Present and the TAA resolve, so that is the only place
+//! the HUD can draw and the F10 hotkey is polled.
 //!
-//! Renders over the resolved back buffer inside `thunk_present`. The single proxy
-//! image owns Present and the TAA resolve, so that is the only place the HUD can
-//! draw and the only place the F10 hotkey is polled.
-//!
-//! Threading. Everything Dear `ImGui` owns lives on the Present thread, in a
+//! Threading: everything Dear `ImGui` owns lives on the Present thread, in a
 //! `thread_local`. The game's window procedure is *not* known to run there, so the
 //! subclassed `WndProc` never calls into `ImGui`: it queues the message and the Present
-//! thread feeds the queue. The `WndProc` decides whether to swallow a message from
-//! three atomics the Present thread publishes after draining, which costs one frame
-//! of input latency and removes any chance of two threads touching `ImGui` state.
+//! thread feeds the queue. The `WndProc` swallows messages based on atomics the Present
+//! thread publishes after draining — one frame of input latency, and no two threads ever
+//! touch `ImGui` state.
 //!
-//! Lifecycle, all of it on the Present thread:
-//!   * `toggle()` flips `HUD_VISIBLE` from the key thread. That thread touches no
-//!     `ImGui` state, only an atomic.
-//!   * The first visible Present builds the Context, initialises both backends and
-//!     subclasses the game window.
-//!   * The first hidden Present tears everything down in reverse order.
-//!   * A swapchain change while visible tears down and rebuilds on the next Present,
-//!     because every D3D11 object the backends own belongs to the old chain.
+//! Lifecycle, all on the Present thread: `toggle()` flips `HUD_VISIBLE` (atomic only);
+//! the first visible Present builds the Context, initialises both backends and subclasses
+//! the game window; the first hidden Present tears everything down in reverse; a
+//! swapchain change while visible tears down and rebuilds, because every D3D11 object
+//! the backends own belongs to the old chain.
 //!
-//! Hidden is the common case and must stay free: `render_frame` returns before any
-//! COM call, so a closed HUD costs one atomic load per frame.
+//! Hidden is the common case and must stay free: `render_frame` returns before any COM
+//! call, so a closed HUD costs one atomic load per frame.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -44,12 +39,12 @@ use crate::{camera, cfg, gamepatch, taa, thunks};
 
 // ---------------------------------------------------------------------------
 // Win32. Hand-declared rather than pulled from a crate: the project links no
-// winapi dependency, and every signature below was read out of the local SDK
+// winapi dependency, and every signature was read out of the local SDK
 // (10.0.26100.0) um/winuser.h.
 //
 // GetWindowLongW/SetWindowLongW rather than the *Ptr variants: this DLL is
-// i686-only, and on 32-bit Windows the LONG overloads are the real API — the
-// Ptr names are 64-bit conveniences. GWL_WNDPROC = -4 in winuser.h.
+// i686-only, and on 32-bit Windows the LONG overloads are the real API.
+// GWL_WNDPROC = -4 in winuser.h.
 // ---------------------------------------------------------------------------
 
 const GWL_WNDPROC: i32 = -4;
@@ -70,10 +65,9 @@ extern "system" {
 // ---------------------------------------------------------------------------
 // DXGI_SWAP_CHAIN_DESC, 32-bit layout. Only OutputWindow is read here.
 //
-// Mirrors crate::LegacySwapChainDesc in lib.rs, whose offsets were checked both
-// against the SDK header and against a real desc dump from thunk_create_swapchain:
-// MODE_DESC is 28 bytes (width, height, rational numerator, denominator, format,
-// scanline ordering, scaling), so OutputWindow lands at 44, not 40.
+// Mirrors crate::LegacySwapChainDesc in lib.rs, offsets checked against the SDK
+// header and a real desc dump from thunk_create_swapchain: MODE_DESC is 28
+// bytes, so OutputWindow lands at 44, not 40.
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
@@ -103,11 +97,10 @@ static ORIG_WNDPROC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SUBCLASS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// True from the moment a backend is initialised until teardown takes it back down.
-///
-/// The two `ImGui` backends are process-global, not owned by the `Hud`, so a build that
-/// fails or panics part-way leaves them up with nothing holding a reference to them.
-/// `ImGui` then asserts "Forgot to shutdown Platform backend?" on the way out, and on
-/// Windows that assert is a modal dialog — the game hangs instead of exiting.
+/// The two `ImGui` backends are process-global, not owned by the `Hud`, so a build
+/// that fails or panics part-way leaves them up with nothing referencing them; ImGui
+/// then asserts "Forgot to shutdown Platform backend?" on the way out — a modal
+/// dialog on Windows, so the game hangs instead of exiting.
 static BACKENDS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// What `ImGui` asked for last frame, published by the Present thread after draining
@@ -118,24 +111,23 @@ static WANT_KEYBOARD: AtomicBool = AtomicBool::new(false);
 static WANT_TEXT: AtomicBool = AtomicBool::new(false);
 
 /// FC3 hides the hardware cursor and draws its own reticle, so asking the OS for a
-/// pointer gets nothing: the overlay cannot un-hide a cursor the game owns. `ImGui` draws
-/// its own arrow into the draw data instead, which lands in our private surface and is
-/// copied over the back buffer like any other geometry. On by default; a checkbox turns
-/// it off if the arrow ever gets in the way.
+/// pointer gets nothing: the overlay cannot un-hide a cursor the game owns. `ImGui`
+/// draws its own arrow into the draw data instead, copied over the back buffer like
+/// any other geometry. On by default; a checkbox turns it off.
 static SOFT_CURSOR: AtomicBool = AtomicBool::new(true);
 
-// One-shot failure notices. A hook that logs once per frame would spend the whole
-// line budget on its own failure, which is exactly the problem LOGBUDGET exists to
-// avoid, so each of these latches after the first line.
+// One-shot failure notices: a hook logging once per frame would spend the whole line
+// budget on its own failure (the problem LOGBUDGET exists to avoid), so each latches
+// after the first line.
 static NO_HWND_LOGGED: AtomicBool = AtomicBool::new(false);
 static RTV_FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
 static BACKBUF_FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
 static PANIC_LOGGED: AtomicBool = AtomicBool::new(false);
 
-// Managed-texture lifecycle notices. A completed create proves the upload path works
-// at all; a completed update proves the font atlas can still grow afterwards, which is
-// the failure mode that leaves glyphs blank. One line each, because the atlas re-issues
-// a create on every rebuild and a per-frame line would spend the whole log budget.
+// Managed-texture lifecycle notices, one line each: a completed create proves the
+// upload path works, a completed update proves the font atlas can still grow (the
+// failure mode that leaves glyphs blank). The atlas re-issues a create on every
+// rebuild, so per-frame lines would spend the whole log budget.
 static TEX_CREATE_LOGGED: AtomicBool = AtomicBool::new(false);
 static TEX_UPDATE_LOGGED: AtomicBool = AtomicBool::new(false);
 static TEX_FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -169,15 +161,13 @@ static MSG_SEEN_SWALLOWED: AtomicU64 = AtomicU64::new(0);
 // Per-thread HUD state.
 //
 // Box, not a bare value: Context owns a texture registry and raw ImGui pointers,
-// and moving it would be a second lifetime hazard on top of the ones it already
-// has. The Present thread is stable for the life of the process, so a thread_local
-// is the right scope — the Context is never shared, and !Send is not a problem.
+// and moving it would be a second lifetime hazard. The Present thread is stable
+// for the life of the process, so a thread_local is the right scope.
 //
-// `dev`, `dctx` and `rtv` are owned COM references. They are taken once when the
-// Hud is built and released once when it is torn down; no frame path may release
-// them, because the next frame reuses all three. The managed font-atlas textures
-// are the exception: each one is replaced or released as ImGui requests it, and
-// the whole set is released by teardown().
+// `dev`, `dctx` and `rtv` are owned COM references, taken once at build and
+// released once at teardown; no frame path may release them. The managed
+// font-atlas textures are the exception: each is replaced or released as ImGui
+// requests it, and the whole set is released by teardown().
 // ---------------------------------------------------------------------------
 
 /// `D3D11_SUBRESOURCE_DATA`, 32-bit layout (um/d3d11.h). Only the initial-data form is
@@ -193,12 +183,10 @@ const _: () = assert!(std::mem::size_of::<SubresourceData>() == 12);
 
 /// One managed texture Dear `ImGui` asked for, and the D3D11 objects standing in for it.
 ///
-/// `tid` is not an index into anything. It is handed to `TextureRequest::uploaded`, which
-/// the reconciler writes into `ImTextureData::TexID` — and `ImGui_ImplDX11_RenderDrawData`
-/// reads `GetTexID()` and casts it straight to an `ID3D11ShaderResourceView*` before
-/// `PSSetShaderResources`. So the identifier has to *be* the SRV pointer, or the backend
-/// binds whatever integer we invent and draws garbage. That is also why an update
-/// recreates the texture and reports a fresh id rather than reusing the old one.
+/// `tid` is not an index into anything: it goes into `ImTextureData::TexID`, which
+/// `ImGui_ImplDX11_RenderDrawData` casts straight to an `ID3D11ShaderResourceView*`
+/// before `PSSetShaderResources`. So the identifier has to *be* the SRV pointer —
+/// which is also why an update recreates the texture and reports a fresh id.
 struct HudTexture {
     tid: TextureId,
     tex: *mut c_void,
@@ -243,11 +231,10 @@ struct Hud {
     swapchain: *mut c_void,
     /// Private surface `ImGui` draws into, plus its view.
     ///
-    /// Not the swapchain back buffer: the HUD draws into a texture of its own, shaped
-    /// to match the back buffer exactly, and `CopyResource`s it over the top
-    /// afterwards. That copy is the mechanism the TAA resolve already uses to put
-    /// its result back (`taa.rs`: `f_copy(ctx, surface, render_tex)`), so it is the
-    /// proven path — an RTV on the back buffer was never proven to.
+    /// Not the swapchain back buffer: the HUD draws into a texture shaped to match the
+    /// back buffer exactly, then `CopyResource`s it over the top — the proven path the
+    /// TAA resolve already uses (`taa.rs`: `f_copy(ctx, surface, render_tex)`); an RTV
+    /// on the back buffer was never proven to.
     tex: *mut c_void,
     rtv: *mut c_void,
     tex_w: u32,
@@ -257,18 +244,12 @@ struct Hud {
     frames: u64,
 }
 
-// `ManuallyDrop`, not a bare `Box`. A thread_local whose value needs a destructor
-// registers one, and at process shutdown that destructor runs from inside
-// LdrShutdownProcess — by which point ImGui's own thread-local state is already
-// gone, and dropping the Context from there panics ("cannot access a Thread Local
-// Storage value during or after destruction"). Verified with a forced-open smoketest
-// run whose backtrace ran exit -> LdrShutdownProcess -> our TLS destructor -> the
-// Win32 backend.
-//
-// teardown() still frees the Hud explicitly on hide and on rebuild, which is the
-// only path that matters. The one case ManuallyDrop gives up is a process that
-// exits with the HUD still open: the Hud leaks, and the process is going away
-// regardless.
+// `ManuallyDrop`, not a bare `Box`: a thread_local whose value needs a destructor runs
+// it at process shutdown from inside LdrShutdownProcess, by which point ImGui's own
+// thread-local state is already gone and dropping the Context panics ("cannot access a
+// Thread Local Storage value during or after destruction"). teardown() still frees the
+// Hud explicitly on hide and on rebuild; the only case ManuallyDrop gives up is a
+// process exiting with the HUD still open — it leaks, and the process is going away.
 thread_local! {
     static HUD: RefCell<Option<ManuallyDrop<Box<Hud>>>> = const { RefCell::new(None) };
 }
@@ -277,14 +258,13 @@ thread_local! {
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// F10 handler, called from the key thread. Flips the flag and logs; the actual
-/// build and teardown happen on the Present thread, which is the only thread that
-/// may touch `ImGui` or the window procedure.
-/// TEMPORARY verification hook — delete before shipping. F10 needs a real
-/// keypress (`GetAsyncKeyState` ignores injected keys), so the render path cannot be
-/// exercised from a script. This opens the HUD at load when `FC3_TAA_HUDTEST` is set,
-/// which is the only way to learn whether the ImGui/DX11 sequence survives the
-/// native chain.
+/// F10 handler, called from the key thread: flips the flag and logs; the actual build
+/// and teardown happen on the Present thread, the only thread that may touch `ImGui`
+/// or the window procedure.
+/// TEMPORARY verification hook — delete before shipping. F10 needs a real keypress
+/// (`GetAsyncKeyState` ignores injected keys), so the render path cannot be exercised
+/// from a script; `FC3_TAA_HUDTEST` opens the HUD at load, the only way to learn
+/// whether the ImGui/DX11 sequence survives the native chain.
 pub fn test_force_open() {
     if crate::cfg::hudtest() {
         HUD_VISIBLE.store(true, Ordering::Relaxed);
@@ -305,10 +285,10 @@ pub fn toggle() {
         return;
     }
     // What the WndProc actually received while the HUD was up. FC3 runs its own
-    // PeekMessage loop (PeekMessageA + DispatchMessageA, no raw input), and PeekMessage
-    // hands the game each message *before* dispatch reaches us — so if this count is
-    // near zero while the pointer was being moved, the pump is consuming input ahead of
-    // the subclass and no amount of swallowing at the WndProc can block it.
+    // PeekMessage loop, and PeekMessage hands the game each message *before* dispatch
+    // reaches us — so if this count is near zero while the pointer was being moved, the
+    // pump consumes input ahead of the subclass and swallowing at the WndProc cannot
+    // block it.
     let mouse = MSG_SEEN_MOUSE.swap(0, Ordering::Relaxed);
     let key = MSG_SEEN_KEY.swap(0, Ordering::Relaxed);
     let swallowed = MSG_SEEN_SWALLOWED.swap(0, Ordering::Relaxed);
@@ -317,9 +297,8 @@ pub fn toggle() {
     );
 }
 
-/// Record the game window from a swapchain creation description. Both creation
-/// paths call this; the swapchain desc is the only place the HWND is guaranteed
-/// present, since `IDXGISwapChain` itself has no `GetWindow` (18 slots, none of them it).
+/// Record the game window from a swapchain creation description; the swapchain desc is
+/// the only place the HWND is guaranteed present (`IDXGISwapChain` has no `GetWindow`).
 pub unsafe fn note_hwnd(p_desc: *const c_void) {
     if p_desc.is_null() {
         return;
@@ -341,10 +320,10 @@ pub unsafe fn render_frame(swapchain: *mut c_void) {
         }
         return;
     }
-    // A panic inside a hook would unwind into the system DLL, which has no idea
-    // what a Rust unwind is. Catch it, say so, and leave the HUD hidden —
-    // otherwise the same panic would fire again on the next Present, forever,
-    // with nothing in the log to explain the dark screen.
+    // A panic inside a hook would unwind into the system DLL, which has no idea what a
+    // Rust unwind is. Catch it, say so, and leave the HUD hidden — otherwise the same
+    // panic fires again on the next Present, forever, with nothing to explain the dark
+    // screen.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         unsafe { render_frame_inner(swapchain) }
     }));
@@ -368,9 +347,9 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
     }
 
     // Rebuild before drawing if the chain changed. This has to go through the full
-    // teardown, not just drop the struct: the backends, the RTV and the owned
-    // device/context references all have to be released in order, and the window
-    // procedure has to be handed back before it is taken again.
+    // teardown, not just drop the struct: the backends, RTV and owned COM references
+    // must be released in order, and the window procedure handed back before it is
+    // taken again.
     let stale = HUD.with(|h| {
         h.borrow()
             .as_ref()
@@ -402,9 +381,8 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
 unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     drain_messages();
 
-    // The back buffer texture is kept alive across the copy below, so this returns
-    // the texture rather than just its shape. GetBuffer hands back a reference the
-    // caller owns; it is released on every path out of this function.
+    // The back buffer texture stays alive across the copy below; GetBuffer hands
+    // back a reference the caller owns, released on every path out.
     let Some((back, bw, bh, bfmt)) = back_buffer(swapchain) else {
         if !BACKBUF_FAIL_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!("taa: [hud] back buffer unavailable; HUD idle");
@@ -424,20 +402,17 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     }
 
     // The ImGui DX11 backend backs up and restores every pipeline state it touches
-    // — rasteriser, blend, depth-stencil, shaders, SRVs, samplers, vertex/index
-    // buffers, topology, input layout, scissors, viewports — but it never binds a
-    // render target and never restores one. That binding is ours: save what the
-    // game had, put the HUD surface in, draw, put the game's state back.
+    // (rasteriser, blend, DS, shaders, SRVs, samplers, buffers, topology, IL,
+    // scissors, viewports) but never a render target — that binding is ours: save,
+    // put the HUD surface in, draw, restore.
     let saved = save_render_targets(hud.dctx);
     let copy: taa::CopyResourceFn =
         std::mem::transmute(*taa::vt(hud.dctx).add(taa::CTX_COPY_RESOURCE));
 
-    // Seed the private surface with the frame the game has just produced. CopyResource
-    // *replaces* pixels, it does not blend them, and ImGui only draws inside its own
-    // windows — everything else in the surface would reach the screen as whatever the
-    // texture happened to hold. Copying the back buffer in first is what makes the
-    // overlay composite instead of erase; it costs one extra full-screen copy per frame
-    // and only while the HUD is open.
+    // Seed the private surface with the frame the game just produced: CopyResource
+    // *replaces* pixels and ImGui only draws inside its own windows, so copying first
+    // makes the overlay composite instead of erase (one full-screen copy per frame,
+    // only while the HUD is open).
     copy(hud.dctx, hud.tex, back);
 
     bind_render_target(hud.dctx, hud.rtv);
@@ -469,9 +444,9 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
         io.set_delta_time(dt);
         io.set_mouse_draw_cursor(SOFT_CURSOR.load(Ordering::Relaxed));
     }
-    // The arrow is ~11x19 px before scaling, and RenderMouseCursor multiplies this by
-    // the viewport's DPI scale on top (`imgui.cpp:4294`), so a scaled desktop makes the
-    // same number draw larger. Exposed as a slider rather than guessed at.
+    // The arrow is ~11x19 px before scaling and RenderMouseCursor multiplies by the
+    // viewport DPI scale on top (`imgui.cpp:4294`), so a scaled desktop draws the same
+    // number larger — exposed as a slider rather than guessed at.
     {
         let scale = UI_STATE.with(|s| s.borrow().cursor_scale);
         hud.ctx.style_mut().set_mouse_cursor_scale(scale);
@@ -486,10 +461,9 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
         draw_perf_window(ui);
     }
 
-    // Managed render. `pending` holds the only mutable borrow of the Context, so
+    // Managed render: `pending` holds the only mutable borrow of the Context, so
     // nothing between here and the reconcile may go through `hud` as a whole — the
-    // texture answers below reach `hud.textures` and `hud.dev` as separate fields,
-    // which is what keeps the borrow checker happy without restructuring this function.
+    // texture answers reach `hud.textures`/`hud.dev` as separate fields.
     let pending = hud.ctx.render(&hud.consumer);
 
     let mut feedback: Vec<TextureFeedback> = Vec::with_capacity(pending.texture_requests().len());
@@ -516,16 +490,14 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     };
     dx11::dear_imgui_backend_dx11_render_draw_data(raw);
 
-    // Objective evidence that ImGui produced geometry, for the first frames of a Hud
-    // only. Whether the glyphs are actually *legible* cannot be read out of a log, so
-    // this proves the draw path ran and carried vertices; visual confirmation is the
-    // operator's, in game.
+    // Objective evidence that ImGui produced geometry, first frames only: proves the
+    // draw path ran and carried vertices; glyph legibility is not log-readable —
+    // visual confirmation is the operator's.
     if hud.frames <= 2 {
         let d = unsafe { &*raw };
         // The cursor fields say whether ImGui was asked to draw its own arrow and what
-        // shape it drew. `soft_cursor=0` with the arrow missing means the flag never
-        // reached io. `cursor_shape` is the ImGui enum, where Arrow is 0 and None is -1,
-        // so it is printed by name rather than as a number that reads backwards.
+        // shape it drew; `cursor_shape` (Arrow = 0, None = -1) prints by name rather
+        // than as a number that reads backwards.
         let io_at_render = unsafe { sys::igGetIO_Nil() };
         let (soft, shape_name, mouse_txt) = if io_at_render.is_null() {
             (0, "no-io", "n/a".to_string())
@@ -566,8 +538,8 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     drop(reconciled);
 
     // Put the seeded, drawn-into surface over the resolved frame. CopyResource needs
-    // identical format, extent and sample count, which is why the private surface is
-    // shaped from the back buffer's own descriptor rather than from a constant.
+    // identical format, extent and sample count — hence shaping the private surface
+    // from the back buffer's own descriptor, not a constant.
     copy(hud.dctx, back, hud.tex);
 
     restore_render_targets(hud.dctx, &saved);
@@ -577,26 +549,20 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
 // ---------------------------------------------------------------------------
 // Managed textures.
 //
-// Dear ImGui 1.92 hands the renderer its texture work as explicit requests instead of
-// letting a backend poke pixels through PlatformIO. The contract is strict: every request
-// in a frame must receive exactly one outcome — `uploaded`, `destroyed`, `superseded` or
-// `retry` — and the reconciler refuses the whole frame if one is missing or mismatched.
+// Dear ImGui 1.92 hands the renderer texture work as explicit requests: every request
+// in a frame must receive exactly one outcome — `uploaded`, `destroyed`, `superseded`
+// or `retry` — and the reconciler refuses the whole frame if one is missing. Three
+// properties shape the code below:
 //
-// Three properties of that contract shape the code below.
-//
-// The identifier is a pointer. `uploaded(tid)` ends up in `ImTextureData::TexID`, and the
-// vendored DX11 backend casts `GetTexID()` to an `ID3D11ShaderResourceView*`. So `tid` is
-// the SRV address. An update therefore has to report a *new* id whenever the GPU object
-// changes, and reusing an unchanged object is both correct and free.
-//
-// No staging. The HUD texture is `USAGE_DEFAULT`, which forbids Map and
-// UpdateSubresource, so an update composites into the retained CPU buffer and recreates
-// the texture and view from it. Font-atlas updates are rare — they happen while glyphs
-// are still being rasterised — so recreating is cheaper than a staging buffer plus a
-// copy, and it keeps the SRV identity honest.
-//
-// Failure means retry, not drop. A failed create leaves the request pending, so ImGui
-// re-issues it on a later frame instead of drawing against a view that never existed.
+// * The identifier is a pointer: `uploaded(tid)` lands in `ImTextureData::TexID`,
+//   which the vendored DX11 backend casts to an `ID3D11ShaderResourceView*`. So `tid`
+//   is the SRV address; an update must report a *new* id whenever the GPU object
+//   changes, and reusing an unchanged object is correct and free.
+// * No staging: HUD textures are `USAGE_DEFAULT` (no Map/UpdateSubresource), so an
+//   update composites into the retained CPU buffer and recreates texture+view —
+//   font-atlas updates are rare, so recreating beats a staging buffer.
+// * Failure means retry, not drop: a failed create leaves the request pending, so
+//   ImGui re-issues it later instead of drawing against a view that never existed.
 // ---------------------------------------------------------------------------
 
 /// DXGI formats for Dear `ImGui`'s two managed pixel formats. Only those two exist, so
@@ -626,9 +592,9 @@ fn uploaded(request: &TextureRequest, tid: TextureId) -> TextureFeedback {
     }
 }
 
-/// Answer one request. Takes the texture map and the device as separate arguments rather
+/// Answer one request. Takes the texture map and device as separate arguments rather
 /// than `&mut Hud`: the caller holds a mutable borrow of `hud.ctx` through the pending
-/// frame, and only field-level borrows of `hud` are allowed alongside it.
+/// frame, so only field-level borrows of `hud` are allowed alongside it.
 #[allow(clippy::too_many_lines)]  // cohesive long FFI/diagnostic function; splitting it would be a restructure (out of scope)
 unsafe fn answer_texture(
     request: &TextureRequest,
@@ -860,8 +826,7 @@ fn tight_pixels(
 }
 
 /// Composite one sub-rectangle into the retained buffer. A rectangle that does not fit
-/// is skipped rather than trusted: the atlas buffer is ours, and guessing an offset is
-/// how a HUD ends up smearing glyphs across the screen.
+/// is skipped rather than trusted: guessing an offset smears glyphs across the screen.
 fn apply_rect(t: &mut HudTexture, r: &TextureUploadRect) {
     let tight = (r.rect.w as usize).checked_mul(t.bpp);
     let Some(tight) = tight else { return };
@@ -903,8 +868,8 @@ fn apply_rect(t: &mut HudTexture, r: &TextureUploadRect) {
 // ---------------------------------------------------------------------------
 
 /// Build the HUD against the current swapchain. Returns None — having released
-/// everything it took — if the device, the context or either backend refuses, so
-/// the caller can disable the HUD instead of drawing into a half-built one.
+/// everything it took — if the device, context or either backend refuses, so the
+/// caller disables the HUD instead of drawing into a half-built one.
 unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     let dev = swapchain_device(swapchain)?;
     let Some(dctx) = dev_immediate_context(dev) else {
@@ -929,14 +894,11 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
         st.set_item_spacing([8.0, 6.0]);
     }
 
-    // Managed-texture mode, in the order the vendored crate's own mode tests use.
-    //
-    // The consumer has to exist before the atlas mode is decided: with
+    // Managed-texture mode, in the order the vendored crate's mode tests use: the
+    // consumer must exist before the atlas mode is decided — with
     // RENDERER_HAS_TEXTURES set, Context::frame() asserts unless the font atlas is
-    // already owned in managed mode, and managed ownership comes from the consumer.
-    // Claiming the legacy renderer first instead would make the atlas refuse the
-    // managed renderer outright ("clear and repopulate the atlas before creating a
-    // renderer consumer"), which is the panic that dark screen came from.
+    // already managed-owned, which comes from the consumer. Claiming the legacy
+    // renderer first makes the atlas refuse it outright (the dark-screen panic).
     let consumer = match ctx.create_synchronous_renderer_consumer() {
         Ok(c) => c,
         Err(e) => {
@@ -967,16 +929,12 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
         return None;
     }
 
-    // RendererHasTextures is deliberately *not* written here. `Io::set_backend_flags`
-    // validates every bit against the Rust wrapper's known set, and the C++ backends
-    // have already OR'd in RendererHasViewports / PlatformHasViewports — bits the
-    // wrapper only declares under the `multi-viewport` feature. Reading the flags back,
-    // inserting and writing them therefore panics on "unsupported ImGuiBackendFlags
-    // bits", which is how the first managed-render attempt died.
-    //
-    // The DX11 backend sets RendererHasTextures itself at init, which is the same bit
-    // the Rust context tests to choose managed over legacy rendering, so verifying it
-    // is both sufficient and honest about where the value came from.
+    // RendererHasTextures is deliberately *not* written here: `Io::set_backend_flags`
+    // validates every bit against the wrapper's known set, and the C++ backends OR in
+    // bits the wrapper only declares under `multi-viewport` — reading/writing them
+    // panics ("unsupported ImGuiBackendFlags bits"), which killed the first
+    // managed-render attempt. The DX11 backend sets the bit itself at init, so
+    // verifying it is sufficient and honest about its origin.
     if !ctx.io().backend_flags().contains(BackendFlags::RENDERER_HAS_TEXTURES) {
         log::info!("taa: [hud] dx11 backend did not advertise texture support; HUD disabled");
         dx11::dear_imgui_backend_dx11_shutdown();
@@ -989,9 +947,9 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     }
 
     install_wndproc(hwnd);
-    // Stop the game reading the keyboard while the HUD is up. This patches FC3's own
-    // code rather than the message layer, because §9i showed input is polled below it.
-    // Returns false when the module is not present, which is the smoke test's case.
+    // Stop the game reading the keyboard while the HUD is up: patches FC3's own code
+    // rather than the message layer (§9i: input is polled below it). Returns false
+    // when the module is not present (the smoke test's case).
     gamepatch::apply();
     gamepatch::apply_mouse_reader();
     gamepatch::apply_mouse();
@@ -1015,22 +973,22 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     }))
 }
 
-/// Release everything this module owns, in dependency order: GPU objects first,
-/// then the backends that use them, then the owned COM references, then the window
-/// procedure. Safe to call when nothing is built.
+/// Release everything this module owns in dependency order: GPU objects, then the
+/// backends, then the owned COM references, then the window procedure. Safe to call
+/// when nothing is built.
 fn teardown() {
-    // Move the Hud out before touching it. Dropping it inside the borrow would run
-    // Context's destructor while the backends are still up, and would leave the
-    // owned COM references and the render target unreleased.
+    // Move the Hud out before touching it: dropping it inside the borrow would run
+    // Context's destructor while the backends are still up and leave the owned COM
+    // references and render target unreleased.
     let mut hud = HUD.with(|h| h.borrow_mut().take()).map(ManuallyDrop::into_inner);
     let had_hud = hud.is_some();
 
     if let Some(h) = hud.as_mut() {
         let hud: &mut Hud = h;
         unsafe {
-            // Managed font-atlas textures first: they are the only COM references the
-            // renderer owns beyond the surface, and dropping the Hud would leave them
-            // referenced by the device with nothing left to release them.
+            // Managed font-atlas textures first: the only COM references the renderer
+            // owns beyond the surface — dropping the Hud would leave them referenced by
+            // the device with nothing left to release them.
             for (_, mut texture) in std::mem::take(&mut hud.textures) {
                 texture.release();
             }
@@ -1043,9 +1001,9 @@ fn teardown() {
         }
     }
 
-    // Backends come down whether or not a Hud survived. A build that failed or panicked
-    // after initialising them leaves process-global ImGui state live with nothing
-    // owning it, and ImGui asserts on the way out — which on Windows is a modal dialog.
+    // Backends come down whether or not a Hud survived: a failed/panicked build leaves
+    // process-global ImGui state live with nothing owning it, and ImGui asserts on the
+    // way out — a modal dialog on Windows.
     if BACKENDS_ACTIVE.swap(false, Ordering::Relaxed) {
         unsafe {
             dx11::dear_imgui_backend_dx11_shutdown();
@@ -1072,19 +1030,15 @@ fn teardown() {
 // Window procedure
 // ---------------------------------------------------------------------------
 
-/// `ImGui`'s handler only feeds io, so it cannot be used as the decision about who
-/// consumes a message; the thunk asks the published capture flags and swallows the
-/// message itself.
+/// `ImGui`'s handler only feeds io, so the thunk asks the published capture flags and
+/// swallows messages itself. The handler is *not* called here: the game's window
+/// procedure may run on a different thread than Present and Dear `ImGui`'s context is
+/// thread-local, so calling it here would race the Present thread's frame — messages
+/// are queued and fed on the Present thread.
 ///
-/// The handler is *not* called here. The game's window procedure may run on a
-/// different thread than Present, and Dear `ImGui`'s context is thread-local, so
-/// calling it from here would race the Present thread's frame. The message is
-/// queued instead and fed on the Present thread.
-///
-/// Best effort on keyboard: Far Cry 3 reads keys through `DirectInput`, which polls
-/// the device rather than the window queue, so a swallowed `WM_KEYDOWN` may not stop
-/// the game from also seeing the press. Mouse capture is the reliable half — `ImGui`
-/// windows are draggable and clickable only if the game does not also get them.
+/// Best effort on keyboard: FC3 reads keys through `DirectInput`, which polls the device
+/// rather than the window queue, so a swallowed `WM_KEYDOWN` may not stop the game also
+/// seeing the press. Mouse capture is the reliable half.
 unsafe extern "system" fn hud_wndproc(
     hwnd: *mut c_void,
     msg: u32,
@@ -1133,13 +1087,11 @@ fn imgui_takes(msg: u32) -> bool {
     match msg {
         // WM_MOUSEMOVE .. WM_MOUSEHWHEEL
         //
-        // Not gated on WANT_MOUSE alone. ImGui only claims the mouse while the pointer
-        // is over one of its windows, so keying the swallow off it handed every
-        // WM_MOUSEMOVE outside the HUD straight back to the game — which is how the
-        // camera kept turning with the HUD open. In-game look is driven by those
-        // deltas, not by GetCursorPos (parking that stopped only the menu pointer).
-        // ImGui still receives the event either way: hud_wndproc queues before it
-        // asks this, so withholding from the game costs the overlay nothing.
+        // Not gated on WANT_MOUSE alone: ImGui only claims the mouse over its own
+        // windows, so keying the swallow off it handed every WM_MOUSEMOVE outside the
+        // HUD back to the game — the camera kept turning with the HUD open (look is
+        // driven by those deltas, not GetCursorPos). ImGui still gets the event:
+        // hud_wndproc queues before it asks this.
         0x0200..=0x020E => WANT_MOUSE.load(Ordering::Relaxed) || HUD_VISIBLE.load(Ordering::Relaxed),
         // WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP
         0x0100 | 0x0101 | 0x0102 | 0x0104 => WANT_KEYBOARD.load(Ordering::Relaxed),
@@ -1153,9 +1105,9 @@ fn imgui_takes(msg: u32) -> bool {
 /// publish what `ImGui` wants for the next frame's swallow decision.
 unsafe fn drain_messages() {
     let hwnd = HUD_HWND.load(Ordering::Relaxed);
-    // The io pointer goes through `..._ex`: the plain handler needs a current
-    // context on this thread, and the HUD thread only binds one inside the frame
-    // helpers, which silently dropped every queued message before it.
+    // The io pointer goes through `..._ex`: the plain handler needs a current context
+    // on this thread, which the HUD thread only binds inside the frame helpers — that
+    // silently dropped every queued message before it.
     let io_ptr = sys::igGetIO_Nil();
     let mut count = 0usize;
     if let Ok(mut q) = MSG_QUEUE.lock() {
@@ -1228,8 +1180,8 @@ fn remove_wndproc() {
 }
 
 // ---------------------------------------------------------------------------
-// COM helpers. Slot numbers come from taa.rs, where each was verified against the
-// SDK headers with tools/vtslot.py; hud.rs deliberately does not restate them.
+// COM helpers: slot numbers come from taa.rs (verified against the SDK headers
+// with tools/vtslot.py); hud.rs deliberately does not restate them.
 // ---------------------------------------------------------------------------
 
 unsafe fn ensure_hwnd(swapchain: *mut c_void) -> *mut c_void {
@@ -1262,9 +1214,8 @@ unsafe fn ensure_hwnd(swapchain: *mut c_void) -> *mut c_void {
     desc.output_window
 }
 
-/// `IDXGISwapChain::GetDevice`, `QueryInterface`'d to `ID3D11Device`. The returned
-/// reference is handed to the Hud, which owns it until teardown. Called only when
-/// building, never per frame.
+/// `IDXGISwapChain::GetDevice`, `QueryInterface`'d to `ID3D11Device`. The Hud owns
+/// the returned reference until teardown; called only when building, never per frame.
 unsafe fn swapchain_device(swapchain: *mut c_void) -> Option<*mut c_void> {
     if swapchain.is_null() {
         return None;
@@ -1279,9 +1230,9 @@ unsafe fn swapchain_device(swapchain: *mut c_void) -> Option<*mut c_void> {
     Some(dev)
 }
 
-/// `ID3D11Device::GetImmediateContext` returns **void**, so the only usable failure
-/// signal is a null out-parameter. Declaring it as HRESULT reads whatever the
-/// callee left in EAX — taa.rs:553 records a session lost to exactly that.
+/// `ID3D11Device::GetImmediateContext` returns **void**: the only failure signal is a
+/// null out-parameter. Declaring it HRESULT reads whatever the callee left in EAX —
+/// taa.rs:553 records a session lost to exactly that.
 unsafe fn dev_immediate_context(dev: *mut c_void) -> Option<*mut c_void> {
     let f: taa::GetImmediateContextFn =
         std::mem::transmute(*taa::vt(dev).add(taa::DEV_GET_IMMEDIATE_CONTEXT));
@@ -1294,9 +1245,9 @@ unsafe fn dev_immediate_context(dev: *mut c_void) -> Option<*mut c_void> {
     Some(ctx)
 }
 
-/// Fetch the back buffer and its descriptor. The returned texture is an owned
-/// reference the caller must release; the descriptor travels with it because the
-/// private surface has to match the back buffer exactly.
+/// Fetch the back buffer and its descriptor. The texture is an owned reference the
+/// caller must release; the descriptor travels with it because the private surface
+/// has to match the back buffer exactly.
 unsafe fn back_buffer(swapchain: *mut c_void) -> Option<(*mut c_void, u32, u32, u32)> {
     let get_buffer: taa::GetBufferFn =
         std::mem::transmute(*taa::vt(swapchain).add(taa::SC_GET_BUFFER));
@@ -1314,8 +1265,8 @@ unsafe fn back_buffer(swapchain: *mut c_void) -> Option<(*mut c_void, u32, u32, 
 }
 
 /// Create the private HUD surface and its view, or keep the existing pair when the
-/// back buffer has not changed shape. A resize or a format change invalidates both,
-/// because `CopyResource` requires the two textures to match exactly.
+/// back buffer shape is unchanged. A resize or format change invalidates both —
+/// `CopyResource` requires the two textures to match exactly.
 unsafe fn ensure_target(hud: &mut Hud, w: u32, h: u32, fmt: u32) -> bool {
     if !hud.rtv.is_null() && hud.tex_w == w && hud.tex_h == h && hud.tex_fmt == fmt {
         return true;
@@ -1438,25 +1389,18 @@ fn panic_text(e: &Box<dyn std::any::Any + Send>) -> String {
 // ---------------------------------------------------------------------------
 // The UI.
 //
-// A tabbed layout: TAA behaviour first, then the readouts, output (cursor and
-// the depth-debug views), logging, and the startup-only configuration. The
-// readouts that matter at a glance (resolve count, depth source, back size,
-// camera freshness) live in a status strip above the tab bar, so switching
-// tabs never hides them. Every control writes through `cfg`, which logs the
-// change, so a captured log reconstructs the run.
+// Tabbed layout (TAA, Post FX, Stats, Output, Logging, Startup) with an at-a-glance
+// status strip above the tab bar so switching tabs never hides the readouts. Every
+// control writes through `cfg` (which logs the change), so a captured log
+// reconstructs the run. Row grammar: labels at `LABEL_COL`, controls to its right.
 //
-// Row grammar: one column of left-aligned labels at `LABEL_COL`, one column of
-// controls to its right, so sliders, inputs and combos align with the checkbox
-// labels instead of floating beside them.
-//
-// Editable numeric fields keep their in-progress text in `UiState`, a thread_local,
-// not in the `Hud`: `draw_panel` is called while `hud.ctx` is mutably borrowed by
-// the frame, so it cannot also take `&mut Hud`.
+// Editable numeric fields keep their in-progress text in `UiState` (thread_local),
+// not the `Hud`: `draw_panel` runs while `hud.ctx` is mutably borrowed and cannot
+// also take `&mut Hud`.
 // ---------------------------------------------------------------------------
 
-/// SHOWDEPTH entries. The meanings are the shader's, in `taa.rs`: the value goes into
-/// the reserved `gResolve.z` slot and the branches in `taa_resolve.hlsl` are selected
-/// descending, so 5 is tested first there.
+/// SHOWDEPTH entries: the value goes into the reserved `gResolve.z` slot; the
+/// `taa_resolve.hlsl` branches are selected descending, so 5 is tested first there.
 const SHOWDEPTH_MODES: [&str; 6] = [
     "off",
     "raw depth (grayscale)",
@@ -1473,9 +1417,8 @@ struct UiState {
     log_budget: i32,
     posw: f32,
     cursor_scale: f32,
-    /// Frame-time ring (ms), one sample per HUD frame. Empty until the first
-    /// frame pushes a sample; `ft_idx` is the next write slot, so the oldest
-    /// sample sits at `ft_idx` — the plot's `values_offset`.
+    /// Frame-time ring (ms), one sample per HUD frame. `ft_idx` is the next write
+    /// slot, so the oldest sample sits at `ft_idx` — the plot's `values_offset`.
     ft_ring: Vec<f32>,
     ft_idx: usize,
     /// The separate frame-time window's open state (its close button writes it
@@ -1488,8 +1431,7 @@ const FT_RING_LEN: usize = 240;
 
 thread_local! {
     // Written out rather than `UiState::default()`: a `const` block cannot call a
-    // non-const associated function, and the seeded fields are filled on first use
-    // anyway (`UiState::loaded`).
+    // non-const associated function; seeded fields are filled on first use anyway.
     static UI_STATE: RefCell<UiState> = const {
         RefCell::new(UiState {
             loaded: false,
@@ -1642,9 +1584,9 @@ fn draw_panel(ui: &Ui) {
         });
 }
 
-/// The frame-time graph lives in its own top-level window — movable and resizable
-/// (ImGui defaults), with a close button whose state the Stats tab checkbox mirrors.
-/// Drawn as a sibling of the main panel, not inside it.
+/// The frame-time graph lives in its own top-level window (movable/resizable, ImGui
+/// defaults), a sibling of the main panel; the Stats tab checkbox mirrors its close
+/// button.
 fn draw_perf_window(ui: &Ui) {
     let mut open = with_ui(|s| s.perf_win);
     if !open {
@@ -1735,7 +1677,7 @@ fn stats_section(ui: &Ui) {
         if stale { WARN } else { OK },
     );
 
-    // Where ImGui thinks the pointer is. The game reads the mouse through DirectInput
+    // Where ImGui thinks the pointer is: the game reads the mouse through DirectInput
     // as well as window messages, so this is the only way to tell whether the arrow
     // tracks the real pointer or is parked at a stale coordinate.
     let io_ptr = unsafe { sys::igGetIO_Nil() };
@@ -1882,9 +1824,8 @@ fn taa_section(ui: &Ui) {
             cfg::set_weapon_mask(mask);
         }
         tip(ui, "Motion Grid uses current color within 1.5 world units and rejects older samples in this range. Nearby scenery can also fall inside the mask.");
-        // The mask only does work inside the resolve, so while TAA is Off the toggle
-        // stays visible (players keep it) but is flagged inactive — the same clear
-        // indication the jitter control gives while TAA is Off.
+        // The mask only does work inside the resolve: while TAA is Off the toggle stays
+        // visible but is flagged inactive (the same indication the jitter control gives).
         if !cfg::taa_enabled() {
             ui.text_colored(DIM, "Weapon and arm protection is inactive while TAA is Off.");
         }
@@ -2065,8 +2006,8 @@ fn startup_section(ui: &Ui) {
 
 // ---------------------------------------------------------------------------
 // The key-poll thread: F10 toggles the HUD, F9 pauses the resolve. Both are
-// edge-triggered off `GetAsyncKeyState`, so an injected keypress registers here
-// only through the same raw-input path the game uses.
+// edge-triggered off `GetAsyncKeyState` — the same raw-input path the game uses, so
+// an injected keypress registers here too.
 // ---------------------------------------------------------------------------
 
 const HUD_VK: i32 = 0x79; // VK_F10 — the HUD toggle, and nothing else
@@ -2097,9 +2038,9 @@ pub fn spawn_key_thread() {
             let pressed = (unsafe { GetAsyncKeyState(HUD_VK) } as u16 & 0x8000) != 0;
             if pressed && !was_down {
                 toggle();
-                // Audible confirmation: the operator cannot read the log, so the
-                // beep is what tells them the poll thread is alive and the press
-                // registered. MB_OK = 0.
+                // Audible confirmation (MB_OK = 0): the operator cannot read the log,
+                // so the beep is what tells them the poll thread is alive and the press
+                // registered.
                 unsafe { MessageBeep(0) };
             }
             was_down = pressed;

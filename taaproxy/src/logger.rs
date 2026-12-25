@@ -6,18 +6,15 @@
 //! batch, so the render thread never blocks on disk I/O. Size-based rotation
 //! bounds `logs/proxy.log` without a manual rotate before every run.
 //!
-//! Semantics carried over from the old hand-rolled `log()`:
-//! - millisecond timestamps (whole-second resolution made correlation
-//!   inconclusive — see git history);
-//! - the line-count budget with its once-only exhaustion notice, the marker-line
-//!   exemption (`taa: resolve` / `### `), and the HUD budget-generation reset;
-//! - verbosity filtering: `FC3_TAA_LOG` (falling back to `RUST_LOG`) sets the
-//!   max level; default is `trace`, i.e. everything the old logger wrote.
+//! Semantics carried over from the old hand-rolled `log()`: millisecond
+//! timestamps; the line-count budget with its once-only exhaustion notice, the
+//! marker-line exemption (`taa: resolve` / `### `), and the HUD
+//! budget-generation reset. Verbosity: `FC3_TAA_LOG` (falling back to
+//! `RUST_LOG`) sets the max level; default is `trace`.
 //!
 //! `logs/crash.log` (crashlog.rs) keeps its own file, cap, and gate, but is
-//! emitted through this same pipeline: records with `target: "crashlog"` are
-//! routed to a second writer thread, so they get the batched async writes and
-//! `RUST_LOG` level control while staying outside the proxy.log budget.
+//! emitted through this same pipeline: records with `target: "crashlog"` route
+//! to a second writer thread, outside the proxy.log budget.
 
 use log::{Level, LevelFilter, Metadata, Record};
 use std::fs::{File, OpenOptions};
@@ -151,8 +148,7 @@ pub fn init() {
     ONCE.call_once(|| {
         // The static max level mirrors the env filter so the log macros
         // pre-filter at the call site — a filtered-out line never pays for
-        // format!. The backend check in ProxyLogger::enabled() stays as a
-        // second gate (same value, so it only ever agrees).
+        // format!. ProxyLogger::enabled() stays as a second gate (same value).
         static LOGGER: ProxyLogger = ProxyLogger;
         let (tx, rx) = mpsc::channel();
         let _ = TX.set(tx);

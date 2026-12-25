@@ -1,60 +1,44 @@
 // ---------------------------------------------------------------------------
 // taa_resolve.hlsl -- temporal resolve pass for the Far Cry 3 TAA mod.
 //
-// This is a real temporal AA resolve: it reprojects the previous frame's color
-// buffer into the current frame's view using the actual view/projection matrices, so
-// parallax is handled by geometry rather than by a screen-space blur; clamps the
-// reprojected history against a 3x3 neighbourhood of the current frame to kill
-// ghosting, rejects history across depth discontinuities, and then exponentially
-// averages current + history.
+// Real temporal AA: reprojects the previous frame's color into the current view
+// with the actual view/projection matrices (parallax handled by geometry, not
+// screen-space blur), clamps reprojected history against a 3x3 neighbourhood of
+// the current frame to kill ghosting, rejects history across depth
+// discontinuities, then averages current + history.
 //
-// What camera reprojection alone cannot do: compensate for object motion. A leaf
-// that moved or changed alpha coverage between frames has no history that matches
-// it, so animated foliage stays soft no matter how correct the camera math is.
-// FC3 renders no velocity buffer to read (docs/MOTION_VECTOR.md §1), so the
-// motion-vector stage below estimates the object's own screen motion by searching
-// the history frame; it is opt-in via FC3_TAA_MOTIONVEC until an A/B says otherwise.
+// Camera reprojection cannot compensate for object motion, and FC3 renders no
+// velocity buffer (docs/MOTION_VECTOR.md §1), so the motion-vector stage below
+// estimates object screen motion by searching the history frame; opt-in via
+// FC3_TAA_MOTIONVEC. The ClassifyReason depth-discontinuity test is not yet
+// temporal (gDepthTex is the *current* frame's depth); the motion-grid path is,
+// via the ring's own previous-depth textures (gDepthRing0..2).
 //
-// The depth-discontinuity test in ClassifyReason below is also not yet temporal:
-// gDepthTex is the *current* frame's depth, so comparing it at prevUv compares the
-// current frame against itself at a displaced coordinate. Real rejection there needs
-// a previous-depth buffer ping-ponged alongside the colour history. The motion-grid
-// path below does have one: AddMotionHistory tests each tap against the ring's own
-// previous-depth textures (gDepthRing0..2), so its rejection is genuinely temporal.
+// Sub-pixel jitter is injected into the projection upstream (stage 2b); this
+// pass receives the offsets via gJitterCur / gJitterPrev.
 //
-// The sub-pixel jitter that makes the accumulation converge is injected into
-// the projection matrix upstream (stage 2b); this pass only assumes that the
-// current and previous frames were rendered with different jitter offsets and
-// tells it those offsets via gJitterCur / gJitterPrev.
-//
-// Built at build time by taaproxy/build.rs (tools/shaderc), which drives
-// D3DCompile from C:\Windows\System32\d3dcompiler_47.dll and writes the DXBC
-// bytecode to .cso files in OUT_DIR/shaders/. The proxy embeds those .cso
-// blobs with include_bytes! so the game never loads the D3D compiler at
-// runtime.
+// Built at build time by taaproxy/build.rs (tools/shaderc) via D3DCompile from
+// d3dcompiler_47.dll into .cso blobs embedded with include_bytes!, so the game
+// never loads the D3D compiler at runtime.
 //
 // Compile-time permutation:
-//   DEPTH_REJECTION=1  (default) full 3D reprojection + depth-discontinuity
-//                      rejection. Requires gDepthTex (register t2) to be an
-//                      SRV-readable view of the game's depth buffer.
-//   DEPTH_REJECTION=0  jitter-only 2D reprojection, no depth reads. t2 is not
-//                      declared at all, so the proxy must not bind it. Used
-//                      when FC3's depth-stencil view turns out not to be
-//                      readable as an SRV.
+//   DEPTH_REJECTION=1  (default) full 3D reprojection + depth rejection; needs
+//                      gDepthTex (t2) as an SRV-readable view of the depth buffer.
+//   DEPTH_REJECTION=0  jitter-only 2D reprojection, no depth reads; t2 is not
+//                      declared, so the proxy must not bind it.
 // ---------------------------------------------------------------------------
 
 #define TAA_JITTER_DELTA_IN_UV(jcur, jprev) ((jprev - jcur) * gInvRes.xy)
 
 cbuffer TaaParams : register(b0)
 {
-    // World space <- view space, current frame. Row-major, D3D style: mul(matrix,
-    // vector) treats it as row-vector times matrix, so the proxy transposes on upload.
+    // World space <- view space, current frame. Row-major D3D style (mul(matrix,
+    // vector) is row-vector times matrix, so the proxy transposes on upload).
     //
-    // This is inv(V), NOT inv(VP). cond(VP) measures 4.4e7 for this camera -- zn=0.1
-    // against zf~=7993 spans world units of thousands against clip units of ~1 -- so a
-    // float32 inv(VP) leaves a residual of 0.26 even when computed exactly in float64
-    // and then rounded. inv(V) has unit rotation and a translation of ~1254, and the
-    // projection is applied separately below, so every intermediate stays bounded.
+    // This is inv(V), NOT inv(VP): cond(VP) is ~4.4e7 for this camera (zn=0.1,
+    // zf~7993), so a float32 inv(VP) leaves ~0.26 residual even computed in
+    // float64. inv(V) has unit rotation and bounded translation; the projection
+    // is applied separately below.
     float4x4 gInvViewCur;
 
     // World space -> clip space of the previous frame.
@@ -114,13 +98,12 @@ bool IsMaskedForeground(float depth)
 
 Texture2D gDepthTex : register(t2);
 #endif
-// Motion-correct cyclic ring: raw frames k-1 (gRing0), k-2 (gRing1), k-3 (gRing2). Bound
-// whenever a path that samples them can run -- the cyclic accumulation (gCyclic.x) or the
-// motion grid (gCyclic.z, which reads the same ring through ResolveMotionGrid) -- with
-// depth reprojection on; see bind_resolve_srvs in taaproxy/src/taa.rs. The branch that
-// samples them is not taken otherwise, so unbound slots here are inert. Separate textures
-// (not an array) so every sample uses a literal resource index -- FXC rejects a
-// loop-variable index here.
+// Motion-correct cyclic ring: raw frames k-1/k-2/k-3 (gRing0..2). Bound whenever a
+// path that samples them can run -- cyclic accumulation (gCyclic.x) or the motion
+// grid (gCyclic.z via ResolveMotionGrid) -- with depth reprojection on; see
+// bind_resolve_srvs in taaproxy/src/taa.rs. Unbound slots are inert otherwise.
+// Separate textures (not an array) so every sample uses a literal resource index;
+// FXC rejects a loop-variable index here.
 Texture2D gRing0 : register(t3);
 Texture2D gRing1 : register(t4);
 Texture2D gRing2 : register(t5);
@@ -179,9 +162,9 @@ bool SightAt(int2 pixel, uint age)
 
 // Point: current frame, depth, and the 3x3 neighbourhood gather.
 SamplerState gPointClamp : register(s0);
-// Linear: history only. The jitter offsets (rook 2x2 at +-0.25 px, or Halton(2,3)
-// across the pixel) are sub-pixel; point-sampling history there rounds every sample
-// to a single texel and discards the sub-pixel information the jitter exists to collect.
+// Linear: history only. The sub-pixel jitter offsets (rook 2x2 at +-0.25 px, or
+// Halton(2,3)) are below one texel; point-sampling would round every sample to a
+// single texel and discard the sub-pixel information the jitter collects.
 SamplerState gLinearClamp : register(s1);
 
 struct VSOut
@@ -192,45 +175,33 @@ struct VSOut
 
 // Oversized triangle covering the whole viewport: (-1,-1) (3,-1) (-1,3). Its
 // hypotenuse runs along x+y=2 and passes exactly through the opposite NDC corner
-// (1,1), so all of [-1,1]^2 is covered. Culling is disabled by the proxy, so the
-// winding order is irrelevant. No vertex buffer required -- Draw(3).
-//
-// The earlier (-1,1) (3,-3) (-1,-3) was wrong: it only covered the half of NDC
-// where x+y<=0, so the resolve could never have touched the upper-right half.
+// (1,1), so all of [-1,1]^2 is covered. Culling is disabled by the proxy, so
+// winding order is irrelevant; no vertex buffer, Draw(3).
 VSOut MainVS(uint vid : SV_VertexID)
 {
     VSOut o;
     float2 clip = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);
     o.pos = float4(clip, 0.0, 1.0);
-    // Normalised screen coordinate: uv (0,0) top-left .. (1,1) bottom-right.
-    // Affine in clip space; the off-screen vertices extrapolate beyond [0,1] but
-    // interpolate back to exactly 0..1 across the visible clip-space square.
+    // Normalised screen coordinate: uv (0,0) top-left .. (1,1) bottom-right;
+    // affine in clip space, extrapolating beyond [0,1] off-screen but landing
+    // exactly on 0..1 across the visible square.
     o.uv = float2((clip.x + 1.0) * 0.5, (1.0 - clip.y) * 0.5);
     return o;
 }
 
-// Reconstruct the current fragment's view-space position from its screen uv and the
-// depth buffer.
+// Reconstruct the current fragment's view-space position from screen uv and depth.
 //
-// The earlier version pushed float4(ndcX, ndcY, depth, 1.0) straight through inv(VP).
-// That is wrong: a clip vector has to carry its own w, and with w fixed at 1 the
-// unprojection is only correct for points that happen to sit at w = 1. The depth buffer
-// supplies what was missing.
+// A clip vector must carry its own w; pushing (ndcX, ndcY, depth, 1.0) through
+// inv(VP) is only correct at w = 1. With clip = P * view and P's last row
+// (0,0,-1,0): clip.w = -z_view and z_ndc = (m22*z_view + m23)/(-z_view), so
+//     z_view = -m23 / (z_ndc + m22),  w = -z_view,  x_view = ndc.x*w/m00 (likewise y/m11).
 //
-// With clip = P * view and P's last row (0,0,-1,0):
-//     clip.w  = -z_view
-//     clip.z  =  m22*z_view + m23
-//     z_ndc   =  clip.z / clip.w = (m22*z_view + m23) / (-z_view)
-// solving for z_view gives  z_view = -m23 / (z_ndc + m22),  and w = -z_view.
-// Then clip.x = m00*x_view and clip.y = m11*y_view, so x_view = ndc.x*w/m00.
-//
-// z_ndc is what the depth buffer already holds. D3D11 window depth is the NDC z
-// with no range remap, so it is used as-is -- NOT as a [-1,1] value needing a
-// 2d-1 conversion. The near plane settles which convention the game uses: with
-// m22=-1.000013, m23=-0.100001, z_view(depth=0) = -m23/m22 = -0.1000003, which is
-// the projection's own near plane. The 2d-1 variant maps depth=0 to -0.05, i.e. in
-// *front* of the near plane, so it cannot be right. Both conventions agree at
-// depth=1, which is why the far plane cannot distinguish them.
+// z_ndc is what the depth buffer holds. D3D11 window depth is NDC z with no range
+// remap, so it is used as-is -- NOT as a [-1,1] value needing 2d-1. The near plane
+// settles it: with m22=-1.000013, m23=-0.100001, depth=0 gives z_view=-0.1000003,
+// the projection's own near plane; the 2d-1 variant maps depth=0 in *front* of the
+// near plane. Both conventions agree at depth=1, so the far plane cannot tell them
+// apart.
 float3 ReconstructView(float2 uv, float depth)
 {
     float ndcX = uv.x * 2.0 - 1.0;
@@ -242,13 +213,11 @@ float3 ReconstructView(float2 uv, float depth)
     // Behind the camera, or exactly on the far plane (zNdc + m22 -> 0): the caller's
     // off-screen handling neutralises whatever comes out.
     float w = -zView;
-    // The projection that rendered this frame carries a sub-pixel offset, so the NDC
-    // recovered from depth is offset by that same amount: clip.x/w = m00*x_view/w + Jx.
-    // Removing it here is what makes the unprojection invert the jitter instead of
-    // folding it into the view position. Left in, every reprojected pixel sits off by
-    // the jitter, which for a half-pixel offset is a whole texel of smear -- and the
-    // error grows with the jitter, so it would defeat the very thing TAA is for.
-    // gJitterCur arrives in pixels; gInvRes turns that into the NDC units ndcX is in.
+    // The frame's projection carries a sub-pixel offset, so NDC recovered from depth
+    // is offset by it too (clip.x/w = m00*x_view/w + Jx). Removing it here is what
+    // makes the unprojection invert the jitter; left in, every reprojected pixel sits
+    // off by the jitter -- a whole texel of smear at a half-pixel offset. gJitterCur
+    // arrives in pixels; gInvRes converts to NDC units.
     float jxNdc = gJitterCur.x * gInvRes.x * 2.0;
     float jyNdc = gJitterCur.y * gInvRes.y * 2.0;
     float xView = (ndcX - jxNdc) * w / gProjCur.x;
@@ -256,17 +225,9 @@ float3 ReconstructView(float2 uv, float depth)
     return float3(xView, yView, zView);
 }
 
-// Reprojection outcome codes. One per early return in the reprojection path, in the
-// order the checks run, so a pixel is classified by its FIRST rejection reason and the
-// buckets are mutually exclusive: they sum to the pixel count, and nothing is counted
-// twice. This exists so a run can say *where* samples disappear instead of only how
-// many do -- a single accept/reject tally cannot tell "no depth" from "off screen".
-//
-// The codes are deliberately the real branches, not an idealised list: there is no
-// separate reconstruction-failure return in the original code because a degenerate
-// depth falls through to the w and bounds checks (NaN fails both comparisons), so
-// R_RECON is an explicit check added here to make that case attributable rather than
-// invisible.
+// Reprojection outcome codes. One per early return, in check order, so a pixel is
+// classified by its FIRST rejection reason: buckets are mutually exclusive and sum
+// to the pixel count, letting a run say *where* samples disappear, not just how many.
 #define R_ACCEPT  0u
 #define R_SKY     1u  // depth >= 1 and no depth texture to reproject the direction with
 #define R_RECON   2u  // depth + m22 == 0, or a non-finite view position
@@ -274,38 +235,29 @@ float3 ReconstructView(float2 uv, float depth)
 #define R_OOB     4u  // reprojected uv outside the previous frame
 #define R_PREVSKY 5u  // history sample is itself sky -- NOT a rejection
 #define R_DEPTH   6u  // relative depth mismatch above gResolve.y
-// Sky is no longer a rejection: a sky pixel is reprojected as a direction rather than a
-// position (ReprojectSky). These two split the old R_SKY bucket so the histogram keeps
+// Sky is no longer a rejection: a sky pixel is reprojected as a direction rather than
+// a position (ReprojectSky). These two split the old R_SKY bucket so the histogram keeps
 // sky separable from both the accepted population and the geometry rejections.
 #define R_SKYDIR  7u  // sky direction lands on sky -- accumulates, NOT a rejection
 #define R_SKYHIT  8u  // sky direction lands on geometry: something moved out from behind it
 
 // Guarded rather than merely unreferenced in the nodepth permutation: the body reads
-// gDepthTex, which that permutation does not declare at all, so an unguarded definition
-// fails to compile even though ClassifyReason never calls it there.
+// gDepthTex, which that permutation does not declare, so an unguarded definition fails
+// to compile even though ClassifyReason never calls it there.
 #if DEPTH_REJECTION == 1
 // Reproject a SKY pixel, which has no depth and therefore no position to move.
 //
-// The distinction that matters: a position carries w=1, so every translation in the
-// matrix applies to it. A direction carries w=0, so the translation column contributes
-// nothing and only rotation survives. That is exactly what sky needs -- it is infinitely
-// far, so moving the camera shifts where its rays land by rotation alone. Reprojecting a
-// sky *position* (what happens if depth==1 is fed to ReconstructView) puts the point on
-// the far plane, ~7692 units out for this projection, and then camera translation drags
-// it across the screen: that is the canopy-against-sky smear the old code rejected sky
-// to avoid.
+// A position carries w=1 so translations apply; a direction carries w=0 so only
+// rotation survives -- what sky needs (infinitely far: camera motion shifts its rays
+// by rotation alone). Reprojecting a sky *position* puts it on the far plane (~7692
+// units out) and translation drags it across the screen -- the canopy-against-sky
+// smear the old code avoided by rejecting sky.
 //
-// Direction construction. ReconstructView gives
-//     x_view = (ndc.x - Jx) * w / m00,  y_view = (ndc.y - Jy) * w / m11,
-//     z_view = -m23 / (zNdc + m22),     w      = -z_view.
-// A direction is invariant under scaling, so pick w = 1 and z_view = -1; the result is
-// proportional to the true ray and normalisation removes the rest. For depth == 1 this
-// is exactly the far-plane ray, so the two paths agree on direction.
-//
-// Jitter is removed from the current NDC for the same reason ReconstructView removes it:
-// a sky pixel's screen position carries the same sub-pixel offset as any other. The
-// previous side needs no correction -- gViewProjPrev already has the previous frame's
-// offset baked in, which is why gJitterPrev stays zero.
+// Direction construction: scale-invariant, so pick w=1, z_view=-1; normalisation
+// removes the rest. For depth==1 this is the far-plane ray, so both paths agree.
+// Jitter is removed from the current NDC as in ReconstructView; the previous side
+// needs no correction (gViewProjPrev already carries the previous offset, so
+// gJitterPrev stays zero).
 uint ReprojectSky(float2 uv, out float2 prevUv)
 {
     prevUv = uv;
@@ -318,13 +270,11 @@ uint ReprojectSky(float2 uv, out float2 prevUv)
     {
         return R_RECON;
     }
-    // w = 0 on both transforms: this is a direction, not a point. dirWorld already
-    // carries w = 0, so it feeds the previous projection unchanged.
+    // w = 0 on both transforms: this is a direction, not a point.
     float3 dirN = normalize(dirView);
     float4 dirWorld = mul(gInvViewCur, float4(dirN.x, dirN.y, dirN.z, 0.0));
     float4 prevClip = mul(gViewProjPrev, dirWorld);
-    // prevClip.w = -z_prev_view. A ray pointing away from the camera has z_view < 0, so
-    // w > 0; w <= 0 means the ray points behind the previous camera.
+    // prevClip.w = -z_prev_view; w <= 0 means the ray points behind the previous camera.
     if (prevClip.w <= 1e-5)
     {
         return R_PREVW;
@@ -335,46 +285,40 @@ uint ReprojectSky(float2 uv, out float2 prevUv)
     {
         return R_OOB;
     }
-    // Sky onto sky is the case worth accumulating: the ray still misses everything, and
-    // the sky is static in world space. If it lands on geometry instead, something moved
-    // out from behind this ray and the history colour there is stale -- that is the
-    // rejection gSky.x toggles: with it on, the tap is taken anyway and the pixel is
-    // reported as accepted sky, so the mode-5 map matches the resolve's decision.
+    // Sky onto sky is the case worth accumulating: the ray still misses everything and
+    // sky is static in world space. If it lands on geometry, something moved out from
+    // behind this ray and the history colour is stale -- gSky.x toggles that rejection
+    // (on: tap taken anyway, pixel reported as accepted sky so the mode-5 map matches
+    // the resolve's decision).
     float prevDepth = gDepthTex.Sample(gPointClamp, prevUv).r;
     return (prevDepth >= 1.0 || gSky.x > 0.5) ? R_SKYDIR : R_SKYHIT;
 }
 #endif
 
 // Reproject this pixel into the previous frame and report why it did or did not work.
-// prevUv is left at uv whenever the reprojection fails, so the caller can fall back to
-// the current frame.
-//
-// Returning a reason rather than a clamped uv is the point of the design. The old
-// version clamped |w| to 1e-6 and divided regardless, then let the clamp sampler hand
-// back a border texel as if it were history -- an unrelated colour fed in as though it
-// were valid, which is what produced hard-edged patches instead of a soft edge.
+// prevUv is left at uv on failure so the caller can fall back to the current frame.
+// Returning a reason rather than a clamped uv is the point: the old version clamped
+// |w| and divided regardless, letting the clamp sampler hand back a border texel as if
+// it were history -- unrelated colour fed in as valid, producing hard-edged patches.
 #if DEPTH_REJECTION == 1
 uint ClassifyReason(float2 uv, float depth, out float2 prevUv)
 {
     prevUv = uv;
     // Sky / cleared depth. Reprojected as a direction, not a position: see ReprojectSky.
-    // This used to return R_SKY unconditionally, which threw away every sky pixel -- the
-    // 41.2% of the frame that never accumulated history.
+    // (Returning R_SKY unconditionally used to throw away every sky pixel.)
     if (depth >= 1.0)
     {
 #if DEPTH_REJECTION == 1
         return ReprojectSky(uv, prevUv);
 #else
-        // No depth texture in this permutation, so there is nothing to reproject the
-        // direction against and no way to tell sky from a cleared buffer. Say so by
-        // rejecting, rather than blending a history sample we cannot validate.
+        // No depth texture in this permutation: nothing to reproject the direction
+        // against, so reject rather than blend an unvalidatable history sample.
         return R_SKY;
 #endif
     }
-    // Explicit reconstruction guard. ReconstructView divides by (depth + m22); at that
-    // zero the view position is infinite and every downstream comparison is NaN, which
-    // the w and bounds checks below happen to catch -- so this changes no outcome, it
-    // only names the cause.
+    // Explicit reconstruction guard: ReconstructView divides by (depth + m22); at that
+    // zero everything downstream is NaN. The w/bounds checks below happen to catch it,
+    // so this changes no outcome -- it only names the cause.
     if (depth + gProjCur.z == 0.0)
     {
         return R_RECON;
@@ -398,17 +342,16 @@ uint ClassifyReason(float2 uv, float depth, out float2 prevUv)
     {
         return R_OOB;
     }
-    // Depth-discontinuity test. Note what this actually compares: gDepthTex is the
-    // *current* frame's depth, so prevDepth is the current depth at a displaced uv --
-    // a local depth-gradient test, not a true current-vs-history comparison. A pixel
-    // counted here is one sitting on a depth edge, which is what real temporal
-    // rejection needs a previous-depth buffer to measure.
+    // Depth-discontinuity test. Caveat: gDepthTex is the *current* frame's depth, so
+    // prevDepth is current depth at a displaced uv -- a local depth-gradient test, not
+    // a true current-vs-history comparison. Real temporal rejection needs a
+    // previous-depth buffer ping-ponged alongside the colour history.
     float prevDepth = gDepthTex.Sample(gPointClamp, prevUv).r;
     if (prevDepth >= 1.0)
     {
-        // History is sky. Blending it in would drag a cleared value into the frame, but
-        // the original code did not reject it, so this bucket is reported and accepted:
-        // changing that here would be a reprojection change disguised as a measurement.
+        // History is sky. The original code did not reject it, so this bucket is
+        // reported and accepted; changing that here would be a reprojection change
+        // disguised as a measurement.
         return R_PREVSKY;
     }
     // Relative, not absolute: depth is non-linear so a fixed epsilon would over-reject
@@ -418,10 +361,10 @@ uint ClassifyReason(float2 uv, float depth, out float2 prevUv)
 }
 
 // Colour for each reason, read back and counted byte-exactly by the proxy. Pure
-// primaries at full 255 so an 8-bit readback cannot round two reasons together, and
-// alpha pinned to 1.0. Sky is black, which is also what an undrawn render target looks
-// like -- the decoder therefore reports unmatched pixels separately, and an all-zero
-// histogram reads as "the draw did not run" rather than as "everything is sky".
+// primaries at full 255 so 8-bit readback cannot round two reasons together, alpha
+// pinned to 1.0. Sky is black, which is also what an undrawn render target looks
+// like -- the decoder reports unmatched pixels separately, and an all-zero histogram
+// reads as "the draw did not run" rather than "everything is sky".
 float4 ReasonColor(uint reason)
 {
     switch (reason)
@@ -433,9 +376,8 @@ float4 ReasonColor(uint reason)
         case R_PREVSKY: return float4(0.000, 1.000, 1.000, 1.0); // cyan
         case R_DEPTH:   return float4(1.000, 1.000, 0.000, 1.0); // yellow
         case R_SKYDIR:  return float4(1.000, 1.000, 1.000, 1.0); // white = accepted sky
-        // Orange, at 0.4 rather than 0.5: 0.5 * 255 = 127.5, which an 8-bit target may
-        // round to either 127 or 128. 0.4 lands on exactly 102, so the proxy's decoder
-        // can match the byte exactly instead of guessing.
+        // Orange at 0.4, not 0.5: 0.5*255 = 127.5 rounds ambiguously in 8-bit; 0.4
+        // lands on exactly 102 so the proxy's decoder matches the byte exactly.
         case R_SKYHIT:  return float4(1.000, 0.400, 0.000, 1.0); // orange
         default:        return float4(0.000, 1.000, 0.000, 1.0); // green = accepted
     }
@@ -453,14 +395,12 @@ float3 LinearToSdr(float3 rgb)
 }
 
 #if DEPTH_REJECTION == 1
-// Reproject to the historical frame's stable grid. The jittered raw texels
-// are samples of those footprints. Check each bilinear tap against its own
-// frame's depth in view units before it can contribute color.
-//
-// `motionPx` is the estimated object motion for this pixel (see ObjectMotion) and
-// `motionScale` the frame gap this slot sits behind slot 0; together they shift
-// the sample onto where the surface actually was, which is what lets a moving
-// object contribute history instead of being rejected at every tap.
+// Reproject to the historical frame's stable grid; the jittered raw texels are samples
+// of those footprints. Check each bilinear tap against its own frame's depth (view
+// units) before it can contribute color. `motionPx` is the estimated object motion
+// (see ObjectMotion) and `motionScale` the frame gap behind slot 0; together they shift
+// the sample onto where the surface actually was, letting moving objects contribute
+// history instead of being rejected at every tap.
 void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stationary,
                       uint age, int2 outputPixel, float4 world, float3 curLin, float2 motionPx,
                       float motionScale, inout float3 sum,
@@ -502,8 +442,7 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
                         continue;
                     }
                     // Color confidence: stale color under valid depth (weapon poses,
-                    // lighting changes) disagrees with the current sample and loses
-                    // weight; agreeing taps keep full weight.
+                    // lighting changes) loses weight; agreeing taps keep full weight.
                     float3 tapLin = SdrToLinear(color.Load(int3(pixel, 0)).rgb);
                     float3 diff = abs(tapLin - curLin);
                     float conf = saturate(1.0 - max(max(diff.r, diff.g), diff.b) * 2.0);
@@ -520,14 +459,11 @@ void AddMotionHistory(Texture2D color, Texture2D depths, float4x4 vp, bool stati
     }
 }
 
-// Sky reprojected into one motion-grid ring slot. Sky carries no depth, so it has no
-// position to move; it is reprojected as a direction instead, exactly as ReprojectSky
-// does above. w = 0 on both transforms leaves the translation columns out and keeps only
-// rotation, which is what an infinitely distant ray actually undergoes when the camera
-// moves. A tap is taken only where that slot's depth still reads as sky: the ray still
-// misses everything there, so the slot's colour is the same sky. A tap that lands on
-// geometry is history belonging to something that moved out from behind this ray --
-// gSky.x > 0.5 accepts those taps as well (smearing risk accepted, runtime toggle).
+// Sky reprojected into one motion-grid ring slot. Sky carries no depth, so it is
+// reprojected as a direction (w=0 on both transforms: rotation only, no translation).
+// A tap is taken only where that slot's depth still reads as sky -- the ray still
+// misses everything there, so the colour is the same sky. A tap landing on geometry is
+// stale history; gSky.x > 0.5 accepts those taps too (smearing risk, runtime toggle).
 void SkyTap(Texture2D color, Texture2D depths, float4x4 vp, float2 uv, uint age,
             inout float3 sum, inout float weight, inout uint historyMask)
 {
@@ -563,29 +499,22 @@ void SkyTap(Texture2D color, Texture2D depths, float4x4 vp, float2 uv, uint age,
 // ---------------------------------------------------------------------------
 // Motion vectors (estimated, not read from the engine)
 // ---------------------------------------------------------------------------
-// FC3 renders no velocity buffer. Its only previous-frame data is the motion-blur
+// FC3 renders no velocity buffer; its only previous-frame data is the motion-blur
 // post FX's PreviousViewMatrix / PreviousViewProjectionMatrix, which reconstruct
-// velocity from depth and those matrices -- camera motion only, no object motion.
-// The binary's shader-parameter registry carries no velocity/flow/history texture
-// name at all (docs/MOTION_VECTOR.md §1). So there is nothing to read, and this
-// stage estimates the object's own screen motion instead.
+// velocity from depth -- camera motion only, no object motion (docs/MOTION_VECTOR.md
+// §1). So this stage estimates object screen motion instead: when the surface itself
+// moved (foliage, a fan blade, an animal), camera-only reprojection lands on a
+// different surface and the depth check rejects the tap. Search a window around the
+// camera-only position for the history texel whose depth and colour best match, and
+// return the offset from that position -- the object's own motion, in pixels.
 //
-// The camera-only reprojection says where a *static* world point lands in a
-// history frame. When the surface itself moved -- foliage in wind, a fan blade,
-// an animal -- that position holds a different surface, the depth check rejects
-// the tap, and the pixel gets no history. This searches a window around the
-// camera-only position for the history texel whose depth and colour best match
-// the current pixel, and returns the offset from that position: the object's own
-// motion, in pixels.
-//
-// The estimate is made once against ring slot 0 (the most recent history frame)
-// and scaled by the frame gap for the older slots. That is exact for constant
-// object velocity and approximate otherwise; the camera part of the displacement
-// is already handled exactly by each slot's own view-projection.
+// The estimate is made once against ring slot 0 and scaled by the frame gap for older
+// slots: exact for constant object velocity, approximate otherwise; the camera part of
+// the displacement is handled exactly by each slot's own view-projection.
 
-// Cost of one candidate texel. Depth error is relative -- depth is non-linear, so
-// an absolute epsilon would over-reject near the camera and under-reject far away
-// -- and colour error is the largest linear-light channel difference.
+// Cost of one candidate texel. Depth error is relative (depth is non-linear, so an
+// absolute epsilon would over-reject near and under-reject far); colour error is the
+// largest linear-light channel difference.
 float MotionCost(float3 candLin, float distCand, float distCur, float3 curLin)
 {
     float relDepth = abs(distCand - distCur) / max(distCur, 1e-3);
@@ -601,9 +530,8 @@ bool MotionDepthMatches(float depth, float expected, out float distance)
 }
 
 // Search a (2r+1)^2 window of one history frame centred on `centerPx` (texel-center
-// coordinates) and return the winning offset from that centre, in pixels. The
-// centre is itself a candidate, so a pixel whose direct tap already matches best
-// returns zero rather than a noise-driven offset.
+// coordinates) and return the winning offset from that centre, in pixels. The centre is
+// itself a candidate, so a direct tap that already matches best returns zero.
 float2 SearchMotion(float2 centerPx, int2 base, float expectedDepth, float3 curLin,
                     Texture2D color, Texture2D depths, float radius, float directCost)
 {
@@ -638,9 +566,9 @@ float2 SearchMotion(float2 centerPx, int2 base, float expectedDepth, float3 curL
     return bestOff;
 }
 
-// Object motion for the pixel at world position `world`, in pixels relative to
-// where the camera-only reprojection of ring slot 0 puts it. Keep the direct
-// sample if depth and color both agree, or the search finds no reliable match.
+// Object motion for the pixel at world position `world`, in pixels relative to the
+// camera-only reprojection of ring slot 0. Keep the direct sample if depth and color
+// agree, or if the search finds no reliable match.
 float2 ObjectMotion(float4 world, float3 curLin, out bool searched)
 {
     searched = false;
@@ -773,9 +701,8 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         float3 tolerance = 1.5 / 255.0;
         if (gCyclic.w > 0.5)
         {
-            // Accept small changes only in channels with repeatable phase contrast.
-            // A phase may drift by at most an eighth of the measured contrast,
-            // and even the strongest contrast permits only six RGB8 levels.
+            // Accept small changes only in channels with repeatable phase contrast:
+            // drift capped at an eighth of measured contrast, six RGB8 levels max.
             float3 high = max(max(cur.rgb, a), max(b, c));
             float3 low = min(min(cur.rgb, a), min(b, c));
             tolerance = clamp((high - low) * .125, tolerance, 6.0 / 255.0);
@@ -797,9 +724,8 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
     float3 curLin = SdrToLinear(cur.rgb);
     if (depth >= 1.0)
     {
-        // Sky used to return the current frame here, which threw away every sky pixel's
-        // history and left the sky un-averaged. Accumulate the slots that still read as
-        // sky instead; with none of them landing on sky the average falls back to cur.
+        // Accumulate the slots that still read as sky (returning cur alone here used to
+        // leave the sky un-averaged); with none landing on sky the average falls back to cur.
         float3 skySum = curLin;
         float skyWeight = 1.0;
         SkyTap(gRing0, gDepthRing0, gViewProjM2[0], i.uv, 1, skySum, skyWeight, historyMask);
@@ -817,9 +743,9 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
     float3 sum = curLin;
     float weight = 1.0;
     float rejected = 0.0;
-    // Estimated once against the most recent history frame, then scaled by each
-    // slot's frame gap. Zero when the stage is off or the direct tap already
-    // matches, so an unchanged scene pays one depth load and no search.
+    // Estimated once against the most recent history frame, scaled by each slot's frame
+    // gap. Zero when the stage is off or the direct tap matches: an unchanged scene pays
+    // one depth load and no search.
     bool searched;
     float2 motionPx = ObjectMotion(world, curLin, searched);
     historyMask |= searched ? 128u : 0u;
@@ -849,19 +775,15 @@ float4 MainPS(VSOut i) : SV_Target
 #endif
 
     // --- Diagnostics, selected by gResolve.z (FC3_TAA_SHOWDEPTH) ---------------
-    // Three questions, in the order they have to be answered. Each returns before any
-    // history logic, so the resolved output for that frame is the marker itself and the
-    // ping-pong then feeds that marker back as history -- which is what makes mode 3 work
-    // without any extra plumbing.
+    // Each mode returns before any history logic, so the resolved output for that
+    // frame is the marker itself and the ping-pong feeds that marker back as history
+    // -- which is what makes mode 3 work without extra plumbing.
     //
-    // Mode 6, motion-vector field (FC3_TAA_SHOWDEPTH=6). Paints the object motion
-    // ObjectMotion estimates: red/green are the x/y components, half-range being
-    // the search radius, blue is the magnitude. Sky and a stage that is off both
-    // read as neutral, so the map says both "where motion was found" and "the
-    // stage is not running". Needs the Motion Grid path, because it reads the
-    // history rings; the nodepth permutation has no depth rings to search, so
-    // every pixel there reads neutral instead of falling through to the mode-5
-    // "no depth texture" marker.
+    // Mode 6, motion-vector field (FC3_TAA_SHOWDEPTH=6). Paints the ObjectMotion
+    // estimates: red/green are x/y (half-range = search radius), blue is magnitude.
+    // Sky and a disabled stage both read neutral. Needs the Motion Grid path (it reads
+    // the history rings); the nodepth permutation has none, so every pixel there reads
+    // neutral instead of falling through to the mode-5 "no depth texture" marker.
     if (gResolve.z > 5.5)
     {
 #if DEPTH_REJECTION == 1
@@ -885,35 +807,26 @@ float4 MainPS(VSOut i) : SV_Target
         // permutation, where the motion stage cannot run.
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    //
-    // Mode 3, history feedback pulse. The decisive test: does the previous resolved frame
-    // actually reach the next resolve? It bypasses reprojection, depth rejection and the
-    // neighbourhood clamp and samples history at identical UVs, so nothing but feedback is
-    // under test -- no camera motion, no jitter, no matrix precision, no depth.
-    // jitter_cur.z carries the pulse flag from the proxy.
-    //
-    // Expected: the pulse frame is solid magenta, then the marker decays as w^n --
-    // 100%, 90%, 81%, 65.6%, 53.1%, 43.1%, 34.9%, 20.6%, 12.2% at frames 0/1/2/4/6/8/10/15/20.
-    // The pulse frame alone only proves the shader runs; the *decay* is what proves
-    // feedback. A marker that vanishes immediately means history is not being read,
-    // written, or is the wrong texture.
-    // Mode 4, linearised depth. Raw hardware depth is strongly nonlinear: at the
-    // near/far this camera uses, mid-distance geometry already sits above 0.99 and reads
-    // as white. That is why the raw view looks far whiter than ReShade's DisplayDepth,
-    // which linearises before displaying. ReconstructView's z recovery gives the true
-    // view distance, so dividing by a reference distance produces something comparable.
-    //
-    // The reference is a constant, not the far plane: at zf~8000 every surface in a
-    // typical scene collapses to near-black and the comparison proves nothing. Tuning it
-    // is the whole point — it is the knob that matches ReShade.
-    // Mode 5, rejection-reason map. Every pixel is painted with the colour of its FIRST
-    // rejection reason, so the proxy can read the map back and turn it into a histogram
-    // whose buckets sum to the pixel count. Tested before the other modes because the
-    // chain selects descending.
-    //
-    // This replaces the history output with the map, so the ping-pong then feeds the map
-    // back as history. Harmless: the mode returns before any history is read, and the
-    // next frame's normal resolve overwrites it.
+    // Mode 3, history feedback pulse (gResolve.z > 2.5, magenta when gJitterCur.z set).
+    // The decisive test: does the previous resolved frame reach the next resolve? It
+    // bypasses reprojection, depth rejection and the clamp, sampling history at
+    // identical UVs -- nothing but feedback is under test. Expected: pulse frame solid
+    // magenta, then the marker decays as w^n (100%, 90%, 81%, ... at frames 0/1/2/...).
+    // The pulse alone only proves the shader runs; the *decay* proves feedback. A
+    // marker that vanishes immediately means history is not read, written, or is the
+    // wrong texture.
+    // Mode 4, linearised depth (gResolve.z > 3.5). Raw hardware depth is strongly
+    // nonlinear (mid-distance geometry already above 0.99), which is why the raw view
+    // looks whiter than ReShade's DisplayDepth. ReconstructView's z recovery gives the
+    // true view distance; the reference (gInvRes.z) is a constant, not the far plane --
+    // at zf~8000 everything collapses to near-black. Tuning it is the knob that matches
+    // ReShade.
+    // Mode 5, rejection-reason map (gResolve.z > 4.5). Every pixel painted with the
+    // colour of its FIRST rejection reason, so the proxy can decode a histogram whose
+    // buckets sum to the pixel count. Tested before the other modes because the chain
+    // selects descending. The map replaces the history output and the ping-pong feeds
+    // it back -- harmless: this mode returns before any history is read, and the next
+    // frame's normal resolve overwrites it.
     if (gResolve.z > 4.5)
     {
 #if DEPTH_REJECTION == 1
@@ -951,15 +864,12 @@ float4 MainPS(VSOut i) : SV_Target
         return float4(rgb, cur.a);
     }
 
-    // Mode 2, depth validity mask. Green where the depth buffer holds geometry, magenta
-    // where it reads the cleared/far value that ClassifyReason's sky test (depth >= 1.0)
-    // rejects.
-    //
-    // This is the second gate. If it comes back almost entirely magenta, the SRV is handing
-    // back cleared values and the sky rejection is discarding every pixel -- which produces
-    // exactly the observed symptom: a sharp image that never accumulates. Note the mask
-    // tests depth only, not the full reprojection, so an off-screen prevUv is still green
-    // here; that conflation is deliberate, this gate is about whether depth is usable at all.
+    // Mode 2, depth validity mask. Green where depth holds geometry, magenta where it
+    // reads the cleared/far value the sky test (depth >= 1.0) rejects. Almost entirely
+    // magenta means the SRV hands back cleared values and sky rejection discards every
+    // pixel -- the symptom: a sharp image that never accumulates. Tests depth only, not
+    // the full reprojection (an off-screen prevUv is still green); deliberate -- this
+    // gate is about whether depth is usable at all.
     if (gResolve.z > 1.5)
     {
 #if DEPTH_REJECTION == 1
@@ -971,9 +881,8 @@ float4 MainPS(VSOut i) : SV_Target
 #endif
     }
 
-    // Mode 1, depth as grayscale. Near dark, far white; a uniformly white screen means the
-    // depth read is broken. Kept as the coarser companion to mode 2: it shows *how* depth
-    // varies, not just whether it clears to 1.0.
+    // Mode 1, depth as grayscale. Near dark, far white; a uniformly white screen means
+    // the depth read is broken. Coarser companion to mode 2: shows *how* depth varies.
     if (gResolve.z > 0.5)
     {
         return float4(depth, depth, depth, 1.0);
@@ -1001,25 +910,22 @@ float4 MainPS(VSOut i) : SV_Target
     }
 
     // --- Motion-correct cyclic accumulation (gCyclic.x) -----------------------
-    // Box average over one jitter cycle. Slot 0 is the current frame at uv (identity
-    // reprojection); slots 1..3 are the raw frames k-1..k-3 from the ring, each
-    // reprojected to the current frame through its own view-projection so motion is
-    // aligned by geometry rather than smeared by raw-texel averaging. There is no EMA
-    // here, so nothing compounds a per-frame interpolation low-pass. Reprojection
-    // lands in each slot's jittered grid, so the offsets vary with the current
-    // phase even at a stationary camera. If a slot reprojects off-screen it is
-    // dropped from the average, and if none is in bounds the current frame is taken.
-    // v1 leaves disocclusion to the in-bounds test plus the global reject below is NOT
-    // applied here -- a new surface behind an old one can still contribute; the
-    // per-slot depth-discontinuity test needs a ring of previous depths (follow-up).
+    // Box average over one jitter cycle. Slot 0 is the current frame (identity
+    // reprojection); slots 1..3 are raw frames k-1..k-3, each reprojected through its
+    // own view-projection so motion aligns by geometry rather than raw-texel smearing.
+    // No EMA, so nothing compounds an interpolation low-pass. A slot reprojecting
+    // off-screen is dropped; if none is in bounds the current frame is taken.
+    // Disocclusion is left to the in-bounds test: a new surface behind an old one can
+    // still contribute (a per-slot depth-discontinuity test needs a ring of previous
+    // depths -- follow-up).
     if (gCyclic.x > 0.5 && gResolve.w > 0.5)
     {
         float4 world0 = mul(gInvViewCur, float4(ReconstructView(uv, depth), 1.0));
         float3 acc = cur.rgb;
         float wsum = 1.0;
-        // Frame k-1 (gRing0). Reproject the world point with that frame's VP; skip the slot
-        // if it reprojects off-screen or behind the camera. Unrolled: literal resource
-        // indices only (see the gRing0 declaration above).
+        // Frame k-1 (gRing0): reproject the world point with that frame's VP; skip the
+        // slot if off-screen or behind the camera. Unrolled: literal resource indices
+        // only (see the gRing0 declaration above).
         float4 clip0 = mul(gViewProjM2[0], world0);
         if (clip0.w > 1e-5)
         {
@@ -1056,9 +962,9 @@ float4 MainPS(VSOut i) : SV_Target
     }
 
     // --- Reproject current pixel into the previous frame -------------------
-    // The same classifier the mode-5 map uses, so the histogram cannot drift away from
-    // what is actually rendered. A pixel whose reprojection fails takes the current frame
-    // verbatim rather than reading a clamped border texel as history.
+    // Same classifier the mode-5 map uses, so the histogram cannot drift from what is
+    // rendered. A failed reprojection takes the current frame verbatim rather than
+    // reading a clamped border texel as history.
     float2 prevUv = uv;
 #if DEPTH_REJECTION == 1
     uint reason = R_ACCEPT;
@@ -1075,11 +981,10 @@ float4 MainPS(VSOut i) : SV_Target
     }
 
     // --- History rejection -------------------------------------------------
-    // Two buckets are reported but not rejected. R_PREVSKY is one the original code did
-    // not reject, so it stays accepted here: that change would be a reprojection change
-    // disguised as a measurement. R_SKYDIR is the new sky-onto-sky case, and it is
-    // accepted on the merits -- the sky is static in world space, so its history is valid
-    // and accumulating it is the entire point of reprojection here.
+    // Two buckets are reported but not rejected: R_PREVSKY (the original code did not
+    // reject it; changing that would be a reprojection change disguised as a
+    // measurement) and R_SKYDIR (sky-onto-sky, accepted on the merits -- sky is static
+    // in world space, so its history is valid).
 #if DEPTH_REJECTION == 1
     bool reject = (reason != R_ACCEPT) && (reason != R_PREVSKY) && (reason != R_SKYDIR);
 #else
@@ -1097,10 +1002,9 @@ float4 MainPS(VSOut i) : SV_Target
     {
         float4 hist = gHistTex.Sample(gLinearClamp, prevUv);
 
-        // 3x3 axis-aligned bounding box of the current frame's neighbourhood.
-        // Clamping the reprojected history into it is what removes ghosting:
-        // a stale color can never contribute outside the range of colors that
-        // actually exist here now.
+        // 3x3 axis-aligned bounding box of the current frame's neighbourhood. Clamping
+        // the reprojected history into it removes ghosting: a stale color can never
+        // contribute outside the range of colors that exist here now.
         float3 mn = float3(1e20, 1e20, 1e20);
         float3 mx = float3(-1e20, -1e20, -1e20);
         [unroll]

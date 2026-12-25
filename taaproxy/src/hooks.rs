@@ -2,9 +2,8 @@
 //!
 //! `hook_slot` is the only writer of a vtable slot. Every `ORIG_*` static lives
 //! here and is read by `thunks` to forward to the native function. Installation is
-//! idempotent: the guards (`FACTORY_HOOKED`, `CTX_HOOKED`, ...) and `hook_slot`'s
-//! already-hooked check make double-hooking impossible, and a failed patch never
-//! leaves a guard set.
+//! idempotent: guards and `hook_slot`'s already-hooked check make double-hooking
+//! impossible, and a failed patch never leaves a guard set.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
@@ -43,10 +42,9 @@ pub(crate) static ORIG_MAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mu
 pub(crate) static ORIG_UNMAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_OMSET_RT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 // Chain slot for the capture-observer thunk (thunk_omset_rt_cap), the second
-// OMSetRenderTargets callback restored after the merge deduped it away. Like
-// ORIG_OMSET_RT it is a single global with last-wins semantics across vtables;
-// in practice one context issues all OM events (s60/s67 [mdctx]), so the same
-// property has held for the primary slot without incident.
+// OMSetRenderTargets callback. Like ORIG_OMSET_RT: a single global with
+// last-wins semantics across vtables; one context issues all OM events in
+// practice, so the primary slot has held the same property without incident.
 pub(crate) static ORIG_OMSET_RT_CAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_OMSET_RTUAV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_SET_VIEWPORTS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -57,18 +55,18 @@ pub(crate) static ORIG_PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::nul
 pub(crate) static ORIG_CREATE_SC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static FACTORY_HOOKED: AtomicU32 = AtomicU32::new(0);
 // vtable of a swapchain whose Present slot is already hooked — swapchains of one
-// class share a vtable, so re-hooking it would overwrite ORIG_PRESENT with the
-// thunk itself (infinite recursion). The SC_VTABLE guard + the hook_slot re-hook
-// guard below together make double-hooking impossible.
+// class share a vtable, so re-hooking would overwrite ORIG_PRESENT with the
+// thunk itself (infinite recursion). With hook_slot's re-hook guard,
+// double-hooking is impossible.
 pub(crate) static SC_VTABLE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 static CTX_HOOKED: AtomicU32 = AtomicU32::new(0);
 static DEV_HOOKED: AtomicU32 = AtomicU32::new(0);
 pub(crate) static SC_HOOKED: AtomicU32 = AtomicU32::new(0);
 pub(crate) static ORIG_CREATE_TEX2D: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-// [dsv2] discovery hooks for the native depth-read investigation: the game never
-// calls OMSetRenderTargets on the hooked immediate context, so we log every DSV
-// the device creates and observation-hook every context it hands out.
+// [dsv2] discovery hooks: the game never calls OMSetRenderTargets on the hooked
+// immediate context, so log every DSV the device creates and observation-hook
+// every context it hands out.
 pub(crate) static ORIG_CREATE_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_CREATE_DEFERRED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_GET_IMM_CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -77,9 +75,9 @@ static OBS_SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Patch one vtable slot to `new_fn`, keeping the previous pointer in `orig`.
 ///
 /// Returns true only when the slot is confirmed to hold `new_fn` afterwards, so a
-/// failed `VirtualProtect` or a write that did not stick can never leave a caller's
-/// "already hooked" guard set — which would permanently block a retry. The page
-/// protection is restored on every exit path.
+/// failed `VirtualProtect` or write can never leave a caller's "already hooked"
+/// guard set (which would block a retry). Page protection is restored on every
+/// exit path.
 pub(crate) unsafe fn hook_slot(
     name: &str,
     obj: *mut c_void,
@@ -162,12 +160,11 @@ static CLEAR_HOOKED: AtomicU32 = AtomicU32::new(0);
 /// Install the `ClearDepthStencilView` hook on `ctx`.
 ///
 /// The resolve runs wherever Present was hooked, and that is where `BACK_W` gets
-/// set; a capture taken without the back-buffer size cannot be validated against
-/// it, and its capture texture would be invisible to the resolve regardless.
+/// set; a capture without the back-buffer size cannot be validated against it.
 ///
-/// Kept out of `install_context_hooks` on purpose: that function is all-or-nothing and
-/// leaves its guard unset when any slot fails, which would make the next device
-/// creation retry and double-hook the slots that already succeeded.
+/// Kept out of `install_context_hooks` on purpose: that function is all-or-nothing
+/// and leaves its guard unset when any slot fails, which would make the next
+/// device creation retry and double-hook the slots that already succeeded.
 pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
     if ctx.is_null() || CLEAR_HOOKED.load(Ordering::Relaxed) != 0 {
         return;
@@ -185,10 +182,10 @@ pub(crate) unsafe fn ensure_clear_hook(ctx: *mut c_void) {
 
 /// [dsv2] Observation hooks on a context: `OMSetRT` (33), `OMSetRTUAV` (34),
 /// `ClearDepthStencilView` (53). The immediate context returned by
-/// `D3D11CreateDevice` never sees `OMSetRenderTargets` in the native run, so every
-/// context the game obtains — from any device, immediate or deferred — gets the
-/// same observation set. Deduped per context; `hook_slot`'s already-hooked guard
-/// keeps shared vtables from being patched twice.
+/// `D3D11CreateDevice` never sees `OMSetRenderTargets` in the native run, so
+/// every context the game obtains gets the same observation set. Deduped per
+/// context; `hook_slot`'s already-hooked guard keeps shared vtables from being
+/// patched twice.
 pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     if ctx.is_null() {
         return;
@@ -212,17 +209,17 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     hook_slot("obs OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
     hook_slot("obs OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
     hook_slot("obs ClearDepthStencilView", ctx, 53, thunk_clear_dsv as *mut c_void, &ORIG_CLEAR_DSV);
-    // Geometry workload hooks belong here, not in install_context_hooks: FC3
-    // creates several devices and the world renders on a later immediate context
-    // that only ever gets the observation hooks, so draw-call instrumentation on
-    // the first context saw zero calls while OMSetRenderTargets kept firing.
+    // Geometry workload hooks here, not in install_context_hooks: FC3 creates
+    // several devices and the world renders on a later immediate context that
+    // only ever gets the observation hooks (draw-call instrumentation on the
+    // first context saw zero calls).
     hook_slot("obs DrawIndexed", ctx, 12, thunk_draw_indexed as *mut c_void, &ORIG_DRAW_INDEXED);
     hook_slot("obs Draw", ctx, 13, thunk_draw as *mut c_void, &ORIG_DRAW);
     hook_slot("obs DrawIndexedInstanced", ctx, 20, thunk_draw_indexed_instanced as *mut c_void, &ORIG_DRAW_INDEXED_INSTANCED);
     hook_slot("obs DrawInstanced", ctx, 21, thunk_draw_instanced as *mut c_void, &ORIG_DRAW_INSTANCED);
     hook_slot("obs OMSetDepthStencilState", ctx, 36, thunk_om_set_dss as *mut c_void, &ORIG_OM_SET_DSS);
     // Slot 8 per the SDK vtable (slot 5 is SetPrivateData — hooking it there
-    // misreads GUID args as slot counts; fixed 2026-12-11 after slot audit).
+    // misreads GUID args as slot counts).
     hook_slot("obs PSSetShaderResources", ctx, 8, thunk_psr as *mut c_void, &ORIG_PSR);
     hook_slot("obs DrawAuto", ctx, 38, thunk_draw_auto as *mut c_void, &ORIG_DRAW_AUTO);
     hook_slot("obs DrawIndexedInstancedIndirect", ctx, 39, thunk_draw_ii_ind as *mut c_void, &ORIG_DRAW_II_IND);
@@ -233,15 +230,12 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
 /// Chain the capture-observer thunk onto `OMSetRenderTargets` (slot 33) of `ctx`'s
 /// vtable, preserving whatever the slot held into `ORIG_OMSET_RT_CAP`.
 ///
-/// This restores the two-image architecture's chained observation pair inside the
-/// merged image: the primary `thunk_omset_rt` is installed as the OUTER callback and
-/// this one sits between it and native, so every OM call runs the outer callback's
-/// snapshot/probe GPU work first and the inner capture probe is queued after it —
-/// the GPU-timeline phase shift the two-image build had by accident (two DLL images
-/// chaining the same slot). Must run BEFORE `hook_slot(..., 33, thunk_omset_rt, ...)`
-/// on each vtable so the chain order ends up slot -> rt -> cap -> native.
-/// Deduped per vtable (mirrors `hook_slot`'s already-hooked guard); the global orig
-/// is last-wins across vtables, mirroring `ORIG_OMSET_RT`'s existing semantics.
+/// `thunk_omset_rt` is the OUTER callback and this one sits between it and
+/// native, so the outer callback's snapshot/probe GPU work runs first and the
+/// capture probe is queued after it. Must run BEFORE
+/// `hook_slot(..., 33, thunk_omset_rt, ...)` so the chain order ends up
+/// slot -> rt -> cap -> native. Deduped per vtable; orig is last-wins across
+/// vtables, mirroring `ORIG_OMSET_RT`.
 pub(crate) unsafe fn chain_capture_observer(ctx: *mut c_void) {
     if ctx.is_null() || cfg::nohooks() {
         return;
@@ -309,8 +303,7 @@ pub(crate) static ORIG_DRAW_II_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr:
 pub(crate) static ORIG_DRAW_I_IND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Patch the context slots we observe. Returns true only if every slot is hooked,
-/// so the caller's guard is left unset when any patch failed and a later attempt
-/// can retry them.
+/// so the caller's guard is left unset when any patch failed and can retry later.
 unsafe fn install_context_hooks(ctx: *mut c_void) -> bool {
     if ctx.is_null() {
         return false;
@@ -346,11 +339,10 @@ pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
     if !dev.is_null() {
         log::info!("device={dev:p}");
     }
-    // Store the device only alongside the context that gets hooked. Far Cry 3
-    // creates several devices, and overwriting DEVICE on each one left it
-    // pointing at a different — often already freed — object than CTX, so
-    // CreateBuffer was called through a dead vtable (slot 3 read back as
-    // 0xaaaaaa00, the freed-memory fill) and took the process down.
+    // Store the device only alongside the context that gets hooked. FC3 creates
+    // several devices; overwriting DEVICE on each one left it pointing at a
+    // different — often freed — object than CTX, so CreateBuffer went through a
+    // dead vtable (slot 3 read back as 0xaaaaaa00) and killed the process.
     if !ctx.is_null() && CTX_HOOKED.load(Ordering::Relaxed) == 0 {
         if !dev.is_null() {
             DEVICE.store(dev, Ordering::Relaxed);
@@ -373,11 +365,11 @@ pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
 /// Hook `ID3D11Device::CreateTexture2D` so the game's depth-stencil texture can be
 /// found. Idempotent.
 ///
-/// This is called from two places on purpose: FC3 reaches the device through
-/// D3D11CreateDevice/D3D11CreateDeviceAndSwapChain, and the factory path reaches
-/// it again through `CreateSwapChain` (see `taa::device_and_context`). Hooking twice
-/// is harmless: the second caller captures the first caller's thunk as its
-/// "original" and the calls chain through to the native DLL exactly once each.
+/// Called from two places on purpose: FC3 reaches the device through
+/// D3D11CreateDevice*, and the factory path reaches it again through
+/// `CreateSwapChain` (see `taa::device_and_context`). Hooking twice is harmless:
+/// the second caller captures the first caller's thunk as its "original" and the
+/// calls chain through to the native DLL exactly once each.
 pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
     if dev.is_null() || DEV_HOOKED.load(Ordering::Relaxed) != 0 {
         return;
@@ -418,12 +410,11 @@ pub(crate) unsafe fn ensure_device_hooks(dev: *mut c_void) {
 //
 // Release (ID3D11Resource vtable slot 2) is hooked per resource class, not per
 // object: the vtable is shared by every instance of a class, so hooking the
-// first object the game creates covers all later ones, exactly like the
-// swapchain/OM hooks above. The two classes need separate orig statics and
-// thunks because their vtables hold different native Release implementations.
-// Stage 3 (§4.2): installed unconditionally — the registry records engine
-// reference decrements as soft state (`engine_released`); the crashlog trace
-// itself stays gated inside the thunks.
+// first object covers all later ones. The two classes need separate orig
+// statics and thunks because their vtables hold different native Release
+// implementations. Stage 3 (§4.2): installed unconditionally — the registry
+// records engine reference decrements as soft state (`engine_released`); the
+// crashlog trace stays gated inside the thunks.
 
 pub(crate) static ORIG_RELEASE_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static ORIG_RELEASE_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());

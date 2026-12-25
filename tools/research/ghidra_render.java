@@ -1,26 +1,15 @@
 //@category FC3-TAA
 // Approach 3 Phase 1: how does FC3_d3d11.dll submit geometry?
 //
-// Runtime facts this probes: every ID3D11DeviceContext the process creates is
-// vtable-hooked (creation paths all hooked), OMSetRenderTargets fires ~60x/frame
-// on one context, yet all 9 geometry slots fire ~zero times process-wide, and
-// every 1280x720 depth attachment reads back uniform even at Present time.
-// So either the engine calls context methods through something other than the
-// vtable we patched, or through code we have not identified.
+// Runtime facts this probes: every ID3D11DeviceContext is vtable-hooked and
+// OMSetRenderTargets fires ~60x/frame, yet all 9 geometry slots fire ~zero times
+// and every depth attachment reads back uniform -- so the engine calls context
+// methods through something other than the vtable we patched, or unidentified code.
 //
-// This script:
-//  1. Xrefs to the d3d11.dll import D3D11CreateDevice and the dxgi.dll import
-//     CreateDXGIFactory1 -> decompile the callers (device acquisition).
-//  2. Byte-scans .text for `call dword ptr [reg+disp]` vtable-call patterns at
-//     the slot byte offsets of interest:
-//       0x30 DrawIndexed(12)  0x34 Draw(13)        0x50 DrawII(20)
-//       0x54 DrawInstanced(21) 0x84 OMSetRT(33)    0x90 OMSetDSS(36)
-//       0x98 DrawAuto(38)     0x9C DrawIIInd(39)   0xA0 DrawIInd(40)
-//       0xB0 RSSetViewports(44) 0xC0 UpdateSubresource(48)
-//       0xD4 ClearDSV(53)     0xE8 ExecuteCommandList(58)
-//     and reports counts per displacement plus call-site addresses with their
-//     containing functions.
-//  3. Decompiles the hottest OMSetRT and Draw-containing functions.
+// This script: (1) xrefs D3D11CreateDevice / CreateDXGIFactory1 callers;
+// (2) byte-scans .text for `call dword ptr [reg+disp]` vtable-call patterns at the
+// DISPS slot offsets (see DISP_NAMES below) with counts and call sites;
+// (3) decompiles the hottest OMSetRT and Draw-containing functions.
 //
 //   analyzeHeadless /c/vibedev/ghidra_fc3 fc3 -process FC3_d3d11.dll -noanalysis \
 //     -scriptPath /c/vibedev/fc3_taa/tools -postScript ghidra_render.java -max-cpu 6

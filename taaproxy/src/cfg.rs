@@ -1,22 +1,15 @@
 //! Runtime settings, shared process-wide.
 //!
-//! The proxy used to ship as two DLL images (`d3d11.dll`, `dxgi.dll`) with private
-//! statics, and settings were read once per image from `FC3_TAA_*` environment
-//! variables behind `OnceLock`s, which made every knob startup-only and let the
-//! images disagree about anything the HUD changed.
-//!
-//! This module replaces those readers with one settings object in a named file
-//! mapping section, created by whichever part of the process touches it first.
-//! The hook paths read live settings for their hooks, camera decoding and jitter;
-//! the Present hook owns the resolve and the HUD, and is where HUD writes happen.
-//! External tools read the same bytes. Values are initialised from the same
-//! environment variables as before, so an unmodified launch behaves identically.
+//! One settings object in a named file mapping section (`Local\FC3TAA_Cfg`),
+//! created by whichever part of the process touches it first; hook paths read
+//! live settings, the Present hook owns resolve/HUD writes, external tools read
+//! the same bytes. Values are initialised from `FC3_TAA_*` environment
+//! variables, so an unmodified launch behaves identically.
 //!
 //! Layout is 32-bit words at fixed offsets; floats and 64-bit values are stored
 //! as bit patterns. Words are read/written volatile; aligned 32-bit access is
-//! atomic on x86, and every writer is a single HUD interaction, so no tearing
-//! matters beyond a settings value changing between two reads — which is the
-//! point of a runtime knob.
+//! atomic on x86, so no tearing matters beyond a value changing between reads —
+//! which is the point of a runtime knob.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -49,8 +42,8 @@ const FILE_MAP_WRITE: u32 = 0x0002;
 pub const SHM_NAME: &str = "Local\\FC3TAA_Cfg";
 const SHM_SIZE: usize = 1024;
 /// Written last by the initialising image so a reader never sees magic before
-/// fields. Both images derive identical values from the same environment, so a
-/// race between two initialisers converges instead of corrupting.
+/// fields. All initialisers derive identical values from the same environment,
+/// so a race converges instead of corrupting.
 pub const MAGIC: u32 = 0x4643_4366; // "FCcf"
 
 // Word offsets.
@@ -63,18 +56,18 @@ const OFF_POSW: usize = 28; // f32 bits
 /// Jitter pattern selector (`JPAT_*`), u32.
 const OFF_JPAT: usize = 32;
 /// Runtime toggle for accepting sky-onto-geometry history taps, f32 bits.
-/// Default 1.0 (accepted); 0.0 restores the guarded behaviour. `FC3_TAA_SKYGEOM`.
+/// Default 1.0 (accepted); 0.0 restores guarded behaviour. `FC3_TAA_SKYGEOM`.
 const OFF_SKYGEOM: usize = 36;
 /// Motion-vector stage on/off, f32 bits. Default 0.0 (off): the stage searches a
-/// window of the history frame for every pixel whose camera-only reprojection
-/// misses, so it is opt-in until an A/B says otherwise. `FC3_TAA_MOTIONVEC`.
+/// window of the history frame per pixel the camera-only reprojection misses.
+/// `FC3_TAA_MOTIONVEC`.
 const OFF_MOTIONVEC: usize = 40;
-/// Motion-vector search radius in pixels, f32 bits. Default 3.0 (a 7x7 window).
+/// Motion-vector search radius in pixels, f32 bits. Default 3.0 (7x7 window).
 /// `FC3_TAA_MVRAD`.
 const OFF_MVRAD: usize = 44;
 const OFF_LOGBUDGET: usize = 56;
-/// Bumped by the HUD whenever the log budget changes, so the logger re-opens
-/// its line counter ("start a fresh capture" applies to the log as well).
+/// Bumped by the HUD when the log budget changes, so the logger re-opens its
+/// line counter.
 const OFF_COUNTER_GEN: usize = 80;
 const OFF_DEPTH_DEBUG_RANGE: usize = 84; // f32 bits
 const DEFAULT_DEPTH_DEBUG_RANGE: f32 = 24.0;
@@ -88,56 +81,46 @@ pub const MAX_MVRAD: f32 = 8.0;
 pub const B_TAA: u32 = 1 << 0;
 pub const B_CAM: u32 = 1 << 8;
 pub const B_JITTER: u32 = 1 << 10;
-/// Motion-correct cyclic accumulation (box over the jitter cycle, each ring slot
-/// reprojected). Off by default so the EMA resolve is untouched until verified.
+/// Motion-correct cyclic accumulation (box over the jitter cycle). Off by
+/// default so the EMA resolve is untouched until verified.
 pub const B_CYCLIC: u32 = 1 << 17;
-// Stage 7 (§7 switch mechanics: "the switch and the legacy path are deleted
-// together"): the stage-5 `B_DEPTHSEL` / `FC3_TAA_DEPTHSEL` switch is gone.
+// Stage 7: the stage-5 `B_DEPTHSEL` / `FC3_TAA_DEPTHSEL` switch is gone;
 // `depthsys` is the sole depth authority, unconditionally.
-/// Request the FXAA-off override. Enabled by default.
-/// The HUD can toggle the override, and `FC3_TAA_FXAA=0` seeds it off.
+/// Request the FXAA-off override. Enabled by default; the HUD toggles it and
+/// `FC3_TAA_FXAA=0` seeds it off.
 pub const B_FXAA_OFF: u32 = 1 << 12;
 /// Stage-6 async validation switch (`REDESIGN_SPEC` §7 stage-6 row, §1.8):
-/// with it on, each K1 capture enqueues its contract-S/C validation copies +
-/// EVENT query on the issuing context (enqueue-only, off every lock), results
-/// are ingested at Present with stale-result dropping, and contract I checks
-/// the published slot's integrity each frame. Off by default: stages 2–5
-/// behavior (TrustedProvenance selection, no validation) is untouched until
-/// the switch flips. `FC3_TAA_VALIDATE=1` seeds it at startup.
+/// per-capture contract-S/C validation copies + EVENT query enqueued on the
+/// issuing context, ingested at Present, contract I checks the published slot
+/// each frame. Off by default: stages 2–5 behavior is untouched until flipped.
+/// `FC3_TAA_VALIDATE=1` seeds it at startup.
 pub const B_VALIDATE: u32 = 1 << 13;
-/// Contract R switch (§1.3.1): the resolve-sampling diagnostic pass. Off by
-/// default AND fail-closed — its execution additionally requires the §1.7
-/// issuance gate to be resolved, which stage 1 reported inconclusive (V10),
-/// so no equivalence result can be emitted this stage. `FC3_TAA_VSAMPLE=1`
-/// seeds it at startup.
+/// Contract R switch (§1.3.1): resolve-sampling diagnostic pass. Off by default
+/// AND fail-closed — execution also requires the §1.7 issuance gate, which
+/// stage 1 reported inconclusive (V10). `FC3_TAA_VSAMPLE=1` seeds it at startup.
 pub const B_VSAMPLE: u32 = 1 << 14;
 /// Crash-investigation trace (diagnostic): entry/exit of every hooked D3D11
-/// method, DSV in/out transitions, resolve begin/end and resource-destruction
-/// events, each stamped with the calling thread id, written to logs/crash.log
-/// outside the proxy.log budget.
-/// Off by default; `FC3_TAA_CRASHLOG=1` enables it. Intended for the
-/// `diagnostic` cargo profile (release + debug info), see Cargo.toml.
+/// method, DSV transitions, resolve begin/end and resource destruction, each
+/// stamped with thread id, written to logs/crash.log outside the proxy.log
+/// budget. Off by default; `FC3_TAA_CRASHLOG=1` enables it. Intended for the
+/// `diagnostic` cargo profile (see Cargo.toml).
 pub const B_CRASHLOG: u32 = 1 << 20;
-/// In-process crash dump writer (`FC3_TAA_DUMP=1`, `crashdump.rs`): a vectored
-/// exception handler writes a full process dump on the first hardware exception,
-/// independent of WER LocalDumps policy.
+/// In-process crash dump writer (`FC3_TAA_DUMP=1`, `crashdump.rs`): vectored
+/// exception handler writes a full process dump on the first hardware
+/// exception, independent of WER LocalDumps policy.
 pub const B_DUMP: u32 = 1 << 21;
 const B_MOTION_CLARITY: u32 = 1 << 22;
 const B_STATIC_EDGE_TRIAL: u32 = 1 << 23;
 const B_WEAPON_MASK: u32 = 1 << 24;
-/// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, the persistent-map
-/// and UpdateSubresource probes, and the per-hook discovery lines (`omset_rt#`,
-/// `dsvcreate#`, …). Pure observability — gating it off removes the periodic
-/// full-map scans and histogram churn from the render thread (the periodic
-/// stutter the frame-time graph exists to show) without losing any functional
-/// path. Off by default; `FC3_TAA_DIAG=1` enables it, and the HUD's Logging
-/// tab toggles it at runtime.
+/// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, persistent-map and
+/// UpdateSubresource probes, per-hook discovery lines. Gating it off removes the
+/// periodic full-map scans from the render thread without losing any functional
+/// path. Off by default; `FC3_TAA_DIAG=1` enables it, HUD Logging tab toggles it.
 pub const B_DIAG: u32 = 1 << 11;
 
-// Jitter pattern values (OFF_JPAT). Rook is the default: the historical 2x2
-// grid at +-0.25 px. Halton samples the unit pixel with a low-discrepancy
-// (2,3) sequence instead. `FC3_TAA_JPAT` seeds it at startup; the HUD's TAA
-// tab switches it at runtime.
+// Jitter pattern values (OFF_JPAT). Rook (default) is the historical 2x2 grid
+// at +-0.25 px; Halton samples with a low-discrepancy (2,3) sequence.
+// `FC3_TAA_JPAT` seeds it; the HUD's TAA tab switches it at runtime.
 pub const JPAT_ROOK: u32 = 0;
 pub const JPAT_HALTON: u32 = 1;
 
@@ -145,10 +128,9 @@ struct CfgPtr(*mut u8);
 unsafe impl Send for CfgPtr {}
 unsafe impl Sync for CfgPtr {}
 
-/// Degraded mode: if the named section cannot be mapped (it should not happen — the
-/// camera section uses the same mechanism and works), settings live in a
-/// per-image copy. HUD changes then affect only this image; the warning is logged
-/// once so the disagreement is never silent.
+/// Degraded mode: if the named section cannot be mapped, settings live in a
+/// per-image copy; HUD changes then affect only this image. The warning is
+/// logged once so the disagreement is never silent.
 static LOCAL_WORDS: OnceLock<std::sync::Mutex<[u32; SHM_SIZE / 4]>> = OnceLock::new();
 static LOCAL_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -156,21 +138,15 @@ static LOCAL_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn init_words() -> [u32; SHM_SIZE / 4] {
     let mut w = [0u32; SHM_SIZE / 4];
     let mut flags = 0u32;
-    // Bool semantics: every toggle here accepts !="0" except CRASHLOG, which
-    // requires =="1". TAA, JITTER and CAM default ON (this is a TAA mod -- a
-    // resolve that ships disabled does nothing, TAA-on/jitter-off is inert
-    // because the resolve reprojects through the jitter, and the camera decode
-    // supplies the view-projection the reprojection needs -- no camera, no VP,
-    // the resolve stays mode=off). FC3_TAA=0, FC3_TAA_JITTER=0 or FC3_TAA_CAM=0
-    // disables any. CYCLIC defaults OFF so the EMA resolve is untouched until
-    // the mode is verified. DIAG defaults OFF: its periodic scans are the
-    // render-thread spikes the frame-time graph exists to show.
+    // Bool semantics: every toggle accepts !="0" except CRASHLOG/DUMP/etc., which
+    // require =="1". TAA, JITTER and CAM default ON: a resolve without camera or
+    // jitter is inert (no VP for reprojection; no sub-pixel sampling to
+    // converge). CYCLIC and DIAG default OFF.
     if env_ne0("FC3_TAA", true) { flags |= B_TAA; }
     if env_ne0("FC3_TAA_CAM", true) { flags |= B_CAM; }
     if env_ne0("FC3_TAA_JITTER", true) { flags |= B_JITTER; }
     if env_ne0("FC3_TAA_CYCLIC", false) { flags |= B_CYCLIC; }
-    // FXAA-off override defaults ON (B_FXAA_OFF): the game's FXAA competes with
-    // the TAA resolve, so the override is armed unless FC3_TAA_FXAA=0 says otherwise.
+    // FXAA-off override defaults ON: the game's FXAA competes with the TAA resolve.
     if env_ne0("FC3_TAA_FXAA", true) { flags |= B_FXAA_OFF; }
     if env_ne0("FC3_TAA_DIAG", false) { flags |= B_DIAG; }
     if env_ne0("FC3_TAA_VALIDATE", false) { flags |= B_VALIDATE; }
@@ -185,19 +161,15 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     w[OFF_FLAGS_A / 4] = flags;
     w[OFF_SHOWDEPTH / 4] = env_f32("FC3_TAA_SHOWDEPTH").unwrap_or(0.0).to_bits();
     w[OFF_SKYGEOM / 4] = env_f32("FC3_TAA_SKYGEOM").unwrap_or(1.0).to_bits();
-    // Motion vectors default OFF: the stage is a per-pixel search over the history
-    // frame, so its frame-time cost is unknown until measured (docs/MOTION_VECTOR.md).
+    // Motion vectors default OFF: per-pixel search cost unknown until measured
+    // (docs/MOTION_VECTOR.md).
     w[OFF_MOTIONVEC / 4] = env_f32("FC3_TAA_MOTIONVEC").unwrap_or(0.0).to_bits();
     w[OFF_MVRAD / 4] = env_f32("FC3_TAA_MVRAD").unwrap_or(DEFAULT_MVRAD).to_bits();
-    // 0.5, not 0.0: measured softening grows monotonically with history weight
-    // over jittered FXAA'd frames (gradient energy 4.52 / 3.38 / 2.34 at
-    // hw 0 / 0.5 / 0.9 — TAA_AUDIT.md §3). 0.5 halves that at the cost of some
-    // convergence; it is the audit's recommended starting point, not a cure.
+    // 0.5, not 0.0: measured softening grows with history weight over jittered
+    // FXAA'd frames (TAA_AUDIT.md §3); 0.5 is the audit's recommended start.
     w[OFF_HW / 4] = env_f32("FC3_TAA_HW").map_or(0.5, clamp_hw).to_bits();
-    // 0.2, not 0.0: the per-sample field at float 155 sits near 1.086, so the
-    // exact ==1.0 test rejected the real camera 6.3M times and left the resolve
-    // on its jitter-only fallback (session 41; re-confirmed by the audit run,
-    // which decoded 715k cameras at posw=0.2). TAA_AUDIT.md §5.
+    // 0.2, not 0.0: the per-sample field sits near 1.086, so an exact ==1.0 test
+    // rejected the real camera (TAA_AUDIT.md §5).
     w[OFF_DT / 4] = env_f32("FC3_TAA_DT").unwrap_or(0.2).to_bits();
     w[OFF_POSW / 4] = env_f32("FC3_TAA_POSW").unwrap_or(0.2).to_bits();
     w[OFF_JPAT / 4] = std::env::var("FC3_TAA_JPAT")
@@ -211,9 +183,9 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
 }
 
 
-// Pure parse cores. The env_* wrappers below are thin I/O around these, so the
-// semantics every knob depends on are unit-testable without touching the
-// process environment (which is global and would race parallel tests).
+// Pure parse cores. The env_* wrappers are thin I/O around these, so the
+// semantics are unit-testable without touching the (global, test-racing)
+// process environment.
 
 fn parse_eq1(v: &str) -> bool {
     v == "1"
@@ -231,8 +203,7 @@ fn parse_u32(v: &str) -> Option<u32> {
     v.parse().ok()
 }
 
-/// Jitter pattern name or index. Empty means the default (rook), so an
-/// unset `FC3_TAA_JPAT` parses like "rook".
+/// Jitter pattern name or index. Empty means the default (rook).
 fn parse_jpat(v: &str) -> Option<u32> {
     match v.trim().to_ascii_lowercase().as_str() {
         "" | "rook" | "0" => Some(JPAT_ROOK),
@@ -241,8 +212,8 @@ fn parse_jpat(v: &str) -> Option<u32> {
     }
 }
 
-/// History weight is clamped to [0,1] everywhere it enters the section (env
-/// seed and HUD write alike), so the resolve never blends outside that range.
+/// History weight is clamped to [0,1] wherever it enters the section, so the
+/// resolve never blends outside that range.
 fn clamp_hw(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
@@ -283,9 +254,8 @@ fn shared() -> Option<*mut u8> {
     P.get_or_init(|| match unsafe { init_shared() } {
         Some(p) => {
             // Guarantee the section holds this run's environment-derived defaults
-            // before ANY reader can see it, whoever touches it first. Magic is
-            // written last; every initialiser derives identical values from the
-            // same environment, so concurrent ones converge.
+            // before ANY reader can see it. Magic is written last; concurrent
+            // initialisers derive identical values, so they converge.
             unsafe {
                 if rd(p, OFF_MAGIC) != MAGIC {
                     let w = init_words();
@@ -347,8 +317,8 @@ fn set_f32(off: usize, v: f32) {
 }
 
 /// Called once from lib.rs `init()`: the section is already initialised
-/// (`shared()` guarantees that on first map); this only logs what the run's
-/// settings are, so a captured log stays reproducible (plan §7).
+/// (`shared()` guarantees that on first map); this only logs the run's settings
+/// so a captured log stays reproducible.
 pub fn ensure_initialised() {
     static LOGGED: OnceLock<()> = OnceLock::new();
     if LOGGED.set(()).is_err() {
@@ -433,8 +403,8 @@ pub fn crashlog() -> bool { flag(B_CRASHLOG) }
 /// queries + Present-time ingestion + contract I (§1.8, §1.3.1).
 #[must_use]
 pub fn validation() -> bool { flag(B_VALIDATE) }
-/// Contract R switch (`B_VSAMPLE`): fail-closed regardless — execution also
-/// requires the §1.7 issuance gate, inconclusive per stage 1 (V10).
+/// Contract R switch (`B_VSAMPLE`): fail-closed — execution also requires the
+/// §1.7 issuance gate, inconclusive per stage 1 (V10).
 #[must_use]
 pub fn vsample() -> bool { flag(B_VSAMPLE) }
 /// Diagnostics on/off (`B_DIAG`): ml/probe/discovery log machinery.
@@ -467,8 +437,8 @@ pub fn skygeom() -> f32 { rd_f32(OFF_SKYGEOM) }
 /// Motion-vector stage on/off (`OFF_MOTIONVEC`).
 #[must_use]
 pub fn motion_vector() -> bool { rd_f32(OFF_MOTIONVEC) > 0.5 }
-/// Motion-vector search radius in pixels, clamped to the range the shader's
-/// window loop is meant to run over (`OFF_MVRAD`).
+/// Motion-vector search radius in pixels, clamped to the shader window's range
+/// (`OFF_MVRAD`).
 #[must_use]
 pub fn motion_radius() -> f32 {
     let radius = rd_f32(OFF_MVRAD);
@@ -497,7 +467,7 @@ pub fn pos_w_tol() -> f32 { rd_f32(OFF_POSW) }
 pub fn log_budget() -> u32 { word(OFF_LOGBUDGET) }
 
 /// Counter generation, bumped by the HUD when the log budget changes so the
-/// logger re-opens its line counter.
+/// logger re-arms its line counter.
 #[must_use]
 pub fn counter_gen() -> u32 { word(OFF_COUNTER_GEN) }
 
@@ -514,10 +484,8 @@ pub fn bump_counter_gen() {
 pub fn set_taa_enabled(v: bool) {
     set_flag(B_TAA, v);
     // The temporal path needs both companions: without the camera watch the
-    // decode publishes nothing and the shader falls back to jitter-only
-    // reprojection (smear on any camera move), and without jitter there is no
-    // sub-pixel sampling for the accumulation to converge onto. Enabling one
-    // toggle therefore arms the other two, and says so in the log.
+    // resolve falls back to jitter-only reprojection, and without jitter there
+    // is no sub-pixel sampling to converge onto. Enabling TAA arms both.
     if v {
         if !jitter() {
             set_flag(B_JITTER, true);
@@ -581,11 +549,10 @@ fn set_flag(bit: u32, on: bool) {
 }
 
 // ---------------------------------------------------------------------------
-// Startup-only configuration. Unlike the shared-section settings above, these
-// knobs cannot change at runtime: hooks are installed once at load, the HUD
-// test flag is read at first touch. They live in one per-image struct parsed
-// once from the environment; both DLL images inherit the same environment, so
-// both derive identical values.
+// Startup-only configuration. Unlike the shared-section settings, these knobs
+// cannot change at runtime: hooks are installed once at load, the HUD test flag
+// is read at first touch. Both DLL images inherit the same environment, so both
+// derive identical values.
 // ---------------------------------------------------------------------------
 
 /// Pure parse core — testable without touching the process environment.
@@ -593,8 +560,8 @@ fn parse_nohooks(v: &str) -> bool {
     v == "1"
 }
 
-/// Comma-separated hook names, per element trimmed, empties dropped. Matching
-/// downstream is exact, not substring: `Map` must not also skip `Unmap`.
+/// Comma-separated hook names, per element trimmed, empties dropped. Downstream
+/// matching is exact: `Map` must not also skip `Unmap`.
 fn parse_skip_hooks(s: &str) -> Vec<String> {
     s.split(',')
         .map(|n| n.trim().to_string())
@@ -626,16 +593,15 @@ fn startup() -> &'static Startup {
 }
 
 /// True when the proxy loads and forwards but installs no vtable hooks at all.
-/// Bisect switch for the framerate regression: separates "a hooked call is
-/// expensive" from "the proxy's mere presence is expensive", which reading the
-/// code could not.
+/// Bisect switch: separates "a hooked call is expensive" from "the proxy's mere
+/// presence is expensive".
 #[must_use]
 pub fn nohooks() -> bool {
     startup().nohooks
 }
 
 /// Exact match against the parsed skip list, not substring: `Map` must not
-/// also skip `Unmap`, or a bisect that names one silently drops both.
+/// silently drop `Unmap` too.
 #[must_use]
 pub fn hook_skipped(name: &str) -> bool {
     startup().skip_hooks.iter().any(|n| n == name.trim())
@@ -648,8 +614,8 @@ pub fn skip_hooks_list() -> String {
 }
 
 /// `FC3_TAA_HUDTEST`: open the HUD at load. F10 needs a real keypress
-/// (`GetAsyncKeyState` ignores injected keys), so this is the only scripted
-/// way to exercise the HUD.
+/// (`GetAsyncKeyState` ignores injected keys), so this is the only scripted way
+/// to exercise the HUD.
 #[must_use]
 pub fn hudtest() -> bool {
     startup().hudtest
@@ -676,8 +642,7 @@ mod tests {
 
     #[test]
     fn ne0_accepts_anything_but_zero() {
-        // The toggles (CAM, JITTER, CYCLIC) use this: anything but the exact
-        // "0" arms.
+        // The toggles (CAM, JITTER, CYCLIC) use this: anything but exact "0" arms.
         assert!(!parse_ne0("0"));
         assert!(parse_ne0("1"));
         assert!(parse_ne0(""));
@@ -754,8 +719,7 @@ mod tests {
     #[test]
     fn flag_bits_do_not_overlap() {
         // Every B_* bit lands in the same FLAGS_A word; a duplicate allocation
-        // would make two toggles flip each other. B_DIAG (1<<11) was checked
-        // free against every existing bit when it was added.
+        // would make two toggles flip each other.
         let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE,
                     B_CRASHLOG, B_DUMP, B_FXAA_OFF, B_MOTION_CLARITY, B_STATIC_EDGE_TRIAL,
                     B_WEAPON_MASK];

@@ -2,26 +2,20 @@ r"""Interleave TAA on/off and compare, so scene drift stops drowning the signal.
 
     ab_probe.py --pid 20420 --rect 690,390,1150,660 --cycles 6 --frames 15
 
-One long burst per condition cannot answer "does the resolve change the image",
-because FC3 animates grass and water: measured earlier, the same condition two minutes
-apart differed by 12.21 luma levels while on-vs-off seconds apart differed by 8.28.
-The drift was larger than the effect.
+One long burst per condition cannot answer "does the resolve change the image":
+FC3 animates grass and water, and scene drift over minutes was measured larger
+than the on-vs-off effect. Interleaving lets the two states be measured against
+each other:
 
-Interleaving fixes that. Each state is sampled repeatedly, so the two things can be
-measured against each other:
+    within   difference between two samples of the SAME state
+    across   difference between the two states
 
-    within   difference between two samples of the SAME state, adjacent in time
-    across   difference between the two states, adjacent in time
+`across` meaningfully larger than `within` => the resolve does something visible;
+comparable => it is not changing the image. Each sample is the mean of `--frames`
+captures to cut capture noise.
 
-If `across` is meaningfully larger than `within`, the resolve does something visible.
-If they are comparable, the resolve is not changing the image and the user's
-"no visual difference" is right.
-
-Each sample is the mean of `--frames` captures rather than a single frame, which cuts
-capture noise so a systematic difference stands out.
-
-Toggling goes through research/taa_toggle.py's section write, not the F9 key path, so no
-`taa: runtime toggle` log line is emitted. The state is read back after every write.
+Toggling goes through research/taa_toggle.py's section write (not the F9 key
+path, so no `taa: runtime toggle` log line); state is read back after every write.
 """
 
 import argparse
@@ -99,10 +93,9 @@ def main():
             print(f"  cycle {i}: {'OFF' if paused else 'ON '} "
                   f"readback={sec.get()} mean={acc.mean() / args.frames:.3f}")
 
-    # Every pair of samples, sorted by whether the two states agree. Restricting to
-    # *adjacent* pairs leaves `within` empty when the order alternates every cycle,
-    # which is the normal order here -- so the baseline has to come from same-state
-    # pairs anywhere in the run, not from neighbours.
+    # Every pair of samples, split by whether the two states agree. The baseline has
+    # to come from same-state pairs anywhere in the run, not neighbours: with the
+    # order alternating every cycle, adjacent pairs are always cross-state.
     same, diff = [], []
     for i in range(len(samples)):
         for j in range(i + 1, len(samples)):

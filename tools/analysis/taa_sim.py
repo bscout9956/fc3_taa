@@ -1,30 +1,24 @@
 """Offline accumulation simulator for the FC3 TAA resolve.
 
-Mirrors taa_resolve.hlsl's temporal loop for a STATIC camera (pure sub-pixel jitter,
-no rotation/translation), so the reprojection reduces to a screen-space shift and depth
-drops out. It answers the question the in-game runs keep circling: does the EMA actually
-converge to a sharp image when registration is exact, and if it does not, which piece of
-the resolve (linear history sampling, the 3x3 clamp, the blend) is responsible?
+Mirrors taa_resolve.hlsl's temporal loop for a STATIC camera (pure sub-pixel
+jitter), so reprojection reduces to a screen-space shift and depth drops out.
+Answers: does the EMA converge to a sharp image when registration is exact, and
+if not, which piece (linear history sampling, 3x3 clamp, blend) is responsible?
 
 Model
 -----
-* Scene S is a supersampled continuous image (ss x the render grid); grid node (a,b) is a
-  scene sample, and render position u maps to node position u*ss - 0.5 so that with ss=1
-  render pixel i samples node i exactly.
-* Frame k is rendered with jitter J_k (pixels). The patch shifts the image by +J, so the
-  pixel at centre c shows the scene at c - J:  I_k(c) = S(c - J_k).
-* Resolve at pixel c:
-    - current  = I_k(c)                                (point sample)
-    - history  = out_{k-1} sampled at c + (J_{k-1}-J_k) (linear or point)
-    - clamp history into the current 3x3 neighbourhood min/max (optional)
-    - out_k = (1-hw)*current + hw*history
-* hw is effectively 0 on the first frame (the HIST_VALID gate writes a real resolve first).
+* Scene S is supersampled (ss x the render grid); render position u maps to node
+  u*ss - 0.5, so with ss=1 render pixel i samples node i exactly.
+* Frame k rendered with jitter J_k shows the scene at c - J: I_k(c) = S(c - J_k).
+* Resolve at pixel c: current = I_k(c); history = out_{k-1} sampled at
+  c + (J_{k-1}-J_k) (linear or point); optionally clamped into the current 3x3
+  min/max; out_k = (1-hw)*current + hw*history. hw is effectively 0 on the first
+  frame (the HIST_VALID gate writes a real resolve first).
 
-The jitter schedule and the blend/clamp/sampler choices match the shader, so convergence
-here means the maths is sound and any in-game blur must come from the inputs (camera,
-depth, frame pairing); divergence localises the mechanism. `misregister` injects a known
-constant offset to validate the instrument reproduces the symptom when registration is
-deliberately broken.
+Jitter schedule and blend/clamp/sampler choices match the shader, so convergence
+here means the maths is sound and in-game blur must come from the inputs;
+`misregister` injects a known offset to validate the instrument reproduces the
+symptom when registration is deliberately broken.
 
 Run:  harness/.venv/Scripts/python.exe tools/analysis/taa_sim.py
 """

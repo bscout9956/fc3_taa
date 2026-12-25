@@ -1,6 +1,6 @@
 """Check the analytic inv(VP) that camera.rs ships against a numeric inverse.
 
-taaproxy/src/camera.rs builds inv(VP) as inv(V) * inv(P) rather than by general
+taaproxy/src/camera.rs builds inv(VP) as inv(V) * inv(P) rather than general
 cofactor inversion, because V is rigid and P keeps the projection's sparse shape:
 
     inv(V) = [R^T | -R^T p]
@@ -9,14 +9,13 @@ cofactor inversion, because V is rigid and P keeps the projection's sparse shape
               [0,      0,     0,      -1     ],
               [0,      0,     1/m23, m22/m23 ]]
 
-The second block is derived from P * x = e_i, column by column: the last row of P is
-(0,0,-1,0), which forces x[2] = 0 for e0/e1 and x[2] = -1 for e3; the third row then
-gives x[3] = 1/m23 for e2 and x[3] = m22/m23 for e3.
+The second block comes from solving P * x = e_i column by column (P's last row
+(0,0,-1,0) forces x[2]=0 for e0/e1 and x[2]=-1 for e3).
 
-This script reproduces the Rust loop *exactly* — same indexing, same partial sums — and
-compares the result against numpy.linalg.inv(VP). If the two agree to float epsilon on
-real captured payloads, the shortcut is sound; a mismatch means the closed form is wrong
-and the general inverse is needed instead.
+This script reproduces the Rust loop *exactly* (same indexing, same partial sums)
+and compares against numpy.linalg.inv(VP): agreement to float epsilon on real
+captured payloads means the shortcut is sound; a mismatch means the closed form
+is wrong.
 
 Usage: python tools/analysis/check_vp_inv.py LOG 0xADDR [--m11-sign -1] [--limit N]
 """
@@ -85,11 +84,10 @@ def main():
         # magnitude, so the residual is relative rather than absolute.
         scale = max(1.0, float(np.abs(want).max()))
         err = float(np.abs(got - want).max()) / scale
-        # Conditioning context for the float32 number below. VP spans world units of
-        # thousands against clip units of ~1, and the near/far pair (zn=0.1, zf~8000)
-        # makes it genuinely ill-conditioned, so a large float32 residual is expected
-        # and is NOT evidence that the closed form is wrong. numpy's own inverse shows
-        # the same residual — that comparison is the control.
+        # Conditioning context for the float32 number below: VP is genuinely
+        # ill-conditioned (world units of thousands vs clip ~1, zn=0.1/zf~8000), so a
+        # large float32 residual is expected and is NOT evidence the closed form is
+        # wrong -- numpy's own inverse shows the same residual (the control).
         cond = float(np.linalg.cond(vp))
         ident = np.eye(4, dtype=np.float32)
         prod_err = float(np.abs(got.astype(np.float32) @ vp.astype(np.float32) - ident).max())

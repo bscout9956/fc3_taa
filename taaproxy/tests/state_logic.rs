@@ -1,17 +1,17 @@
 //! Pins the game-state classification that the proxy computes in-process
 //! (`taaproxy/src/gamestate.rs`) and that `tools/fc3_state.py` recomputes
-//! out-of-process. The live suite (`tests/live_depth.py`, area `state`) checks the two
-//! agree on a running game; these tests pin the decision logic itself, so a refactor
-//! cannot silently change what counts as "in-game" or drift the two implementations
-//! apart.
+//! out-of-process. The live suite (`tests/live_depth.py`, area `state`) checks the
+//! two agree on a running game; these tests pin the decision logic itself, so a
+//! refactor cannot silently change what counts as "in-game" or drift the two
+//! implementations apart.
 //!
 //! `names` order is `[mainmenu, inprogress, gameload, pause, endofgame]` — the five
 //! Ghidra name-object words. The decision uses ONLY `endofgame` (-> in-game) and then
 //! `mainmenu` (-> main-menu). `inprogress`/`gameload` are recorded for diagnostics but
 //! inert. `pause` is a one-way latch ("opened at least once"), never "paused now".
 //!
-//! Realistic pointer values below are from an observed run (pid 15444, 2026-12-09):
-//! main-menu had endofgame=0; in-game had endofgame filled.
+//! Realistic pointer values below are from an observed run: main-menu had
+//! endofgame=0; in-game had endofgame filled.
 
 use taaproxy::gamestate::{classify, state_name, STATE_IN_GAME, STATE_MAIN_MENU, STATE_UNKNOWN};
 

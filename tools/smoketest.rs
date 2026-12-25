@@ -1,11 +1,9 @@
 // 32-bit smoke test: load the proxy d3d11.dll from the local dir (the proxy
 // ships as this single DLL), forward-create a DXGI factory and a D3D11 device
-// through them, then (v3.3) create a swapchain through the FACTORY vtable
-// (slot 10, the FC3 path) and Present it, so the new hook chain is exercised
-// without the game.
-// The factory creation goes through the REAL dxgi.dll: the proxy detours its
-// CreateDXGIFactory* exports in-process at init (taaproxy/src/dxgi_patch.rs),
-// so the factory hook installs for this call exactly as it does for the game.
+// through them, then create a swapchain through the FACTORY vtable (slot 10,
+// the FC3 path) and Present it, exercising the hook chain without the game.
+// Factory creation goes through the REAL dxgi.dll: the proxy detours its
+// CreateDXGIFactory* exports in-process at init (taaproxy/src/dxgi_patch.rs).
 // NOTE: all names must be NUL-terminated (CString) for the Windows loader.
 use std::ffi::{c_void, CString};
 use std::ptr;
@@ -97,8 +95,8 @@ fn gp(h: *mut c_void, name: &str) -> *mut c_void {
 /// can land, and read back at the end as the hook-chain evidence.
 const LOGP: &str = "C:/vibedev/fc3_taa/logs/proxy.log";
 
-/// Print the failure reason and exit non-zero. Every FAIL path goes through here
-/// so `run_tests.ps1` can gate on the exit code instead of scraping stdout.
+/// Print the failure reason and exit non-zero, so `run_tests.ps1` can gate on the
+/// exit code instead of scraping stdout.
 fn fail(msg: impl AsRef<str>) -> ! {
     println!("SMOKE TEST FAIL: {}", msg.as_ref());
     std::process::exit(1);
@@ -110,11 +108,10 @@ extern "system" fn wnd_proc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: 
 
 #[allow(clippy::too_many_lines)]  // smoketest main runs the whole scenario sequence; splitting would be a restructure
 fn main() {
-    // Rotate the shared proxy log before the proxy loads: the hook-chain check
-    // at the end must only see hits from this run, not from a previous game or
-    // smoke run. The proxy opens the log lazily (first export call), so rotating
-    // now is race-free. A live game proxy holds the file open and the rotation
-    // fails harmlessly then — run this tier with no game running.
+    // Rotate the shared proxy log before the proxy loads so the hook-chain check
+    // only sees this run. The proxy opens the log lazily (first export call), so
+    // rotating now is race-free; a live game holding the file makes the rotation
+    // fail harmlessly — run this tier with no game running.
     let logpath = std::path::Path::new(LOGP);
     if logpath.exists() {
         let prev = logpath.with_file_name("proxy_smoke_prev.log");
@@ -160,9 +157,8 @@ fn main() {
             fail("LoadLibrary(d3d11.dll) failed");
         }
         // The real system dxgi.dll — the proxy no longer ships a dxgi.dll, and
-        // run_tests.ps1 removes any stale copy from this directory, so this
-        // resolves to SysWOW64. The proxy's init (triggered by the first export
-        // call below) detours this module's CreateDXGIFactory* exports.
+        // run_tests.ps1 removes any stale copy, so this resolves to SysWOW64. The
+        // proxy's init detours this module's CreateDXGIFactory* exports.
         let h_dxgi = ll("dxgi.dll");
         println!("LoadLibrary(dxgi.dll real) = {h_dxgi:?} err={}", GetLastError());
         if h_dxgi.is_null() {
@@ -291,12 +287,10 @@ fn main() {
         }
 
         // --- Depth-stencil texture, so the proxy's depth tracking runs offline ---
-        // ID3D11Device::CreateTexture2D is vtable slot 5. The proxy hooks it and
-        // rewrites BIND_DEPTH_STENCIL creation descriptors to typeless + shader
-        // resource (reshade_depth.rs); on the next Present the tracker scores the
-        // depth-stencils and publishes the selected one's SRV. DXGI_FORMAT 45 is
-        // the typed D24_UNORM_S8_UINT, whose compatible *view* format is
-        // R24_UNORM_X8_TYPELESS (46) — the format that was missing until Priority 3.
+        // ID3D11Device::CreateTexture2D is vtable slot 5; the proxy rewrites
+        // BIND_DEPTH_STENCIL creation descriptors to typeless + shader resource
+        // (reshade_depth.rs). DXGI_FORMAT 45 is typed D24_UNORM_S8_UINT, whose
+        // compatible *view* format is R24_UNORM_X8_TYPELESS (46).
         let dvt: *mut *mut c_void = *device.cast::<*mut *mut c_void>();
         let p_create_tex: CreateTex2DV = std::mem::transmute_copy(&(*dvt.add(5)));
         let make_depth = |w: u32, h: u32| -> (*mut c_void, i32) {
@@ -337,9 +331,7 @@ fn main() {
         }
 
         // --- Depth of the wrong size: exercises the tracker's aspect-ratio filter ---
-        // The tracker selects by workload and filters candidates against the back
-        // buffer's aspect ratio; an off-size texture must not displace the
-        // back-buffer-sized one.
+        // An off-size texture must not displace the back-buffer-sized one.
         let (depth_bad, hr_depth2) = make_depth(320, 240);
         println!("CreateTexture2D(D24S8 320x240) hr={hr_depth2:#x} tex={depth_bad:?}");
         if hr == 0 && !sc2.is_null() {

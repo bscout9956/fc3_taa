@@ -1,9 +1,8 @@
 //category FC3-TAA
-// Round 13: full disassembly of FUN_115be8b0 (file rva 0x15be8b0, the per-frame post
-// draw). The shipped override nops the `jne +0x64` at 0x115be9a3, but in-game A/B shots
-// showed no pixel change, so the branch is not the only thing that decides whether the
-// FXAA composite reaches the back buffer. This lists every branch in the function and
-// every read of the post-state bytes 0x1f/0x20, so the real consumer can be pinned.
+// Round 13: full disassembly of FUN_115be8b0 (per-frame post draw, rva 0x15be8b0).
+// The shipped override nops the `jne +0x64` at 0x115be9a3 but A/B shots showed no
+// pixel change, so that branch is not the only FXAA gate. Lists every branch and
+// every read of post-state bytes 0x1f/0x20 to pin the real consumer.
 //
 //   analyzeHeadless /c/vibedev/ghidra_fc3 fc3 -process FC3_d3d11.dll -noanalysis \
 //     -scriptPath /c/vibedev/fc3_taa/tools -postScript ghidra_fxaa13.java -max-cpu 6

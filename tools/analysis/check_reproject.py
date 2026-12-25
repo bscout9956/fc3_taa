@@ -1,37 +1,25 @@
 """Check the shader's reprojection round-trip before it ships.
 
-The invariant is strong and cheap: with the previous frame's matrices equal to the
-current frame's, reprojecting a pixel must land back on *exactly* that pixel. Any error
-in the depth->w recovery, in the view reconstruction, or in a transpose shows up here as
-an offset.
+The invariant: with the previous frame's matrices equal to the current frame's,
+reprojecting a pixel must land back on *exactly* that pixel. Any error in the
+depth->w recovery, view reconstruction, or a transpose shows up as an offset.
+The old shader's formulation (float4(ndc, depth, 1) through inv(VP)) is
+reproduced too, so the size of the old error is measured, not asserted.
 
-The old shader pushed float4(ndcX, ndcY, depth, 1.0) through inv(VP) with w fixed at 1.
-This script reproduces that formulation too, so the size of the old error is measured
-rather than asserted — it should be large, and it should move with depth.
+WHAT THIS SCRIPT IS NOT — read before trusting a PASS. It is a mathematical
+unit test, not a verification of the game's camera:
 
-WHAT THIS SCRIPT IS NOT — read before trusting a PASS
------------------------------------------------------
-It is a **mathematical unit test**, not a verification of the game's camera. Three limits:
+1. Partly self-consistent: reconstruction and projection share decoded
+   assumptions, so a convention error in both can cancel. The `VP == P @ V`
+   check validates internal consistency only; correspondence with the renderer
+   needs the in-game camera provenance lines (`cb_note_bind` / `res_bound_*`).
+2. The sky rotation test proves sensitivity, not correctness of the engine's
+   rotation convention.
+3. Jitter conventions are untested: nothing calls reproject_sky with nonzero
+   jx/jy, so the "accounted for exactly once" property is not covered.
 
-1. **It is partly self-consistent, not independent.** Reconstruction and projection share
-   the same decoded assumptions, so a convention error present in both can cancel. The
-   `VP == P @ V` check helps, but it validates internal consistency rather than
-   correspondence with the renderer. A PASS here does not establish that these matrices
-   are the ones the engine rendered with — that needs the in-game camera provenance lines
-   (the `cb_note_bind` / `res_bound_*` log lines), which compare the decoded camera against
-   the constant buffer the production shader actually reads.
-
-2. **The sky rotation test proves sensitivity, not correctness.** It rotates a synthetic
-   matrix and checks the screen position moves. It does not establish that the direction
-   transform matches the engine's rotation convention or its temporal camera matrices.
-
-3. **Jitter conventions are untested.** `reproject_sky` accepts jx/jy but nothing here
-   calls it with nonzero values. The production shader runs jittered projections, so the
-   "accounted for exactly once" property is not covered — a fix for translation-induced
-   sky smear could still introduce jitter-dependent ghosting.
-
-A further trap this script once fell into: it prints PASS with every figure at 0.000e+00
-when no payload was examined at all. It now counts what it tested and fails on zero.
+A vacuous pass (every figure 0.000e+00 with no payload examined) is counted and
+fails on zero.
 
 Usage: python tools/analysis/check_reproject.py LOG 0xADDR [--m11-sign -1] [--limit N]
 """
@@ -67,14 +55,11 @@ def reproject(uv, depth, inv_v, vp, m00, m11, m22, m23):
 def reproject_sky(uv, inv_v, vp, m00, m11, jx=0.0, jy=0.0):
     """Mirror of ReprojectSky(): a sky pixel is a DIRECTION, not a position.
 
-    The difference that matters is the w component. A position carries w=1, so every
-    translation in the matrix applies to it. A direction carries w=0, so the translation
-    column contributes nothing and only rotation survives -- which is what an infinitely
-    distant ray should do when the camera moves.
-
-    Direction construction: a direction is scale-invariant, so pick w=1 and z=-1. For
-    depth==1 that is exactly proportional to the far-plane ray ReconstructView would
-    produce, so the two paths agree on direction.
+    The difference that matters is w: a position carries w=1 so translations apply;
+    a direction carries w=0 so only rotation survives -- what an infinitely distant
+    ray does when the camera moves. Direction construction is scale-invariant: pick
+    w=1, z=-1; for depth==1 that is proportional to the far-plane ray, so the two
+    paths agree on direction.
     """
     ndc_x = uv[0] * 2.0 - 1.0 - jx
     ndc_y = 1.0 - uv[1] * 2.0 - jy
@@ -134,10 +119,9 @@ def main():
             skipped += 1
             continue
         tested += 1
-        # Per-payload maxima, separate from the globals below. The globals are the right
-        # thing to decide PASS/FAIL on, but printing them per payload reports a cumulative
-        # worst across every payload examined so far, which reads as if payload 3 were
-        # worse than it is. Both are kept: local for diagnosis, global for the verdict.
+        # Per-payload maxima kept separate from the globals: the globals decide
+        # PASS/FAIL, per-payload figures are for diagnosis (a cumulative worst read
+        # per payload looks like that payload is worse than it is).
         loc_rt = loc_half = loc_near = 0.0
         loc_sky_rt = loc_sky_shift = loc_sky_rot = loc_pos_shift = 0.0
         f = struct.unpack_from("<" + "f" * nf, sig, 0)
@@ -176,36 +160,29 @@ def main():
         loc_half = max(loc_half, e)
         worst_half = max(worst_half, e)
 
-        # Half 3: the near plane. This is the only check that can settle the depth
-        # convention, because it anchors on a value derived from P's own structure
-        # rather than on a conversion this script also chose. zn = -m23/m22 is where
-        # depth=0 must land. A 2d-1 conversion puts it at -m23/(m22-1), which is
-        # *not* zn -- it lands in front of the near plane, i.e. at geometry that
-        # cannot exist. Both conventions agree at depth=1, so the far plane cannot
-        # distinguish them; the near plane can.
+        # Half 3: the near plane. The only check that can settle the depth convention,
+        # because it anchors on a value derived from P's own structure: zn = -m23/m22
+        # is where depth=0 must land. A 2d-1 conversion lands in front of the near
+        # plane -- geometry that cannot exist. Both conventions agree at depth=1, so
+        # only the near plane distinguishes them.
         zn = -m23 / m22
         e = abs(reconstruct_view((0.5, 0.5), 0.0, m00, m11, m22, m23)[2] - zn)
         loc_near = max(loc_near, e)
         worst_near = max(worst_near, e)
-        # ... and the near plane itself has to be a plausible camera near distance.
-        # This is a PLAUSIBILITY heuristic, not proof: it can only say the decoded
-        # projection parameters look camera-like. It cannot establish that they belong to
-        # the game camera rather than to some other buffer that happens to decode.
+        # PLAUSIBILITY heuristic, not proof: the decoded parameters can only be shown
+        # to look camera-like, not to belong to the game camera.
         if not (0.001 < abs(zn) < 10.0):
             print(f"  WARNING: implied near plane {zn:.6f} is not a plausible camera distance")
         worst_near = max(worst_near, 0.0 if 0.001 < abs(zn) < 10.0 else 1.0)
 
         # --- Sky reprojection ---------------------------------------------------
-        # "It compiles" is not a sky test. Three properties are, and the middle one is
-        # the entire reason this path exists.
-        #
+        # Three properties; the middle one is the entire reason this path exists:
         # 1. prev == cur: a sky ray must come back to its own uv.
-        # 2. TRANSLATION INVARIANCE. Move the camera, keep its rotation: sky uv must not
-        #    move at all. This is what feeding depth==1 through the position path got
-        #    wrong -- it put the point on the far plane (~7692 units out here) and then
-        #    dragged it across the screen, which is the canopy-against-sky smear.
-        # 3. ROTATION SENSITIVITY. Sky must move when the camera turns. If it did not, it
-        #    would be pinned to the screen and would not be reprojection at all.
+        # 2. TRANSLATION INVARIANCE: move the camera, keep rotation -- sky uv must not
+        #    move. Feeding depth==1 through the position path got this wrong (point on
+        #    the far plane, dragged across the screen: the canopy-against-sky smear).
+        # 3. ROTATION SENSITIVITY: sky must move when the camera turns, else it is
+        #    pinned to the screen and not reprojection at all.
         delta = (37.0, -11.0, 5.0)
         vp_shift = shifted_vp(P, V, R, delta)
         a = np.deg2rad(1.0)
@@ -263,11 +240,9 @@ def main():
         print(f"  OLD (w=1, raw depth as clip.z) lands at uv=({old_uv[0]:.4f},{old_uv[1]:.4f})"
               f" instead of (0.4000,0.6000)")
 
-    # A vacuous pass is worse than a failure. Every accumulator above starts at 0.0, so
-    # a run that examined no payload reports "stable to 0.000e+00" for a test that never
-    # ran. That happened: the payloads for 0x2f0af4c0 are 608 bytes and the decoder needs
-    # POS_IDX+4 = 156 floats = 624, so all of them were skipped and the tool still said
-    # PASS. Count what was actually tested and refuse to pass on nothing.
+    # A vacuous pass is worse than a failure: every accumulator starts at 0.0, so a
+    # run that examined no payload (e.g. all payloads too short for the decoder) would
+    # report "stable to 0.000e+00". Count what was tested and refuse to pass on nothing.
     if tested == 0:
         print(f"FAIL: no payload was tested — {available} found for {res}, "
               f"{skipped} skipped as too short (need > {POS_IDX + 3} floats = "

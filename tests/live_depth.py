@@ -2,43 +2,26 @@
 """Live-game depth/buffer regression tests for the FC3 TAA proxy.
 
 Launches Far Cry 3 once through the proxy, walks it into the world, and pins the
-depth-buffer surfaces the mod actually exposes right now. Every assertion is a
-regression tripwire: if a refactor changes what these surfaces show, this exits
-non-zero.
+depth-buffer surfaces the mod exposes. Every assertion is a regression tripwire.
 
-Areas (each independently selectable with --areas):
+Areas (selectable with --areas):
+  state      out-of-process memory read and the proxy's in-process publish agree;
+             game reached in-game.
+  cfg        shared settings section round-trips (SHOWDEPTH write/read-back,
+             FLAGS_A resolve-enable bit).
+  resolve    proxy logs `resolve #N ... depth=true` — usable depth found, resolve
+             running against it.
+  depthgate  content gate live: cleared attachments rejected and a depth capture
+             established.
+  showdepth  each SHOWDEPTH mode renders its characteristic non-degenerate output
+             (window capture, structural analysis).
 
-  state      the out-of-process memory read and the proxy's in-process publish agree
-             on the game state, and the game reached in-game. Mirrors the Rust tests
-             in taaproxy/tests/state_logic.rs against a real process.
-  cfg        the shared settings section round-trips: SHOWDEPTH writes and reads back,
-             FLAGS_A carries the resolve-enable bit. This is the ABI the Rust tests in
-             taaproxy/tests/contracts.rs pin statically.
-  resolve    with resolve armed, the proxy logs `resolve #N ... depth=true` — a usable
-             depth buffer was found and the resolve is running against it.
-  depthgate  the content gate is live: cleared attachments are rejected
-             (`[dgate] skip capture ... good=Some(false)`) and a depth capture is
-             established (`[capture] ... depth capture ready`). Pins the session-49 fix.
-  showdepth  each SHOWDEPTH mode renders its characteristic, non-degenerate output on
-             screen (captured from the game window and analysed structurally). Pins the
-             current working modes and documents the known caveats (mode 3 bypasses TAA,
-             mode 4 is dark at this view).
+Ground truth for showdepth comes from tools/taa_resolve.hlsl: mode 0/3 scene-like,
+modes 1/4 achromatic grayscale (mode 4 solid blue only if no depth), mode 2 green/magenta
+mask, mode 5 multi-reason map (camera-dependent mix, pinned structurally; exact
+histogram recorded to baseline.json).
 
-Ground truth for the showdepth assertions comes from tools/taa_resolve.hlsl:
-  mode 0  off            -> the real scene (complex, many colours)
-  mode 1  depth gray     -> achromatic grayscale (near dark, far white)
-  mode 2  validity mask  -> green where depth holds geometry, magenta where it reads far
-  mode 3  history pulse  -> scene-like between pulses; bypasses reprojection/TAA
-  mode 4  linearised     -> achromatic grayscale; solid blue (0,0,255) only if no depth
-  mode 5  reason map     -> per-rejection reason colours. The MIX varies run to run with
-                            the previous camera (documented intermittent acquisition):
-                            one run showed green R_ACCEPT 39%, another cyan R_PREVSKY
-                            40% with green 0. So mode 5 is pinned structurally — a
-                            multi-reason map, not flat or the solid-blue fallback — and
-                            the exact histogram is recorded to baseline.json.
-
-Exit code: 0 iff every selected area passes. Non-zero on any failure or on an
-environment problem (game will not launch).
+Exit code: 0 iff every selected area passes; non-zero on failure or environment problem.
 
 Usage:
   ./harness/.venv/Scripts/python.exe tests/live_depth.py                 # all areas
@@ -64,12 +47,11 @@ ALL_AREAS = ["state", "cfg", "resolve", "depthgate", "showdepth"]
 # Areas that need the resolve armed and depth machinery running.
 DEPTH_AREAS = {"resolve", "depthgate", "showdepth"}
 
-# SHOWDEPTH structural expectations. Thresholds are deliberately loose so they hold
-# across views (how much sky is on screen) and the window border; the point is to catch
-# a mode collapsing to a flat colour or showing the wrong characteristic, not to match
-# one capture exactly.
-# The nine reprojection-reason colours from ReasonColor() in tools/taa_resolve.hlsl.
-# Byte-exact primaries (R_SKYHIT is 0.4 green so 8-bit rounds to exactly 102).
+# SHOWDEPTH structural expectations. Thresholds deliberately loose so they hold across
+# views and the window border; the point is catching a mode collapsing to a flat colour
+# or the wrong characteristic, not matching one capture exactly.
+# The nine reprojection-reason colours from ReasonColor() in tools/taa_resolve.hlsl
+# (byte-exact primaries; R_SKYHIT is 0.4 green so 8-bit rounds to exactly 102).
 REASON_COLORS = [
     (0, 255, 0),      # R_ACCEPT  green   = accepted geometry
     (0, 0, 0),        # R_SKY     black   = sky with nothing to reproject the direction with
@@ -167,11 +149,9 @@ def wait_log(timeout=60):
 def wait_menu_ready(pid, timeout=90):
     """Wait until the state readout leaves `unknown`.
 
-    The engine registers the state name objects lazily, once the menu is live, so
-    `state=unknown` means navigation cannot land yet — an injected Enter before this
-    is a silent no-op (this is exactly why a cold launch that navigates immediately
-    stays at the menu while a launch that waits ~35 s reaches the world). Polling the
-    readout is the settle signal; a fixed sleep is not.
+    The engine registers the state name objects lazily once the menu is live; an
+    injected Enter before that is a silent no-op. Polling the readout is the settle
+    signal; a fixed sleep is not.
     """
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -186,9 +166,8 @@ def enter_world(pid, attempts=2):
     """Navigate to in-game via the harness; True on success.
 
     Waits for the menu to be live first, then uses the harness `enter` (focus +
-    Enter x2 + state poll). Retries once if the first attempt did not land, since the
-    menu is documented as flaky. Enter activates the highlighted CONTINUE item (an
-    existing save); it never starts NEW GAME.
+    Enter x2 + state poll), retrying once since the menu is flaky. Enter activates
+    the highlighted CONTINUE item; it never starts NEW GAME.
     """
     if not wait_menu_ready(pid):
         log("menu never became ready (state stayed unknown) — not navigating")
@@ -239,9 +218,10 @@ def tail_log(n=4000):
 
 
 def wait_for_log(pattern, timeout=45, interval=3):
-    """Poll the log tail until `pattern` (a regex) matches. Returns the matched text
-    or None on timeout. The depth latch and the resolve/readback lines need a few
-    seconds of rendering to appear, so these areas poll rather than grep once."""
+    """Poll the log tail until `pattern` (regex) matches; None on timeout.
+
+    The depth latch and resolve/readback lines need a few seconds of rendering, so
+    these areas poll rather than grep once."""
     deadline = time.time() + timeout
     rx = re.compile(pattern)
     while time.time() < deadline:

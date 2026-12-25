@@ -1,16 +1,16 @@
 """Verify the jitter sign conventions the TAA proxy relies on.
 
-Three separate places have to agree, and getting the sign wrong in any one of them
-produces smear instead of supersampling:
+Three places have to agree, and a wrong sign in any one produces smear instead of
+supersampling:
 
   1. `camera::patch_jitter` adds an offset to the game's stored `P * R` buffer.
   2. `camera::build_vp` bakes the offset into vp_prev, via P[0][2] = -jx.
   3. `ReconstructView` in taa_resolve.hlsl removes it: xView = (ndcX - jxNdc)*w/m00.
 
-The buffer patch is the awkward one. Its row 3 head is -R_row2, so adding `A * R_row2`
-to row 0 moves clip.x by A * (R_row2 . (world - pos)) = A * z_view = -A * w, which moves
-ndc.x by -A. The shader inverts +jx, so A must be -jx. This script measures both signs
-rather than asserting either, because the derivation is easy to get backwards.
+The buffer patch is the awkward one: its row 3 head is -R_row2, so adding
+`A * R_row2` to row 0 moves ndc.x by -A; the shader inverts +jx, so A must be -jx.
+This script measures both signs rather than asserting either, because the
+derivation is easy to get backwards.
 
 Run:  harness/.venv/Scripts/python.exe tools/probes/jitter_check.py
 """
@@ -21,9 +21,8 @@ import numpy as np
 
 def main() -> int:
     rng = np.random.default_rng(7)
-    # An arbitrary rotation and a camera near FC3's in-world position. The algebra is
-    # rotation-independent, so a random orthonormal frame is as good as the real one
-    # and avoids depending on a log capture.
+    # Arbitrary rotation + a camera near FC3's in-world position; the algebra is
+    # rotation-independent, so a random orthonormal frame avoids depending on a log.
     Q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
     if np.linalg.det(Q) < 0:
         Q[:, -1] *= -1

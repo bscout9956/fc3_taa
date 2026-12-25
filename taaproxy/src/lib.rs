@@ -1,37 +1,25 @@
-//! FC3 TAA proxy: D3D11 + DXGI interception layer.
+//! FC3 TAA proxy: D3D11 + DXGI interception layer, shipped as a single DLL
+//! (`d3d11.dll`). Modules: `proxy` (DLL resolution + exports), `dxgi_patch`
+//! (in-process detour of the real dxgi.dll's `CreateDXGIFactory*` exports),
+//! `hooks` (vtable hook installation + `ORIG_*` statics), `thunks` (the hooked
+//! methods), `logger` (leveled log facade + async file backend); this file
+//! holds the shared device/context pointers and constant-buffer bind tracking.
 //!
-//! The crate ships as a single DLL (`d3d11.dll`) and splits into six
-//! modules:
-//!
-//! - `proxy`      — native DLL resolution and the `#[no_mangle]` exports;
-//! - `dxgi_patch` — in-process detour of the real `dxgi.dll`'s
-//!   `CreateDXGIFactory*` exports, the single-DLL replacement
-//!   for the old two-image deployment;
-//! - `hooks`      — vtable hook installation and the `ORIG_*` statics;
-//! - `thunks`     — the hooked methods themselves and their per-hook state;
-//! - this file    — the shared device/context pointers and the constant-buffer
-//!   bind tracking the camera decode reads; `logger` carries the
-//!   leveled log facade and its async file backend;
-//!
-//! Stage history: pure forwarding first (stage 1), in-place vtable hooks for
-//! discovery logging (stage 2a), and the temporal resolve in `taa` (stage 3b),
-//! gated on `FC3_TAA=1` and driven from `thunk_present`. FC3 creates its device
-//! through D3D11CreateDevice/D3D11CreateDeviceAndSwapChain but builds its
-//! render swapchain through the DXGI factory's `CreateSwapChain` slot 10 —
-//! reached via the `dxgi_patch` detour — and both paths funnel into
-//! `thunk_present`. Slot numbers verified from the local Windows SDK
-//! 10.0.26100.0 headers with tools/vtslot.py. Note: `ID3D11DeviceContext` has NO
-//! `OMSetDepthStencilView` — the DSV arrives via `OMSetRenderTargets` (slot 33).
+//! The temporal resolve lives in `taa` (gated on `FC3_TAA=1`), driven from
+//! `thunk_present`. FC3 creates its device via D3D11CreateDevice* but builds
+//! its render swapchain through the DXGI factory's `CreateSwapChain` slot 10
+//! (reached via the `dxgi_patch` detour); both paths funnel into
+//! `thunk_present`. Slots verified from SDK 10.0.26100.0 headers with
+//! tools/vtslot.py. Note: `ID3D11DeviceContext` has NO `OMSetDepthStencilView`
+//! — the DSV arrives via `OMSetRenderTargets` (slot 33).
 
 use std::ffi::{c_void, CStr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
-// taa/camera/cfg/gamestate are pub so the integration tests under tests/ can reach
-// their pure logic (state classification, depth-gate verdict, jitter pattern, shared
-// section ABI). gamepatch stays private; nothing outside the crate drives it. hud is
-// pub(crate) because the key-poll thread drives it (F10 toggle, test hook).
+// taa/camera/cfg/gamestate are pub so the tests/ integration tests can reach
+// their pure logic. hud is pub(crate) because the key-poll thread drives it.
 pub mod taa;
 pub mod camera;
 pub mod cfg;
@@ -69,12 +57,10 @@ extern "system" {
     ) -> usize;
 }
 
-// winnt.h: PartitionId exists only on _WIN64; on 32-bit Windows the struct is
-// 28 bytes with RegionSize@12, State@16, Protect@20, Type@24. Declaring the
-// field unconditionally shifted every later field by 4 bytes on i686, so
-// `state` read Protect and `protect` read Type — the guard rejected every
-// mapped region (state=0x4, protect=0x20000 in the run-2 VAD lines are the
-// real PAGE_READWRITE and MEM_PRIVATE read through the shifted layout).
+// winnt.h: PartitionId exists only on _WIN64; on 32-bit the struct is 28 bytes
+// (RegionSize@12, State@16, Protect@20, Type@24). Declaring the field
+// unconditionally shifted every later field by 4 bytes on i686 and broke the
+// VirtualQuery guard.
 #[repr(C)]
 struct MEMORY_BASIC_INFORMATION {
     base_address: usize,
@@ -89,9 +75,8 @@ struct MEMORY_BASIC_INFORMATION {
     type_: u32,
 }
 
-// Offsets counted from winnt.h (MEMORY_BASIC_INFORMATION, um/winnt.h:14870):
-// PartitionId is _WIN64-only, so the shipping i686 layout is 28 bytes with
-// RegionSize@12, State@16, Protect@20, Type@24.
+// Offsets counted from winnt.h (MEMORY_BASIC_INFORMATION, um/winnt.h:14870);
+// see the note above on the _WIN64-only PartitionId.
 const _: () = {
     if cfg!(target_pointer_width = "32") {
         assert!(std::mem::size_of::<MEMORY_BASIC_INFORMATION>() == 28);
@@ -115,11 +100,10 @@ const PAGE_READABLE_MASK: u32 = 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_GUARD: u32 = 0x100;
 
-// VirtualQuery measurement counters for docs/UNMAP_VQ_OPT.md §5: every
-// `VirtualQuery` invocation `region_readable` consumes. A relaxed atomic is
-// nanoseconds against a VirtualQuery's microseconds, so counting cannot
-// measurably distort what it measures. `describe_unreadable` is not counted:
-// it is diagnostics-only and rate-limited to the first eight failures.
+// VirtualQuery measurement counters for docs/UNMAP_VQ_OPT.md §5. A relaxed
+// atomic is nanoseconds against a VirtualQuery's microseconds, so counting
+// cannot measurably distort what it measures. `describe_unreadable` is not
+// counted: diagnostics-only, rate-limited to the first eight failures.
 static VQ_CALLS: AtomicU64 = AtomicU64::new(0);
 
 #[must_use]
@@ -129,24 +113,19 @@ pub(crate) fn vq_calls() -> u64 {
 
 /// True when every page of [ptr, ptr+len) is committed and readable.
 ///
-/// A mapped pointer can outlive its backing: `res_byte_width` caches `ByteWidth` per
-/// resource address and the cache is never invalidated, so when the streaming system
-/// frees a buffer and a new resource lands on the same address, the cached width can
-/// exceed the real mapping. The `len >= MIN_LEN` guard then passes on the stale width
-/// and the 156-float camera read walks off the end — `0xc0000005` at ptr+0x200, first
-/// 512 bytes committed (dump `farcry3_d3d11.exe.13164.dmp`, cached width 6276). The
-/// check is page-granular, which is exactly the granularity faults happen at, and it
-/// costs one `VirtualQuery` per region before any read touches it.
+/// A mapped pointer can outlive its backing: `res_byte_width` caches
+/// `ByteWidth` per resource address and never invalidates it, so a stale
+/// cached width can pass the `len >= MIN_LEN` guard and send the camera read
+/// off the end of the mapping (0xc0000005 crash class). Page-granular checks
+/// cost one `VirtualQuery` per region before any read touches it.
 #[allow(clippy::cast_possible_truncation)]  // compile-time constant well below u32::MAX
 pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     if ptr == 0 || len == 0 {
         return false;
     }
-    // checked_add, not wrapping_add: on i686 `ptr + len` can overflow (a high
-    // mapping plus a large cached width), and the wrapped `end < ptr` made the
-    // loop body never run — returning `true` for a range that was never
-    // verified at all. Overflow means the range is not representable, so the
-    // honest answer is "not readable".
+    // checked_add, not wrapping_add: on i686 `ptr + len` can overflow, and a
+    // wrapped `end < ptr` made the loop never run — returning `true` for a
+    // range that was never verified. Overflow means "not readable".
     let Some(end) = ptr.checked_add(len) else {
         return false;
     };
@@ -178,16 +157,14 @@ pub(crate) unsafe fn region_readable(ptr: usize, len: usize) -> bool {
     true
 }
 
-/// Diagnostic companion to `region_readable`: describe the first region in
-/// [ptr, ptr+len) that fails the check (VAD state/protect/size *at the failure
-/// moment*, not after the fact). Callers rate-limit it — it allocates.
-/// Stage 2 removed its only caller (the synchronous readback); kept for the
-/// stage-6 ValidationManager, which guards staging-ring reads with it.
+/// Diagnostic companion to `region_readable`: describe the first failing
+/// region in [ptr, ptr+len) (VAD state/protect/size at the failure moment).
+/// Callers rate-limit it — it allocates. Kept for the stage-6 ValidationManager.
 #[allow(dead_code)]  // stage 2: caller removed; kept for stage-6 validation per spec §2.4
 pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
     let mut mbi = std::mem::zeroed::<MEMORY_BASIC_INFORMATION>();
     // Same overflow guard as `region_readable`: a wrapped end would report
-    // "all-readable" for a range that was never queried.
+    // "all-readable" for a range never queried.
     let Some(end) = ptr.checked_add(len) else {
         return format!("overflow ptr={:x} len={:#x}", ptr, len);
     };
@@ -279,29 +256,23 @@ fn our_module_dir() -> PathBuf {
     dir
 }
 
-// Hard cap on diagnostic lines. Per-category budgets were not enough: Map and
-// constant-buffer calls outnumber frames by orders of magnitude, so a 60 s run
-// produced a 45 MB log whose useful tail was past the budget window. Resolve
-// lines always pass so a run can still be counted after the cap is hit.
-// The budget itself lives in the shared cfg (runtime-settable from the HUD);
-// the line count lives in logger.rs because the logger is the only writer.
+// Hard cap on diagnostic lines: per-category budgets were not enough — Map and
+// constant-buffer calls outnumber frames by orders of magnitude. Resolve lines
+// always pass so a run can still be counted after the cap is hit. Budget lives
+// in the shared cfg (HUD-settable); the line count lives in logger.rs.
 
 pub(crate) fn init(first_call: &str) {
     INIT.call_once(|| {
-        // The logger must be registered before anything can log: from here on
-        // every module uses the log crate's macros (see logger.rs).
+        // The logger must be registered before anything can log (logger.rs).
         logger::init();
-        // Crash hunt (2026-12-14): WER-independent full dumps on the first
-        // hardware-class exception, gated on FC3_TAA_DUMP=1 (crashdump.rs).
+        // WER-independent full dumps on the first hardware-class exception,
+        // gated on FC3_TAA_DUMP=1 (crashdump.rs).
         if crate::cfg::dump() {
             let dump_dir = std::path::Path::new(logger::LOG_PATH).with_file_name("crashdumps");
             crashdump::install(dump_dir);
         }
-        // Panic evidence: the abort class documented at RES_MAP_CAP (rust_oom /
-        // int 29h, ~3.5 min into a session) dies with its message on stderr,
-        // which a GUI process does not have. Route panics through the logger so
-        // a future abort is attributable to file:line in proxy.log, and through
-        // the crash trace when FC3_TAA_CRASHLOG is armed.
+        // Panic evidence: GUI processes have no stderr, so route panics through
+        // the logger (file:line in proxy.log) and the crash trace when armed.
         std::panic::set_hook(Box::new(|info| {
             let payload = info
                 .payload()
@@ -325,21 +296,20 @@ pub(crate) fn init(first_call: &str) {
         );
         // Detour the real dxgi.dll's CreateDXGIFactory* exports before the
         // first forward to the real d3d11.dll, so the factory hook installs
-        // for every caller in the process (see dxgi_patch).
+        // for every caller in the process (dxgi_patch).
         unsafe { dxgi_patch::patch_dxgi_exports() };
         // Settings come from the shared cfg section, which seeds itself from the
-        // FC3_TAA_* environment on first touch (same variables, same defaults as
-        // before). The budget atomics below are remaining-count counters; they seed
-        // from the cfg values and re-arm when the HUD bumps the budget generation.
+        // FC3_TAA_* environment on first touch. Budget atomics are
+        // remaining-count counters; they re-arm when the HUD bumps the budget
+        // generation.
         cfg::ensure_initialised();
-        // Apply the default overrides before the first game frame. Later
-        // changes from the HUD or shared config are synchronized in Present.
+        // Default overrides before the first game frame; later HUD/shared-config
+        // changes are synchronized in Present.
         unsafe {
             gamepatch::sync_fxaa();
             gamepatch::apply_post_fx_defaults();
         }
-        // F10 (HUD) and F9 (resolve pause) key polling, and the HUDTEST open-at-load
-        // hook, live in hud.rs.
+        // F10 (HUD) and F9 (resolve pause) key polling live in hud.rs.
         hud::spawn_key_thread();
     });
 }
@@ -354,17 +324,12 @@ pub(crate) static CTX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 pub(crate) static LAST_DSV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-/// Cap for every diagnostic map keyed by resource pointer. FC3 streams thousands
-/// of distinct resource pointers per minute (streaming churn), and pointer-keyed
-/// maps grow without bound; on 32-bit the growth hits the address-space ceiling
-/// and the failed allocation aborts the process: `0xc0000409` /
-/// `FAST_FAIL_FATAL_APP_EXIT`, WER bucket
-/// `FAIL_FAST_FATAL_APP_EXIT_c0000409_d3d11.dll!std::alloc::rust_oom`, stack
-/// through `hashbrown::RawTable::reserve_rehash` from the Unmap thunk path —
-/// ~3.5 min into a world session. Every pointer-keyed map is cap-and-cleared at
-/// this size (worst case ~12 maps × ~300 KB ≈ 3–4 MB). Dropping old entries only
-/// costs a repeated "first time" log line or a re-counted budget, never
-/// correctness.
+/// Cap for every diagnostic map keyed by resource pointer. FC3 streams
+/// thousands of distinct resource pointers per minute; on 32-bit unbounded
+/// growth hits the address-space ceiling and aborts the process (rust_oom /
+/// 0xc0000409). Every pointer-keyed map is cap-and-cleared at this size;
+/// dropping old entries only costs a repeated "first time" log line or a
+/// re-counted budget, never correctness.
 pub(crate) const RES_MAP_CAP: usize = 8192;
 
 /// Cap-and-clear a pointer-keyed map before mutating (see `RES_MAP_CAP`).
@@ -392,17 +357,15 @@ mod region_readable_tests {
 
     #[test]
     fn overflowing_range_is_rejected_not_passed() {
-        // The pre-fix `wrapping_add` made `end < ptr`, the loop never ran, and
-        // the guard returned `true` for a range it never verified. These tests
-        // run on the shipping i686 target (the crate does not compile for
-        // 64-bit hosts), where usize is 32-bit.
+        // The pre-fix `wrapping_add` made `end < ptr` and the guard returned
+        // `true` for a range it never verified. These run on the shipping i686
+        // target, where usize is 32-bit.
         assert!(!unsafe { region_readable(usize::MAX - 8, 16) });
-        // A u32 ByteWidth cache value against a high mapping pointer: the
-        // exact shape the stale-width crash class produced on i686.
+        // A u32 ByteWidth cache value against a high mapping pointer: the exact
+        // shape the stale-width crash class produced on i686.
         assert!(!unsafe { region_readable(0x4000_0000, usize::MAX) });
-        // 32-bit-only overflow: 0x8000_0000 + 0x8000_0000 = 2^32 wraps usize
-        // on i686 (checked_add -> None -> false) but is representable on
-        // 64-bit, so this case pins the rejection to the 32-bit path.
+        // 32-bit-only overflow: wraps usize on i686 (checked_add -> None ->
+        // false) but is representable on 64-bit.
         assert!(!unsafe { region_readable(0x8000_0000, 0x8000_0000) });
     }
 
@@ -492,10 +455,9 @@ mod cap_tests {
 }
 
 // Constant-buffer resources observed in PSSetConstantBuffers or
-// VSSetConstantBuffers. Verified via join_pscb_unmap.py: every pscb cb pointer
-// intersects a type=4 (WRITE_DISCARD) Map/Unmap res — these buffers are the
-// camera/matrix upload path. View/projection matrices are typically bound to
-// the VS (slot 7), so VS-bound CBs are tracked here too.
+// VSSetConstantBuffers (camera/matrix upload path; verified via
+// join_pscb_unmap.py — every pscb cb pointer intersects a type=4 Map/Unmap
+// res). View/projection matrices are typically VS-bound (slot 7).
 static CB_SEEN: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
 pub(crate) fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
     CB_SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
@@ -503,22 +465,20 @@ pub(crate) fn cb_seen() -> &'static Mutex<std::collections::HashSet<usize>> {
 
 /// Has this resource ever been bound to a shader stage we hook?
 ///
-/// The camera decode finds roughly twenty buffers per frame carrying camera-shaped data,
-/// and they are not all the same camera — probes, and more than one projection at the
-/// camera's own position. A resource that was bound at `VSSetConstantBuffers` or
-/// `PSSetConstantBuffers` is one the driver actually consumed for a draw, which separates
-/// the camera the game rendered with from ones it merely uploaded.
+/// The camera decode finds ~20 buffers per frame carrying camera-shaped data
+/// that are not all the same camera. A resource bound at
+/// `VSSetConstantBuffers`/`PSSetConstantBuffers` is one the driver actually
+/// consumed for a draw, separating the rendered camera from ones merely
+/// uploaded.
 #[must_use]
 pub fn res_bound_at_stage(res: usize) -> bool {
     cb_seen().lock().is_ok_and(|g| g.contains(&res))
 }
 
-// Frame each resource was last bound at a hooked shader stage. `CB_SEEN` answers "ever
-// bound", which every camera-shaped buffer stops answering no after its second upload —
-// useless for telling apart the cameras that are bound *this* frame from ones that were
-// bound once during scene init. Same reason `CB_SEEN` stays a set: it answers the
-// lifetime question ("was this buffer ever bound to a hooked stage at all"), which
-// the camera decode's provenance logging reports.
+// Frame each resource was last bound at a hooked shader stage. `CB_SEEN`
+// answers "ever bound" (the lifetime question, reported by provenance
+// logging); this answers "bound *this* frame", which the camera decode needs
+// to tell apart live cameras from scene-init binds.
 static CB_BIND_FRAME: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 fn cb_bind_frame() -> &'static Mutex<std::collections::HashMap<usize, u32>> {
     CB_BIND_FRAME.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
@@ -563,9 +523,7 @@ struct BufferDesc {
 type BufGetDescFn = unsafe extern "system" fn(*mut c_void, *mut BufferDesc);
 
 // um/d3d11.h:2464-2540 ID3D11BufferVtbl, counted from QueryInterface:
-// QI=0 AddRef=1 Release=2 GetDevice=3 GetPrivateData=4 SetPrivateData=5
-// SetPrivateDataInterface=6 GetType=7 SetEvictionPriority=8 GetEvictionPriority=9
-// GetDesc=10.
+// QI=0 … GetDesc=10.
 const OBJ_BUF_GET_DESC: usize = 10;
 
 #[allow(clippy::cast_possible_truncation)]  // elapsed milliseconds are bounded far below u64::MAX
@@ -575,8 +533,8 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Microsecond variant of `now_ms` for per-stage timing, where sub-millisecond
-/// resolution matters (a resolve is typically well under 1 ms).
+/// Microsecond variant of `now_ms` for per-stage timing (a resolve is
+/// typically well under 1 ms).
 #[allow(clippy::cast_possible_truncation)]  // elapsed microseconds are bounded far below u64::MAX
 pub(crate) fn now_us() -> u64 {
     std::time::SystemTime::now()
@@ -587,17 +545,16 @@ pub(crate) fn now_us() -> u64 {
 // ByteWidth per resource, so repeated dumps of the same buffer do not re-QI.
 static RES_SIZE: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 
-/// Exact readable byte count for a mapped D3D11 buffer. None when the resource is
-/// not a buffer (textures carry no `ByteWidth`) or the QI/GetDesc fails — callers
-/// must then skip the dump rather than guess a length.
+/// Exact readable byte count for a mapped D3D11 buffer. None when the resource
+/// is not a buffer or the QI/GetDesc fails — callers must then skip the dump
+/// rather than guess a length.
 pub(crate) unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
     if res.is_null() {
         return None;
     }
     let key = res as usize;
     // 0 is the cached "not a buffer" marker: the QueryInterface below is the
-    // expensive part, and a texture fails it every single time unless the
-    // failure is remembered.
+    // expensive part, and a texture fails it every time unless remembered.
     if let Some(w) = RES_SIZE.get().and_then(|m| m.lock().ok()).and_then(|m| m.get(&key).copied()) {
         return if w == 0 { None } else { Some(w) };
     }

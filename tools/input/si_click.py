@@ -4,12 +4,9 @@
 
 Why this exists: get_in_game.click() normalizes its ABSOLUTE|VIRTUALDESK mouse
 coordinates by the *window* size, which is only correct while the window covers
-the whole desktop. On a 2560x1440 desktop with a 1286x749 window at (0,0) it
-lands every click at roughly twice the intended offset. ui_click.py uses
-mouse_event for the button, which FC3 ignores outright (only SendInput reaches
-it). This module reuses get_in_game's focus/click/capture primitives but passes
-the virtual-desktop extent as the normalization basis, so screen coordinates
-mean screen coordinates.
+the whole desktop; ui_click.py uses mouse_event for the button, which FC3 ignores
+outright (only SendInput reaches it). This module passes the virtual-desktop
+extent as the normalization basis, so screen coordinates mean screen coordinates.
 
 The FC3 window sits at (0,0), so window pixels equal screen pixels here; if the
 window ever moves, add its origin to x/y before passing them in.

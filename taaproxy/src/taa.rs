@@ -1,24 +1,12 @@
-//! Stage 3b: the TAA resolve pass itself.
+//! The TAA resolve pass: offscreen resources + the per-frame resolve draw,
+//! driven from `thunk_present` after the game finishes the frame and before
+//! DXGI presents. Everything is gated on `FC3_TAA=1` (unset = pass-through).
 //!
-//! This module owns the offscreen resources and the per-frame resolve draw. It is
-//! driven from `thunk_present` in the parent module, i.e. after the game has
-//! finished drawing the frame and before the swapchain hands it to DXGI.
-//!
-//! Everything here is gated on `FC3_TAA=1` so the shipping configuration (variable
-//! unset) keeps the currently-working pass-through behaviour untouched.
-//!
-//! Design notes that are easy to get wrong:
-//!
-//! * The resolve cannot sample the back buffer and render into it in the same
-//!   draw — that is a simultaneous SRV/RTV hazard on one resource. So the pass
-//!   renders into one of two offscreen textures and copies the result into the
-//!   back buffer; the two textures ping-pong, each frame one is the render
-//!   target and the other is the history source.
-//! * Pipeline state is saved and restored around the draw. Leaving our shaders,
-//!   render targets or rasteriser bound would corrupt the next frame, and the
-//!   goal explicitly forbids broken rendering.
-//! * The shader bytecode is embedded at compile time (see the `include_bytes`!
-//!   below), so the game never loads `d3dcompiler_47.dll` at runtime.
+//! Key hazards: the resolve cannot sample the back buffer and render into it
+//! in one draw (simultaneous SRV/RTV), so it ping-pongs two offscreen textures
+//! and copies the result back; pipeline state is saved/restored around the
+//! draw or the next frame is corrupted; shader bytecode is embedded at build
+//! time (`include_bytes!`), so `d3dcompiler_47.dll` is never loaded at runtime.
 
 use std::ffi::c_void;
 use std::fmt::Write;
@@ -59,9 +47,9 @@ pub(crate) mod ui_boundary;
 type HRESULT = i32;
 
 // ---------------------------------------------------------------------------
-// Vtable slots. Every number below was read out of the local Windows SDK
-// (10.0.26100.0) with tools/vtslot.py, which parses the MIDL-generated
-// `typedef struct IXxxVtbl` blocks — the member order there IS the vtable order.
+// Vtable slots. Every number was read out of the local Windows SDK
+// (10.0.26100.0) with tools/vtslot.py — MIDL `typedef struct IXxxVtbl` member
+// order IS the vtable order.
 // ---------------------------------------------------------------------------
 
 // ID3D11Device (43 slots)
@@ -75,7 +63,6 @@ const DEV_CREATE_PS: usize = 15;
 const DEV_CREATE_RS: usize = 22;
 const DEV_CREATE_SAMPLER: usize = 23;
 /// Stage 6 (§1.8): EVENT-query creation for the async validation ring.
-/// Slot read out of ID3D11DeviceVtbl (SDK 10.0.26100.0, member order = vtable order).
 pub(crate) const DEV_CREATE_QUERY: usize = 24;
 pub(crate) const DEV_GET_IMMEDIATE_CONTEXT: usize = 40;
 
@@ -99,13 +86,11 @@ const CTX_RS_STATE: usize = 43;
 const CTX_RS_VIEWPORTS: usize = 44;
 const CTX_RS_SCISSORS: usize = 45;
 pub(crate) const CTX_COPY_RESOURCE: usize = 47;
-/// Stage 6 (§1.8): `ID3D11DeviceContext::GetData` — the EVENT-query poll used
-/// at Present-time ingestion (§6.1 G3: the query signals when all preceding
-/// commands on its context completed; it validates no content).
+/// Stage 6 (§1.8): `ID3D11DeviceContext::GetData` — EVENT-query poll at
+/// Present-time ingestion (§6.1 G3: signals completion, validates no content).
 pub(crate) const CTX_GET_DATA: usize = 29;
-/// `ID3D11DeviceContext::End` — what signals an EVENT query. Per the D3D11_QUERY
-/// docs, EVENT queries require only End (no Begin); GetData stays S_FALSE until the
-/// command stream reaches it (ReShade's wait_idle uses the same End-then-poll pattern).
+/// `ID3D11DeviceContext::End` — what signals an EVENT query: EVENT needs only
+/// End (no Begin); GetData stays S_FALSE until the stream reaches it.
 pub(crate) const CTX_END: usize = 28;
 const CTX_VS_GET_CB: usize = 72;
 const CTX_PS_GET_SRV: usize = 73;
@@ -123,15 +108,10 @@ const CTX_RS_GET_STATE: usize = 94;
 const CTX_RS_GET_VIEWPORTS: usize = 95;
 const CTX_RS_GET_SCISSORS: usize = 96;
 
-// Geometry / hull / domain shader stages. The resolve binds only VS and PS, so a
-// stage the game left bound would still run alongside ours and corrupt the
-// output. Save them, unbind them for the resolve, restore them after.
-//
-// Slots derived from ID3D11DeviceContextVtbl in the Windows SDK d3d11.h.
-// ID3D11DeviceContext is a standalone hierarchy (IUnknown + ID3D11DeviceChild +
-// its own methods, no ID3D10Device in the vtable), so slot = 7 + position.
-// Verified: every one of the 30+ anchors already in use above lands on the
-// method name the header gives for that index.
+// Geometry / hull / domain shader stages. The resolve binds only VS and PS, so
+// a stage the game left bound would still run alongside ours: save, unbind for
+// the resolve, restore after. ID3D11DeviceContext is a standalone vtable
+// hierarchy, so slot = 7 + position (verified against all 30+ anchors above).
 const CTX_GS_SHADER: usize = 23;
 const CTX_HS_SHADER: usize = 60;
 const CTX_DS_SHADER: usize = 64;
@@ -139,14 +119,12 @@ const CTX_GS_GET_SHADER: usize = 82;
 const CTX_HS_GET_SHADER: usize = 98;
 const CTX_DS_GET_SHADER: usize = 102;
 
-/// D3D11 allows eight simultaneous render targets, sixteen viewports and sixteen
-/// scissors. Saving fewer than the full count and restoring that smaller count
-/// silently clears the game's remaining bindings.
+/// D3D11 allows eight render targets, sixteen viewports and sixteen scissors;
+/// restoring a smaller count silently clears the game's remaining bindings.
 const RT_SLOTS: u32 = 8;
 const RS_SLOTS: u32 = 16;
 
-/// Constant-buffer slots per shader stage in D3D11. Asking a setter or getter
-/// for more than this runs off the end of the driver's per-stage array.
+/// Constant-buffer slots per shader stage; more runs off the driver's array.
 const CB_SLOTS: u32 = 14;
 
 // IDXGISwapChain (18 slots)
@@ -156,32 +134,26 @@ pub(crate) const SC_GET_BUFFER: usize = 9;
 // ID3D11Texture2D (11 slots)
 pub(crate) const TEX_GET_DESC: usize = 10;
 
-// ID3D11View (8 slots). ID3D11DepthStencilView inherits it, and GetResource is
-// how a clear target is traced back to the texture it belongs to.
+// ID3D11View (8 slots, inherited by ID3D11DepthStencilView); GetResource is how
+// a clear target is traced back to its texture.
 pub(crate) const DSV_GET_RESOURCE: usize = 7;
 
 pub(crate) const OBJ_ADDREF: usize = 1;
 pub(crate) const OBJ_RELEASE: usize = 2;
 
 // ---------------------------------------------------------------------------
-// DXGI_FORMAT / D3D11 constants. Every value below was read out of the local
-// Windows SDK (10.0.26100.0), not from memory: formats from shared/dxgiformat.h,
-// D3D11_BIND_FLAG / D3D11_RTV_DIMENSION / D3D11_USAGE from um/d3d11.h, and
-// D3D_SRV_DIMENSION / D3D_PRIMITIVE_TOPOLOGY from um/d3dcommon.h.
+// DXGI_FORMAT / D3D11 constants, all read from the local Windows SDK
+// (10.0.26100.0): shared/dxgiformat.h, um/d3d11.h, um/d3dcommon.h.
 //
-// Two traps worth remembering here, both of which cost a debugging cycle:
-//   * D3D11_BIND_* is NOT DXGI_USAGE_*. DXGI_USAGE_RENDER_TARGET_OUTPUT is 2,
-//     but D3D11_BIND_RENDER_TARGET is 0x20. Swapping them yields a texture that
-//     CreateRenderTargetView rejects with E_INVALIDARG.
-//   * D3D11_RTV_DIMENSION and D3D_SRV_DIMENSION are separate enums with
-//     different numbers. TEXTURE2D is 4 in the RTV enum and 4 in the SRV enum,
-//     but 1DARRAY is 3 in the SRV enum, so "3" silently means the wrong thing.
+// Two traps: D3D11_BIND_* is NOT DXGI_USAGE_* (BIND_RENDER_TARGET is 0x20,
+// DXGI_USAGE_RENDER_TARGET_OUTPUT is 2 — swapping them yields E_INVALIDARG
+// from CreateRenderTargetView); and D3D11_RTV_DIMENSION vs D3D_SRV_DIMENSION
+// are separate enums whose numbers disagree (1DARRAY is 3 in the SRV enum).
 // ---------------------------------------------------------------------------
 
 const FMT_UNKNOWN: u32 = 0;
-// The SRV-compatible view format for a typeless D24S8 resource. D24_UNORM_S8_UINT
-// itself is *not* a shader-resource format, so probing it never works; this is the
-// one that does when the game created the buffer typeless.
+// SRV-compatible view format for a typeless D24S8 resource: D24_UNORM_S8_UINT
+// itself is not a shader-resource format, so probing it never works.
 pub(crate) const FMT_R24_UNORM_X8_TYPELESS: u32 = 46;
 /// The typeless shape the game's depth-stencil textures are actually created in.
 pub(crate) const FMT_R24G8_TYPELESS: u32 = 44;
@@ -206,13 +178,10 @@ pub(crate) const SRV_DIM_TEXTURE2D: u32 = 4;
 const TOPOLOGY_TRIANGLELIST: u32 = 4;
 const CULL_NONE: u32 = 1;
 const FILL_SOLID: u32 = 3;
-// D3D11_FILTER is a bitfield combining a minification, magnification and mip filter, not
-// a simple NONE/POINT/LINEAR/ANISOTROPIC enumeration. The driver rejects any value with
-// bits outside 0xFFFFFE2A set, so the shorthand-looking 2 comes back E_INVALIDARG.
-// Decoded bits: mip=0x01, magnification=0x04, minification=0x10.
-//
-// Measured against this device rather than assumed: 0x00 and 0x01 are accepted, 0x02 and
-// 0x03 are rejected, 0x15 is accepted.
+// D3D11_FILTER is a bitfield (mip=0x01, magnification=0x04, minification=0x10),
+// not a simple enumeration; the driver rejects bits outside 0xFFFFFE2A, so the
+// shorthand-looking 2 comes back E_INVALIDARG. Measured on this device: 0x00/
+// 0x01/0x15 accepted, 0x02/0x03 rejected.
 const FILTER_MIN_MAG_MIP_POINT: u32 = 0x00;
 const FILTER_MIN_MAG_MIP_LINEAR: u32 = 0x15;
 const ADDRESS_CLAMP: u32 = 3;
@@ -223,11 +192,11 @@ pub(crate) const CPU_ACCESS_READ: u32 = 0x0002_0000;
 // D3D11_MAP: READ=1, WRITE=2, READ_WRITE=3, WRITE_DISCARD=4, WRITE_NO_OVERWRITE=5
 pub(crate) const MAP_READ: u32 = 1;
 const MAP_WRITE_DISCARD: u32 = 4;
-// um/d3d11.h:6442 enum D3D11_QUERY: EVENT = 0 (signals when all preceding
-// commands on its context completed, §6.1 G3 — it validates no content).
+// um/d3d11.h:6442 D3D11_QUERY: EVENT = 0 (signals command completion only,
+// §6.1 G3 — validates no content).
 pub(crate) const QUERY_EVENT: u32 = 0;
-// um/d3d11.h:6439 D3D11_ASYNC_GETDATA_DONOTFLUSH: poll without flushing —
-// the Present-time ingestion never waits on the GPU (§1.8 event 3).
+// um/d3d11.h:6439 ASYNC_GETDATA_DONOTFLUSH: poll without flushing — Present-
+// time ingestion never waits on the GPU (§1.8 event 3).
 pub(crate) const GETDATA_DONOTFLUSH: u32 = 0x1;
 
 /// um/d3d11.h:6469 struct D3D11_QUERY_DESC { D3D11_QUERY Query; UINT MiscFlags; }
@@ -237,11 +206,10 @@ pub(crate) struct QueryDesc {
     pub misc_flags: u32,
 }
 
-/// um/d3d11.h:2228 struct `D3D11_MAPPED_SUBRESOURCE`. This is what Map's last
-/// parameter actually points at, and Map writes all of it unconditionally —
-/// passing a bare `void**` to a 4-byte local overflows the struct into the
-/// neighbouring stack slots, and it also throws `RowPitch` away, which a texture
-/// readback needs because pitch is implementation-defined.
+/// um/d3d11.h:2228 `D3D11_MAPPED_SUBRESOURCE`: Map's last parameter points here
+/// and Map writes all of it unconditionally — a bare `void**` overflows the
+/// neighbouring stack slots and throws away `RowPitch`, which readbacks need
+/// because pitch is implementation-defined.
 #[repr(C)]
 pub(crate) struct MappedSubresource {
     pub data: *mut c_void,
@@ -249,11 +217,9 @@ pub(crate) struct MappedSubresource {
     pub depth_pitch: u32,
 }
 
-// The callee (real d3d11 Map) writes the whole struct unconditionally, so the
-// layout must match um/d3d11.h exactly or every call site over- or
-// under-writes its argument. The literal asserts pin the 32-bit layout (the
-// only one the proxy ships); other pointer widths keep the same field order
-// with a pointer-sized pData.
+// The callee writes the whole struct unconditionally, so the layout must match
+// um/d3d11.h exactly. Asserts pin the 32-bit layout (the shipped one); other
+// pointer widths keep the field order with a pointer-sized pData.
 const _: () = {
     if cfg!(target_pointer_width = "32") {
         assert!(std::mem::size_of::<MappedSubresource>() == 12);
@@ -292,10 +258,9 @@ pub(crate) const IID_ID3D11_TEXTURE2D: Guid = Guid {
 };
 
 // ---------------------------------------------------------------------------
-// Shader bytecode, compiled at build time by taaproxy/build.rs (tools/shaderc,
-// D3DCompile from d3dcompiler_47.dll) from tools/*.hlsl into OUT_DIR/shaders/.
-// DXBC is architecture-neutral, so these x64-compiled blobs load fine into the
-// 32-bit game's device.
+// Shader bytecode: compiled at build time by taaproxy/build.rs (tools/shaderc,
+// D3DCompile) from tools/*.hlsl into OUT_DIR/shaders/. DXBC is
+// architecture-neutral, so x64-compiled blobs load into the 32-bit device.
 // ---------------------------------------------------------------------------
 
 static VS_DEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_vs_depth.cso"));
@@ -304,9 +269,8 @@ static VS_NODEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa
 static PS_NODEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_ps_nodepth.cso"));
 
 // ---------------------------------------------------------------------------
-// POD structs. Layouts were checked against the SDK headers; every one is
-// padded out to at least the real size so we never under-allocate a struct the
-// runtime reads through a pointer.
+// POD structs: field-by-field mirrors of the SDK types, layout-checked below;
+// padded to at least the real size so a raw-vtable read never under-allocates.
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
@@ -334,15 +298,12 @@ pub(crate) struct Tex2DDesc {
     pub(crate) misc_flags: u32,
 }
 
-// Byte-for-byte layout guards for the descriptors we hand straight to the D3D11
-// device over a raw vtable. These structs are field-by-field mirrors of the SDK
-// types, and a reordered field compiles perfectly while feeding the runtime
-// garbage — which is how SamplerDesc ended up passing MaxAnisotropy = 0.
-//
-// Both size *and* per-field offsets are checked, because size alone is not
-// enough: the mis-ordered SamplerDesc was also 52 bytes, so a size assert would
-// have waved it through. Offsets come from the field lists in um/d3d11.h
-// (Texture2DDesc:2812, SamplerDesc:6034) counted by hand, not from a guess.
+// Byte-for-byte layout guards for descriptors handed straight to the device
+// over a raw vtable: a reordered field compiles fine while feeding the runtime
+// garbage (how SamplerDesc once passed MaxAnisotropy = 0). Size AND per-field
+// offsets are checked — the mis-ordered SamplerDesc was also 52 bytes, so a
+// size assert alone would wave it through. Offsets counted by hand from
+// um/d3d11.h (Texture2DDesc:2812, SamplerDesc:6034).
 const _: () = assert!(std::mem::size_of::<Tex2DDesc>() == 44);
 const _: () = assert!(std::mem::offset_of!(Tex2DDesc, misc_flags) == 40);
 const _: () = assert!(std::mem::size_of::<SamplerDesc>() == 52);
@@ -387,10 +348,9 @@ pub(crate) struct SrvDesc {
     pub(crate) tail: [u32; 4],
 }
 
-/// Field order is `D3D11_SAMPLER_DESC`'s, verbatim (um/d3d11.h:6034): Filter,
-/// AddressU/V/W, `MipLODBias`, `MaxAnisotropy`, `ComparisonFunc`, `BorderColor`[4],
-/// `MinLOD`, `MaxLOD`. An earlier version here had BorderColor/MinLOD/MaxLOD before
-/// `MipLODBias`, which fed `MaxAnisotropy` a zero — outside the legal 1..16 range.
+/// Field order is `D3D11_SAMPLER_DESC`'s verbatim (um/d3d11.h:6034). An earlier
+/// version put BorderColor/MinLOD/MaxLOD before `MipLODBias`, feeding
+/// `MaxAnisotropy` a zero — outside the legal 1..16 range.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct SamplerDesc {
@@ -444,38 +404,36 @@ struct ScissorRect {
 }
 
 
-/// Motion-vector search cost weights: relative depth error against
-/// linear-light colour error. Depth dominates so a neighbouring surface at a
-/// different distance cannot win on colour alone.
+/// Motion-vector search cost weights: depth dominates over linear-light colour
+/// error so a neighbouring surface at a different distance cannot win on colour.
 const MV_DEPTH_WEIGHT: f32 = 1.0;
 const MV_COLOR_WEIGHT: f32 = 0.5;
 
-/// Matches the `TaaParams` cbuffer in `taa_resolve.hlsl`. The upload size is
-/// `size_of::<TaaParams>()`, so the two structs have to be edited together.
+/// Matches the `TaaParams` cbuffer in `taa_resolve.hlsl` — edit both together.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct TaaParams {
-    /// World space <- view space, current frame. Not inv(VP): cond(VP) is 4.4e7 on this
-    /// camera, so the composed float32 inverse is lossy. See `camera::inv_view`.
+    /// World <- view, current frame. Not inv(VP): cond(VP) is 4.4e7 on this
+    /// camera, so the composed float32 inverse is lossy (`camera::inv_view`).
     inv_view_cur: [[f32; 4]; 4],
     view_proj_prev: [[f32; 4]; 4],
-    /// m00, m11, m22, m23 of the current projection, so the shader can recover `w`
-    /// from the depth buffer instead of assuming it.
+    /// m00, m11, m22, m23 of the current projection: lets the shader recover `w`
+    /// from depth instead of assuming it.
     proj_cur: [f32; 4],
     jitter_cur: [f32; 4],
     jitter_prev: [f32; 4],
     resolve: [f32; 4],
     inv_res: [f32; 4],
-    /// World -> clip of the history frames k-1, k-2, k-3, transposed on upload like
-    /// `view_proj_prev`. Only the cyclic accumulation (gCyclic.x) reads these.
+    /// World -> clip of history frames k-1..k-3, transposed on upload like
+    /// `view_proj_prev`; only the cyclic accumulation (gCyclic.x) reads these.
     view_proj_m2: [[[f32; 4]; 4]; 3],
-    /// Cyclic, fixed grid, motion grid, and the adaptive static edge trial selector.
+    /// Cyclic, fixed grid, motion grid, adaptive static edge trial selector.
     cyclic: [f32; 4],
     motion_static: [f32; 4],
-    /// Runtime knobs. x = skygeom: accept sky-onto-geometry history taps.
+    /// x = skygeom: accept sky-onto-geometry history taps.
     sky: [f32; 4],
-    /// Motion-vector stage. x = enable, y = search radius in pixels, z = depth cost
-    /// weight, w = colour cost weight. See `docs/MOTION_VECTOR.md`.
+    /// Motion-vector stage: x = enable, y = search radius px, z/w = depth/colour
+    /// cost weights. See `docs/MOTION_VECTOR.md`.
     motion_vec: [f32; 4],
     sight_slices: [f32; 4],
 }
@@ -484,9 +442,8 @@ impl TaaParams {
     #[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
     fn new(w: u32, h: u32) -> TaaParams {
         TaaParams {
-            // Identity until stage 2b feeds the game's real matrices. The shader
-            // only uses these when gResolve.w > 0.5, which stays 0 until then,
-            // so an identity here is inert rather than wrong.
+            // Identity until the real matrices arrive; the shader only reads
+            // these when gResolve.w > 0.5, so identity is inert, not wrong.
             inv_view_cur: identity(),
             view_proj_prev: identity(),
             proj_cur: [1.0, 1.0, -1.0, 0.0],
@@ -514,10 +471,9 @@ fn identity() -> [[f32; 4]; 4] {
     m
 }
 
-/// HLSL's `mul(M, v)` is a **row-vector** times matrix: `result[j] = sum_i v[i]*M[i][j]`.
-/// For that to act as the column-vector product `M_math * v`, a cbuffer `float4x4` must
-/// hold the *transpose* of the math matrix. Both camera matrices are transposed on the
-/// way into the constant buffer for exactly this reason.
+/// HLSL's `mul(M, v)` is row-vector times matrix, so a cbuffer `float4x4` must
+/// hold the *transpose* of the math matrix to act as `M_math * v` — both camera
+/// matrices are transposed on the way into the constant buffer for this reason.
 fn transpose_for_hlsl(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0f32; 4]; 4];
     for i in 0..4 {
@@ -575,20 +531,18 @@ type PsSamplersFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut
 type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32);
 /// The resolve is one oversized fullscreen triangle: (-1,-1) (3,-1) (-1,3).
 const RESOLVE_VERT_COUNT: u32 = 3;
-// ID3D11DeviceContext::Map(This, pResource, Subresource, MapType, MapFlags,
-// pMappedResource) — six parameters. Stdcall means the callee pops the stack,
-// so an extra argument here desynchronises esp the moment Map returns.
-// The last argument is a D3D11_MAPPED_SUBRESOURCE*, typed here as void* so the
-// same alias serves both the write path (which only wants pData) and the
-// readback path (which needs RowPitch).
+// ID3D11DeviceContext::Map — six parameters; stdcall means the callee pops the
+// stack, so an extra argument desynchronises esp on return. The last argument
+// is a D3D11_MAPPED_SUBRESOURCE* typed as void* so one alias serves the write
+// path (pData only) and the readback path (needs RowPitch).
 pub(crate) type MapFn = unsafe extern "system" fn(
     *mut c_void, *mut c_void, u32, u32, u32, *mut c_void,
 ) -> HRESULT;
 pub(crate) type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
-// Stage 6 (§1.8): ID3D11Device::CreateQuery(This, pQueryDesc, ppQuery) and
-// ID3D11DeviceContext::GetData(This, pAsync, pData, DataSize, GetDataFlags).
-// GetData returns S_OK (0) once the EVENT query has signaled, S_FALSE (1)
-// while it has not — the poll class the no-worker-thread default relies on.
+// Stage 6 (§1.8): CreateQuery(This, pQueryDesc, ppQuery) /
+// GetData(This, pAsync, pData, DataSize, GetDataFlags). GetData returns S_OK
+// once the EVENT query signaled, S_FALSE while not — the poll class the
+// no-worker-thread default relies on.
 pub(crate) type CreateQueryFn = unsafe extern "system" fn(
     *mut c_void, *const QueryDesc, *mut *mut c_void,
 ) -> HRESULT;
@@ -599,20 +553,17 @@ pub(crate) type EndFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
 type TopologyFn = unsafe extern "system" fn(*mut c_void, u32);
 // IASetInputLayout(This, pInputLayout)
 type SetIlFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
-// IAGetInputLayout(This, ppInputLayout) — two parameters, no third. Declaring a
-// third made the caller push 12 bytes while the stdcall callee's `ret 8` popped
-// only 8, drifting esp by 4 for the rest of save_state.
+// IAGetInputLayout(This, ppInputLayout) — two parameters. A declared third
+// pushed 12 bytes while the callee's `ret 8` popped 8, drifting esp by 4.
 type GetIlFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void);
 // IASetVertexBuffers(This, StartSlot, NumBuffers, ppVertexBuffers, pStrides, pOffsets)
 type SetVbFn = unsafe extern "system" fn(
     *mut c_void, u32, u32, *const *mut c_void, *const u32, *const u32,
 );
 // IAGetVertexBuffers(This, StartSlot, NumBuffers, ppVertexBuffers, pStrides,
-// pOffsets). um/d3d11.h:9319 — NumBuffers is a UINT passed *by value*, unlike
-// RSSetViewports' in/out count. Declaring it as `*mut u32` made the callee read
-// the low 32 bits of the caller's stack address as the count, so it wrote
-// NumBuffers entries into three single-element arrays and ran off into unmapped
-// memory. That is a segfault inside the resolve, not a bad readback.
+// pOffsets); um/d3d11.h:9319 — NumBuffers is a UINT passed *by value*, unlike
+// RSSetViewports' in/out count. Declaring it `*mut u32` made the callee read
+// the caller's stack address as the count and run off into unmapped memory.
 type GetVbFn = unsafe extern "system" fn(
     *mut c_void, u32, u32, *mut *mut c_void, *mut u32, *mut u32,
 );
@@ -621,14 +572,11 @@ type OmBlendFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32,
 type OmDsFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 type RsStateFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
 type ViewportsFn = unsafe extern "system" fn(*mut c_void, u32, *const Viewport);
-// CopyResource and ClearRenderTargetView both return void. Declaring either as HRESULT reads
-// whatever the callee happened to leave in EAX and logs it as a failure code: session 44 did
-// exactly that and printed pointer-shaped "hr" values on every CopyResource, which looked like
-// a wall of errors and meant nothing.
-//
-// Not every context method here is void — Map returns HRESULT and Unmap does not — so check the
-// header per method rather than generalising. d3d11.h: CopyResource 6398 (void),
-// Map 6236 (HRESULT), Unmap 6243 (void).
+// CopyResource and ClearRenderTargetView return void; declaring either HRESULT
+// logs whatever the callee left in EAX as a failure code (session 44 printed
+// pointer-shaped "hr" values that meant nothing). Not every method is void —
+// check the header per method: d3d11.h CopyResource 6398 (void), Map 6236
+// (HRESULT), Unmap 6243 (void).
 pub(crate) type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
 // VSGetShader / PSGetShader take (This, ppShader, ppClassInstances,
 // pNumClassInstances) — four, not three.
@@ -646,8 +594,8 @@ type GetOmBlendFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mu
 type GetOmDsFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut u32);
 
 // ---------------------------------------------------------------------------
-// State. Present is only ever called from the game's render thread, so the
-// atomics are there for the compiler's sake, not for real contention.
+// State. Present runs only on the game's render thread; the atomics are for
+// the compiler's sake, not real contention.
 // ---------------------------------------------------------------------------
 
 static INIT_TRIED: AtomicU32 = AtomicU32::new(0);
@@ -659,17 +607,15 @@ static PS_OBJECT_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut(
 static VS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-/// Linear, for history only. The jitter offsets (rook 2x2 at +-0.25 px, or
-/// Halton(2,3) across the pixel) are sub-pixel; point-sampling history at those
-/// offsets rounds each one to a single texel and throws away exactly the
-/// sub-pixel information the jitter exists to collect. Current frame and depth
-/// stay point-sampled.
+/// Linear, for history only: the sub-pixel jitter offsets (rook 2x2 at +-0.25 px
+/// or Halton(2,3)) would round to single texels under point sampling, throwing
+/// away the information the jitter collects. Current frame and depth stay point.
 static SAMPLER_LINEAR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RS_CULL_NONE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static CB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-// Two history buffers that ping-pong: HIST_TEX[i] is the render target on even
-// frames and the history source on odd ones (and vice versa).
+// Two history buffers ping-pong: HIST_TEX[i] is the render target on even frames
+// and the history source on odd ones (and vice versa).
 static HIST_TEX: [AtomicPtr<c_void>; 2] = [
     AtomicPtr::new(std::ptr::null_mut()),
     AtomicPtr::new(std::ptr::null_mut()),
@@ -686,22 +632,21 @@ static HIST_W: AtomicU32 = AtomicU32::new(0);
 static HIST_H: AtomicU32 = AtomicU32::new(0);
 static HIST_FMT: AtomicU32 = AtomicU32::new(0);
 static HIST_INDEX: AtomicU32 = AtomicU32::new(0);
-/// Whether the history texture holds a real resolve. False after every clear or
-/// (re)creation, which is what holds the next frame at weight 0 instead of blending
-/// the cleared black. See the `HIST_VALID` use in `upload_params`.
+/// Whether the history holds a real resolve. False after every clear or
+/// (re)creation, which holds the next frame at weight 0 instead of blending the
+/// cleared black (see `upload_params`).
 static HIST_VALID: AtomicBool = AtomicBool::new(false);
-/// Set when history needs clearing; performed after `save_state` so the clear's own
-/// render-target binding is repaired by the ordinary restore.
+/// History clear requested; performed after `save_state` so the ordinary restore
+/// repairs the clear's own render-target binding.
 static HIST_CLEAR_PENDING: AtomicBool = AtomicBool::new(false);
-/// Whether the last Present found no new camera publication. Reported in the cam line,
-/// which previously could not distinguish a live camera from a re-labelled stale one.
+/// Last Present found no new camera publication (reported in the cam line).
 static CAM_STALE: AtomicBool = AtomicBool::new(false);
 /// One-shot guard for the [ident] resource-identity line in the resolve.
 static IDENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
-// Source cache: a texture WE own that mirrors the swapchain's current back
-// buffer, plus the SRV we made of it. The back buffer cannot be sampled
-// directly (see ensure_source), so each frame it is copied here first.
+// Source cache: our own texture mirroring the swapchain's back buffer plus its
+// SRV. The back buffer cannot be sampled directly (see ensure_source), so each
+// frame it is copied here first.
 static SRC_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SRC_SRV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SRC_W: AtomicU32 = AtomicU32::new(0);
@@ -709,8 +654,8 @@ static SRC_H: AtomicU32 = AtomicU32::new(0);
 static SRC_FMT: AtomicU32 = AtomicU32::new(0);
 
 // --- Motion-correct cyclic accumulation (gCyclic) -----------------------------
-// The first three previous colors support the resolve. The adaptive motion
-// grid also keeps the four same-phase colors from the preceding rook cycle.
+// First three previous colors support the resolve; the adaptive motion grid
+// also keeps the four same-phase colors from the preceding rook cycle.
 const BASIC_RING_LEN: usize = 3;
 const REPEAT_RING_LEN: usize = 7;
 static RING_TEX: [AtomicPtr<c_void>; REPEAT_RING_LEN] =
@@ -730,26 +675,24 @@ pub(crate) fn current_frame() -> u64 {
     resolves_now()
 }
 
-/// The resolve counter the depth system's capture records and freshness checks
-/// stamp with (§3.1: the frame counter the depth system reads, never writes).
+/// The resolve counter the depth system's capture records stamp with (§3.1:
+/// the frame counter the depth system reads, never writes).
 pub(crate) fn resolves_now() -> u64 {
     u64::from(RESOLVES.load(Ordering::Relaxed))
 }
-/// View-projections of frames k-1, k-2, k-3 (transposed, ready to upload), newest first.
-/// `OnceLock`<Mutex<..>> matches the owned-static pattern used elsewhere in this file; rustc 1.96
+/// View-projections of frames k-1..k-3 (transposed, newest first). rustc 1.96
 /// rejects a `LazyLock` static initializer for this nested-array type.
 static VP_HIST: OnceLock<Mutex<[[[f32; 4]; 4]; 3]>> = OnceLock::new();
-/// Whether this Present pushed a VP history entry (camera provider present).
-/// The ring copy consumes it so a camera-less Present cannot advance `FRAME_N`
-/// without pushing a matrix.
+/// Whether this Present pushed a VP history entry; the ring copy consumes it so
+/// a camera-less Present cannot advance `FRAME_N` without pushing a matrix.
 static RING_VP_PUSHED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a camera-presented Present skipped the ring copy (logged capped).
+/// Camera-presented Presents that skipped the ring copy (logged capped).
 static RING_SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
-/// Ring frames that actually hold copied content, capped at three. The shader's
-/// cyclic branch has no per-slot validity input, so the enable flag stays off
-/// until the ring is full: the first resolves after any (re)creation or
-/// re-enable run the EMA path instead of sampling uninitialized textures.
+/// Ring frames holding copied content, capped at three: the shader's cyclic
+/// branch has no per-slot validity input, so the enable flag stays off until the
+/// ring is full (post-(re)creation resolves run the EMA path instead of
+/// sampling uninitialized textures).
 fn ring_valid_count() -> u32 {
     FRAME_N.load(Ordering::Relaxed).min(3)
 }
@@ -758,9 +701,8 @@ fn ring_slot(frame: u32) -> usize {
     frame as usize % RING_LEN.load(Ordering::Relaxed)
 }
 
-/// Release the ring and restart its bookkeeping together: textures, SRVs,
-/// FRAME_N and VP_HIST. Called when cyclic mode is off, so re-enabling the
-/// mode cannot consume stale history.
+/// Release the ring and restart its bookkeeping (textures, SRVs, FRAME_N,
+/// VP_HIST) together, so re-enabling cyclic mode cannot consume stale history.
 unsafe fn invalidate_ring() {
     for i in 0..REPEAT_RING_LEN {
         release(RING_SRV[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
@@ -777,35 +719,26 @@ unsafe fn invalidate_ring() {
     log::info!("taa: cyclic ring invalidated (counter and VP history reset)");
 }
 
-// Readback only: a USAGE_STAGING texture we copy a resource into so we can look
-// at its bytes. Created on demand and sized to whatever is read back, because
-// CopyResource requires identical format and size on both sides. Stage 2 removed
-// every depth-validation consumer of this texture (the sync readbacks became the
-// stage-6 staging ring); the only remaining consumer is the reason-map histogram
-// diagnostic ([hist], SHOWDEPTH=5), a resolve diagnostic outside the depth system.
+// Readback only: a USAGE_STAGING texture to copy a resource into for byte
+// inspection; created on demand, sized to what is read back (CopyResource
+// requires identical format and size). Sole remaining consumer: the reason-map
+// histogram diagnostic ([hist], SHOWDEPTH=5), outside the depth system.
 static STAGING_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static STAGING_W: AtomicU32 = AtomicU32::new(0);
 static STAGING_H: AtomicU32 = AtomicU32::new(0);
 static STAGING_FMT: AtomicU32 = AtomicU32::new(0);
 
-// Stage 7 (§7 stage-7 row, §1.4): the legacy depth publication statics
-// (DEPTH_TEX/DEPTH_SRV/DEPTH_MODE/DEPTH_W/DEPTH_H/DEPTH_FMT), the tracker's
-// hold logic and `publish_depth_source` are deleted. `depthsys` is the sole
-// depth authority: `DepthSelector` publishes through `PublishedDepthSlot`, and
-// the policy is `depthsys::DepthPolicy` (`None`/`Published`, §2.1 `DEPTH_MODE`
-// REPLACED row; the never-set `1` state died with the policy enum, REVIEW.md
-// A11).
+// Stage 7: the legacy depth publication statics (DEPTH_TEX/SRV/MODE/W/H/FMT),
+// the tracker's hold logic and `publish_depth_source` are deleted — `depthsys`
+// is the sole depth authority, policy = `DepthPolicy` (REVIEW.md A11).
 // Back-buffer size, refreshed every present. Depth candidate selection needs it:
-// FC3 creates a 640x360 helper depth buffer *after* the real 1280x720 one, so a
-// "newest candidate wins" policy latches the wrong texture and throws away a probe
-// that already succeeded.
+// FC3 creates a 640x360 helper depth buffer *after* the real one, so a
+// "newest candidate wins" policy latches the wrong texture.
 static BACK_W: AtomicU32 = AtomicU32::new(0);
 static BACK_H: AtomicU32 = AtomicU32::new(0);
-// Stage 3: the candidate registry moved to `depthsys` (§2.1/§3.1): the old
-// `DEPTH_SEEN` vec, `DepthCand` tuple list and `DEPTH_ALL`/`DEPTH_ALL_CAP`
-// (with its wipe-at-cap drain — the mechanism that let recycled addresses
-// inherit stale state, REVIEW.md A1) are replaced by `Candidate` entries with
-// structural identities, owned references, and policy eviction.
+// Stage 3: the candidate registry moved to `depthsys` (§2.1/§3.1) — structural
+// identities, owned references, policy eviction replace the old wipe-at-cap
+// pointer scan (REVIEW.md A1).
 
 static RESOLVES: AtomicU32 = AtomicU32::new(0);
 static SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -814,11 +747,9 @@ static DEV_CTX_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CLEAR_NO_RES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static CLEAR_NOT_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-// Stage 4 (§2.1 `CAPTURE_TEX/SRV/W/H/SRC` REPLACED row): the borrowed-alias
-// capture group, the per-(w,h) `CAPTURES` slot map, the write-only `CAPTURED`
-// flag and the (w,h)-keyed `CAP_WRITTEN_FRAME` stamp are gone. The capture
-// state lives in `depthsys::CaptureManager` — budgeted slot pool, per-capture
-// `CaptureRecord`s (§1.3), and the consumers below read it directly.
+// Stage 4 (§2.1): the borrowed-alias capture group and the (w,h)-keyed stamp
+// map are gone; capture state lives in `depthsys::CaptureManager` (budgeted
+// slot pool + per-capture `CaptureRecord`s, §1.3), read directly by consumers.
 
 /// Diagnostic cap for the unconditional per-clear log in `note_clear_dsv`: a silent
 /// gate miss and a hook that never fires must be distinguishable from the log alone.
@@ -827,12 +758,9 @@ static CLEAR_CALL_LOGGED: AtomicU32 = AtomicU32::new(0);
 #[allow(dead_code)]  // stage 2: capture-attempt path removed; [snap] vocabulary kept for stage 4/6 observation
 static SNAP_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-/// Migration-stage validation state, logged once per run so the stopped probes
-/// are never mistaken for probes that found nothing (`REDESIGN_SPEC` §5.2).
-/// Stage 6 (§7 stage-6 row, §1.8): with `FC3_TAA_VALIDATE` on, the async
-/// ValidationManager runs (staging ring + EVENT queries, Present-time
-/// ingestion); with it off, validation stays absent as in stages 2–5 and the
-/// original disabled line is emitted.
+/// Validation state, logged once per run so a stopped probe is never mistaken
+/// for one that found nothing (§5.2). With `FC3_TAA_VALIDATE` on, the stage-6
+/// async ValidationManager runs; with it off, the disabled line is emitted.
 fn note_validation_disabled() {
     static NOTED: AtomicBool = AtomicBool::new(false);
     if !NOTED.swap(true, Ordering::Relaxed) {
@@ -850,25 +778,16 @@ fn note_validation_disabled() {
 
 // --- depth acquisition and validation state (migration stage 2) -------------------
 //
-// Stage 2 of the depth migration (`REDESIGN_SPEC` §7) removed the synchronous
-// production readbacks: the periodic `depth_verdict` re-probe, the fresh
-// `[mdprobe]`/`[omic]` content probes, and the Present-time `[mdpres]` sweep are
-// gone, along with `readback_stats`, the verdict/attempt caches and the shared
-// staging serialization. Validation is absent in stages 2–5; its absence is
-// logged once per run (`note_validation_disabled`) so "probe stopped" is never
-// mistaken for "probe found nothing". The experimentally proven acquisition path
-// — the async GPU-to-GPU copy at the OM unbind moment (F5/s73–s74) — is the
-// capture this stage keeps, untouched.
-/// Call counters for the A-E trace cadence. A call counter keeps the trace at
-/// a stable every-120th-callback cadence regardless of which hook path advances
-/// the resolve counter.
+// Stage 2 (§7) removed the synchronous production readbacks (`depth_verdict`
+// re-probe, `[mdprobe]`/`[omic]` content probes, `[mdpres]` sweep, `readback_stats`,
+// verdict/attempt caches, shared staging serialization). The proven acquisition
+// path — the async GPU-to-GPU copy at the OM unbind moment (F5/s73–s74) — stays.
+/// Call counters for the A-E trace cadence: stable every-120th-callback cadence
+/// regardless of which hook path advances the resolve counter.
 static MDSNAP_TICK: AtomicU32 = AtomicU32::new(0);
 static MDCAP_TICK: AtomicU32 = AtomicU32::new(0);
 
 /// Budget for the chained inner-observer census ([omic], see `omic_probe`).
-/// The content probe it used to run was a synchronous readback and was removed
-/// with the rest of the validation machinery in stage 2; the census counts and
-/// logs the observed binds until stage 6 restores async validation.
 const OMIC_CAP: u32 = 4000;
 static OMIC_USED: AtomicU32 = AtomicU32::new(0);
 /// One [omic] census line per texture per this many resolved frames (the engine
@@ -877,43 +796,28 @@ const OMIC_FRAME_SPACING: u32 = 2;
 /// texture -> frame of its last [omic] census line.
 static OMIC_LAST: OnceLock<Mutex<std::collections::HashMap<usize, u32>>> = OnceLock::new();
 
-/// Stage 4 (§3.1 `CAP_WRITTEN_FRAME` DELETE row): the (w,h)-keyed freshness
-/// stamp map is gone — freshness is the capture record's own frame
-/// (§1.5 rule 5), read from `depthsys::last_capture_frame`.
-/// A back-buffer-sized capture counts as fresh for the marker bind this many
-/// resolved frames after its last capture. Stage 5: the same window is the
-/// §1.5 freshness test for selector eligibility and the §1.9 freshness test
-/// for the publication read.
+/// Freshness window (resolved frames): a capture counts as fresh this long after
+/// its last capture. Freshness is the capture record's own frame (§1.5 rule 5),
+/// read via `depthsys::last_capture_frame`; the same window gates selector
+/// eligibility (§1.5) and the publication read (§1.9).
 const CAP_FRESH_FRAMES: u32 = 240;
 static FULL_DEPTH_OM_BIND: AtomicU32 = AtomicU32::new(0);
 static FULL_DEPTH_OM_UNBIND: AtomicU32 = AtomicU32::new(0);
 static FULL_DEPTH_PS_READ: AtomicU32 = AtomicU32::new(0);
 
-// Stage 5 (§2.1 `capture_rank` REPLACED / `CAPTURE_GOOD_RANK` DELETE rows):
-// the rank accumulator and its screen-shape-then-size ordering are deleted.
-// The preference survives as predicate functions inside `depthsys`'
-// DepthSelector (§1.5), and the never-set `DEPTH_MODE == 1` state dies with
-// the policy enum (§2.1 `DEPTH_MODE` row; REVIEW.md A11).
+// Stage 5 (§2.1): the rank accumulator is deleted; the screen-shape-then-size
+// preference survives as predicates inside `depthsys`' DepthSelector (§1.5).
 
-/// A depth attachment shaped like the screen is a candidate for screen-space
-/// reprojection; a square one is a shadow or atlas map and its depth belongs to
-/// another camera. The predicate moved to `depthsys::shaped_like_back` (§2.1
-/// KEEP row: semantics unchanged, tests carried over); the resolve-side call
-/// sites read the back-buffer size explicitly so the selector stays pure.
-
-/// Set while the resolve is installing its own OM state. `set_resolve_om_state`
-/// unbinds the game's depth DSV (it draws into a proxy render target with no
-/// depth-stencil), and that DSV change looks exactly like a renderer bind change
-/// to the `OMSetRenderTargets` observer. Capturing the outgoing attachment at that
-/// moment copies the engine's post-clear depth over the valid frame capture right
-/// before the resolve samples it — the slot flips valid→cleared one line before the
-/// draw. Narrowly scoped: only the resolve's own OM call is suppressed here; the
-/// game's 3D-pass DSV observations, capture selection, shader sampling and formats
-/// are untouched.
+/// Set while the resolve installs its own OM state. `set_resolve_om_state`
+/// unbinds the game's depth DSV (it draws into a proxy render target), and that
+/// DSV change looks like a renderer bind change to the observer — capturing the
+/// outgoing attachment would copy post-clear depth over the valid capture right
+/// before the resolve samples it. Narrowly scoped: only the resolve's own OM call
+/// is suppressed; the game's DSV observations are untouched.
 static RESOLVE_OM_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// RAII: holds `RESOLVE_OM_ACTIVE` for the duration of the resolve's OM setup, so
-/// the flag is reset even if the call panics or returns early.
+/// RAII: holds `RESOLVE_OM_ACTIVE` for the resolve's OM setup, reset even on
+/// panic or early return.
 struct ResolveOmGuard;
 
 impl ResolveOmGuard {
@@ -930,9 +834,8 @@ impl Drop for ResolveOmGuard {
 }
 
 /// Rebind snapshot: copy the outgoing depth attachment into the proxy-owned
-/// capture before the renderer replaces it. Draw-call instrumentation proved the
-/// geometry never traverses a hooked context, so workload-based selection is not
-/// available; this captures by the only event that is observable, the bind change.
+/// capture before the renderer replaces it. Geometry never traverses a hooked
+/// context, so the bind change is the only observable capture event.
 ///
 /// # Safety
 /// `ctx` must be a valid, live device context and `dsv` a valid, live
@@ -1091,16 +994,12 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     if d.width == 0 || d.height == 0 {
         return;
     }
-    // The one capture mechanism (stage 4, §2.1 `capture_depth` REPLACED row):
-    // the async GPU-to-GPU copy at the OM-unbind moment (K1, F5/s73–s74) runs
-    // through `depthsys::CaptureManager` — budgeted slot pool (§1.6),
-    // `CaptureRecord` bookkeeping (§1.3), single `[capture]`/`[capstats]`
-    // vocabulary (§5.2). Stage 7: the `FC3_TAA_DEPTHSEL` switch is deleted
-    // together with the legacy path (§7 switch mechanics) — `depthsys` is the
-    // sole authority, so normal mode always issues the proven K1 capture
-    // (same gate, same context, same ordering, §1.7) to feed the selector.
-    // Freshness is the record's own frame (§1.5 rule 5), read back through
-    // `depthsys::last_capture_frame`.
+    // The one capture mechanism (stage 4, §2.1): the async GPU-to-GPU copy at
+    // the OM-unbind moment (K1, F5/s73–s74) runs through `depthsys::CaptureManager`
+    // (budgeted pool §1.6, `CaptureRecord`s §1.3). Stage 7 deleted the
+    // `FC3_TAA_DEPTHSEL` switch with the legacy path: normal mode always issues
+    // the proven K1 capture (same gate/context/ordering, §1.7) to feed the
+    // selector; freshness is the record's own frame (§1.5 rule 5).
     let bw = BACK_W.load(Ordering::Relaxed);
     let bh = BACK_H.load(Ordering::Relaxed);
     let full_size = bw != 0 && d.width == bw && d.height == bh;
@@ -1116,8 +1015,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
         if full_size && is_depth_candidate(tex) {
             if let Some(record) = crate::depthsys::capture(ctx, tex, d.width, d.height) {
                 // A-E trace: capture executions while a depth marker is up, so
-                // "the marker refreshes the snapshot" is observable rather than
-                // inferred.
+                // "the marker refreshes the snapshot" is observable, not inferred.
                 let t = MDCAP_TICK.fetch_add(1, Ordering::Relaxed);
                 if t.is_multiple_of(120) {
                     let n = RESOLVES.load(Ordering::Relaxed);
@@ -1134,13 +1032,12 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
             return;
         }
     }
-    // Stage 2: the verdict-gated capture path is removed with the synchronous
-    // readbacks (`REDESIGN_SPEC` §7). Without content validation there is no
-    // decide-before-copy input, and capturing every unbind would restore the
-    // cleared-overwrites defect the verdict gate existed to prevent — the
-    // proven async capture above is the only capture, and stage 5's selector
-    // (§1.7 issuance gate) owns the issuance policy. What remains here is
-    // observation: the per-context activity census, marker-gated.
+    // Stage 2: the verdict-gated capture path is gone with the synchronous
+    // readbacks — without content validation there is no decide-before-copy
+    // input, and capturing every unbind would restore the cleared-overwrites
+    // defect. The proven async capture above is the only capture; issuance policy
+    // belongs to the selector (§1.7). What remains here is marker-gated
+    // observation: the per-context activity census.
     if marker_depth_mode() {
         let t = MDSNAP_TICK.fetch_add(1, Ordering::Relaxed);
         // Per-context activity summary: which contexts issue OM state changes and
@@ -1162,7 +1059,6 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     }
 }
 
-///
 /// # Safety
 /// `ctx` must be a valid, live context and `dsv` a valid, live depth-stencil
 /// view; a null `dsv` returns early. The function dereferences `dsv`'s vtable.
@@ -1195,7 +1091,7 @@ pub unsafe fn note_clear_dsv(ctx: *mut c_void, dsv: *mut c_void) {
         std::mem::transmute(*vt(tex).add(TEX_GET_DESC));
     f_desc(tex, &raw mut desc);
 
-    // Diagnostic: the first clears this image sees, with the gate inputs, so a hook
+    // Diagnostic: first clears this image sees with their gate inputs, so a hook
     // that never fires and a gate that silently misses are tellable apart.
     let n = CLEAR_CALL_LOGGED.fetch_add(1, Ordering::Relaxed);
     if n < 10 {
@@ -1206,46 +1102,38 @@ pub unsafe fn note_clear_dsv(ctx: *mut c_void, dsv: *mut c_void) {
         );
     }
 
-    // Stage 4 (§2.1 `note_clear_dsv` KEEP-AS-OBSERVATION row): the clear hook
-    // records clear observations only — its capture trigger is gone. The one
-    // capture mechanism fires at the OM-unbind moment (K1), and the phase model
-    // this hook feeds stays observation data.
+    // Stage 4 (§2.1 KEEP-AS-OBSERVATION): the clear hook records clear
+    // observations only — its capture trigger is gone; the one capture mechanism
+    // fires at the OM-unbind moment (K1).
 }
 
-///
 /// # Safety
 /// `tex` must be a valid, live `ID3D11Texture2D` and `desc` must describe it;
 /// a null `tex` returns early.
 pub(crate) unsafe fn note_depth_texture(dev: *mut c_void, tex: *mut c_void, desc: &Tex2DDesc) {
-    // Stage 3: discovery and ownership belong to the registry (§2.1
-    // `note_depth_texture` REPLACED row): fresh identity per registration,
-    // owned reference, policy eviction at the cap — no wipe-at-cap, no
-    // pointer-keyed verdict state. Stage 7 deleted the legacy `DEPTH_TEX` hold
-    // logic and `publish_depth_source` that used to sit beside it (§7 stage-7
-    // row): the registry is the only observation authority and `depthsys` the
-    // only publication boundary.
+    // Stage 3/7: discovery and ownership belong to the registry (§2.1) — fresh
+    // identity per registration, owned reference, policy eviction at the cap.
     crate::depthsys::register_from_create(dev, tex, desc);
 }
 
-/// Depth-rejection threshold, `gResolve.y`. The shader rejects history whose depth
-/// differs by more than this fraction of the current depth. A large value disables
-/// rejection, which matters for one test: with rejection on, a *wrong* reprojection
-/// samples depth from the wrong place, gets rejected, and falls back to the current
-/// frame — so a broken reprojection looks clean and the test proves nothing.
+/// Depth-rejection threshold, `gResolve.y`: the shader rejects history whose depth
+/// differs by more than this fraction. A large value disables rejection — with it
+/// on, a *wrong* reprojection gets rejected and falls back to the current frame,
+/// so a broken reprojection would look clean and the test would prove nothing.
 fn depth_threshold() -> f32 {
     crate::cfg::depth_threshold()
 }
 
-/// History blend weight. Shipping default is 0.5: measured softening grows with
-/// history weight over jittered FXAA'd frames (`TAA_AUDIT.md` §3); the shader gates
-/// the reprojection on `gResolve.w` and blends by `gResolve.x`.
+/// History blend weight. Shipping default 0.5: measured softening grows with
+/// weight over jittered FXAA'd frames (`TAA_AUDIT.md` §3). The shader gates on
+/// `gResolve.w` and blends by `gResolve.x`.
 fn history_weight() -> f32 {
     crate::cfg::history_weight()
 }
 
-/// Log every distinct swapchain pointer that reaches us. If the game creates more
-/// than one and we hook a secondary one, the resolve would run against a surface
-/// that never reaches the screen, which would look exactly like a broken resolve.
+/// Log every distinct swapchain pointer that reaches us: if the game creates more
+/// than one and we hook a secondary, the resolve runs against a surface that never
+/// reaches the screen — indistinguishable from a broken resolve.
 fn note_swapchain(swapchain: *mut c_void) {
     static SEEN: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
     let mut seen = SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
@@ -1256,14 +1144,11 @@ fn note_swapchain(swapchain: *mut c_void) {
     }
 }
 
-/// The pause state itself lives in the shared section (camera.rs `OFF_TAA_OFF`), because
-/// the jitter patcher and the resolve sit on different hook paths and must not disagree
-/// about it. Kept apart from ENABLED, whose value is also what the startup log reports,
-/// so that line cannot come to lie about how the run was launched.
-///
-/// What stays local is the request to clear history on resume: the clear has to happen
-/// on the render thread, and only the resolve runs there, so a local flag is the
-/// right scope for it.
+/// Pause state lives in the shared section (camera.rs `OFF_TAA_OFF`): the jitter
+/// patcher and the resolve sit on different hook paths and must not disagree.
+/// Kept apart from ENABLED so the startup log cannot lie about how the run launched.
+/// The local flag here is only the request to clear history on resume — the clear
+/// must happen on the render thread, where only the resolve runs.
 static CLEAR_REQUESTED: AtomicU32 = AtomicU32::new(0);
 
 #[must_use]
@@ -1272,16 +1157,12 @@ pub fn runtime_paused() -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// HUD status reads.
-//
-// The HUD shows what the resolve actually believes right now, so these are plain
-// snapshots of the same atomics the resolve writes. They are read from the Present
-// thread between the resolve and the original Present, which is the one point where
-// every value below is coherent for the frame just drawn.
+// HUD status reads: plain snapshots of the atomics the resolve writes, read from
+// the Present thread between the resolve and the original Present — the one point
+// where every value is coherent for the frame just drawn.
 // ---------------------------------------------------------------------------
 
-/// Resolves completed so far. Stored as n+1 when present #n finishes, so this is
-/// the number of the next resolve, not the last one.
+/// Resolves completed so far, stored as n+1 — the number of the NEXT resolve.
 pub fn resolve_count() -> u32 {
     RESOLVES.load(Ordering::Relaxed)
 }
@@ -1290,9 +1171,8 @@ pub fn history_valid() -> bool {
     HIST_VALID.load(Ordering::Relaxed)
 }
 
-/// Stage 7 (§2.1 `DEPTH_MODE` REPLACED row): the depth-availability readout is
-/// the selector's policy — `depthsys::policy()` (`None`/`Published`), not the
-/// deleted legacy `DEPTH_MODE` static.
+/// Depth-availability readout: the selector's policy (§2.1 `DEPTH_MODE`
+/// REPLACED row).
 #[must_use]
 pub fn depth_mode_name() -> &'static str {
     match crate::depthsys::policy() {
@@ -1315,8 +1195,8 @@ pub fn camera_stale() -> bool {
 /// Flip the runtime pause. Returns the new paused state.
 pub fn toggle_runtime() -> bool {
     let paused = crate::camera::toggle_taa_paused();
-    // Resuming onto history written before the pause would blend two different
-    // renderings, so ask for a clear rather than letting it converge from stale data.
+    // Resuming onto pre-pause history would blend two different renderings: ask
+    // for a clear rather than converging from stale data.
     if !paused {
         request_history_clear();
     }
@@ -1360,10 +1240,9 @@ pub(crate) unsafe fn vt(obj: *mut c_void) -> *mut *mut c_void {
     *obj.cast::<*mut *mut c_void>()
 }
 
-/// Crashlog resolve-span marker: logs "resolve begin" on construction and
-/// "resolve end" on drop, so every early return in `on_present` still closes the
-/// span and the trace shows how far each frame's resolve got. Returns None when
-/// the trace is off, so a disabled build pays nothing beyond the check.
+/// Crashlog resolve-span marker: "resolve begin"/"resolve end" on
+/// construction/drop, so every early return still closes the span. Returns None
+/// when the trace is off (a disabled build pays nothing beyond the check).
 struct ResolveSpan;
 
 impl ResolveSpan {
@@ -1393,9 +1272,8 @@ pub(crate) unsafe fn release(p: *mut c_void) {
     f(p);
 }
 
-/// IUnknown::AddRef — the owned-reference counterpart of `release`. Takes one
-/// reference on `p` and returns the same pointer; used by the stage-5
-/// `PublishedDepthSlot` so the publication owns its SRV reference (§1.4).
+/// IUnknown::AddRef — the owned-reference counterpart of `release`; the
+/// `PublishedDepthSlot` uses it so the publication owns its SRV reference (§1.4).
 pub(crate) unsafe fn addref(p: *mut c_void) -> *mut c_void {
     if p.is_null() {
         return p;
@@ -1405,17 +1283,14 @@ pub(crate) unsafe fn addref(p: *mut c_void) -> *mut c_void {
     p
 }
 
-/// Owns one COM reference and releases it exactly once when it leaves scope.
-/// `on_present` has many early returns between taking the back buffer and
-/// copying back over it, so releasing per path would be easy to get wrong in
-/// either direction; a guard makes "once, on every path" structural. Deliberately
-/// holds the reference until the function returns: the copies that read and write
-/// the surface must all happen while it is alive.
+/// Owns one COM reference, released exactly once on scope exit. `on_present`'s
+/// many early returns make per-path release error-prone; the guard makes
+/// "once, on every path" structural. Holds the reference until the function
+/// returns: every copy that reads/writes the surface needs it alive.
 struct OwnedRef(*mut c_void);
 
-/// A COM reference that is allowed to live in a `static`. Raw pointers are not
-/// `Sync`, so the depth enumeration list needs an explicit wrapper to say that
-/// this particular pointer is only ever touched under its mutex.
+/// A COM reference allowed to live in a `static`: raw pointers are not `Sync`,
+/// so this wrapper says the pointer is only touched under its mutex.
 #[derive(Clone, Copy)]
 pub(crate) struct SyncPtr(pub *mut c_void);
 
@@ -1618,10 +1493,10 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let cw = HIST_W.load(Ordering::Relaxed);
     let ch = HIST_H.load(Ordering::Relaxed);
     let cf = HIST_FMT.load(Ordering::Relaxed);
-    // Both the texture and its view must exist: a failed creation can leave the
-    // texture stored with a null RTV, and the release loop at the top of the
-    // retry cleans that up. Dimensions are only stored on full success, so a
-    // half-built pair can never satisfy this guard.
+    // Both texture and views must exist: a failed creation can leave the texture
+    // stored with a null RTV (the retry's release loop cleans that up).
+    // Dimensions are stored only on full success, so a half-built pair never
+    // satisfies this guard.
     if cw == w
         && ch == h
         && cf == fmt
@@ -1640,8 +1515,8 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         release(HIST_SRV[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
         release(HIST_TEX[i].swap(std::ptr::null_mut(), Ordering::Relaxed));
     }
-    // The parity index refers to these textures; the new pair is cleared below,
-    // so start from slot 0 rather than reading a stale parity.
+    // Parity index refers to these textures; start from slot 0 — the new pair is
+    // cleared below and a stale parity would be wrong.
     HIST_INDEX.store(0, Ordering::Relaxed);
 
     let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
@@ -1704,11 +1579,10 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     HIST_H.store(h, Ordering::Relaxed);
     HIST_FMT.store(fmt, Ordering::Relaxed);
 
-    // Deferred, not done here. `clear_history` binds its own render targets and leaves the
-    // OM target null, and `ensure_history` runs before `save_state` in `on_present`, so
-    // clearing here would have `save_state` snapshot the nulled OM and `restore_state`
-    // put the nulled state back over the game's. Requested instead, and performed after
-    // the snapshot so the ordinary restore repairs it.
+    // Deferred, not done here: `clear_history` binds its own render targets and
+    // leaves the OM target null, and `ensure_history` runs before `save_state`, so
+    // clearing here would snapshot the nulled OM and restore it over the game's.
+    // Requested instead, performed after the snapshot so the ordinary restore repairs it.
     HIST_CLEAR_PENDING.store(true, Ordering::Relaxed);
     true
 }
@@ -1719,10 +1593,9 @@ unsafe fn clear_history(ctx: *mut c_void) {
         std::mem::transmute(*vt(ctx).add(50));
     let fset_rt: OmRtFn = std::mem::transmute(*vt(ctx).add(CTX_OM_RT));
     let zero = [0.0f32; 4];
-    // RTV goes in the render-target array, not the depth-stencil argument:
-    // OMSetRenderTargets(NumViewports, ppRenderTargetViews, pDepthStencilView).
-    // An earlier version passed the history RTV as the DSV, which briefly
-    // bound a colour view where a depth view belongs while it was cleared.
+    // RTV goes in the render-target array, not the depth-stencil argument of
+    // OMSetRenderTargets: an earlier version passed the history RTV as the DSV,
+    // briefly binding a colour view where a depth view belongs.
     for cell in &HIST_RTV {
         let rtv = cell.load(Ordering::Relaxed);
         let rtvs: [*mut c_void; 1] = [rtv];
@@ -1731,25 +1604,22 @@ unsafe fn clear_history(ctx: *mut c_void) {
     }
     let null_rt: [*mut c_void; 1] = [std::ptr::null_mut()];
     fset_rt(ctx, 1, null_rt.as_ptr(), std::ptr::null_mut());
-    // The buffers now hold cleared black, which is not history. `upload_params` holds the
-    // next frame at weight 0 rather than blending it in.
+    // The buffers now hold cleared black, which is not history: `upload_params`
+    // holds the next frame at weight 0 rather than blending it in.
     HIST_VALID.store(false, Ordering::Relaxed);
     log::info!("taa: history buffers cleared");
 }
 
-/// Make sure we have an SRV-able mirror of the swapchain's back buffer and
-/// return it, so the resolve shader can sample the current frame.
+/// Ensure an SRV-able mirror of the swapchain's back buffer so the resolve
+/// shader can sample the current frame.
 ///
-/// We cannot make an SRV of the back buffer itself. The swapchain creates its
-/// buffers with `D3D11_BIND_RENDER_TARGET` only and no `D3D11_BIND_SHADER_RESOURCE`,
-/// and `CreateShaderResourceView` validates the bind flags, so it answers
-/// `E_INVALIDARG` (0x80070057) however correct the view descriptor is. The
-/// history textures here use a byte-identical descriptor and succeed, which is
-/// what isolates the cause to the resource rather than the descriptor.
-///
-/// So we own the source instead: a plain texture carrying the SRV bind flag,
-/// copied into from the back buffer once per frame. The copy is a full-screen
-/// blit, which is negligible next to the scene render it is protecting.
+/// The back buffer itself cannot carry an SRV: the swapchain creates its buffers
+/// with `D3D11_BIND_RENDER_TARGET` only, and `CreateShaderResourceView` validates
+/// bind flags, answering `E_INVALIDARG` (0x80070057) however correct the descriptor
+/// is (byte-identical history descriptors succeed, isolating the cause to the
+/// resource). So we own the source instead: a plain texture with the SRV bind
+/// flag, copied into from the back buffer each frame — a full-screen blit,
+/// negligible next to the scene render it protects.
 unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let tex = SRC_TEX.load(Ordering::Relaxed);
     if !tex.is_null()
@@ -1810,9 +1680,9 @@ unsafe fn ensure_source(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     true
 }
 
-/// The mod-3 raw-frame ring for the cyclic accumulation. `BIND_SHADER_RESOURCE` only (never
-/// a render target), byte-identical descriptor to the source mirror; released and
-/// recreated whenever size/format change, matching `ensure_source`'s invalidation.
+/// The raw-frame ring for the cyclic accumulation. `BIND_SHADER_RESOURCE` only
+/// (never a render target), byte-identical descriptor to the source mirror;
+/// released and recreated whenever size/format change.
 unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32, len: usize) -> bool {
     if RING_W.load(Ordering::Relaxed) == w
         && RING_H.load(Ordering::Relaxed) == h
@@ -1863,8 +1733,8 @@ unsafe fn ensure_ring(dev: *mut c_void, w: u32, h: u32, fmt: u32, len: usize) ->
     true
 }
 
-/// Push this present's previous-frame view-projection (transposed) into the ring history,
-/// newest first, so `VP_HIST`[0..3] describes frames k-1, k-2, k-3.
+/// Push this present's previous-frame view-projection (transposed) into the ring,
+/// newest first, so `VP_HIST`[0..3] describes frames k-1..k-3.
 fn push_vp_hist(vp_prev: &[[f32; 4]; 4]) {
     let t = transpose_for_hlsl(*vp_prev);
     let mut h = VP_HIST
@@ -1909,9 +1779,8 @@ unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let mut new_tex = std::ptr::null_mut();
     let mut hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut new_tex);
     if hr != 0 || new_tex.is_null() {
-        // Whether a USAGE_STAGING texture may carry CPU_ACCESS_READ is not settled
-        // by the docs we have locally, so ask the device: retry without it and log
-        // both HRESULTs. The next run's log then answers it instead of a guess.
+        // Whether USAGE_STAGING may carry CPU_ACCESS_READ is not settled by the
+        // local docs: ask the device — retry without it and log both HRESULTs.
         log::info!(
             "taa: [rb] staging with CPU_ACCESS_READ rejected hr={}, retrying cpu=0",
             hr_name(hr)
@@ -1937,16 +1806,15 @@ unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     true
 }
 
-/// What a staging readback says about a buffer's *contents*, as opposed to its
-/// geometry. `dominant` is the largest run of identical pixels among the sampled
-/// ones: a cleared or untouched buffer is one run, a written one is many. That
-/// single number is what lets a validation choose a depth attachment by content
-/// instead of by which one happened to unbind last.
+/// What a staging readback says about a buffer's *contents*: `dominant` is the
+/// largest run of identical sampled pixels — a cleared buffer is one run, a
+/// written one many. This is what lets validation choose a depth attachment by
+/// content instead of by which one unbound last.
 ///
-/// Stage 2 removed its only producer (`readback_stats`, the synchronous probe);
-/// the statistic and its thresholds are kept per `REDESIGN_SPEC` §2.1 for the
-/// stage-6 `ValidationManager`, which constructs it from staging-ring samples.
-#[allow(dead_code)]  // stage 2: producer removed; kept for stage-6 ValidationManager per spec §2.1
+/// Stage 2 removed its only producer (the synchronous probe); kept per
+/// `REDESIGN_SPEC` §2.1 for the stage-6 `ValidationManager`, which constructs it
+/// from staging-ring samples.
+#[allow(dead_code)]  // producer removed stage 2; kept for stage-6 ValidationManager (§2.1)
 #[derive(Clone, Copy)]
 pub struct ProbeVerdict {
     pub sampled: u64,
@@ -1959,12 +1827,11 @@ pub struct ProbeVerdict {
 impl ProbeVerdict {
     /// True when the buffer holds a written depth field rather than a clear value.
     ///
-    /// Two tests, because either alone misfires. A clear value repeats, so the
-    /// distinct count collapses; but a buffer that is 98% sky still passes the
-    /// distinct test while carrying almost no information, so the share of pixels
-    /// that differ from the mode has to clear a floor too. Measured in-world, a
-    /// real 1280x720 scene depth read 70648 distinct values with 46% off-mode,
-    /// while cleared attachments read 1 or 2 distinct values.
+    /// Two tests, because either alone misfires: a clear value collapses the
+    /// distinct count, but a 98%-sky buffer passes it while carrying almost no
+    /// information, so the off-mode share must clear a floor too. Measured in-world:
+    /// a real 1280x720 scene depth read 70648 distinct at 46% off-mode; cleared
+    /// attachments read 1–2 distinct.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
     pub fn writes_depth(&self) -> bool {
@@ -1982,21 +1849,14 @@ const DEPTH_MIN_DISTINCT: usize = 32;
 
 /// Count the rejection-reason map (SHOWDEPTH=5) and log the histogram.
 ///
-/// The shader paints every pixel with the colour of its first rejection reason, so the
-/// buckets are mutually exclusive and reconcile against the pixel count. That is the
-/// whole point: an accept/reject tally cannot tell "no depth" from "off screen", and
-/// those two need opposite fixes.
-///
-/// Byte-exact matching against pure primaries, not a nearest-colour search: the resolve
-/// runs with blending disabled (`OMSetBlendState` is passed a null state), so a written
-/// pixel is exactly the colour the shader returned and 8-bit rounding cannot merge two
-/// reasons. Anything matching no reason is reported as `unmatched` rather than folded
-/// into a bucket, which is what keeps an undrawn render target from being misread as
-/// "every pixel is sky".
-///
-/// Reads `tex` (the resolve's render target, after the copy-back has already read it)
-/// through a same-format staging copy. Same bounded, delayed, mapped-once readback the
-/// other diagnostics use -- no synchronous per-pixel work in the render path.
+/// The shader paints every pixel with its first rejection reason's colour, so the
+/// buckets are mutually exclusive and reconcile against the pixel count — an
+/// accept/reject tally cannot tell "no depth" from "off screen", which need opposite
+/// fixes. Byte-exact matching against pure primaries (blending is off, so a written
+/// pixel is exactly the shader's colour and 8-bit rounding cannot merge reasons);
+/// anything unmatched is reported as `unmatched`, keeping an undrawn render target
+/// from being misread as "every pixel is sky". Reads `tex` through a same-format
+/// staging copy — bounded, delayed, mapped-once, no synchronous render-path work.
 #[allow(clippy::many_single_char_names)]  // w/h conventional dimensions; r/g/b are conventional color components
 #[allow(clippy::cast_precision_loss)]  // pixel counts are far below 2^53, exact in f64
 unsafe fn readback_reason_hist(
@@ -2124,22 +1984,19 @@ fn show_reason_map() -> bool {
     crate::cfg::showdepth() > 4.5
 }
 
-/// The depth-reading diagnostic markers (`FC3_TAA_SHOWDEPTH` = 1 grayscale, 2
-/// validity mask, 4 linearised depth, 5 rejection reason). These present a
-/// marker and read live depth, but must NOT seed the marker into the TAA
-/// ping-pong history (it would ghost back when the mode turns off), and they
-/// want the depth capture kept fresh so the view is live, not a one-shot.
-/// `SHOWDEPTH=3` (history-feedback pulse) is deliberately excluded: it exists to
-/// show the marker decaying through history, so it feeds back and does not need
-/// a live depth capture.
+/// Depth-reading diagnostic markers (`FC3_TAA_SHOWDEPTH` = 1 grayscale, 2 validity
+/// mask, 4 linearised depth, 5 rejection reason). They present a marker and read
+/// live depth, but must NOT seed it into the ping-pong history (it would ghost back
+/// when the mode turns off). `SHOWDEPTH=3` (history-feedback pulse) is excluded: it
+/// exists to show the marker decaying through history, so it feeds back.
 fn marker_depth_mode() -> bool {
     let sd = crate::cfg::showdepth();
     (sd > 0.5 && sd < 2.5) || sd > 3.5
 }
 
-/// Camera frame indices of the matrices the last upload used, for the `cam #N` line.
-/// Recorded here rather than recomputed because `frame_index()` advances inside
-/// `take_for_present`, so by the time the log line runs the index has already moved on.
+/// Camera frame indices of the matrices the last upload used, for the `cam #N` line:
+/// recorded here because `frame_index()` advances inside `take_for_present` before
+/// the log line runs.
 static CAMF_CUR: AtomicU32 = AtomicU32::new(u32::MAX);
 static CAMF_PREV: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -2177,17 +2034,15 @@ struct SavedState {
     vs_cbs: [*mut c_void; CB_SLOTS as usize],
 }
 
-/// Step marker for `save_state`. The resolve died somewhere inside here with no
-/// further log line, and every slot it touches is verified correct, so the only
-/// way to tell "the call crashed" from "the call returned garbage" is to name
-/// each one on the way through. Gated on `trace` because `save_state` runs every
-/// frame and the log has a hard line budget.
+/// Step marker for `save_state`: the resolve died inside here with no further log
+/// line and every slot verified correct, so naming each step on the way through is
+/// the only way to tell "crashed" from "returned garbage". Gated on `trace`
+/// (save_state runs every frame; the log has a hard line budget).
 unsafe fn step(trace: bool, tag: &str) {
     if trace {
         log::info!("taa: [save] {tag}");
-        // stderr channel: the log file has stopped being trustworthy about the
-        // crash site (adjacent markers vanish while the binary provably contains
-        // them), so mirror the trace where an unbuffered stream records it.
+        // stderr mirror: the log file has stopped being trustworthy about the crash
+        // site (adjacent markers vanish), so an unbuffered stream records it too.
         eprintln!("[save] {tag}");
     }
 }
@@ -2198,9 +2053,9 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     let v = vt(ctx);
     step(trace, "om_get_rt");
     let f_get_rt: GetOmRtFn = std::mem::transmute(*v.add(CTX_OM_GET_RT));
-    // All eight slots. FC3 almost certainly binds one or two, but a proxy that
-    // promises not to disturb the host pipeline cannot assume that: restoring a
-    // shorter array would clear whatever occupied the rest.
+    // All eight slots: a proxy that promises not to disturb the host pipeline
+    // cannot assume FC3 binds only one or two — restoring a shorter array would
+    // clear whatever occupied the rest.
     let mut r: [*mut c_void; RT_SLOTS as usize] = [std::ptr::null_mut(); RT_SLOTS as usize];
     let mut d: *mut c_void = std::ptr::null_mut();
     f_get_rt(ctx, RT_SLOTS, r.as_mut_ptr(), &raw mut d);
@@ -2274,10 +2129,9 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     f_get_ps(ctx, &raw mut ps, std::ptr::null_mut(), std::ptr::null_mut());
     s.ps = ps;
 
-    // The resolve binds only VS and PS. Any of these the game had bound would
-    // still run on our draw, so they are saved here, unbound before it, and
-    // restored after. Their SRVs/samplers/constant buffers are deliberately left
-    // alone: with no shader attached to the stage they are inert.
+    // The resolve binds only VS and PS: any of these the game had bound would
+    // still run on our draw, so save/unbind/restore them. Their SRVs/samplers/CBs
+    // stay alone — inert with no shader attached to the stage.
     step(trace, "gs_get_shader");
     let f_get_gs: GetShaderFn = std::mem::transmute(*v.add(CTX_GS_GET_SHADER));
     let mut gs: *mut c_void = std::ptr::null_mut();
@@ -2309,10 +2163,8 @@ unsafe fn save_state(ctx: *mut c_void, trace: bool) -> SavedState {
     f_get_pscb(ctx, 0, CB_SLOTS, s.ps_cbs.as_mut_ptr());
 
     // Slot 72, not 7: slot 7 is VSSetConstantBuffers, so reaching for it here
-    // would *bind* CBVs over the game's instead of reading them back.
-    // Slot 72 was once suspected of dying on return; that was a stale DLL, not
-    // this call — see TAA_MOD_NOTES.md. Skipping it left VS CBVs null, so
-    // restore_state unbound the game's buffers instead of rebinding them.
+    // would *bind* CBVs over the game's instead of reading them back. (Slot 72's
+    // suspected crash-on-return was a stale DLL, not this call — TAA_MOD_NOTES.md.)
     step(trace, "vs_get_cb");
     let f_get_vscb: VsCbFn = std::mem::transmute(*v.add(CTX_VS_GET_CB));
     f_get_vscb(ctx, 0, CB_SLOTS, s.vs_cbs.as_mut_ptr());
@@ -2353,11 +2205,10 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
         f_il(ctx, s.il);
     }
 
-    // Vertex buffer slot 0, which is the slot the resolve overwrites in DIAG=vb
-    // mode. Unlike the input layout, IASetVertexBuffers(NULL) is routine and games
-    // call it, so restore unconditionally -- an unbind is a legal, meaningful
-    // value here. Flagged as an assumption in TAA_MOD_NOTES.md: the IL precedent
-    // above shows the driver can be fragile about NULL binds.
+    // Vertex buffer slot 0 (the slot DIAG=vb overwrites). Unlike the input
+    // layout, IASetVertexBuffers(NULL) is routine, so restore unconditionally —
+    // an unbind is a legal, meaningful value here (assumption flagged in
+    // TAA_MOD_NOTES.md: the IL precedent shows the driver can be fragile).
     {
         let f_set_vb: SetVbFn = std::mem::transmute(*v.add(CTX_IA_SET_VB));
         let vbs: [*mut c_void; 1] = [s.vb];
@@ -2372,9 +2223,8 @@ unsafe fn restore_state(ctx: *mut c_void, s: &SavedState) {
     let f_ps: SetShaderFn = std::mem::transmute(*v.add(CTX_PS_SHADER));
     f_ps(ctx, s.ps, std::ptr::null_mut(), 0);
 
-    // Mirror the unbind done before the draw. Only stages the game actually had
-    // bound are touched, so no NULL bind is issued on a stage that was already
-    // empty -- the same caution as IASetInputLayout.
+    // Mirror the pre-draw unbind; only stages the game actually had bound are
+    // touched (no NULL bind where nothing was bound — the IASetInputLayout caution).
     if !s.gs.is_null() {
         let f_set_gs: SetShaderFn = std::mem::transmute(*v.add(CTX_GS_SHADER));
         f_set_gs(ctx, s.gs, std::ptr::null_mut(), 0);
@@ -2567,18 +2417,12 @@ unsafe fn upload_params(
 
 /// Resolve the device and immediate context for this call.
 ///
-/// FC3 builds its device through the `D3D11CreateDevice` exports, but its render
-/// swapchain comes through the DXGI factory (see `dxgi_patch`), so the code that
-/// already holds a swapchain must not assume the DEVICE/CTX statics were filled
-/// by the same call path — the smoketest builds the device through
-/// `D3D11CreateDevice` and the swapchain through the factory, which is exactly
-/// that split.
-///
-/// Rather than rely on the statics, derive both from the swapchain we are
-/// already holding: `IDXGISwapChain::GetDevice` (slot 7) hands back the
-/// `ID3D11Device`, and `ID3D11Device::GetImmediateContext` (slot 40) the context.
-/// Both return `AddRef`'d pointers, which we keep for the lifetime of the
-/// process so the cache can never dangle.
+/// FC3 builds its device through the `D3D11CreateDevice` exports but its swapchain
+/// through the DXGI factory (`dxgi_patch`), so the DEVICE/CTX statics cannot be
+/// assumed filled by the same call path (the smoketest is exactly that split).
+/// Instead derive both from the swapchain already held: `GetDevice` (slot 7) and
+/// `GetImmediateContext` (slot 40). Both return `AddRef`'d pointers kept for the
+/// process lifetime, so the cache can never dangle.
 unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_void) {
     let mut dev = crate::DEVICE.load(Ordering::Relaxed);
     if dev.is_null() && !swapchain.is_null() {
@@ -2616,9 +2460,9 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         }
         crate::CTX.store(ctx, Ordering::Relaxed);
     }
-    // [dsv2] The resolve image needs its own observation chain too: if the scene
-    // binds a DSV on a context this image never hooked, LAST_DSV stays null here
-    // and the readback reports "no DSV bound yet" even though the game binds one.
+    // [dsv2] The resolve image needs its own observation chain: a DSV bound on a
+    // context this image never hooked leaves LAST_DSV null and the readback
+    // reports "no DSV bound yet" even though the game binds one.
     crate::hooks::ensure_obs_hooks(ctx);
     // This image runs the resolve, so it needs its own clear hook: the depth capture
     // is only usable here, where BACK_W is known and the SRV can be bound.
@@ -2627,9 +2471,8 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
 }
 
 // ---------------------------------------------------------------------------
-// on_present phases. Each helper below is one phase of the resolve, extracted
-// verbatim from the single-function form; on_present is the orchestrator that
-// owns the ordering and the early returns.
+// on_present phases: each helper below is one phase of the resolve; on_present
+// is the orchestrator that owns the ordering and the early returns.
 // ---------------------------------------------------------------------------
 
 /// The temporal-path resources this frame's resolve draws with, gathered once.
@@ -2689,11 +2532,9 @@ unsafe fn gather_resolve_resources() -> Option<ResolveRes> {
     })
 }
 
-/// Identity of the resources the temporal path depends on, logged once. The
-/// mode-3 pulse proved the history sample hands back the current frame while every
-/// other gate checks out (SRV bind readback, ping-pong parity, cbuffer layout, draw
-/// state), so what is left is whether these are actually distinct objects. Pointers
-/// settle it without another instrument.
+/// Identity of the temporal path's resources, logged once: the mode-3 pulse proved
+/// every other gate checks out (SRV readback, ping-pong parity, cbuffer layout,
+/// draw state), so pointers settle whether these are actually distinct objects.
 unsafe fn log_resource_identity(r: &ResolveRes) {
     if !IDENT_LOGGED.swap(true, Ordering::Relaxed) {
         let hist_tex = HIST_TEX[r.other].load(Ordering::Relaxed);
@@ -2717,9 +2558,9 @@ unsafe fn log_resource_identity(r: &ResolveRes) {
 /// `ctx` must be a valid, live context and `render_rtv` a live RTV for the
 /// history slot the resolve draws into.
 unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void) {
-    // Suppress the capture observer for this OM-state change only: binding the proxy
-    // render target with a NULL depth-stencil unbinds the game's (post-clear) depth
-    // DSV, which would otherwise re-capture cleared depth over the valid slot.
+    // Suppress the capture observer for this OM-state change only: binding the
+    // proxy RT with a NULL depth-stencil unbinds the game's (post-clear) DSV,
+    // which would re-capture cleared depth over the valid slot.
     let _om_guard = ResolveOmGuard::new();
     let v = vt(ctx);
     let f_set_rt: OmRtFn = std::mem::transmute(*v.add(CTX_OM_RT));
@@ -2738,14 +2579,10 @@ unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void) {
 }
 
 /// Bind the RS state and the VS/PS pair; unbind tessellation/geometry stages the
-/// game left on for the duration of the resolve.
-///
-/// The resolve binds only VS and PS, so a tessellation or geometry stage the
-/// game left bound would still run on our draw. Unbind those stages for the
-/// duration of the resolve; `restore_state` re-binds them afterwards. Their
-/// SRVs, samplers and constant buffers are deliberately left alone: with no
-/// shader attached, they are inert. Only stages the game actually had bound are
-/// touched, so no NULL bind is issued where nothing was bound.
+/// game left on — they would still run on our draw, and `restore_state` re-binds
+/// them afterwards. Their SRVs/samplers/CBs stay alone (inert without a shader),
+/// and only stages the game actually had bound are touched (no NULL binds where
+/// nothing was bound).
 #[allow(clippy::similar_names)]  // binding names deliberately mirror the D3D11 context methods they wrap
 unsafe fn bind_resolve_shaders(ctx: *mut c_void, vs: *mut c_void, ps: *mut c_void, saved: &SavedState) {
     let v = vt(ctx);
@@ -2828,12 +2665,10 @@ unsafe fn bind_resolve_srvs(
                 depth = srv as *mut c_void;
                 origin = "capture";
             }
-            // Prefer a freshly captured back-buffer-sized view: the marker view
-            // should show the full-res scene depth while it is live, and fall back
-            // to the most recent capture (e.g. the half-res field) when the
-            // full-res one has gone stale. Freshness is the capture record's own
-            // frame (§1.5 rule 5) — the deleted stamp could not be inherited by a
-            // (w,h) match from another source.
+            // Prefer a freshly captured back-buffer-sized view (full-res scene
+            // depth while live), falling back to the most recent capture when it
+            // has gone stale. Freshness is the capture record's own frame (§1.5
+            // rule 5) — a (w,h) match could not inherit another source's stamp.
             let bw = BACK_W.load(Ordering::Relaxed);
             let bh = BACK_H.load(Ordering::Relaxed);
             if bw != 0 {
@@ -2848,19 +2683,15 @@ unsafe fn bind_resolve_srvs(
                 }
             }
         } else if let Some(p) = published {
-            // Normal mode binds the selector's publication (§2.1
-            // `bind_resolve_srvs` KEEP-adapted row: the resolve consumer binds
-            // `PublishedDepth.srv`; depth-variant selection logic — the nodepth
-            // permutation fallback — is preserved). The caller gated use_depth
-            // on this same snapshot, so it is non-null whenever the depth
-            // variant is active.
+            // Normal mode binds the selector's publication (§2.1 KEEP-adapted
+            // row). The caller gated use_depth on this same snapshot, so it is
+            // non-null whenever the depth variant is active.
             depth = p.srv.0;
             origin = "published";
         }
         srvs[2] = depth;
-        // A-E trace: which depth resource the diagnostic shader actually binds and
-        // where it came from. Every 120 resolved frames so the marker window stays
-        // readable.
+        // A-E trace: which depth resource the diagnostic shader binds and where it
+        // came from, every 120 resolved frames so the marker window stays readable.
         if marker_depth_mode() {
             let n = RESOLVES.load(Ordering::Relaxed);
             if n.is_multiple_of(120) {
@@ -2879,9 +2710,8 @@ unsafe fn bind_resolve_srvs(
                 );
             }
         } else {
-            // Normal-mode proof of what the depth variant actually binds: every
-            // 120 resolved frames, the slot SRV, its size, the capture source
-            // provenance and the capture record's age.
+            // Normal-mode proof of what the depth variant binds: every 120
+            // resolved frames — slot SRV, size, capture provenance, record age.
             let t = NDBIND_TICK.fetch_add(1, Ordering::Relaxed);
             if t.is_multiple_of(120) {
                 let n = RESOLVES.load(Ordering::Relaxed);
@@ -2890,8 +2720,8 @@ unsafe fn bind_resolve_srvs(
                 let src = rec.map_or(0u64, |r| r.src as u64);
                 let age = rec.map(|r| u64::from(n).wrapping_sub(r.frame));
                 // §5.2: on the published path the origin's provenance is the
-                // `PublishedDepth` snapshot itself — candidate id, validation
-                // state, source confidence and capture frame ride the log line.
+                // `PublishedDepth` snapshot itself (candidate, validation,
+                // confidence, capture frame ride the log line).
                 let prov = published.map(|p| format!(
                     "cand={} val={} conf={} capframe={}",
                     p.candidate.key(),
@@ -2936,10 +2766,10 @@ unsafe fn bind_resolve_srvs(
     }
 }
 
-/// D3D11 nulls shader-resource slots automatically when a resource is bound as
-/// a render target or UAV, so "we set the SRV" is not proof it is still set.
-/// Read the slots back and log what actually survived (caller gates on n < 3).
-/// The getter hands back `AddRef`'d references, so they are released again here.
+/// D3D11 nulls shader-resource slots automatically when a resource is bound as a
+/// render target or UAV, so "we set the SRV" is not proof it survived: read the
+/// slots back and log what did (caller gates on n < 3). The getter hands back
+/// `AddRef`'d references, released again here.
 #[allow(clippy::cast_possible_truncation)]  // bounded value; u32 is the shared-memory word format
 unsafe fn trace_srv_bind(
     ctx: *mut c_void,
@@ -2989,9 +2819,9 @@ unsafe fn bind_resolve_samplers_cb(ctx: *mut c_void) {
 }
 
 /// Viewport and scissor are asserted *last*, immediately before the draw, so no
-/// intermediate call can clobber them. A degenerate scissor rect clips every
-/// pixel of a Draw while leaving `ClearRenderTargetView` untouched, which is
-/// exactly the "clear paints, draw does not" symptom being chased here.
+/// intermediate call can clobber them. A degenerate scissor rect clips every pixel
+/// of a Draw while leaving `ClearRenderTargetView` untouched — the "clear paints,
+/// draw does not" symptom.
 #[allow(clippy::cast_possible_wrap)]  // viewport dimensions are screen-bounded, far below i32::MAX
 #[allow(clippy::cast_precision_loss)]  // screen dimensions fit exactly in the f32 mantissa (well under 2^24)
 unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
@@ -3018,9 +2848,8 @@ unsafe fn set_viewport_scissor(ctx: *mut c_void, w: u32, h: u32) {
     f_sc(ctx, 1, scissors.as_ptr());
 }
 
-/// Read the pipeline state back *after* setting it (caller gates on trace). A
-/// setter that silently rejects its argument would otherwise look identical to a
-/// draw that ran.
+/// Read the pipeline state back *after* setting it (caller gates on trace): a
+/// setter that silently rejects its argument looks identical to a draw that ran.
 #[allow(clippy::similar_names)]  // binding names deliberately parallel the COM stage abbreviations they wrap
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]  // traced state readback mirrors the D3D11 stage bindings it inspects
 unsafe fn trace_state_readback(
@@ -3147,18 +2976,16 @@ unsafe fn trace_state_readback(
     release(ps_back);
 }
 
-/// `ID3D11DeviceContext::Draw(VertexCount`, `StartVertexLocation`). Both the
-/// diag and resolve shaders are a single oversized fullscreen triangle, so
-/// the count is 3 and there is no base offset.
+/// `ID3D11DeviceContext::Draw(VertexCount, StartVertexLocation)`. Both the diag
+/// and resolve shaders are a single oversized fullscreen triangle, so the count
+/// is 3 and there is no base offset.
 ///
-/// An earlier session passed (0, 0) after reading "`SV_VertexID` became 3, 4, 5"
-/// as proof that the second argument was not a vertex count. That observation
-/// is exactly correct D3D11 behaviour, not an anomaly: `BaseVertexLocation` is
-/// *added* to the vertex index, so (0, 3) feeds 3, 4, 5 while drawing nothing,
-/// because the count was 0. The count was simply never set, which is why the
-/// context state read back perfect while the draw painted nothing and no error
-/// was logged. `ClearRenderTargetView` is unaffected by any of this, which
-/// is what made "clear paints, draw does not" the surviving symptom.
+/// Lesson from an earlier session: reading "`SV_VertexID` became 3, 4, 5" as proof
+/// the second argument was not a vertex count is wrong — `BaseVertexLocation` is
+/// *added* to the vertex index, so (0, 3) feeds 3, 4, 5 while drawing nothing
+/// because the count was 0. State read back perfect, draw painted nothing, no
+/// error logged, and `ClearRenderTargetView` was unaffected — "clear paints, draw
+/// does not" survived because of it.
 unsafe fn draw_resolve(ctx: *mut c_void, trace: bool) {
     let v = vt(ctx);
     let f_draw: DrawFn = std::mem::transmute(*v.add(CTX_DRAW));
@@ -3181,16 +3008,14 @@ unsafe fn copy_resolve_out(ctx: *mut c_void, surface: *mut c_void, render_tex: *
     }
 }
 
-/// The camera self-check, on the same cadence (caller gates on
-/// n < 3 || (n + 1) % 300 == 0). It reports the decode's own numbers in-game
-/// rather than trusting the offline analysis: vp*pos must come out as
-/// (0, 0, m23, 0), and decodes/rejects say whether the Unmap hook is seeing the
-/// buffer at all. Without this line a silent no-op is indistinguishable from a
-/// working decode.
+/// Camera self-check (caller gates on n < 3 || (n + 1) % 300 == 0): reports the
+/// decode's own numbers in-game — vp*pos must come out as (0, 0, m23, 0), and
+/// decodes/rejects say whether the Unmap hook sees the buffer at all. Without it
+/// a silent no-op is indistinguishable from a working decode.
 unsafe fn report_camera(n: u32) {
-    // The frame indices ride on this line rather than in camera::report(), which
-    // runs after the index has already advanced and so can only report the wrong
-    // pair. u32::MAX prints as none: no camera decode yet, so no matrices either.
+    // Frame indices ride on this line, not in camera::report(), which runs after
+    // the index advanced and could only report the wrong pair. u32::MAX prints
+    // "none": no camera decode yet.
     let camf = |v: u32| if v == u32::MAX { "none".to_string() } else { v.to_string() };
     let frames = format!(
         " camframe={}/{} (cur/prev) stale={}",
@@ -3199,16 +3024,15 @@ unsafe fn report_camera(n: u32) {
         if CAM_STALE.load(Ordering::Relaxed) { "yes" } else { "no" }
     );
     // Jitter patch outcomes, counted in the section by the image that hooks Unmap.
-    // The rate between two of these lines is the answer to "is the offset actually
-    // changing every frame": ~1 per present is right, ~0 means the sequence is stuck,
-    // ~2 means it is applied twice.
+    // Rate between two lines answers "is the offset changing every frame": ~1/present
+    // right, ~0 stuck, ~2 applied twice.
     let (pok, pskip) = crate::camera::patch_stats();
     let patches = format!(" patch=ok:{pok} skip={pskip}");
     match crate::camera::report() {
         Some(r) => log::info!("taa: cam #{} {}{}{}", n + 1, r, frames, patches),
-        // Log the reason too. An absent line is ambiguous; this says whether the
-        // decode ran, whether the shared section is available, and how many
-        // buffers were rejected on the way.
+        // Log the reason too: an absent line is ambiguous; this says whether the
+        // decode ran, the shared section is available, and how many buffers were
+        // rejected on the way.
         None => log::info!(
             "taa: cam #{} none ({}){}{}",
             n + 1, crate::camera::diagnose(), frames, patches
@@ -3268,9 +3092,8 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
         }
         return;
     }
-    // GetBuffer handed us an owned reference; `_surf_ref` drops it when this
-    // function returns, whatever path that is. `surface` stays as the raw alias
-    // the rest of the resolve uses.
+    // GetBuffer handed us an owned reference; `_surf_ref` drops it on every return
+    // path. `surface` stays as the raw alias the rest of the resolve uses.
     let _surf_ref = OwnedRef(surface);
 
     let mut desc = Tex2DDesc::default();
@@ -3291,16 +3114,13 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
         return;
     }
 
-    // Depth is probed on the first presents after the game creates a depth
-    // texture; the tracker retries within a bounded budget, and needs the back
-    // buffer dimensions to reject a depth texture that belongs to another size.
+    // Depth selection needs the back-buffer dimensions to reject a depth texture
+    // that belongs to another size.
     BACK_W.store(desc.width, Ordering::Relaxed);
     BACK_H.store(desc.height, Ordering::Relaxed);
-    // Stage 7 (§5.1: the selector runs at Present, publication write on the
-    // Present thread): evaluate the capture records and publish the winner
-    // through `depthsys::PublishedDepthSlot` — the sole publication boundary
-    // (§1.4). The tracker's selection authority and its `run` call site are
-    // deleted with the legacy path (§7 stage-7 row).
+    // Stage 7 (§5.1): the selector runs at Present — evaluate the capture records
+    // and publish the winner through `depthsys::PublishedDepthSlot`, the sole
+    // publication boundary (§1.4).
     crate::depthsys::select_and_publish(ctx, (desc.width, desc.height), resolves_now(), CAP_FRESH_FRAMES);
 
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
@@ -3336,33 +3156,28 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
             }
         }
     } else if RING_W.load(Ordering::Relaxed) != 0 {
-        // Cyclic disabled mid-session: drop the ring so re-enabling cannot
-        // consume stale history (audit fix). ensure_ring recreates it fresh on
-        // re-enable, and the valid-history gate keeps the first three resolves
-        // on the EMA path.
+        // Cyclic disabled mid-session: drop the ring so re-enabling cannot consume
+        // stale history (audit fix); ensure_ring recreates it fresh on re-enable.
         invalidate_ring();
     }
 
-    // Normal-mode depth input. Stage 7 (§7 switch mechanics: the switch and
-    // the legacy path are deleted together — one consumer, one source): the
-    // resolve consumes the selector's publication, one coherent snapshot
-    // (§1.9: `read_published` re-checks the resolve context's device identity
-    // per §1.4 and the publication's own freshness). Marker mode keeps its
-    // capture-pool binding logic inside bind_resolve_srvs (the stage-4 marker
-    // view stays live). With nothing eligible and fresh the resolve runs the
-    // no-depth permutation (nodepth shader, t2 unbound) instead of binding a
-    // null or stale SRV (§1.5 rule 4). Verified against taa_resolve.hlsl: the
-    // DEPTH_REJECTION=0 permutation declares no t2 at all and blends history
-    // through jitter-only reprojection plus the 3x3 neighbourhood clamp, so
-    // stale temporal history never depends on unavailable depth.
+    // Normal-mode depth input (stage 7: one consumer, one source): the resolve
+    // consumes the selector's publication, one coherent snapshot (§1.9:
+    // `read_published` re-checks device identity per §1.4 and freshness). Marker
+    // mode keeps its capture-pool binding inside bind_resolve_srvs. With nothing
+    // eligible and fresh the resolve runs the no-depth permutation (nodepth
+    // shader, t2 unbound) instead of a null or stale SRV (§1.5 rule 4) — verified
+    // against taa_resolve.hlsl: DEPTH_REJECTION=0 declares no t2 and blends history
+    // through jitter-only reprojection + the 3x3 clamp, so stale history never
+    // depends on unavailable depth.
     let published = if marker_depth_mode() {
         None
     } else {
         crate::depthsys::read_published(ctx, resolves_now(), CAP_FRESH_FRAMES)
     };
     // Marker view gate: the capture pool must hold a slot for the marker to
-    // present (stage 7: the legacy `DEPTH_MODE == 2` tracker publication state
-    // is gone; the pool's own contents are the honest gate).
+    // present — the pool's own contents are the honest gate (stage 7 deleted the
+    // legacy `DEPTH_MODE == 2` tracker state).
     let use_depth = if marker_depth_mode() {
         crate::depthsys::latest_slot().is_some()
     } else {
@@ -3376,11 +3191,10 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if motion_mode && !grid_eligible {
         motion_grid::release_ring();
     }
-    // Edge semantics belong to normal mode only: with the marker up,
-    // `use_depth` describes the marker view, not the normal-mode publication,
-    // and logging the conjunction here made every SHOWDEPTH toggle print a
-    // spurious "no-depth" edge (2026-12-14 "stuck depth" run: the transition
-    // fired 15 ms after the toggle with fresh depth and no `publish none`).
+    // Edge semantics belong to normal mode only: with the marker up, `use_depth`
+    // describes the marker view, not the publication, and logging the conjunction
+    // made every SHOWDEPTH toggle print a spurious "no-depth" edge (2026-12-14
+    // "stuck depth" run).
     if !marker_depth_mode() {
         log_depth_state(use_depth);
     }
@@ -3395,8 +3209,8 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     };
 
     // Pull this frame's pixels into our own mirror before touching the pipeline:
-    // the resolve draws into render_tex and then copies back over `surface`, so
-    // the back buffer must be sampled before that happens.
+    // the resolve draws into render_tex then copies back over `surface`, so the
+    // back buffer must be sampled first.
     let f_copy_in: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
     f_copy_in(ctx, r.src_tex, surface);
     let n = RESOLVES.load(Ordering::Relaxed);
@@ -3414,9 +3228,9 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if n < 3 {
         log::debug!("taa: [trace] state saved");
     }
-    // History clear, deferred from earlier in this Present. It binds its own render
-    // targets and leaves the OM target null; running it after the snapshot means the
-    // restore below puts the game's own OM state back over it.
+    // History clear, deferred from earlier in this Present: it binds its own render
+    // targets and leaves the OM target null, so running it after the snapshot lets
+    // the restore below put the game's own OM state back over it.
     if HIST_CLEAR_PENDING.swap(false, Ordering::Relaxed) {
         clear_history(ctx);
     }
@@ -3469,10 +3283,10 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
         }
         _ => None,
     };
-    // Cyclic ring: store this frame's RAW pixels (the mirror, not the resolved output that
-    // copy_resolve_out just wrote over `surface`) for the next three resolves, then advance
-    // the frame counter. Done after the draw so the ring still held k-1..k-3 while this
-    // frame's resolve read it.
+    // Cyclic ring: store this frame's RAW pixels (the mirror, not the resolved output
+    // copy_resolve_out just wrote over `surface`) for the next three resolves, then
+    // advance the counter — after the draw, so the ring still held k-1..k-3 while
+    // this frame's resolve read it.
     if cyclic || grid_eligible {
         if RING_VP_PUSHED.swap(false, Ordering::Relaxed) {
             let n = FRAME_N.load(Ordering::Relaxed);
@@ -3483,12 +3297,11 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
             }
             FRAME_N.store(n + 1, Ordering::Relaxed);
         } else if cyclic {
-            // No camera this Present: no VP history entry was pushed, and the
-            // shader's temporal path is off for this frame anyway (gResolve.w=0).
-            // Leave the ring untouched: copies and pushes both happen once per
-            // camera-presented Present, so slot/VP correspondence survives
-            // camera gaps without invalidation (an earlier version invalidated
-            // here and churned create/destroy every frame during the menu).
+            // No camera this Present: no VP entry pushed, temporal path off anyway
+            // (gResolve.w=0). Leave the ring untouched — copies and pushes both
+            // happen once per camera-presented Present, so slot/VP correspondence
+            // survives camera gaps without invalidation (an earlier version churned
+            // create/destroy every frame during the menu).
             let c = RING_SKIP_LOGGED.fetch_add(1, Ordering::Relaxed);
             if c < 5 {
                 log::info!("taa: ring copy skipped - camera absent this Present (#{})", c + 1);
@@ -3511,11 +3324,10 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if trace {
         log::debug!("taa: [trace] state restored");
     }
-    // Stage 6 (§1.9 step 4, §1.3.1): validation-result ingestion happens here —
-    // Present is the single ingestion point (§5.1), keeping every Map/GetData
-    // off the hooked threads — then the contract-I integrity copy for the
-    // published slot is enqueued AFTER this frame's resolve draws, never
-    // mid-frame (the F6 lesson: observation must not perturb the measured).
+    // Stage 6 (§1.9 step 4): validation ingestion happens here — Present is the
+    // single ingestion point (§5.1), keeping Map/GetData off the hooked threads —
+    // then the contract-I copy is enqueued AFTER this frame's draws, never
+    // mid-frame (F6 lesson: observation must not perturb the measured).
     if crate::cfg::validation() {
         crate::depthsys::ingest_validation(ctx);
         crate::depthsys::contract_i_enqueue(dev, ctx);
@@ -3527,19 +3339,17 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
         readback_reason_hist(dev, ctx, r.render_tex, desc.width, desc.height, desc.format, n);
     }
 
-    // Marker-only depth modes (SHOWDEPTH 1/2/4/5) present a diagnostic marker but
-    // must not seed it into the ping-pong history, or the marker ghosts back as
-    // history when the mode turns off. Freezing the index keeps the history pinned
-    // to the last normal frame. Mode 3 (pulse) deliberately feeds back to show
-    // decay, and normal resolves advance as usual, so only marker modes skip this.
+    // Marker-only depth modes (SHOWDEPTH 1/2/4/5) must not seed the marker into
+    // the ping-pong history or it ghosts back when the mode turns off; freezing the
+    // index pins history to the last normal frame. Mode 3 (pulse) deliberately
+    // feeds back to show decay, and normal resolves advance as usual.
     if !marker_depth_mode() {
         HIST_INDEX.store(r.idx as u32 + 1, Ordering::Relaxed);
     }
     RESOLVES.store(n + 1, Ordering::Relaxed);
-    // One-shot startup summary: a captured log always says what the run actually
-    // is — depth source, whether depth is usable, resolve mode, and the settings
-    // that matter, printed at the first successful resolve. n == 0 happens once
-    // per process, so no extra latch is needed.
+    // One-shot startup summary at the first successful resolve (n == 0 happens
+    // once per process, so no extra latch): depth source, usability, mode, and the
+    // settings that matter.
     if n == 0 {
         log::info!(
             "taa: [summary] depth_src={} resolve=FULL jitter={} jpat={} cyclic={} hw={} dt={} posw={} showdepth={}",
@@ -3570,8 +3380,8 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
 }
 
 // ---------------------------------------------------------------------------
-// Unit tests: the pure helpers behind the resolve's constant-buffer upload and
-// capture selection. No D3D calls, no shared section.
+// Unit tests: pure helpers behind the constant-buffer upload. No D3D calls, no
+// shared section.
 // ---------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
@@ -3609,17 +3419,15 @@ mod tests {
         assert_eq!(transpose_for_hlsl(identity()), identity());
     }
 
-    // Stage 5: the `capture_rank` ordering tests (shape-then-size preference)
-    // moved to `depthsys`' DepthSelector tests (§1.5/§2.1: the preference
-    // survives as selector predicates; the rank accumulator is deleted).
+    // Stage 5: the `capture_rank` ordering tests moved to `depthsys`' DepthSelector
+    // tests (§2.1: the preference survives as selector predicates).
 
     #[test]
     #[allow(clippy::cast_possible_wrap)]  // COM HRESULT is a 32-bit bit pattern; u32 literal -> i32 reinterpretation is the standard way to write E_* codes
     fn hr_name_is_the_twos_complement_32bit_hex_form() {
-        // hr_name is a formatter, not a name table: HRESULT is i32 and the log
-        // shows the canonical 32-bit two's-complement hex — "0x" prefix,
-        // lowercase digits, zero-padded to 8 (width 10 including the prefix).
-        // The table pins the codes as the loader/DXGI reports them.
+        // hr_name is a formatter, not a name table: HRESULT is i32 shown as the
+        // canonical 32-bit two's-complement hex ("0x" prefix, lowercase, zero-
+        // padded to 8). The table pins the codes as the loader/DXGI reports them.
         assert_eq!(hr_name(0), "0x00000000"); // S_OK
         assert_eq!(hr_name(1), "0x00000001"); // S_FALSE
         assert_eq!(hr_name(0x8000_4005_u32 as i32), "0x80004005"); // E_FAIL
@@ -3636,9 +3444,8 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
     fn taa_wrappers_forward_to_the_shared_cfg() {
-        // The resolve reads these through taa.rs's private wrappers; pin
-        // that they forward to the shared section instead of re-deriving
-        // defaults locally. Values are restored: the section is process-wide.
+        // Pin that taa.rs's private wrappers forward to the shared section instead
+        // of re-deriving defaults locally. Values are restored: process-wide.
         let dt0 = crate::cfg::depth_threshold();
         let hw0 = crate::cfg::history_weight();
 

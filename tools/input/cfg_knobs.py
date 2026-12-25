@@ -24,9 +24,8 @@ FILE_MAP_WRITE = 0x2
 
 
 def open_section():
-    # OpenFileMappingW needs FILE_MAP_WRITE|FILE_MAP_READ = 0x06, not 0 (which
-    # returns NULL); restypes must be set or the 64-bit view pointer truncates.
-    # Same pattern cfg_set.py documents.
+    # OpenFileMappingW needs FILE_MAP_WRITE|FILE_MAP_READ = 0x06, not 0 (returns NULL);
+    # restypes must be set or the 64-bit view pointer truncates.
     kernel32.OpenFileMappingW.restype = ctypes.c_void_p
     kernel32.OpenFileMappingW.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_wchar_p]
     kernel32.CreateFileMappingW.restype = ctypes.c_void_p

@@ -3,8 +3,7 @@
 //!   * `camera::jitter_px` — the hardcoded 2x2 sub-pixel grid at +-0.25 px.
 //!
 //! (The `ProbeVerdict` content-gate tests that lived here pinned the removed
-//! depth-capture path and went with it; the ReShade port's selection is
-//! statistical, not content-gated.)
+//! depth-capture path; the ReShade port's selection is statistical.)
 
 use taaproxy::camera::{jitter_px, MIN_LEN};
 
@@ -26,8 +25,7 @@ fn jitter_is_a_two_by_two_grid_at_quarter_pixel() {
 #[test]
 #[allow(clippy::assertions_on_constants)]
 fn camera_buffer_min_length_is_624() {
-    // MIN_LEN = (POS_IDX + 4) * 4 with POS_IDX = 152. The 896-byte camera buffer the
-    // decode accepts must clear this floor.
+    // MIN_LEN = (POS_IDX + 4) * 4 with POS_IDX = 152.
     assert_eq!(MIN_LEN, 624);
     assert!(896 >= MIN_LEN);
 }

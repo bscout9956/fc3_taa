@@ -1,11 +1,7 @@
 //category FC3-TAA
-// Round 8: what actually fills the per-frame post-state gate bytes (+0x1f/+0x20)
-// and what the draw side does with them. Targets:
-//   FUN_115c18d0 (post render entry), FUN_115be8b0 (per-frame post draw),
-//   the function containing the pinned create gate 0x115c1473 (FUN_115bfc00),
-//   and the functions containing the +0x1f/+0x20 store sites found by byte scan:
-//   0x115cb49e (mov [rax+1f],cl), 0x115cd81f (mov byte [rax+20],0),
-//   0x115b6c6c (mov byte [rax+20],1).
+// Round 8: what fills the per-frame post-state gate bytes (+0x1f/+0x20) and what the
+// draw side does with them. Decompiles the post render entry, per-frame post draw,
+// the create-gate function, and the functions containing the byte-scan store sites.
 //
 //   analyzeHeadless /c/vibedev/ghidra_fc3 fc3 -process FC3_d3d11.dll -noanalysis \
 //     -scriptPath /c/vibedev/fc3_taa/tools -postScript ghidra_fxaa8.java -max-cpu 6

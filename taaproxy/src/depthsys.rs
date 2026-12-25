@@ -1,44 +1,16 @@
-//! Stage-1 depth-system skeleton: `DeviceRegistry` plus the observation census.
-//! Stage 3 adds the `CandidateRegistry` (identity + ownership, §7 stage-3 row):
-//! structural `CandidateId`s with per-device generations, owned references,
-//! Release-as-soft-state, policy eviction, and binding-driven discovery.
-//! Stage 4 adds the `CaptureManager` (§7 stage-4 row, §1.6 budget, §1.7 K1):
-//! the one capture mechanism — async GPU-to-GPU copy at OM unbind into a
-//! budgeted slot pool, with `CaptureRecord` bookkeeping.
-//! Stage 5 adds the `DepthSelector` + `PublishedDepthSlot` (§7 stage-5 row,
-//! §1.4/§1.5/§1.9/§1.10): deterministic K2-aware selection in
-//! `TrustedProvenance` mode, published through its own boundary with the
-//! device-identity invariant.
-//! Stage 7 retires the legacy path (§7 stage-7 row): `publish_depth_source`,
-//! the `DEPTH_*` statics, the tracker's selection authority and the
-//! `FC3_TAA_DEPTHSEL` switch are deleted — `depthsys` is the sole depth
-//! authority, consumed by the resolve unconditionally.
-//! Stage 6 adds the `ValidationManager` (§7 stage-6 row, §1.8, §1.3.1):
-//! asynchronous validation of individual captures — staging ring + EVENT
-//! queries enqueued enqueue-only after each K1 capture copy, Present-time
-//! ingestion with stale-result dropping, contract-I published-slot integrity,
-//! and the K3 diagnostics (`[vsrc]`/`[vcap]`/`[vslot]`/`[vsample]`), behind
-//! the `FC3_TAA_VALIDATE` switch. Contract R is a fail-closed gate only:
-//! the §1.7 issuance gate is unresolved (stage-1 V10 inconclusive), so no
-//! equivalence result is admissible and none is emitted.
+//! Sole depth authority for the proxy (stage 7): DeviceRegistry, the
+//! CandidateRegistry (structural identity + owned references), the budgeted
+//! CaptureManager (async GPU-to-GPU copy at OM unbind, K1), the deterministic
+//! DepthSelector + publication boundary, and the opt-in ValidationManager
+//! (contracts S/C/I/R, `FC3_TAA_VALIDATE`). Stage 7 deleted the legacy path
+//! (`publish_depth_source`, the `DEPTH_*` statics, the `FC3_TAA_DEPTHSEL`
+//! switch) — the resolve consumes this module unconditionally.
 //!
-//! Spec: `docs/depth_architecture_review/REDESIGN_SPEC.md` Rev. 4.3, §7 stage 1
-//! ("Device/context ownership + investigation ... no behavior change"), §1.2
-//! (central owner), §6.2 (V1/V2/V3/V5/V9/V10 agenda).
-//!
-//! Observation-only by construction outside the `CaptureManager`: nothing in
-//! this module decides selection, validation, or publication, and the census
-//! issues no GPU commands; the only GPU work is the `CaptureManager`'s proven
-//! OM-unbind copy (K1) and the read-only
-//! `ID3D11Multithread::GetMultithreadProtected()` query at device creation
-//! (V9, §6.2). The census
-//! aggregates hook-site thread and context identities into log lines; it never
-//! feeds policy.
-//!
-//! Census evidence classes per spec §10: V1/V8 context identity and V10
-//! issuance-thread facts are reported as measured-or-inconclusive; the engine's
-//! primary submission path bypasses all hooks (F7), so the census is partial
-//! evidence by design and an inconclusive result stays inconclusive.
+//! Spec: `docs/depth_architecture_review/REDESIGN_SPEC.md` Rev. 4.3 (§ sections
+//! cited inline); stage history: `STAGE1_INVESTIGATION.md`–`STAGE7_REPORT.md`.
+//! The observation census (§6.2) is log-only and never feeds policy; the
+//! engine's primary submission path bypasses all hooks (F7), so census evidence
+//! is partial by design and inconclusive results stay inconclusive.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -61,9 +33,7 @@ use crate::taa::{
 
 pub type DeviceId = u32;
 
-/// One registered device. `next_gen` is the per-device monotonic candidate
-/// identity counter (stage 3, §4.2): registrations draw fresh generations from
-/// it, never reissue one.
+/// One registered device.
 pub struct DeviceEntry {
     pub id: DeviceId,
     pub dev: usize,
@@ -72,9 +42,8 @@ pub struct DeviceEntry {
     /// `ID3D11Multithread` QI failed (logged once per device).
     pub mt_protected: Option<bool>,
     pub deferred_count: AtomicU64,
-    /// Stage 3 (§4.2): per-device monotonic candidate-identity counter. Every
-    /// registration draws a fresh value, so a recycled COM address can never
-    /// inherit an earlier candidate's identity.
+    /// Per-device monotonic candidate-identity counter (§4.2): fresh per
+    /// registration, so a recycled COM address never inherits an earlier one.
     pub next_gen: AtomicU64,
 }
 
@@ -96,9 +65,8 @@ const VT_GET_MT_PROTECTED: usize = 6;
 
 type GetBoolFn = unsafe extern "system" fn(*mut c_void) -> i32;
 
-/// Register a device/context pair. Idempotent per (dev, ctx): a repeated
-/// registration of the same pointers returns the existing id (the factory path
-/// reaches `on_device_created` more than once, hooks.rs:366-373).
+/// Register a device/context pair; idempotent per (dev, ctx) — the factory path
+/// reaches `on_device_created` more than once (hooks.rs:366-373).
 ///
 /// # Safety
 /// `dev`/`ctx` must be live D3D11 objects or null.
@@ -184,10 +152,9 @@ pub fn device_snapshot() -> Vec<(DeviceId, usize, usize, Option<bool>)> {
         .unwrap_or_default()
 }
 
-/// Generation for a context pointer (the OM hooks' `this`): the owning device's
-/// counter when the context is registered, else sentinel device 0 with its own
-/// monotonic counter — identities stay unique even without a registry entry,
-/// and the mismatch is logged once (§4.2: generation never reissued, ever).
+/// Generation for a context pointer: the owning device's counter when
+/// registered, else sentinel device 0 with its own counter — identities stay
+/// unique without a registry entry; the mismatch is logged once (§4.2).
 pub fn next_generation_for_ctx(ctx: *mut c_void) -> (DeviceId, u64) {
     let key = ctx as usize;
     if let Ok(ds) = DEVICES.lock() {
@@ -220,23 +187,19 @@ fn fallback_generation(ptr: *mut c_void) -> (DeviceId, u64) {
 }
 
 // ---------------------------------------------------------------------------
-// CandidateRegistry (stage 3: spec §1.3, §4.2, §7 stage-3 row).
+// CandidateRegistry (spec §1.3, §4.2).
 //
 // Identity is structural: `CandidateId { device_id, generation }`. COM addresses
 // are handles inside a record, never keys — the registry holds the only
 // long-lived reference per candidate, so an address cannot be recycled while
-// its entry lives, and a registration at a recycled address always draws a
-// fresh generation. An observed `Release` is a soft `engine_released` flag and
-// never retires an entry (§4.2); retirement happens only by the policy
-// eviction below or device teardown.
+// its entry lives. An observed `Release` is a soft `engine_released` flag,
+// never retirement (§4.2); retirement is policy eviction or device teardown.
 //
-// Discovery is binding-driven (user decision 2026-12-14): stage 2 proved the
-// hooked `CreateTexture2D` path never sees FC3's depth resources — the reshade
-// typeless rewrite intercepts every single-sample depth-stencil descriptor
-// before the `BIND_DEPTH_STENCIL` branch — while the OM-binding hooks
-// demonstrably do: a DSV bound through `OMSetRenderTargets` resolves to its
-// texture via `GetResource` regardless of how the engine created it. The
-// creation path stays as an auxiliary discovery route.
+// Discovery is binding-driven (user decision 2026-12-14): the hooked
+// `CreateTexture2D` path never sees FC3's depth resources (the reshade typeless
+// rewrite intercepts every single-sample depth-stencil descriptor first), while
+// the OM-binding hooks do: a DSV bound through `OMSetRenderTargets` resolves to
+// its texture via `GetResource`. The creation path stays auxiliary.
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -294,9 +257,8 @@ pub struct Candidate {
 }
 
 /// Registry cap. At the cap the least recently observed candidate is retired
-/// and its reference released — policy eviction, never wipe-by-cap: dropping
-/// the whole map is what let recycled addresses inherit stale state (REVIEW.md
-/// A1), and a wipe would release every entry's reference at once.
+/// and its reference released — policy eviction, never wipe-by-cap (a wipe let
+/// recycled addresses inherit stale state, REVIEW.md A1).
 pub const CANDIDATE_CAP: usize = 64;
 
 static CANDIDATES: Mutex<BTreeMap<usize, Candidate>> = Mutex::new(BTreeMap::new());
@@ -305,12 +267,10 @@ static REL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static FALLBACK_GEN: AtomicU64 = AtomicU64::new(0);
 static FALLBACK_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-/// Identity mechanics, free of COM: dedup on the address handle while the entry
-/// lives (the owned reference makes the address unique to this resource), fresh
+/// Identity mechanics, free of COM: dedup on the live address handle, fresh
 /// generation per new registration, policy eviction at the cap. Returns the
-/// candidate's identity and whether this call created the entry (`false` =
-/// dedup, so the caller must release the reference it passed in), plus any
-/// retired entry whose reference must be released after unlocking the registry.
+/// identity, `created` (`false` = dedup: caller releases the reference it
+/// passed in), and any retired entry to release after unlocking.
 fn insert_candidate(
     map: &mut BTreeMap<usize, Candidate>,
     addr: usize,
@@ -389,10 +349,9 @@ pub fn is_candidate(addr: usize) -> bool {
     }
 }
 
-/// The structural identity of the candidate registered at an address handle
-/// (§1.3), or `None` when the registry does not know the source. Stamped into
-/// every `CaptureRecord` so capture provenance is identity-based, not pointer-
-/// based (§1.3 adjustment C).
+/// The structural identity of the candidate at an address handle (§1.3), or
+/// `None` when unknown. Stamped into every `CaptureRecord` so provenance is
+/// identity-based, not pointer-based (§1.3 adjustment C).
 pub fn candidate_id(addr: usize) -> Option<CandidateId> {
     match CANDIDATES.lock() {
         Ok(map) => map.get(&addr).map(|c| c.id),
@@ -432,10 +391,9 @@ pub fn note_candidate_release(addr: usize) {
     }
 }
 
-/// Auxiliary discovery path (§2.1 `note_depth_texture` REPLACED row): the
-/// creation hook hands the texture and descriptor; the registry takes an owned
-/// reference so late observation/capture never hits a freed resource (the F13
-/// `CopyResource`-from-a-freed-resource AV class stays structurally closed).
+/// Auxiliary discovery path (§2.1): the creation hook hands the texture and
+/// descriptor; the registry takes an owned reference so late observation/
+/// capture never hits a freed resource (F13 AV class structurally closed).
 ///
 /// # Safety
 /// `tex` must be a valid, live `ID3D11Texture2D`; `desc` must describe it.
@@ -469,10 +427,9 @@ pub unsafe fn register_from_create(dev: *mut c_void, tex: *mut c_void, desc: &Te
     }
 }
 
-/// Binding-driven discovery (§7 stage-3 row, user decision 2026-12-14): a
-/// non-null DSV bound through an OM hook resolves to its texture and registers
-/// it. Observation only — no GPU work, no policy, and the enqueue-before-
-/// original ordering of the OM thunks is untouched (§1.7 K1).
+/// Binding-driven discovery (user decision 2026-12-14): a non-null DSV bound
+/// through an OM hook resolves to its texture and registers it. Observation
+/// only — no GPU work, no policy, OM-thunk ordering untouched (§1.7 K1).
 ///
 /// # Safety
 /// `ctx` must be a live device context and `dsv` a valid, live
@@ -517,10 +474,9 @@ pub unsafe fn note_bound_dsv(ctx: *mut c_void, dsv: *mut c_void) {
         return;
     }
     // A DSV can only be created over a depth-stencil resource, so the bind
-    // flag — or a depth-family format, for the reshade-rewritten typeless
-    // descriptor — is the evidence this texture is used as depth. Not every
-    // texture registers indiscriminately (user decision).
-    // dxgiformat.h depth-stencil family: 44 R24G8_TYPELESS … 50 D24_UNORM_S8_UINT.
+    // flag — or a depth-family format (dxgiformat.h 44 R24G8_TYPELESS … 50
+    // D24_UNORM_S8_UINT, for the reshade-rewritten typeless descriptor) — is
+    // the evidence this texture is used as depth. Not indiscriminate.
     if d.bind_flags & BIND_DEPTH_STENCIL == 0 && !(44..=50).contains(&d.format) {
         release(tex);
         let k = INELIGIBLE_LOGGED.fetch_add(1, Ordering::Relaxed);
@@ -548,10 +504,9 @@ pub unsafe fn note_bound_dsv(ctx: *mut c_void, dsv: *mut c_void) {
                 id = id.key(), w = d.width, h = d.height, fmt = d.format,
                 samples = d.sample_count, usage = d.usage, bind = d.bind_flags
             );
-            // The view map takes its own AddRef'd reference: the registry's
-            // reference must not be the only thing keeping the texture alive
-            // behind a view lookup. If the extra QI fails the view entry is
-            // simply skipped — the registry reference stands.
+            // The view map takes its own AddRef'd reference so the registry's
+            // is not the only thing keeping the texture alive behind a view
+            // lookup; a failed extra QI skips the view entry.
             let extra = qi(tex, &IID_ID3D11_TEXTURE2D);
             if !extra.is_null() {
                 record_dsv_view(dsv, extra);
@@ -560,13 +515,11 @@ pub unsafe fn note_bound_dsv(ctx: *mut c_void, dsv: *mut c_void) {
         // Dedup or poisoned registry: the entry keeps its original reference;
         // this one is released.
         Some((_, false)) => {
-            // Run-5 (2026-12-14) confirmed: the texture is a registered candidate
-            // but the view map is blind to this DSV (evicted at DSV_VIEW_CAP while
-            // the engine still used it, or created off-hook), and the capture path
-            // resolves DSV→texture through the view map only. Repair by re-recording
-            // the view with an owned reference so later binds take the fast path
-            // again; per-distinct-DSV log cap (run-5 burned its 8-line budget on one
-            // churning DSV).
+            // Run-5 (2026-12-14): texture is a registered candidate but the view
+            // map is blind to this DSV (evicted at cap while still in use, or
+            // created off-hook), and the capture path resolves DSV→texture through
+            // the view map only. Repair: re-record the view with an owned reference
+            // so later binds take the fast path; per-distinct-DSV log cap.
             let known = dsv_view_texture(dsv);
             if known.is_null() {
                 DEDUP_MISS_TOTAL.fetch_add(1, Ordering::Relaxed);
@@ -635,19 +588,17 @@ static VIEW_REL_LOGGED: AtomicU32 = AtomicU32::new(0);
 static NULL_RES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static NOT_TEX_LOGGED: AtomicU32 = AtomicU32::new(0);
 static INELIGIBLE_LOGGED: AtomicU32 = AtomicU32::new(0);
-// [ddiag] 2026-12-14 run-4 follow-up: view-eviction and dedup view-miss counters
-// (insert_view eviction log, note_bound_dsv dedup arm) plus the zero-desc bail.
-// The dedup view-miss is the repair-needed signal: texture registered, view map
-// blind, capture path therefore blind to that bind.
+// [ddiag] run-4 follow-up (2026-12-14): view-eviction and dedup view-miss
+// counters. The dedup view-miss is the repair-needed signal: texture
+// registered, view map blind, capture path blind to that bind.
 static VIEW_EVICT_TOTAL: AtomicU64 = AtomicU64::new(0);
 static VIEW_EVICT_INTERVAL: AtomicU64 = AtomicU64::new(0);
 static VIEW_EVICT_LOGGED: AtomicU32 = AtomicU32::new(0);
 static DEDUP_MISS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static DEDUP_MISS_INTERVAL: AtomicU64 = AtomicU64::new(0);
-// Run-5 (2026-12-14) confirmed the miss is real (unknown == dedup_view_miss 1:1,
-// evicts>0, an in-use view evicted at the cap), so the miss arm now repairs it:
-// re-record the view with an owned reference. Per-distinct-DSV log cap so one
-// churning DSV cannot spend the budget (run-5 burned all 8 lines on one DSV).
+// Run-5 (2026-12-14) confirmed the miss is real (in-use view evicted at the
+// cap), so the miss arm repairs it: re-record the view with an owned reference.
+// Per-distinct-DSV log cap so one churning DSV cannot spend the budget.
 static REPAIR_TOTAL: AtomicU64 = AtomicU64::new(0);
 static REPAIR_INTERVAL: AtomicU64 = AtomicU64::new(0);
 static REPAIR_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -679,8 +630,7 @@ fn insert_view<V, R: FnMut(V)>(
                     // [ddiag] Eviction was silent before 2026-12-14: an evicted
                     // DSV view stays invisible to the capture path (which resolves
                     // DSV→texture through the view map only) for the rest of the
-                    // process. Counted, capped-logged, and folded into the 30 s
-                    // census report. Observation only.
+                    // process. Counted, capped-logged, folded into the 30 s census.
                     VIEW_EVICT_TOTAL.fetch_add(1, Ordering::Relaxed);
                     VIEW_EVICT_INTERVAL.fetch_add(1, Ordering::Relaxed);
                     let k = VIEW_EVICT_LOGGED.fetch_add(1, Ordering::Relaxed);
@@ -793,8 +743,8 @@ pub fn note_view_release(view: *mut c_void) {
 
 /// SRV→texture pairing (`thunk_create_srv`), depth-relevant only (§4.1): the
 /// streaming churn creates thousands of SRVs per minute and recording every one
-/// would pin arbitrary engine textures by owned reference. The census consumer
-/// (`psr_snapshot`) is gated on candidates anyway.
+/// would pin arbitrary engine textures; the census consumer (`psr_snapshot`) is
+/// gated on candidates anyway.
 ///
 /// # Safety
 /// `resource` must be a valid, live COM object or null.
@@ -893,16 +843,12 @@ fn log_once_not_tex() {
 // ---------------------------------------------------------------------------
 // [ddiag] Unknown-DSV census (diagnostic only, added 2026-12-14).
 //
-// The depth-death run of 2026-12-14 (paragliding, terrain streaming into view)
-// left the log unable to answer one question: were the post-death OM calls
-// carrying DSV pointers the registry does not know (a mapping/discovery hole),
-// or null (the scene rendering without a hooked depth bind)? The per-bind DSV
-// census (`omset_rt#k dsv=`) is `cfg::diag`-gated and was off in that run, and
-// the discovery-failure logs are once/bounded and were spent before the death.
-// This census is unconditional but bounded: the first UNK_DSV_LOG_CAP distinct
-// unknown DSV addresses are logged with their site and frame, a 30 s aggregate
-// report runs while binds flow, and one line marks the distinct-address cap.
-// Observation only: no selection input, no capture side effects, no GPU work.
+// Answers what the 2026-12-14 depth-death run could not: were the post-death
+// OM calls carrying DSV pointers the registry does not know (discovery hole)
+// or null (scene rendering without a hooked depth bind)? Bounded and
+// unconditional: the first UNK_DSV_LOG_CAP distinct unknown DSVs are logged
+// with site/frame, plus a 30 s aggregate report while binds flow. Observation
+// only: no selection input, no capture side effects, no GPU work.
 // ---------------------------------------------------------------------------
 
 const UNK_DSV_CAP: usize = 16;
@@ -1019,16 +965,13 @@ fn maybe_report_unknown_dsv() {
 // [ddiag] Bind-sequence ring + capture-source thrash detector (diagnostic only,
 // added 2026-12-14).
 //
-// The "stuck depth" run of 2026-12-14 showed the engine binding TWO 2560x1440
-// depth textures alternately every frame (one of them engine_released), each
-// flip forcing a "(source change)" capture into the single pool slot — the
-// marker view then presented alternating (plausibly static) content. The bind
-// order that produces this was unknowable from the log: a bounded ring of the
-// last BIND_RING_LEN non-null DSV binds (pointer, frame, site, resolved
-// texture/candidate) is dumped once per thrash burst — THRASH_STREAK
-// consecutive source changes each within THRASH_GAP_FRAMES of the previous —
-// capped at THRASH_DUMP_CAP dumps per run. Observation only: no selection
-// input, no capture side effects, no GPU work.
+// The 2026-12-14 "stuck depth" run showed the engine alternating between two
+// 2560x1440 depth textures every frame, each flip forcing a "(source change)"
+// capture into the single pool slot. A bounded ring of the last BIND_RING_LEN
+// non-null DSV binds is dumped on each thrash burst (THRASH_STREAK consecutive
+// source changes within THRASH_GAP_FRAMES of each other), capped at
+// THRASH_DUMP_CAP dumps. Observation only: no selection input, no capture side
+// effects, no GPU work.
 // ---------------------------------------------------------------------------
 
 const BIND_RING_LEN: usize = 24;
@@ -1121,10 +1064,9 @@ fn dump_bind_ring(n: u32, frame: u64, streak: u32, src: u64, prev_src: u64) {
     );
 }
 
-/// Death dump: the bind ring at the depth-death moment (the selector publishing
-/// nothing), bounded by DEATH_DUMP_CAP. The ring's `cand=-` entries are the
-/// view-map-known, registry-non-candidate DSVs — the "known binds that never
-/// capture" signal the 2026-12-14 census run left unresolved.
+/// Death dump: the bind ring at the depth-death moment (selector publishing
+/// nothing), bounded by DEATH_DUMP_CAP. `cand=-` entries are view-map-known,
+/// registry-non-candidate DSVs — "known binds that never capture".
 fn dump_death_ring(now: u64, records: usize) {
     let d = DEATH_DUMPS.fetch_add(1, Ordering::Relaxed);
     if d >= DEATH_DUMP_CAP {
@@ -1137,29 +1079,20 @@ fn dump_death_ring(now: u64, records: usize) {
 }
 
 // ---------------------------------------------------------------------------
-// CaptureManager (stage 4: spec §7 stage-4 row, §1.6 budget, §1.7 K1).
+// CaptureManager (spec §1.6 budget, §1.7 K1).
 //
-// The one capture mechanism: the async GPU-to-GPU copy at the OM-unbind
-// moment (K1, F5/s73–s74), issued on the hook's own context, enqueue-only,
-// outside every lock (§1.1 principle 6: nothing in the design blocks a hooked
-// thread on the GPU). Slots live in a budgeted pool (§1.6): allocated once
-// per size and never resized (kills the 377-recreation churn, REVIEW.md §5.2),
-// accounted in exact logical bytes against the 83,886,080-byte ceiling; a
-// request that would exceed it is skipped and logged, never partially
-// satisfied (§1.6 exhaustion rules).
+// The one capture mechanism: the async GPU-to-GPU copy at the OM-unbind moment
+// (K1, F5/s73–s74), issued on the hook's own context, enqueue-only, outside
+// every lock (§1.1 principle 6: nothing in the design blocks a hooked thread
+// on the GPU). Slots live in a budgeted pool (§1.6): allocated once per size
+// and never resized (kills the 377-recreation churn, REVIEW.md §5.2), accounted
+// in exact logical bytes against the 83,886,080-byte ceiling; a request that
+// would exceed it is skipped and logged, never partially satisfied.
 //
-// Stage-4 scope, documented deviations:
-// - The acquisition trigger stays marker-gated in `taa::snapshot_tex` (user
-//   decision 2026-12-14, mechanism-only reading of stage 4): normal mode
-//   stays no-depth until the stage-5 selector lands.
-// - One slot per exact (w,h) stands in for §1.6's per-class K counts: FC3
-//   captures a single size (the back buffer), and the byte ceiling enforces
-//   the budget across whatever sizes appear.
-// - Slot consumer refcounts and the §1.6 state machine (PendingValidation /
-//   Published) arrive with stages 5–6; slots here live for the process.
-// - `CaptureRecord.slot_tex` stands in for the spec's `CaptureSlotId` until
-//   the pool identity lands; `src_candidate` carries the §1.3
-//   `source_generation` provenance when the registry knows the source.
+// Documented deviations: the acquisition trigger stays marker-gated in
+// `taa::snapshot_tex` (user decision 2026-12-14); one slot per exact (w,h)
+// stands in for §1.6's per-class K counts (FC3 captures a single size);
+// `CaptureRecord.slot_tex` stands in for the spec's `CaptureSlotId`.
 // ---------------------------------------------------------------------------
 
 /// §1.6 enforcement ceiling for the proxy depth system's own logical GPU
@@ -1174,9 +1107,8 @@ pub fn slot_bytes(w: u32, h: u32) -> u64 {
 }
 
 /// §1.3 `CaptureRecord`: what was copied, when, into which slot, on which
-/// context. Recorded per capture; the freshness consumers read the record's
-/// own frame (§1.5 rule 5 — never a (w,h)-keyed stamp another resource can
-/// inherit).
+/// context. Freshness consumers read the record's own frame (§1.5 rule 5 —
+/// never a (w,h)-keyed stamp another resource can inherit).
 #[derive(Clone, Copy)]
 pub struct CaptureRecord {
     pub frame: u64,
@@ -1215,15 +1147,13 @@ fn pool_lock() -> std::sync::MutexGuard<'static, CapturePool> {
     POOL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The single capture mechanism (§2.1 `capture_depth` REPLACED row): ensure
-/// the budgeted slot for (w,h), then issue the GPU-to-GPU copy on the hook's
-/// own context — enqueue-only, outside all locks, ordered ahead of any
-/// subsequent engine work on that context by G2 (§1.7's load-bearing
-/// property: all GPU work is enqueued before the original OM call executes).
-///
-/// Returns the `CaptureRecord` on success; `None` on a null device/context,
-/// a failed slot creation, or budget exhaustion (each logged per the §1.6
-/// skip rules — nothing here ever evicts or unreferences a live slot).
+/// The single capture mechanism (§2.1): ensure the budgeted slot for (w,h),
+/// then issue the GPU-to-GPU copy on the hook's own context — enqueue-only,
+/// outside all locks, ordered ahead of any subsequent engine work on that
+/// context by G2 (§1.7: all GPU work is enqueued before the original OM call
+/// executes). Returns the `CaptureRecord` on success; `None` on a null
+/// device/context, failed slot creation, or budget exhaustion (each logged per
+/// the §1.6 skip rules — nothing here ever evicts or unreferences a live slot).
 ///
 /// # Safety
 /// `ctx` must be a live device context and `tex` a valid, live
@@ -1286,8 +1216,7 @@ unsafe fn ensure_slot(dev: *mut c_void, w: u32, h: u32) -> Option<(usize, usize)
     let mut pool = pool_lock();
     if let Some(s) = pool.slots.get(&(w, h)) {
         // Lost a race with another thread's slot for the same size: release
-        // ours (SyncPtr is a Copy holder — it never releases on drop) and use
-        // theirs.
+        // ours (SyncPtr never releases on drop) and use theirs.
         release(tex);
         release(srv);
         return Some((s.tex.0 as usize, s.srv.0 as usize));
@@ -1309,9 +1238,8 @@ pub fn slot_ptrs(w: u32, h: u32) -> Option<(usize, usize)> {
     }
 }
 
-/// Same typeless format as the source, so `CopyResource` is a same-format
-/// copy, with the SRV in the compatible view format (the arrangement the
-/// proven F5 path has used since the capture-PoC era).
+/// Same typeless format as the source, so `CopyResource` is a same-format copy,
+/// with the SRV in the compatible view format (the proven F5 arrangement).
 unsafe fn create_slot(dev: *mut c_void, w: u32, h: u32) -> Option<(*mut c_void, *mut c_void)> {
     let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
     let desc = Tex2DDesc {
@@ -1360,12 +1288,10 @@ unsafe fn create_slot(dev: *mut c_void, w: u32, h: u32) -> Option<(*mut c_void, 
     Some((new_tex, srv))
 }
 
-/// Record bookkeeping + the `[capture]`/`[capstats]` vocabulary (§5.2). The
-/// `[capture]` provenance line keeps the established rate limit: emitted on a
-/// source change (an attachment swap) or every 120th capture (a refresh
-/// heartbeat). `[capstats]` is the §5.2 pool-statistics census (stage 4:
-/// slots, logical bytes against the ceiling, capture/skip counts; slot
-/// refcounts arrive with the stage-5/6 pool state machine).
+/// Record bookkeeping + the `[capture]`/`[capstats]` vocabulary (§5.2): the
+/// provenance line is emitted on a source change or every 120th capture
+/// (refresh heartbeat); `[capstats]` is the pool-statistics census (slots,
+/// logical bytes against the ceiling, capture/skip counts).
 fn note_capture(record: CaptureRecord, slot_srv: usize) {
     let (ticks, slots, bytes, captures, skipped) = {
         let mut pool = pool_lock();
@@ -1408,9 +1334,8 @@ fn note_capture(record: CaptureRecord, slot_srv: usize) {
 }
 
 /// The most recent capture's slot: (tex, srv, w, h), or `None` when nothing
-/// has been captured yet. The resolve consumers read this instead of the
-/// deleted `CAPTURE_TEX/SRV/W/H` borrowed-alias group (§2.1: the non-atomic
-/// alias group ceases to exist).
+/// has been captured yet. Replaces the deleted `CAPTURE_TEX/SRV/W/H`
+/// borrowed-alias group (§2.1).
 pub fn latest_slot() -> Option<(usize, usize, u32, u32)> {
     let pool = pool_lock();
     let size = pool.latest?;
@@ -1419,8 +1344,7 @@ pub fn latest_slot() -> Option<(usize, usize, u32, u32)> {
 }
 
 /// The frame of the last capture recorded for a size — the per-capture
-/// freshness source (§1.5 rule 5), replacing the deleted (w,h)-keyed
-/// `CAP_WRITTEN_FRAME` stamp map.
+/// freshness source (§1.5 rule 5).
 pub fn last_capture_frame(w: u32, h: u32) -> Option<u64> {
     pool_lock().records.get(&(w, h)).map(|r| r.frame)
 }
@@ -1437,34 +1361,27 @@ pub fn capture_fresh(frame: u64, now: u64, window: u32) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// DepthSelector + publication boundary (stage 5: spec §1.4, §1.5, §1.9, §1.10,
-// §2.1 `capture_rank` REPLACED / `DEPTH_MODE` REPLACED rows).
+// DepthSelector + publication boundary (spec §1.4, §1.5, §1.9, §1.10).
 //
-// The selector is deterministic and K2-aware, and runs in TrustedProvenance
-// mode (§1.5 "Behavior while validation is disabled (stages 2–5)"): eligibility
-// requires `ValidationState::Trusted` — a capture whose provenance is the
-// experimentally proven acquisition path (K1: OM-unbind async GPU-to-GPU copy;
-// F5/s73–s74). Trust attaches to the *mechanism and its experimental record*,
-// never to per-capture content verification, and `Trusted` never substitutes
-// for evidence (§1.5).
+// The selector is deterministic and K2-aware, running in TrustedProvenance
+// mode (§1.5): eligibility requires `ValidationState::Trusted` — trust attaches
+// to the experimentally proven acquisition path (K1: OM-unbind async GPU-to-GPU
+// copy; F5/s73–s74), never to per-capture content verification, and never
+// substitutes for evidence.
 //
-// Publication goes through `PublishedDepthSlot` — the sole boundary. Stage 7
-// deleted the legacy publication path (`publish_depth_source`, the
-// `DEPTH_TEX`/`DEPTH_SRV` statics) and the `FC3_TAA_DEPTHSEL` switch together
-// (§7 stage-7 row, §7 switch mechanics). The device-identity invariant is
-// absolute: the
+// Publication goes through `PublishedDepthSlot` — the sole boundary (stage 7
+// deleted `publish_depth_source`, the `DEPTH_*` statics and the
+// `FC3_TAA_DEPTHSEL` switch). The device-identity invariant is absolute: the
 // published candidate's `device_id` must equal the resolve context's
-// `DeviceId`, re-derived at each Present, and re-checked at publish time and
-// resolve time; a mismatch is rejected, logged `[dgate]`, and resolves as
-// no-depth (§1.4, defense in depth).
+// `DeviceId`, re-derived at each Present and re-checked at publish and resolve
+// time; a mismatch is rejected, logged `[dgate]`, and resolves no-depth (§1.4).
 // ---------------------------------------------------------------------------
 
-/// §1.3/§1.4 validation state, carried with the publication. Stages 2–5 use
-/// only `Trusted` (provenance) and `Unknown` (no recorded provenance —
-/// ineligible); stage 6's ValidationManager adds live `Pending`/`Valid`/
-/// `Invalid` transitions per capture (§1.8). `Unknown` is never treated as
-/// `Valid` or `Trusted` anywhere (§1.3); the trusted/validated notions are
-/// never merged (§1.5), and `Trusted` never substitutes for evidence.
+/// §1.3/§1.4 validation state, carried with the publication. Stage 6's
+/// ValidationManager drives live `Pending`/`Valid`/`Invalid` transitions per
+/// capture (§1.8). `Unknown` is never treated as `Valid` or `Trusted` (§1.3);
+/// trusted and validated are never merged, and `Trusted` never substitutes for
+/// evidence (§1.5).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ValidationState {
     Pending,
@@ -1538,10 +1455,8 @@ pub struct PublishedDepth {
     pub device_id: DeviceId,
 }
 
-/// §2.1 `DEPTH_MODE` REPLACED row: the policy is this enum (`None`/
-/// `Published`). Stage 7 deleted the legacy `DEPTH_MODE` static and the
-/// never-set `==1` branch with it (REVIEW.md A11); this enum is the only
-/// depth-availability state.
+/// §2.1 `DEPTH_MODE` REPLACED: the policy is this enum; stage 7 deleted the
+/// legacy `DEPTH_MODE` static and its never-set `==1` branch (REVIEW.md A11).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DepthPolicy {
     None,
@@ -1555,9 +1470,8 @@ static SEL_INVALID_LOGGED: AtomicU32 = AtomicU32::new(0);
 static SEL_MISMATCH_LOGGED: AtomicU32 = AtomicU32::new(0);
 static SEL_RESOLVE_DEV_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-/// The registry's DeviceId for a context pointer, without drawing a
-/// generation (§1.4: the resolve re-derives its device identity each Present;
-/// this is a lookup, never an allocation).
+/// The registry's DeviceId for a context pointer, without drawing a generation
+/// (§1.4: a lookup, never an allocation).
 pub fn device_id_for_ctx(ctx: *mut c_void) -> Option<DeviceId> {
     let key = ctx as usize;
     DEVICES
@@ -1623,14 +1537,11 @@ pub unsafe fn read_published(ctx: *mut c_void, now: u64, window: u32) -> Option<
 }
 
 /// A depth attachment shaped like the screen is a candidate for screen-space
-/// reprojection; a square one is a shadow or atlas map and its depth belongs
-/// to another camera. Compared against the back buffer, which is the
-/// resolution the resolve samples at.
-/// Pure core: is (w,h) within 2% aspect of (bw,bh)? A zero-sized back buffer
-/// is never screen-shaped; a zero attachment dimension gives a NaN/inf ratio,
-/// which fails the comparison.
-/// (Moved verbatim from taa.rs — §2.1 KEEP row: semantics unchanged, tests
-/// carried over.)
+/// reprojection; a square one is a shadow/atlas map whose depth belongs to
+/// another camera. Compared against the back buffer. Pure core: is (w,h)
+/// within 2% aspect of (bw,bh)? A zero-sized back buffer is never screen-
+/// shaped; a zero attachment dimension gives a NaN/inf ratio, which fails.
+/// (Moved verbatim from taa.rs — §2.1 KEEP row.)
 pub fn shaped_like_back(w: u32, h: u32, bw: u32, bh: u32) -> bool {
     if bw == 0 || bh == 0 {
         return false;
@@ -1641,10 +1552,9 @@ pub fn shaped_like_back(w: u32, h: u32, bw: u32, bh: u32) -> bool {
 }
 
 /// §1.10 StaleRisk class: smaller than the back buffer but within half its
-/// linear dimensions — the 640x360 field (F3), written long ago and never
-/// cleared, whose contents may predate the current scene phase by unbounded
-/// time. Half-res is a fallback only (§1.10 rule 1) and always carries this
-/// confidence; per-capture frame freshness does not solve source staleness.
+/// linear dimensions — the never-cleared 640x360 field (F3) whose contents may
+/// predate the current scene phase by unbounded time. Half-res is a fallback
+/// only (§1.10 rule 1); frame freshness does not solve source staleness.
 pub fn stale_risk_class(w: u32, h: u32, bw: u32, bh: u32) -> bool {
     (w, h) != (bw, bh) && u64::from(w) * 2 <= u64::from(bw) && u64::from(h) * 2 <= u64::from(bh)
 }
@@ -1661,11 +1571,9 @@ pub struct SelectionEntry {
     pub screen_shaped: bool,
     pub stale_risk: bool,
     pub fresh: bool,
-    /// Stage 6 (§1.5: with validation enabled, `Trusted` becomes the fallback
-    /// tier beneath `Valid`; the two are never merged): 0 = content-validated
-    /// (contract S passed on this capture), 1 = Trusted provenance (no
-    /// validation recorded, or its result still Pending). Validation status
-    /// dominates size; ordering below the tier is unchanged.
+    /// Stage 6 (§1.5): 0 = content-validated (contract S passed on this
+    /// capture), 1 = Trusted provenance (none recorded or still Pending).
+    /// Validation status dominates size; ordering below the tier is unchanged.
     pub tier: u8,
 }
 
@@ -1678,12 +1586,10 @@ impl SelectionEntry {
         u64::from(self.size.0) * u64::from(self.size.1)
     }
 
-    /// §1.5 ordering: validation tier (validated-written before provenance-
-    /// trusted, stage 6) → trusted → fresher capture frame → screen shape →
-    /// size as tiebreak only, with the stable generation tiebreak; the
-    /// StaleRisk tier (§1.10 rule 1, K2) keeps the half-res fallback below
-    /// every non-stale candidate — size and freshness never override the
-    /// confidence tier.
+    /// §1.5 ordering: validation tier → fresher capture frame → screen shape →
+    /// size tiebreak only, with the stable generation tiebreak; the StaleRisk
+    /// tier (§1.10 rule 1, K2) keeps the half-res fallback below every
+    /// non-stale candidate — size and freshness never override confidence.
     fn better_than(&self, other: &Self, now: u64) -> bool {
         if self.tier != other.tier {
             return self.tier < other.tier;
@@ -1704,10 +1610,9 @@ impl SelectionEntry {
     }
 }
 
-/// §1.5 pure ordering core over eligible entries (the caller applies the
-/// device filter, provenance eligibility and the screen-shape/fallback-class
-/// eligibility filter before building the list). Deterministic: the
-/// generation tiebreak makes the result independent of input order.
+/// §1.5 pure ordering core over eligible entries (caller applies the device,
+/// provenance and shape filters first). Deterministic: the generation tiebreak
+/// makes the result independent of input order.
 pub fn select_best<'a>(entries: &'a [SelectionEntry], now: u64) -> Option<&'a SelectionEntry> {
     let mut best: Option<&SelectionEntry> = None;
     for e in entries.iter().filter(|e| e.fresh) {
@@ -1739,11 +1644,8 @@ fn log_selection_transition(key: &str, detail: &str) -> bool {
 /// thread). Evaluates every pool capture record, filters by device identity
 /// (§1.4) and provenance (§1.5: `Unknown` is never silently treated as
 /// `Trusted`; the reason is logged), applies the deterministic ordering, and
-/// publishes the winner through its own boundary — or publishes nothing:
-/// §1.5 rule 4, "If nothing is validated-written and fresh, publish nothing
-/// (nodepth permutation) rather than a cleared full-res buffer".
-///
-/// Returns the publication on success.
+/// publishes the winner — or publishes nothing (§1.5 rule 4: nodepth
+/// permutation, never a cleared full-res buffer).
 ///
 /// # Safety
 /// `ctx` must be a live device context (the resolve's own) or null.
@@ -1787,19 +1689,17 @@ pub unsafe fn select_and_publish(
             }
         }
         let (w, h) = rec.size;
-        // §1.5 rule 1: screen-shape match OR known-good fallback class. The
-        // fallback class (the half-res field, §1.10) is screen-shaped, so the
-        // screen-shape predicate carries both; square shadow/atlas maps are
-        // ineligible.
+        // §1.5 rule 1: screen-shape match OR known-good fallback class; the
+        // half-res fallback (§1.10) is screen-shaped, so the predicate carries
+        // both; square shadow/atlas maps are ineligible.
         let screen_shaped = shaped_like_back(w, h, back.0, back.1);
         if !screen_shaped {
             offshape += 1;
             continue;
         }
-        // Stage 6 (§1.5: validation status dominates): a content-verified
-        // capture ranks in tier 0; a content-verified-bad capture is never
-        // published (excluded, counted); everything else — no outcome, or its
-        // result still Pending — keeps the Trusted provenance tier.
+        // Stage 6 (§1.5: validation status dominates): content-verified ranks
+        // tier 0; content-verified-bad is excluded (counted); everything else
+        // keeps the Trusted provenance tier.
         let tier = match outcome_for(rec.size) {
             // §1.3: a verdict never migrates between captures — the Valid
             // result only tiers this record when it belongs to THIS capture.
@@ -1849,9 +1749,8 @@ pub unsafe fn select_and_publish(
                     offshape
                 ),
             );
-            // [ddiag] Death dump: the bind ring at the depth-death moment.
-            // Transition-gated (a dead run re-evaluates the None arm every
-            // resolve) and skipped for the empty startup case (0 records).
+            // [ddiag] Death dump at the depth-death moment; transition-gated
+            // and skipped for the empty startup case (0 records).
             if transitioned && !entries.is_empty() {
                 dump_death_ring(now, entries.len());
             }
@@ -1872,12 +1771,10 @@ pub unsafe fn select_and_publish(
         frame: chosen.frame,
         width: chosen.size.0,
         height: chosen.size.1,
-        // Stage 6 (§1.5): with validation live, a contract-S-validated capture
-        // publishes `Valid` + `Observed`; without one (switch off, no outcome
-        // yet, or result Pending) trust attaches to the proven acquisition
-        // mechanism (§1.5 TrustedProvenance mode), never to content. The two
-        // notions are never merged, and `Trusted` never substitutes for
-        // evidence. Half-res always carries StaleRisk regardless (§1.10 rule 2).
+        // Stage 6 (§1.5): a contract-S-validated capture publishes `Valid` +
+        // `Observed`; otherwise trust attaches to the proven mechanism
+        // (TrustedProvenance), never content. Half-res always carries StaleRisk
+        // regardless (§1.10 rule 2).
         validation: if validated {
             ValidationState::Valid
         } else {
@@ -1893,9 +1790,8 @@ pub unsafe fn select_and_publish(
         device_id: chosen.candidate.device_id,
     };
     publish(Some(p));
-    // Transition key is the candidate and its size, not the capture frame:
-    // a per-frame re-publish of the same winner is not a transition (the
-    // frame rides the detail line, like the [depthstate] edge semantics).
+    // Transition key is candidate+size, not the capture frame: a per-frame
+    // re-publish of the same winner is not a transition.
     log_selection_transition(
         &format!("{}:{}x{}", p.candidate.key(), p.width, p.height),
         &format!(
@@ -1916,54 +1812,43 @@ pub unsafe fn select_and_publish(
 }
 
 // ---------------------------------------------------------------------------
-// ValidationManager (stage 6: spec §7 stage-6 row, §1.8, §1.3.1 contracts
-// S/C/I/R, §1.6 budget, §5.2 K3 diagnostics).
+// ValidationManager (stage 6: spec §1.8, §1.3.1 contracts S/C/I/R, §1.6).
 //
-// Asynchronous validation of individual captured images, per §1.8's four
-// events: (1) the capture copy is issued at the OM observation (K1, unchanged);
-// (2) immediately after it — same batch, same thread, same context — the
-// contract-S copy (`slot → stagingA`), the contract-C copy (`source →
-// stagingB`) and one EVENT query are enqueued, enqueue-only: no Map, no Flush,
-// no GetData on a hooked thread (§1.1 principle 6; the synchronous-stall class
-// is structurally excluded); (3) the EVENT signals GPU-side (G3 — completion
-// only, it validates no content); (4) CPU ingestion happens at the next
-// Present (§5.1: Present is the single ingestion point), on signaled queries
-// only, with stale results dropped on a `(generation, capture frame)` mismatch.
+// Asynchronous validation of individual captures, per §1.8's four events:
+// (1) the capture copy is issued at the OM observation (K1); (2) immediately
+// after it — same batch, thread, context — the contract-S copy (slot→stagingA),
+// the contract-C copy (source→stagingB) and one EVENT query are enqueued,
+// enqueue-only: no Map/Flush/GetData on a hooked thread (§1.1 principle 6,
+// the synchronous-stall class structurally excluded); (3) the EVENT signals
+// GPU-side (G3 — completion only, validates no content); (4) CPU ingestion at
+// the next Present (§5.1, the single ingestion point), on signaled queries
+// only, stale results dropped on a `(generation, capture frame)` mismatch.
 //
-// Contract I re-verifies the published slot's integrity each frame: the copy
-// is enqueued at the END of `on_present`, after the resolve's draws (the F6
-// lesson — the diagnostic must not insert commands into the middle of the
-// frame's engine work it is diagnosing), and its fingerprint is ingested at
-// the next Present against the recorded baseline. Its stagingC is a ring
-// lease (§1.6: the ring serves S/C/I; a slot serves one job at a time) —
-// not a dedicated persistent texture, which would compete with the ring's
-// second pair for the ceiling at full-HD-class sizes.
+// Contract I re-verifies the published slot's integrity each frame; its copy
+// is enqueued at the END of `on_present` (F6 lesson: the diagnostic must not
+// insert commands mid-frame into the engine work it diagnoses), ingested at
+// the next Present against the recorded baseline. Its stagingC is a ring lease
+// (§1.6), not a dedicated persistent texture.
 //
-// Contract R (resolve sampling) is implemented as a fail-closed gate only:
-// §1.3.1 forbids enabling it until the §1.7 issuance gate establishes the CB
-// snapshot's non-interleaving condition, and stage 1 reported V10
-// inconclusive — so no equivalence result is admissible this stage and none
-// is ever emitted (`contract_r` below).
+// Contract R is a fail-closed gate only: §1.3.1 forbids enabling it until the
+// §1.7 issuance gate resolves (stage-1 V10 inconclusive), so no equivalence
+// result is admissible and none is emitted (`contract_r` below).
 //
-// The staging ring replaces the deleted single shared `STAGING_TEX` +
-// `MDPROBE_BUSY` serialization (§1.8 "Ring replacement"): R ≥ 2 slots per
-// active size class, leased under the §1.6/§4.2 ownership state machine — a
-// slot is leasable only in Free state, never reused while its EVENT has not
-// signaled or its result awaits ingestion. Staging bytes are accounted in
-// exact logical sizes against the same 83,886,080-byte ceiling as the capture
-// pool (§1.6 accounting basis); a request that would exceed it is skipped and
-// logged, never partially satisfied.
+// The staging ring replaces the deleted `STAGING_TEX` + `MDPROBE_BUSY`
+// serialization (§1.8): R ≥ 2 slots per active size class, leased under the
+// ownership state machine — leasable only in Free state, never reused while
+// its EVENT is unsignaled or its result awaits ingestion. Staging bytes count
+// against the same 83,886,080-byte ceiling as the capture pool (§1.6).
 // ---------------------------------------------------------------------------
 
 /// §1.8: R ≥ 2 staging slots per active size class — two in-flight validation
 /// copies without a busy flag, bounding CPU-side memory.
 pub const RING_SLOTS_PER_CLASS: usize = 2;
 
-/// F11 calibration preserved unchanged (§2.1 `ProbeVerdict::writes_depth`
-/// KEEP row): fewest distinct sampled words a buffer may hold and still be
-/// called written. A cleared depth-stencil is one value; a nearly cleared one
-/// is two or three. Measured in-world, a real 1280x720 scene depth read 70648
-/// distinct values with 46% off-mode, while cleared attachments read 1–2.
+/// F11 calibration preserved unchanged (§2.1 KEEP row): fewest distinct
+/// sampled words a buffer may hold and still be called written. In-world, a
+/// real 1280x720 scene depth read 70648 distinct at 46% off-mode; cleared
+/// attachments read 1–2.
 pub const DEPTH_MIN_DISTINCT: usize = 32;
 
 /// Floor on the off-mode share (pixels differing from the dominant value).
@@ -1971,16 +1856,14 @@ pub const DEPTH_MIN_DISTINCT: usize = 32;
 /// but a 98%-sky buffer passes distinct while carrying almost no information.
 const OFF_MODE_FLOOR: f64 = 0.02;
 
-/// Ceiling on distinct words recorded per sampled histogram — the i686
-/// address-space guard the old probe histogram carried (verdict-safe: a
-/// buffer at the cap is far past `DEPTH_MIN_DISTINCT`; the cap only turns
-/// `distinct` into a lower bound and can push the off-mode share up).
+/// Ceiling on distinct words per sampled histogram — the i686 address-space
+/// guard (verdict-safe: at the cap the buffer is far past `DEPTH_MIN_DISTINCT`;
+/// `distinct` becomes a lower bound).
 pub const PROBE_HIST_CAP: usize = 16384;
 
-/// Sparse-sampling stride (§1.8 "Sparse sampling"): every 8th pixel in each
-/// axis → 1/64 coverage. The F11 calibration leaves enormous headroom, and
-/// coverage is a logged parameter reported with every result (§1.3.1 wording
-/// rule: sampled evidence is never described as exhaustive).
+/// Sparse-sampling stride (§1.8): every 8th pixel in each axis → 1/64
+/// coverage, reported with every result (§1.3.1: sampled evidence is never
+/// described as exhaustive).
 pub const SAMPLE_STEP: u32 = 8;
 
 /// FNV-1a offset basis — the fingerprint hash component of contract I.
@@ -2021,11 +1904,10 @@ impl SampleStats {
     }
 }
 
-/// Sparse-sample statistics over a mapped staging region. `data` is the mapped
-/// bytes, `pitch` the row stride in bytes; sample positions are every
-/// `step`-th pixel of each axis. Words are read unaligned-safe (little-endian);
-/// the histogram saturates at `PROBE_HIST_CAP` (later unseen words still count
-/// in `sampled` and the hash, only the distinct tally freezes).
+/// Sparse-sample statistics over a mapped staging region (`pitch` = row stride
+/// in bytes; every `step`-th pixel of each axis). Words are read unaligned-safe
+/// (little-endian); the histogram saturates at `PROBE_HIST_CAP` (later unseen
+/// words still count in `sampled` and the hash, only the distinct tally freezes).
 #[allow(clippy::many_single_char_names)]  // w/h/x/y are conventional dimensions, as in readback_reason_hist
 pub fn sample_stats(data: &[u8], pitch: usize, w: u32, h: u32, step: u32) -> SampleStats {
     let mut hist: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
@@ -2062,10 +1944,9 @@ pub fn sample_stats(data: &[u8], pitch: usize, w: u32, h: u32, step: u32) -> Sam
     }
 }
 
-/// Contract C sampled equality (§1.3.1): compare stagingA (slot copy) against
-/// stagingB (source copy) at the same sparse-sample positions. Returns
-/// (sampled, mismatched). Sampled, never exhaustive — the log line carries the
-/// coverage so the evidence class stays inspectable (§1.3.1 wording rule).
+/// Contract C sampled equality (§1.3.1): stagingA (slot copy) vs stagingB
+/// (source copy) at the same sparse-sample positions; returns (sampled,
+/// mismatched). Sampled, never exhaustive — the log carries coverage.
 #[allow(clippy::many_single_char_names)]  // a/b/w/h/x/y are conventional dimensions and operands, as in readback_reason_hist
 pub fn sampled_mismatches(a: &[u8], b: &[u8], pitch: usize, w: u32, h: u32, step: u32) -> (u64, u64) {
     let mut sampled = 0u64;
@@ -2161,8 +2042,7 @@ static RING: LazyLock<Mutex<std::collections::HashMap<(u32, u32), RingClass>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// Per-size validation outcome — the selector's tier input (§1.5) and the
-/// stale-drop anchor (§6.2). Keyed by capture size, exactly like the pool's
-/// one-record-per-size pool it parallels.
+/// stale-drop anchor (§6.2). Keyed by capture size, like the pool it parallels.
 #[derive(Clone, Copy)]
 pub struct ValidationOutcome {
     pub state: ValidationState,
@@ -2212,22 +2092,18 @@ enum Lease {
     NoBudget,
 }
 
-/// Lease a Free ring slot for `size`, creating the class's staging textures
-/// on first use. Device calls run outside the ring lock (they re-enter the
-/// hooked `CreateTexture2D` thunk, which takes other locks — the same discipline
-/// the capture pool follows).
+/// Lease a Free ring slot for `size`, creating the class's staging textures on
+/// first use. Device calls run outside the ring lock (they re-enter the hooked
+/// `CreateTexture2D` thunk — the capture pool's discipline).
 ///
 /// # Safety
 /// `dev` must be a live device; `src_fmt` the source texture's format.
 unsafe fn lease_ring_slot(dev: *mut c_void, size: (u32, u32), src_fmt: u32) -> Lease {
-    // Fast path: an existing Free slot with its pair already allocated.
-    // A Free slot whose pair was never allocated (class created, budget short
-    // at an earlier lease) falls through to the allocation path below.
-    // A created class with every slot in flight returns Busy: it must NEVER
-    // fall through to pair creation — that would book the budget a second time
-    // and leak the overwritten slot's textures. (Live-run finding: the
-    // fall-through inflated used_bytes to 5 slot-equivalents and starved the
-    // §1.6 ceiling for every other contract.)
+    // Fast path: an existing Free slot with its pair already allocated. A
+    // created class with every slot in flight returns Busy: it must NEVER fall
+    // through to pair creation — that would book the budget a second time and
+    // leak the overwritten slot's textures (live-run finding: the fall-through
+    // inflated used_bytes to 5 slot-equivalents and starved the §1.6 ceiling).
     {
         let ring = ring_lock();
         if let Some(class) = ring.get(&size) {
@@ -2296,10 +2172,9 @@ fn ring_lock() -> std::sync::MutexGuard<'static, std::collections::HashMap<(u32,
     RING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The class's staging pair: `tex_a` mirrors the capture slot's typeless
-/// format (contract S copies slot→A, same-format), `tex_b` the source's own
-/// format (contract C copies source→B, same-format — G6). USAGE_STAGING +
-/// CPU_ACCESS_READ, no bind flags (a staging resource carries no views).
+/// The class's staging pair: `tex_a` mirrors the capture slot's typeless format
+/// (contract S: slot→A), `tex_b` the source's own format (contract C:
+/// source→B — G6). USAGE_STAGING + CPU_ACCESS_READ, no bind flags.
 ///
 /// # Safety
 /// `dev` must be a live device.
@@ -2367,11 +2242,11 @@ static VSLOT_MISMATCH_N: AtomicU64 = AtomicU64::new(0);
 static VSAMPLE_N: AtomicU64 = AtomicU64::new(0);
 static VMDPRES_TICK: AtomicU64 = AtomicU64::new(0);
 
-/// §1.8 event 2 — validation-copy issue. Called from `capture` immediately
-/// after the capture copy, on the issuing context, in the same batch: the
-/// same-source-snapshot guarantee (§1.3.1 contract C) requires the copies to
-/// be enqueued back-to-back, not deferred to Present-time. Enqueue-only: the
-/// only GPU work is two `CopyResource` calls and one EVENT query creation.
+/// §1.8 event 2 — validation-copy issue, called from `capture` immediately
+/// after the capture copy on the issuing context: contract C's
+/// same-source-snapshot guarantee requires the copies enqueued back-to-back,
+/// not deferred to Present-time. Enqueue-only: two `CopyResource` calls and one
+/// EVENT query creation.
 ///
 /// # Safety
 /// `ctx` must be a live device context, `slot_tex`/`src` live textures.
@@ -2439,18 +2314,16 @@ pub unsafe fn enqueue_validation(
             }
         }
     }
-    // A newer capture is in flight: its outcome is Pending until ingested
-    // (§1.5 last-good retention reads this tier — Pending never upgrades to
-    // Valid implicitly).
+    // A newer capture is in flight: outcome Pending until ingested (§1.5:
+    // Pending never upgrades to Valid implicitly).
     set_outcome(record.size, ValidationState::Pending, record.frame);
 }
 
 /// §1.8 event 4 — CPU ingestion at Present (the single ingestion point, §5.1).
 /// Polls each Pending ring slot's EVENT query with `GetData(DONOTFLUSH)` — no
-/// thread waits on the GPU anywhere — and ingests signaled results: contract S
-/// statistics (stagingA), contract C sampled equality (stagingA vs stagingB),
-/// stale-result dropping, and the `[vsrc]`/`[vcap]`/`[mdpres]` vocabulary.
-/// Also drives contract I's ingestion (the published-slot fingerprint).
+/// thread waits on the GPU — and ingests signaled results: contract S
+/// statistics, contract C sampled equality, stale-result dropping, contract I
+/// fingerprint, and the `[vsrc]`/`[vcap]`/`[mdpres]` vocabulary.
 ///
 /// # Safety
 /// `ctx` must be a live device context.
@@ -2495,10 +2368,9 @@ pub unsafe fn ingest_validation(ctx: *mut c_void) {
     }
     for (size, _idx, is_i, cand, frame, tex_a, tex_b) in done {
         if is_i {
-            // Contract I: fingerprint the published slot's copy against the
-            // recorded baseline. No pool-record stale-drop — the I job's
-            // identity is the publication it fingerprinted, and a changed
-            // publication re-baselines rather than dropping (§1.3.1).
+            // Contract I: fingerprint the published slot against the recorded
+            // baseline. No stale-drop — a changed publication re-baselines
+            // rather than dropping (§1.3.1).
             ingest_i(ctx, size, cand, frame, tex_a);
             continue;
         }
@@ -2586,8 +2458,7 @@ struct Mapped {
 }
 
 /// Map a staging texture READ on the Present thread, guarded by
-/// `region_readable` (the F13 crash-class guard, lib.rs:139 — §2.1 KEEP row,
-/// "KEPT inside ValidationManager (stage 6 only)").
+/// `region_readable` (the F13 crash-class guard, lib.rs:139).
 ///
 /// # Safety
 /// `ctx` must be a live device context; `tex` a live staging texture.
@@ -2633,27 +2504,22 @@ fn off_mode_pct(s: SampleStats) -> f64 {
 
 // --- Contract I: published-slot lifetime/integrity (§1.3.1) -------------------
 
-/// The recorded fingerprint of the currently published slot — the baseline
-/// contract I compares against. One baseline at a time: when the publication
-/// changes identity, the next ingest re-baselines (the check covers
-/// [fingerprint recording, post-sampling of the current frame], §1.3.1).
+/// The recorded fingerprint of the currently published slot — contract I's
+/// baseline. One at a time: when the publication changes identity, the next
+/// ingest re-baselines (§1.3.1).
 static CI_BASELINE: Mutex<Option<(CandidateId, u64, SampleStats)>> = Mutex::new(None);
 static VI_BUSY_LOGGED: AtomicU32 = AtomicU32::new(0);
 static VI_FAIL_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 /// Contract I issue (§1.3.1): copy the published slot into a leased ring
 /// slot's stagingA + EVENT, enqueued at the END of `on_present` — after the
-/// resolve's draws for the frame, never mid-frame. One copy per frame,
-/// published slot only.
+/// resolve's draws, never mid-frame. One copy per frame, published slot only.
 ///
-/// stagingC is a **ring lease**, not a dedicated persistent texture (§1.6:
-/// "staging ring for contracts S/C/I" — a slot serves one job at a time, and
-/// the ring's budget line already counts these bytes). A dedicated stagingC
-/// would compete with the ring's second pair for the §1.6 ceiling: at
+/// stagingC is a **ring lease**, not a dedicated persistent texture (§1.6): at
 /// 2560x1440 the pool + two pairs already book 73.7 MB of the 83,886,080 B
-/// ceiling, leaving no room for a separate 14.7 MB texture. With every slot
-/// in flight or unaffordable, the frame's check is skipped and logged (§1.6
-/// exhaustion: skip, never evict).
+/// ceiling, leaving no room for a separate 14.7 MB texture. With every slot in
+/// flight or unaffordable, the check is skipped and logged (§1.6: skip, never
+/// evict).
 ///
 /// # Safety
 /// `dev`/`ctx` must be live device objects.
@@ -2718,10 +2584,10 @@ pub unsafe fn contract_i_enqueue(dev: *mut c_void, ctx: *mut c_void) {
 }
 
 /// Contract I ingest: fingerprint the leased slot's stagingA against the
-/// recorded baseline and emit `[vslot]` (the F10 check: does the slot still
-/// hold what it held at capture?). Runs on the Present thread inside the
-/// ring-ingestion loop; the mismatch implicates [fingerprint recording,
-/// post-sampling], and contract R disambiguates which — when it runs.
+/// baseline and emit `[vslot]` (F10: does the slot still hold what it held at
+/// capture?). Present thread, inside the ring-ingestion loop; a mismatch
+/// implicates [fingerprint recording, post-sampling] — contract R disambiguates
+/// when it runs.
 ///
 /// # Safety
 /// `ctx` must be a live device context; `tex_a` a live staging texture.
@@ -2774,24 +2640,20 @@ unsafe fn ingest_i(ctx: *mut c_void, size: (u32, u32), cand: Option<CandidateId>
 
 /// Contract R reproduces the production resolve's recorded submission
 /// configuration and compares the shader's sampled depth against the slot's
-/// independently-read fingerprint. §1.3.1 is explicit: **R remains disabled
-/// until every requirement is implemented and verified** — above all the CB
-/// snapshot ordering contract's condition 4, which depends on the §1.7
-/// issuance gate. Stage 1 (`STAGE1_INVESTIGATION.md`) reported V10
-/// INCONCLUSIVE — the engine's primary submission path bypasses all hooks
-/// (F7) — so the gate "stays in force permanently until new evidence
-/// exists", and no full-equivalence result is admissible. The gate below is
-/// therefore the whole of contract R this stage: it enumerates the conditions,
-/// reports the first unmet one, and never runs a pass or emits an equivalence
-/// claim. K3's `[vsample]` counter stays at zero by construction.
+/// independently-read fingerprint. §1.3.1: **R remains disabled until every
+/// requirement is implemented and verified** — above all the CB snapshot
+/// ordering condition 4, which depends on the §1.7 issuance gate; stage 1
+/// reported V10 INCONCLUSIVE (the engine's submission path bypasses all hooks,
+/// F7), so no full-equivalence result is admissible. The gate below enumerates
+/// the unmet conditions, never runs a pass; K3's `[vsample]` counter stays at
+/// zero by construction.
 pub mod contract_r {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static NOTED: AtomicBool = AtomicBool::new(false);
 
-    /// The §1.3.1 enablement conditions that are NOT met. An empty list would
-    /// mean every requirement holds — unreachable while the issuance gate is
-    /// unresolved (stage-1 V10 inconclusive), and the only path to a pass.
+    /// The §1.3.1 enablement conditions that are NOT met; empty would mean all
+    /// hold — unreachable while the issuance gate is unresolved.
     pub fn unmet_conditions() -> Vec<&'static str> {
         let mut v = Vec::new();
         if !crate::cfg::vsample() {
@@ -2807,9 +2669,8 @@ pub mod contract_r {
         v
     }
 
-    /// Once-per-run `[vsample]`-class log: the disabled reason, so the absent
-    /// diagnostic is never mistaken for a diagnostic that found nothing
-    /// (§5.2's absence-logging rule, applied to R).
+    /// Once-per-run disabled-reason log, so the absent diagnostic is never
+    /// mistaken for one that found nothing (§5.2 absence-logging rule).
     pub fn note_gate() {
         if !NOTED.swap(true, Ordering::Relaxed) {
             let unmet = unmet_conditions();
@@ -2873,10 +2734,9 @@ extern "system" {
     fn GetCurrentThreadId() -> u32;
 }
 
-/// Record one hooked call: site, the context (or device) pointer the hook was
-/// entered with, and the calling thread. Enqueue-free and GPU-free; a single
-/// mutex critical section per call, no allocation on the hot path beyond the
-/// map insert on first sight of a key.
+/// Record one hooked call: site, the context (or device) pointer, and the
+/// calling thread. Enqueue-free and GPU-free; one mutex critical section per
+/// call, no hot-path allocation beyond the first-sight map insert.
 pub fn note(site: u32, ptr: *mut c_void) {
     let tid = unsafe { GetCurrentThreadId() };
     if let Ok(mut rows) = ROWS.lock() {
@@ -2892,9 +2752,8 @@ pub fn note_resolve_ctx(ctx: *mut c_void) {
     note(site::RESOLVE, ctx);
 }
 
-/// Present-cadence census dump: one `[census]` line per (site, context) row.
-/// Called from `thunk_present` every `DUMP_EVERY` presents so the log carries a
-/// steady-state view without a per-call firehose.
+/// Present-cadence census dump: one `[census]` line per (site, context) row,
+/// every `DUMP_EVERY` presents — steady-state view, no per-call firehose.
 const DUMP_EVERY: u64 = 1800;
 static PRESENT_N: AtomicU64 = AtomicU64::new(0);
 
@@ -3173,8 +3032,6 @@ mod tests {
 
     #[test]
     fn screen_shaped_boundaries_and_ties() {
-        // Moved verbatim from taa.rs (§2.1 KEEP row: semantics unchanged,
-        // tests carried over).
         // Exact aspect tie: same ratio as the back buffer at any scale.
         assert!(shaped_like_back(640, 360, 640, 360)); // same size
         assert!(shaped_like_back(1280, 720, 640, 360)); // 2x
@@ -3250,10 +3107,8 @@ mod tests {
 
     #[test]
     fn selector_size_and_shape_tiebreaks() {
-        // Carries over the deleted `capture_rank` preference (§1.5: the
-        // screen-shape preference survives as selector predicates): among
-        // equal age and confidence, screen shape decides, then the larger
-        // buffer wins.
+        // Among equal age and confidence, screen shape decides, then the
+        // larger buffer wins (§1.5, carrying the deleted `capture_rank`).
         let now = 1000;
         let big = sel(1, now - 10, (1280, 720), true, false, true);
         let small = sel(2, now - 10, (640, 360), true, false, true);
@@ -3312,8 +3167,7 @@ mod tests {
     }
 
     // Publication boundary: the global slot is process-wide, so these tests
-    // serialize against each other; every publish ends with `publish(None)`,
-    // whose release(null) is a no-op (COM-free).
+    // serialize; every publish ends with `publish(None)` (COM-free).
     static PUB_LOCK: Mutex<()> = Mutex::new(());
 
     fn published(gen: u64, frame: u64, device_id: DeviceId) -> PublishedDepth {
@@ -3512,9 +3366,8 @@ mod tests {
         let valid_half = sel_valid(3, now - 1, (640, 360), true, true);
         let pair2 = [valid_half, trusted_fresh];
         let best2 = select_best(&pair2, now).expect("eligible");
-        // tier first, then stale-risk: the validated half-res (tier 0, stale)
-        // outranks the trusted full-res (tier 1) — validation status dominates
-        // size (§1.5 rule 2), and K2 governs ordering *within* a tier.
+        // Validation dominates size (§1.5 rule 2): validated half-res (tier 0)
+        // outranks trusted full-res (tier 1); K2 governs within a tier.
         assert_eq!(best2.candidate.generation, 3);
         // Within tier 1, K2 still holds: fresh half-res loses to old full-res.
         let t1_full = sel(4, now - 200, (1280, 720), true, false, true);

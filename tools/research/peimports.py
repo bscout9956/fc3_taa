@@ -61,10 +61,9 @@ def main(path, needle):
             break
         no = rva_to_off(name_rva, sections)
         dll = cstr(d, no + 14) if no is not None else "?"
-        # Names live in the OriginalFirstThunk chain; the address code actually
-        # calls through is the parallel FirstThunk (IAT) slot. Both chains have
-        # the same length and order, so walk the ILT for names and index the IAT
-        # for the xref address. Reporting the ILT as the IAT yields zero xrefs.
+        # Names live in the OriginalFirstThunk chain; the address code calls through is
+        # the parallel FirstThunk (IAT) slot -- same length and order. Reporting the
+        # ILT as the IAT yields zero xrefs.
         to = rva_to_off(ilt_rva, sections) if ilt_rva else rva_to_off(first_thunk, sections)
         ibase = first_thunk if ilt_rva else first_thunk
         slot = 0

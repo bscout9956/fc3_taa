@@ -1,23 +1,19 @@
 //! In-process detour on the real `dxgi.dll`'s `CreateDXGIFactory*` exports.
 //!
 //! FC3 builds its render swapchain through `factory->CreateSwapChain`, not
-//! through `D3D11CreateDeviceAndSwapChain` (the game calls that with a null
-//! swapchain out-param), so the factory hook is the only route to the
-//! swapchain object — and export interception used to require a DLL named
-//! `dxgi.dll` beside the game. The proxy now ships as a single `d3d11.dll`:
-//! at init it loads the real `dxgi.dll` by full path and replaces the first
-//! five bytes of each `CreateDXGIFactory*` export with a jmp to the thunk
-//! below. Each thunk runs the original prologue from a trampoline, forwards
-//! to the native export, and hooks the returned factory's `CreateSwapChain`
-//! slot via `hooks::hook_factory`.
+//! through `D3D11CreateDeviceAndSwapChain` (called with a null swapchain
+//! out-param), so the factory hook is the only route to the swapchain object.
+//! The proxy ships as a single `d3d11.dll`: at init it loads the real
+//! `dxgi.dll` by full path and replaces the first five bytes of each
+//! `CreateDXGIFactory*` export with a jmp to the thunk below; each thunk runs
+//! the original prologue from a trampoline, forwards to the native export, and
+//! hooks the returned factory's `CreateSwapChain` slot via `hooks::hook_factory`.
 //!
-//! All three exports start with the classic position-independent prologue
-//! `8B FF 55 8B EC` (mov edi,edi; push ebp; mov ebp,esp), verified against
-//! the local SysWOW64\dxgi.dll (10.0.26100.x, md5 matches the `WinSxS` copy).
-//! The prologue is copied verbatim into the trampoline, so nothing needs
-//! relocation. Any other prologue is refused with a log line and that export
-//! stays unpatched — the factory hook then never installs, which the in-game
-//! verification would catch as a dead resolve.
+//! All three exports start with the position-independent prologue
+//! `8B FF 55 8B EC` (mov edi,edi; push ebp; mov ebp,esp), verified against the
+//! local SysWOW64\dxgi.dll. The prologue is copied verbatim into the trampoline
+//! (no relocation needed); any other prologue is refused and that export stays
+//! unpatched.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};

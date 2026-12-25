@@ -5,50 +5,34 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // Ported from ReShade (https://reshade.me), D3D11 paths only:
-//   - examples/09-depth/generic_depth_addon.cpp — the depth-stencil tracking,
-//     per-resource draw statistics and the selection heuristic ("Generic Depth").
-//   - include/reshade_api_format.hpp — `format_to_typeless`,
-//     `format_to_default_typed`, `format_to_depth_stencil_typed`.
-//   - source/d3d11/d3d11_device.cpp — the `CreateDepthStencilView` interception
-//     that fixes default view descriptions.
+//   - examples/09-depth/generic_depth_addon.cpp — depth-stencil tracking,
+//     per-resource draw statistics, selection heuristic ("Generic Depth").
+//   - include/reshade_api_format.hpp — the format mapping helpers.
+//   - source/d3d11/d3d11_device.cpp — the `CreateDepthStencilView` interception.
 //
-// The port originally kept ReShade's method intact: depth-stencil resources
-// tracked with their creation descriptors, DSV bindings tracked per context,
-// draw workloads accumulated per resource, and a frame-end selection loop.
-// Stage 7 of the depth rewrite (REDESIGN_SPEC §2.2 `run` REPLACED row, §7
-// stage-7 row) deleted the selection authority and its publication: depth
-// selection belongs to `depthsys`' `DepthSelector` alone. What remains here
-// is the observation layer the spec keeps (adjustment D): per-resource
-// descriptors, per-context bind/draw/viewport/clear statistics recorded for
-// diagnostics, and the typeless-rewrite helpers (`rewrite_texture_desc`,
-// `dsv_view_format`, `resource_typeless_format`) that the creation and DSV
-// hooks still consume.
+// Stage 7 of the depth rewrite (REDESIGN_SPEC §2.2 `run` REPLACED row, §7)
+// deleted the selection authority: depth selection belongs to `depthsys`'
+// `DepthSelector` alone. What remains is the observation layer the spec keeps
+// (adjustment D): per-resource descriptors, per-context bind/draw/viewport/clear
+// statistics for diagnostics, and the typeless-rewrite helpers
+// (`rewrite_texture_desc`, `dsv_view_format`, `resource_typeless_format`).
 //
-// FC3 adaptations, documented where they diverge:
-//   - The proxy renders through immediate contexts only, so there is one state
-//     tracking per context pointer instead of per command queue, and
+// FC3 adaptations:
+//   - Immediate contexts only: one state tracking per context pointer;
 //     `ExecuteCommandList` merges the recorded list's state into the context.
-//   - `DepthCopyBeforeClears` (ReShade's backup-copy feature, a config option
-//     there) is NOT ported: stage 4 of the depth rewrite (REDESIGN_SPEC §2.2
-//     `on_clear` row) deletes the per-clear backup copy — clears are recorded
-//     as observations only, and the proxy's own CaptureManager holds the one
-//     proven acquisition mechanism (K1, OM-unbind async copy). The tracker
-//     samples the live depth-stencil for its migration-period diagnostics.
-//   - Multisampled depth-stencils are recorded but never selected: this port
-//     has no depth-resolve capability path (ReShade gates on
-//     `device_caps::resolve_depth_stencil`).
-//   - The backup-reuse and delayed-destruction logic of
-//     `track_depth_stencil_for_backup` is not ported at all (stage 4 removed
-//     the backup copy; see above); the proxy holds owned references and evicts
-//     bounded registries instead.
+//   - `DepthCopyBeforeClears` is NOT ported (REDESIGN_SPEC §2.2 `on_clear`
+//     row): clears are observations only; CaptureManager holds the one proven
+//     acquisition mechanism (K1, OM-unbind async copy).
+//   - Multisampled depth-stencils are recorded but never selected (no
+//     depth-resolve capability path here).
+//   - `track_depth_stencil_for_backup`'s backup-reuse/delayed-destruction logic
+//     is not ported; the proxy holds owned references and evicts bounded
+//     registries instead.
 //   - The aspect-ratio heuristic is ReShade's default (`similar_aspect_ratio`);
-//     the resolution-multiples and exact-match variants and the clear-index
-//     override config are not ported.
-//   - FC3's geometry never traverses a hooked context (the measurement `taa.rs`
-//     records in its snapshot note), so ReShade's draw-call and vertex counters
-//     stay at zero in this game; the OM-bind counts recorded here are
-//     observation data only (stage 7: they were never a selection input the
-//     new system consumes — REVIEW.md F7/A7).
+//     the other variants and the clear-index override config are not ported.
+//   - FC3's geometry never traverses a hooked context (see `taa.rs`'s snapshot
+//     note), so ReShade's draw/vertex counters stay zero; the OM-bind counts are
+//     observation data only (REVIEW.md F7/A7).
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -58,8 +42,7 @@ use crate::taa::{qi, release, IID_ID3D11_RESOURCE, SyncPtr, Tex2DDesc};
 
 // ---------------------------------------------------------------------------
 // DXGI formats (dxgiformat.h), depth-relevant only. Values cross-checked
-// against ReShade's format enum (reshade_api_format.hpp), which mirrors DXGI
-// for every format used here.
+// against ReShade's format enum (reshade_api_format.hpp).
 // ---------------------------------------------------------------------------
 const FMT_R32G8_TYPELESS: u32 = 19;
 const FMT_D32_FLOAT_S8_UINT: u32 = 20;
@@ -97,8 +80,7 @@ fn format_to_typeless(f: u32) -> u32 {
 }
 
 /// `format_to_default_typed` (reshade_api_format.hpp): the SRV format of a
-/// (typeless) depth resource. Stage 7 deleted the tracker's SRV creation (its
-/// selection authority); the mapping stays as a pure spec-KEEP helper (§2.2
+/// (typeless) depth resource. Kept as a pure spec-KEEP helper (§2.2
 /// format-helpers row) for the registry's descriptor handling.
 #[allow(dead_code)]
 fn format_to_default_typed(f: u32) -> u32 {
@@ -125,11 +107,10 @@ fn format_to_depth_stencil_typed(f: u32) -> u32 {
 }
 
 /// DSV view-format fix for the `CreateDepthStencilView` interception, following
-/// ReShade's `on_create_resource_view` rule: the format is only rewritten when
-/// the app used a default (unknown) or a typeless format — which is what a
-/// default view over a typeless (rewritten) depth resource carries; a concrete
-/// format the app chose passes through untouched. `resource_typeless` is the
-/// source resource's typeless format, `None` when the resource is not tracked.
+/// ReShade's `on_create_resource_view` rule: rewrite only when the app used a
+/// default (unknown) or typeless format; a concrete format passes through.
+/// `resource_typeless` is the source resource's typeless format (`None` if
+/// untracked).
 #[must_use]
 pub fn dsv_view_format(f: u32, resource_typeless: Option<u32>) -> u32 {
     if f != 0 && Some(f) != resource_typeless {
@@ -156,10 +137,9 @@ pub fn resource_typeless_format(resource: *mut c_void) -> Option<u32> {
 }
 
 /// `check_aspect_ratio`, ReShade's default `similar_aspect_ratio` heuristic
-/// (generic_depth_addon.cpp): accept when the aspect ratios are close or the
-/// dimensions are near-exact multiples in the 0.5..1.85 range. Stage 7 deleted
-/// the tracker selection loop that called it (§2.2 `run` REPLACED row); the
-/// pure helper stays per the spec's format-helpers KEEP row.
+/// (generic_depth_addon.cpp): accept when aspect ratios are close or dimensions
+/// are near-exact multiples in 0.5..1.85. Kept per the spec's format-helpers
+/// KEEP row (the selection loop that called it was deleted, §2.2 `run`).
 #[allow(dead_code)]
 fn check_aspect_ratio(w_check: f32, h_check: f32, w: f32, h: f32) -> bool {
     if w_check == 0.0 || h_check == 0.0 {
@@ -187,10 +167,8 @@ struct DrawStats {
     drawcalls: u64,
     drawcalls_indirect: u64,
     /// FC3 adaptation: OM state changes that bind this depth-stencil. FC3's
-    /// geometry never traverses a hooked context (see `taa.rs`'s snapshot note),
-    /// so the draw-call counters ReShade accumulates stay at zero here; the bind
-    /// count is recorded as observation only (stage 7 deleted the `better_than`
-    /// heuristic — REVIEW.md A7: a degraded input is never a selection signal).
+    /// geometry never reaches a hooked context, so ReShade's draw counters stay
+    /// zero; the bind count is observation only (REVIEW.md A7).
     binds: u64,
     last_viewport: Viewport,
 }
@@ -212,8 +190,7 @@ enum ClearOp {
     ClearDepthStencilView,
 }
 
-/// A recorded clear observation (stage 7: clears are recorded for the phase
-/// model's diagnostics; nothing consumes the record as a selection input).
+/// A recorded clear observation; nothing consumes it as a selection input.
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 struct ClearStats {
@@ -273,8 +250,8 @@ impl Default for StateTracking {
 }
 
 impl StateTracking {
-    /// `state_tracking::merge`: a recorded command list executed on a context
-    /// inherits its state; statistics accumulate.
+    /// `state_tracking::merge`: a command list executed on a context inherits
+    /// its state; statistics accumulate.
     fn merge_from(&mut self, src: &StateTracking) {
         self.current_depth_stencil = src.current_depth_stencil;
         if src.stats_per_used_depth_stencil.is_empty() {
@@ -318,16 +295,15 @@ fn device_data() -> &'static Mutex<DeviceData> {
 
 // ---------------------------------------------------------------------------
 // Event entry points. Every one is gated on the switch by its caller in
-// `thunks.rs`; the functions themselves stay cheap no-ops when the tracker has
-// not been initialised (which only happens once the switch is on).
+// `thunks.rs`; the functions stay cheap no-ops when the tracker is
+// not initialised (which only happens once the switch is on).
 // ---------------------------------------------------------------------------
 
 /// ReShade's `on_create_resource`, D3D11 branch: make a depth-stencil texture
 /// shader-accessible by rewriting its format to typeless and adding the
-/// shader-resource bind flag. Returns the rewritten descriptor, or `None` when
-/// the texture is not a single-sample depth-stencil (ReShade rewrites MSAA
-/// depth too when the device supports depth resolve; this port has no such
-/// capability path, so MSAA depth stays untouched and unselectable).
+/// shader-resource bind flag. Returns `None` for non-single-sample
+/// depth-stencils (this port has no depth-resolve path, so MSAA depth stays
+/// untouched and unselectable).
 #[must_use]
 pub fn rewrite_texture_desc(desc: &Tex2DDesc) -> Option<Tex2DDesc> {
     if desc.bind_flags & BIND_DEPTH_STENCIL == 0 || desc.sample_count > 1 {
@@ -340,9 +316,8 @@ pub fn rewrite_texture_desc(desc: &Tex2DDesc) -> Option<Tex2DDesc> {
 }
 
 /// ReShade's `on_init_resource` (D3D11): record every depth-stencil resource
-/// with its descriptor and an owned reference, so the selection can dereference
-/// it safely later. `orig` is the descriptor as the game passed it; the
-/// resource itself was created with the rewritten (typeless) descriptor.
+/// with its descriptor and an owned reference. `orig` is the descriptor as the
+/// game passed it; the resource was created with the rewritten (typeless) one.
 ///
 /// # Safety
 /// `tex` must be a valid, live `ID3D11Texture2D`.
@@ -362,9 +337,8 @@ pub unsafe fn note_texture(tex: *mut c_void, orig: &Tex2DDesc) {
         return;
     }
     if d.resources.len() >= RESOURCE_CAP {
-        // Bounded registry: drop the oldest entries (the proxy holds no Release
-        // hook in normal mode, so destruction is not observable; ReShade erases
-        // on `on_destroy_resource` instead).
+        // Bounded registry: drop the oldest entries (destruction is not
+        // observable in normal mode; ReShade erases on `on_destroy_resource`).
         let evict = d.resources.len() / 2;
         for k in d.order.drain(..evict) {
             if let Some(r) = d.resources.remove(&k) {
@@ -409,8 +383,8 @@ pub unsafe fn note_dsv(dsv: *mut c_void, resource: *mut c_void) {
 }
 
 /// ReShade's `on_bind_depth_stencil`: track the currently bound depth-stencil
-/// per context. The backup-copy-on-unbind branch is D3D12/Vulkan-only in
-/// ReShade and is not ported (D3D11 keeps the attachment addressable).
+/// per context. (The backup-copy-on-unbind branch is D3D12/Vulkan-only and not
+/// ported.)
 ///
 /// # Safety
 /// `ctx` and `dsv` must be valid, live objects; `dsv` may be null (unbind).
@@ -427,10 +401,9 @@ pub unsafe fn on_bind(ctx: *mut c_void, dsv: *mut c_void) {
     };
     let state = d.contexts.entry(ctx as usize).or_default();
     state.current_depth_stencil = res;
-    // FC3 adaptation: every OM state change that binds a depth-stencil is workload
-    // for it, which is the only signal this game exposes (its geometry does not
-    // reach a hooked context, so `on_draw` stays silent). ReShade's own accounting
-    // is untouched; this only feeds the same counters from the bind event.
+    // FC3 adaptation: every OM state change that binds a depth-stencil counts as
+    // workload for it — the only signal this game exposes (its geometry does not
+    // reach a hooked context, so `on_draw` stays silent).
     if res != 0 {
         let stats = state
             .stats_per_used_depth_stencil
@@ -446,8 +419,7 @@ pub unsafe fn on_bind(ctx: *mut c_void, dsv: *mut c_void) {
 
 /// ReShade's `on_draw` / `on_draw_indexed` / `on_draw_indirect`: accumulate the
 /// draw workload for the currently bound depth-stencil. `vertices` is what the
-/// API layer reports (vertex count for non-indexed draws, index count for
-/// indexed ones), matching ReShade's D3D11 command-list events.
+/// API layer reports (vertex count non-indexed, index count indexed).
 ///
 /// # Safety
 /// `ctx` must be a valid, live device context.
@@ -465,8 +437,8 @@ pub unsafe fn on_draw(ctx: *mut c_void, vertices: u64, instances: u64, indirect:
         return; // A draw call with no depth-stencil bound.
     }
     // ReShade treats a 6-vertex single-instance draw as a fullscreen rectangle
-    // that may clear the depth-stencil; the copy trigger is skipped (this port
-    // copies on clears only), but the stats accounting matches.
+    // that may clear the depth-stencil; stats accounting matches (the copy
+    // trigger is skipped — this port copies on clears only).
     let fullscreen_draw = !indirect && vertices == 6 && instances == 1;
     let stats = state
         .stats_per_used_depth_stencil
@@ -508,10 +480,9 @@ pub unsafe fn on_viewport(ctx: *mut c_void, width: u32, height: u32) {
         .current_viewport = Viewport { width, height };
 }
 
-/// ReShade's `on_clear_depth_stencil`, demoted to observation (stage 4,
-/// REDESIGN_SPEC §2.2 `on_clear` row): the per-clear backup copy is deleted —
-/// clears are recorded as clear observations only. The proxy's capture
-/// mechanism (K1, OM-unbind) is the sole acquisition path.
+/// ReShade's `on_clear_depth_stencil`, demoted to observation (REDESIGN_SPEC
+/// §2.2 `on_clear` row): the per-clear backup copy is deleted — clears are
+/// recorded as observations only. K1 (OM-unbind) is the sole acquisition path.
 ///
 /// # Safety
 /// `ctx` and `dsv` must be valid, live objects; `dsv` may be null.

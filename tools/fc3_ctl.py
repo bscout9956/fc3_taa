@@ -4,22 +4,16 @@ Replaces the scattered input scripts inventoried in INPUT_INVENTORY.md.
 
 Design
   * Input is standard OS injection only (SendInput), focus-guaranteed before every
-    send. Verified facts it encodes (INPUT_INVENTORY.md):
-      - SendInput keyboard reaches the game (DirectInput ring is fed by the raw-input
-        path); keybd_event and PostMessage do not.
-      - Enter (0x0D) navigates the main menu when the window is focused; the menu is
-        flaky, so it is pressed twice.
-      - Mouse: move must be parked before down/up (a batched click only hovers).
+    send. Verified facts (INPUT_INVENTORY.md): SendInput reaches the game; keybd_event
+    and PostMessage do not. Enter is pressed twice (the menu is flaky). Mouse move
+    must be parked before down/up (a batched click only hovers).
   * State detection (main menu / paused / in-game) comes from the RE-derived signal
-    the proxy publishes over the shared section `Local\\FC3TAA_Cam` — see
-    INPUT_INVENTORY.md and GHIDRA_FINDINGS.md §9 for the derivation. The proxy is the
-    only component that can observe engine state from inside the process; this script
-    reads it, never guesses.
-  * No vision dependency: navigation is a fixed key sequence, and the state readout
-    is the confirmation.
-  * DPI awareness: this process becomes PER_MONITOR_AWARE_V2 at startup so that
-    GetWindowRect, ClientToScreen, SetCursorPos, and SendInput all operate in
-    physical pixels, matching mss captures and the game's rendering.
+    the proxy publishes over the shared section `Local\\FC3TAA_Cam`; this script reads
+    it, never guesses. See GHIDRA_FINDINGS.md §9 for the derivation.
+  * No vision dependency: navigation is a fixed key sequence, the state readout is
+    the confirmation.
+  * DPI awareness: PER_MONITOR_AWARE_V2 at startup so GetWindowRect, ClientToScreen,
+    SetCursorPos and SendInput all operate in physical pixels, matching mss captures.
 
 Usage
   fc3_ctl.py status  <pid>                      # print game state from shared section
@@ -50,14 +44,11 @@ user32 = ctypes.windll.user32
 
 def _init_dpi_awareness() -> None:
     """Make this process DPI-aware so all coordinates are physical pixels.
-    
-    Without this, GetWindowRect returns virtualized (logical) coordinates while
-    mss captures and the game's rendering use physical pixels. At 125% scaling,
-    a 1600x900 client appears as 1280x720 to an unaware process, causing click
-    misses and coordinate mismatches.
-    
-    Uses PER_MONITOR_AWARE_V2 (-4) which is the most modern and correct approach,
-    with fallback to SetProcessDPIAware() for older Windows versions.
+
+    Without it, GetWindowRect returns virtualized (logical) coordinates while mss
+    captures and the game render in physical pixels; at 125% scaling a 1600x900
+    client appears as 1280x720, causing click misses. PER_MONITOR_AWARE_V2 (-4),
+    falling back to SetProcessDPIAware() on older Windows.
     """
     try:
         # PER_MONITOR_AWARE_V2 = -4 (Windows 10 1703+)
@@ -107,8 +98,8 @@ VK_ENTER = 0x0D
 SCAN_ENTER = 0x1C
 
 # Virtual key -> OEM set-1 scancode, US layout. The game's DirectInput ring is fed from
-# the raw-input path, and a key sent with wScan=0 is a coin flip: the verified Esc used
-# scan 0x01, a bare VK-only Esc did not register (2026-12-09, pid 14896). Send both.
+# the raw-input path, and a key sent with wScan=0 is a coin flip (a bare VK-only Esc did
+# not register; the same Esc with scan 0x01 did). Send both.
 SCANS = {
     0x79: 0x44,  # F10 (proxy HUD)
     0x0D: 0x1C,  # Enter
@@ -172,8 +163,8 @@ def focus(pid: int) -> int:
     """Focus the game window and *verify* it is foreground before returning.
 
     AttachThreadInput fallback: SetForegroundWindow silently fails when another
-    thread owns the foreground; attaching our input thread to the foreground
-    thread's input queue makes the call stick (same trick as tools/input.ps1).
+    thread owns the foreground; attaching to the foreground thread's input queue
+    makes the call stick.
     """
     h = get_hwnd(pid)
     if not h:
@@ -189,9 +180,9 @@ def focus(pid: int) -> int:
     if fg_tid and fg_tid != my_tid:
         attached = bool(user32.AttachThreadInput(my_tid, fg_tid, True))
     if not attached:
-        # AttachThreadInput fails when the foreground thread will not accept the
-        # attach (here: the hosting console). A synthetic ALT tap releases the
-        # foreground lock for one call, which is what makes SetForegroundWindow stick.
+        # AttachThreadInput fails when the foreground thread refuses the attach (here:
+        # the hosting console). A synthetic ALT tap releases the foreground lock for
+        # one call, which makes SetForegroundWindow stick.
         user32.keybd_event(0x12, 0, 0, 0)
         user32.keybd_event(0x12, 0, 2, 0)
         time.sleep(0.15)
@@ -260,8 +251,8 @@ def wait_idle(seconds: float) -> int:
 
 def pid_running(pid: int) -> bool:
     """True iff a process with this pid exists. CreateFileMappingW *creates* a named
-    section when none exists, so without this check `status` would happily report
-    'unknown' from a fresh zero section even with no game/proxy running."""
+    section when none exists, so without this check `status` would report 'unknown'
+    from a fresh zero section even with no game/proxy running."""
     kernel32 = ctypes.windll.kernel32
     TH32CS_SNAPPROCESS = 0x00000002
     snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
@@ -378,26 +369,19 @@ def turn_capture(pid: int, directory: Path, dx: int) -> int:
 
 
 def click_at(hwnd: int, x: int, y: int, settle_ms: int = 250) -> None:
-    # x,y are window-relative (the capture is the window rect). MOUSEEVENTF_ABSOLUTE
-    # with VIRTUALDESK normalises against the *virtual desktop*, not the window, so
-    # normalising by the window size only coincides when the window covers the whole
-    # desktop. Convert to screen space first, then normalise by the virtual desktop.
-    # The capture is the client area, so window-relative means client-relative:
-    # map from the client origin, not GetWindowRect (which includes the frame and
-    # title bar, and would land every click ~26px high).
+    # x,y are window-relative and the capture is the client area, so map from the
+    # client origin, not GetWindowRect (frame + title bar would land clicks ~26px high).
     # SetCursorPos places the hardware cursor in exact screen pixels; the old
-    # MOUSEEVENTF_ABSOLUTE|VIRTUALDESK path normalized against the virtual-desktop
-    # metrics, which land the cursor at the wrong client point on multi-monitor
-    # layouts (verified 2026-12-15: a click meant for client (51,369) arrived at
-    # (33,171)). Relative button events then click exactly where the cursor is.
+    # MOUSEEVENTF_ABSOLUTE|VIRTUALDESK path normalized against virtual-desktop metrics
+    # and landed at the wrong client point on multi-monitor layouts. Relative button
+    # events then click exactly where the cursor is.
     pt = wt.POINT(0, 0)
     user32.ClientToScreen(hwnd, ctypes.byref(pt))
     user32.SetCursorPos(pt.x + x, pt.y + y)
     time.sleep(settle_ms / 1000.0)
     # ImGui's Win32 backend samples button state inside NewFrame (GetAsyncKeyState
-    # poll in ImGui_ImplWin32_UpdateMouseData), so a DOWN+UP pair sent back-to-back
-    # is never observed and no widget ever activates. Hold the button between the
-    # two SendInput calls, same rule as the keyboard holds.
+    # poll), so a back-to-back DOWN+UP pair is never observed. Hold the button
+    # between the two SendInput calls, same rule as the keyboard holds.
     def mv(flags):
         return _INPUT(0, _INPUT._U(mi=_MOUSEINPUT(0, 0, 0, flags, 0, 0)))
 
@@ -484,7 +468,7 @@ def section_state() -> int:
     """State word published by the proxy, or -1 when there is no section.
 
     The proxy reads the same five engine words in-process (taaproxy/src/gamestate.rs)
-    and writes OFF_STATE, so this is an independent path to the same classification.
+    and writes OFF_STATE -- an independent path to the same classification.
     """
     if not pid_running(PID_GLOBAL):
         return -1
@@ -528,11 +512,8 @@ def cmd_enter(pid: int, wait_s: float) -> int:
     enter_press()
     time.sleep(0.8)
     enter_press()
-    # Poll the RE-derived state readout rather than sleeping a fixed span. The world
-    # loads in ~20 s on an SSD; a 170 s sleep was pure idle, and the reason the old
-    # code slept at all was that a short wait could report a false negative. Polling
-    # removes that trade-off: it returns the moment the state confirms, and only
-    # times out at the ceiling.
+    # Poll the RE-derived state readout rather than sleeping a fixed span: polling
+    # returns the moment the state confirms and only times out at the ceiling.
     deadline = time.time() + wait_s
     st = STATE_UNKNOWN
     while True:

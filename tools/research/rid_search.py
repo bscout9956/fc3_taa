@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Locate DirectInput device RID GUIDs inside FC3_d3d11.dll.
 
-Why: in-game mouse look is not fed by WM_MOUSEMOVE (proven: 2246/2246 swallowed in
-game with the camera still moving) and not by GetCursorPos (that only drove the menu
-pointer). It must come from a second DirectInput device read, so the fastest way in is
-to find where the mouse device is *created* -- every CreateDevice call names its device
-by a RID GUID constant, and those constants are just 16 bytes in .rdata.
-
-Finding the GUID gives an xref into the creator function; the device pointer it stores
-is then what the reader functions dereference.
+In-game mouse look is fed neither by WM_MOUSEMOVE nor GetCursorPos (both proven
+insufficient); it comes from a DirectInput device read. Every CreateDevice call
+names its device by a RID GUID constant -- just 16 bytes in .rdata -- so finding
+the GUID gives an xref into the creator function, whose stored device pointer is
+what the reader functions dereference.
 
 Usage: python rid_search.py [path-to-dll]
 """

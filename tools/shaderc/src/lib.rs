@@ -1,34 +1,22 @@
 // Offline HLSL compile harness for the Far Cry 3 TAA mod.
 //
-// Compiles a .hlsl source to DXBC bytecode (.cso) using D3DCompile from
-// d3dcompiler_47.dll, so shader syntax/type errors are caught at build time
-// instead of at runtime inside the game. taaproxy/build.rs includes this
-// module to compile tools/*.hlsl into OUT_DIR/shaders/ on every proxy build;
-// the `compile_hlsl` bin (src/main.rs) exposes the same logic as a standalone
-// CLI for one-off recompiles.
+// Compiles a .hlsl source to DXBC bytecode (.cso) via D3DCompile from
+// d3dcompiler_47.dll, catching shader errors at build time. taaproxy/build.rs
+// includes this module to compile tools/*.hlsl into OUT_DIR/shaders/; the
+// `compile_hlsl` bin exposes the same logic as a CLI.
 //
-// WHY THIS IS A 64-BIT HOST PROGRAM
-// ---------------------------------
-// The proxy (taaproxy) is i686, but this harness deliberately builds for the
-// native x86_64 host and loads C:\Windows\System32\d3dcompiler_47.dll. Two
-// reasons:
-//
-//  1. On x86 the calling convention matters. Scanning the export epilogues of
-//     the 32-bit DLL showed `ret 12` for the 3-argument D3DWriteBlobToFile and
-//     `ret 8` for the 2-argument D3DReadFileToBlob, so the family is __stdcall
-//     (callee cleans the stack). D3DCompile's epilogue is `ret 44` and
-//     D3DCompile2's is `ret 56`, which pins their parameter counts at 11 and
-//     14 -- the full documented signatures, ppErrorMsgs included. Guessing
-//     wrong on x86 corrupts the stack; on x64 there is a single ABI and the
-//     caller cleans, so a declared-parameter-count mismatch is merely harmless.
+// WHY A 64-BIT HOST: the proxy is i686, but this harness builds for x86_64.
+//  1. On x86 the calling convention matters. Export epilogues (`ret 12` for
+//     D3DWriteBlobToFile, `ret 8` for D3DReadFileToBlob, `ret 44`/`ret 56` for
+//     D3DCompile/D3DCompile2) pin the family as __stdcall with the documented
+//     parameter counts; a wrong arity on x86 corrupts the stack, while x64 has
+//     a single ABI where a mismatch is merely harmless.
 //  2. DXBC bytecode is architecture-neutral: a blob compiled by the 64-bit
 //     compiler loads unchanged in a 32-bit D3D11 device.
 //
-// The harness also never touches the ID3D10Blob vtable, whose slot order could
-// not be confirmed from any header available here. Bytecode is extracted with
-// the exported helper D3DWriteBlobToFile instead; its parameter is named
-// `pcwszFileName` in the SDK, and the pcsz/pcwsz naming is reliable, so the
-// path is passed as UTF-16.
+// The harness never touches the ID3D10Blob vtable (slot order unverifiable from
+// available headers); bytecode is extracted via D3DWriteBlobToFile, whose SDK
+// parameter name `pcwszFileName` says the path is UTF-16.
 
 use std::ffi::{c_char, c_void, CString};
 use std::fs;
@@ -103,18 +91,12 @@ pub struct Compiler {
 }
 
 impl Compiler {
-    /// Must be called inside an `unsafe` block (loads a DLL by path).
+    /// Loads `d3dcompiler_47.dll` by absolute path and transmutes its exports
+    /// into function pointers.
     ///
     /// # Safety
-    /// Loads `d3dcompiler_47.dll` by absolute path and transmutes its exports
-    /// into function pointers: the DLL must be present and expose
-    /// `D3DCompile` and `D3DWriteBlobToFile` with the signatures declared here.
-    ///
-    /// # Panics
-    /// Panics if the DLL path literal contained a NUL byte (it does not).
-    ///
-    /// # Errors
-    /// Returns `Err` if the DLL or either export cannot be resolved.
+    /// The DLL must be present and expose `D3DCompile` and
+    /// `D3DWriteBlobToFile` with the signatures declared here.
     pub unsafe fn load() -> Result<Compiler, String> {
         let dll = r"C:\Windows\System32\d3dcompiler_47.dll";
         let dll_c = CString::new(dll).unwrap();
@@ -142,15 +124,6 @@ impl Compiler {
     /// (created if missing). Every written blob is re-read and magic-checked.
     /// Returns the 4 blobs, or Err with the compiler's message (an
     /// `_errmsg.txt` is dropped next to the outputs on a compile failure).
-    ///
-    /// # Panics
-    /// Panics if `src_path` has no file name, or if any fixed C-string literal
-    /// contained a NUL byte (none do).
-    ///
-    /// # Errors
-    /// Returns `Err` if the source cannot be read, the output directory cannot
-    /// be created, compilation fails, or a written blob fails its re-read
-    /// magic check.
     pub fn compile_source(
         &self,
         src_path: &Path,

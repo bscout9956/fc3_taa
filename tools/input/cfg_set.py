@@ -1,12 +1,10 @@
 """Read and write the proxy's runtime knob section, `Local\\FC3TAA_Cfg`.
 
 The HUD is the documented way to change these, but the section is a plain named
-file mapping and writing it from outside works once the ctypes signatures are
-right: `CreateFileMappingW` needs a valid `flProtect` (PAGE_READWRITE = 0x04,
-not the read/write *access* mask 0x06) and `OpenFileMappingW` needs
-FILE_MAP_WRITE|FILE_MAP_READ = 0x06. An invalid protect value makes the call
-return NULL with no useful error, which is what made external writes look
-impossible earlier.
+file mapping. ctypes gotcha: `CreateFileMappingW` needs a valid `flProtect`
+(PAGE_READWRITE = 0x04, not the access mask 0x06) and `OpenFileMappingW` needs
+FILE_MAP_WRITE|FILE_MAP_READ = 0x06; an invalid protect value returns NULL with
+no useful error.
 
 Layout (taaproxy/src/cfg.rs): MAGIC=0, FLAGS_A=4 (u32 bitfield),
 SHOWDEPTH=12 (f32 bits), HW=20, DT=24, POSW=28 (f32 bits), JPAT=32 (u32:

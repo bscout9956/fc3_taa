@@ -1,10 +1,8 @@
 //category FC3-TAA
-// Round 12: full disassembly of FUN_115c18d0 (the post render entry). Ghidra's
-// decompile shows the per-frame post-state buffer as local_98[31] + local_79 +
-// local_78, i.e. byte 0x1f and byte 0x20 of the buffer are written HERE, from
-// settings offsets 0x390 / 0x38c. Pinning those two stores gives a two-site
-// patch that reproduces the engine's FXAA-off state for every consumer, instead
-// of patching the nine read sites one by one.
+// Round 12: full disassembly of FUN_115c18d0 (post render entry). Ghidra's decompile
+// shows post-state buffer bytes 0x1f/0x20 are written HERE from settings offsets
+// 0x390/0x38c -- pinning those two stores gives a two-site patch reproducing the
+// engine's FXAA-off state instead of patching nine read sites.
 //
 //   analyzeHeadless /c/vibedev/ghidra_fc3 fc3 -process FC3_d3d11.dll -noanalysis \
 //     -scriptPath /c/vibedev/fc3_taa/tools -postScript ghidra_fxaa12.java -max-cpu 6

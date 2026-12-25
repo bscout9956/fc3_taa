@@ -1,22 +1,21 @@
 """Build the projection and view matrices from the decoded camera buffer, and check them.
 
-The buffer at floats 0..15 is P*R with no translation, so the projection is readable
-straight off the data rather than hardcoded:
+The buffer at floats 0..15 is P*R with no translation, so the projection is read
+straight off the data:
 
     m00  = |row0 head|          m11 = -|row1 head|   (sign is the open question)
     m22  = -(row2.head . row3.head) / |row3.head|^2
     m23  = float 11             (= zn*zf/(zn-zf), which is -zn for a distant far plane)
     P    = [[m00,0,0,0], [0,m11,0,0], [0,0,m22,m23], [0,0,-1,0]]
 
-and R_row0/1/2 come from the row heads divided by their scales. The view matrix is
-V = [R | -R*p] with p at floats 152..154.
+R rows come from the row heads divided by their scales; V = [R | -R*p] with p at
+floats 152..154.
 
-What this can and cannot prove. It validates the algebra: VP*(p,1) must come out as
-(0,0,m23,0), because the camera sits at the origin of its own view space, and the
-derived far plane must be finite and positive. It cannot settle handedness -- which
-decoded row is right, up and forward, and the sign of m11 -- because every sign choice
-satisfies these invariants. That is settled by rendering: a wrong sign smears, a right
-one does not.
+What this can and cannot prove: it validates the algebra (VP*(p,1) must be
+(0,0,m23,0) since the camera sits at its own view-space origin; the derived far
+plane must be finite and positive). It cannot settle handedness or the sign of
+m11 -- every sign choice satisfies those invariants. That is settled by rendering:
+a wrong sign smears, a right one does not.
 
 Usage: python tools/analysis/check_vp.py LOG 0xADDR [--m11-sign -1] [--limit N]
 """
@@ -131,11 +130,9 @@ def main():
         print(f"  VP*(p,1) = ({got[0]:+.3e}, {got[1]:+.3e}, {got[2]:+.8f}, {got[3]:+.3e})")
         print(f"  expect    = (0, 0, {want[2]:+.8f}, 0)   max_rel_err={err / scale:.3e}")
 
-        # A point d metres along each decoded row shows which axis is the view axis and
-        # which direction is forward. Rows 0 and 1 lie in the camera's image plane, so
-        # they must give w == 0 -- that is correct behaviour, not a failure. Only the
-        # view axis produces nonzero w, and exactly one of its two directions lands
-        # inside the frustum with a positive w.
+        # Frustum test: a point d metres along each decoded row shows which axis is the
+        # view axis and which direction is forward. Rows 0/1 lie in the image plane and
+        # must give w == 0 (correct, not a failure); only the view axis gives nonzero w.
         print("  --- frustum test: points at d=+/-10 along each R row ---")
         for idx in range(3):
             for d in (10.0, -10.0):

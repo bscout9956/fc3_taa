@@ -2,15 +2,14 @@
 //! on, plus the SHOWDEPTH label <-> shader-branch consistency.
 //!
 //! The proxy keeps its live settings in two named file-mapping sections
-//! (`Local\FC3TAA_Cfg`, `Local\FC3TAA_Cam`) at fixed word offsets. `tools/cfg_set.py`,
-//! `tools/cfg_showdepth.py`, `tools/taa_toggle.py` and `tools/fc3_ctl.py` all hardcode
-//! those offsets/bits from outside the process. A refactor that moves an offset or
-//! renumbers a flag silently breaks every external consumer with no compile error;
-//! these tests make that drift loud.
+//! (`Local\FC3TAA_Cfg`, `Local\FC3TAA_Cam`) at fixed word offsets that
+//! `tools/cfg_set.py`, `tools/cfg_showdepth.py`, `tools/taa_toggle.py` and
+//! `tools/fc3_ctl.py` hardcode from outside the process. A refactor that moves
+//! an offset or renumbers a flag silently breaks every external consumer; these
+//! tests make that drift loud.
 //!
-//! The SHOWDEPTH check guards the exact "stale mode" failure: the HUD combo labels and
-//! the shader's descending `gResolve.z` branch chain must stay in lockstep, or a label
-//! selects a mode that is no longer what it says.
+//! The SHOWDEPTH check guards the "stale mode" failure: the HUD combo labels and
+//! the shader's descending `gResolve.z` branch chain must stay in lockstep.
 
 use std::fs;
 use taaproxy::{camera, cfg, gamestate};
