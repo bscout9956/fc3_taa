@@ -250,6 +250,20 @@ The circular reflex trail was removed by sight history rejection in a later same
 test. The opaque vectors added no clear visual improvement over that result. See
 `docs/MOTION_VECTOR.md` §§7–10 for measurements, scope, and files.
 
+### 13. Trace-verbosity log budget suppresses the cfg/reset milestones (2026-12-25)
+
+The default `trace` verbosity fills the 200 000-line budget in ~3-4 minutes. After
+`### LOG BUDGET EXHAUSTED`, every non-marker line is dropped — including the `cfg: taa`,
+`cfg: motion clarity` and `taa: history reset requested` milestones that HUD-mode
+validation depends on; only `taa: resolve` summaries and `### ` lines survive. During
+the 2026-12-23 HUD-mode session this hid the Adaptive re-enable entirely (only the
+marker-exempt resolve lines proved it resumed). Workarounds used: `FC3_TAA_LOG=info`
+for mode-validation runs, logger rotation (a fresh 16 MB file resets the counter), and
+`evidence/fc3_hud_modes/bump_gen.py` (bumps `COUNTER_GEN` at word offset 80 in
+`Local\FC3TAA_Cfg`, which makes `logger.rs` reset `LINES`). Worth considering: exempt
+the `cfg:`/`taa:` milestone prefixes from the budget the way `taa: resolve` is exempt,
+or raise the budget. See `evidence/fc3_hud_modes/README.md` (caveat 1).
+
 ## Closed leads — do not redo
 
 Each cost real effort and returned a negative.

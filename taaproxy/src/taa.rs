@@ -1318,13 +1318,18 @@ pub fn toggle_runtime() -> bool {
     // Resuming onto history written before the pause would blend two different
     // renderings, so ask for a clear rather than letting it converge from stale data.
     if !paused {
-        CLEAR_REQUESTED.store(1, Ordering::Relaxed);
+        request_history_clear();
     }
     log::info!(
         "taa: runtime toggle -> TAA {}",
         if paused { "OFF (F9)" } else { "ON (F9)" }
     );
     paused
+}
+
+/// Queue a history reset for the render thread before the next enabled resolve.
+pub(crate) fn request_history_clear() {
+    CLEAR_REQUESTED.store(1, Ordering::Relaxed);
 }
 
 #[must_use]
@@ -1709,11 +1714,7 @@ unsafe fn ensure_history(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
 }
 
 /// Clear both history buffers. Render thread only.
-unsafe fn clear_history() {
-    let ctx = crate::CTX.load(Ordering::Relaxed);
-    if ctx.is_null() {
-        return;
-    }
+unsafe fn clear_history(ctx: *mut c_void) {
     let fclear: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32) =
         std::mem::transmute(*vt(ctx).add(50));
     let fset_rt: OmRtFn = std::mem::transmute(*vt(ctx).add(CTX_OM_RT));
@@ -3305,11 +3306,12 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;
     }
-    // A pause lifted while the pass was off left history holding a pre-pause
-    // rendering. Requested here and performed after `save_state`, on the thread that
-    // owns the context, still before the first resolve reads it.
+    // Mode changes and resumes must start with new color and depth history.
+    // The physical clear runs after `save_state`, before uploading the new weights.
     if CLEAR_REQUESTED.swap(0, Ordering::Relaxed) != 0 {
+        FRAME_N.store(0, Ordering::Relaxed);
         HIST_CLEAR_PENDING.store(true, Ordering::Relaxed);
+        log::info!("taa: history reset requested, starting empty at present={present}");
     }
     if !ensure_source(dev, desc.width, desc.height, desc.format) {
         return;
@@ -3405,11 +3407,6 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     let comparison = static_capture::comparison_start(present);
     let mut captured_params = (comparison.is_some() || object_vector_rules::live())
         .then(|| TaaParams::new(desc.width, desc.height));
-    if !upload_params(ctx, desc.width, desc.height, history_weight, captured_params.as_mut(),
-                      fixed_mode.then_some(grid_eligible), motion_mode.then_some(motion_source.is_some()), present) {
-        return;
-    }
-
     let saved = save_state(ctx, n < 3);
     if crate::cfg::diag() && n.is_multiple_of(120) {
         trace_depth_sources(ctx, saved.dsv, n, (desc.width, desc.height));
@@ -3421,7 +3418,12 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     // targets and leaves the OM target null; running it after the snapshot means the
     // restore below puts the game's own OM state back over it.
     if HIST_CLEAR_PENDING.swap(false, Ordering::Relaxed) {
-        clear_history();
+        clear_history(ctx);
+    }
+    if !upload_params(ctx, desc.width, desc.height, history_weight, captured_params.as_mut(),
+                      fixed_mode.then_some(grid_eligible), motion_mode.then_some(motion_source.is_some()), present) {
+        restore_state(ctx, &saved);
+        return;
     }
     let v = vt(ctx);
 

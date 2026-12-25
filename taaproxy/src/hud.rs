@@ -1800,11 +1800,45 @@ fn post_fx_section(ui: &Ui) {
 
 fn taa_section(ui: &Ui) {
     section(ui, "Resolve");
-    let mut enabled = cfg::taa_enabled();
-    if ui.checkbox("Enable resolve", &mut enabled) {
-        cfg::set_taa_enabled(enabled);
+    if taa::motion_grid::requested() {
+        const MODES: [(&str, &str); 3] = [
+            ("Adaptive", "Smooth settled edges and adapt history during motion."),
+            ("Prefer motion clarity", "Use depth-checked motion history even when the camera is still."),
+            ("Off", "Disable temporal anti-aliasing and projection jitter."),
+        ];
+        let current = if !cfg::taa_enabled() {
+            Some(2)
+        } else if cfg::cyclic() {
+            None
+        } else {
+            Some(usize::from(cfg::motion_clarity()))
+        };
+        for (index, (label, description)) in MODES.into_iter().enumerate() {
+            if ui.radio_button(label, current == Some(index)) && current != Some(index) {
+                if index != 2 {
+                    if cfg::cyclic() {
+                        cfg::set_cyclic(false);
+                    }
+                    cfg::set_motion_clarity(index == 1);
+                }
+                taa::request_history_clear();
+                cfg::set_taa_enabled(index != 2);
+            }
+            tip(ui, description);
+        }
+        if current.is_none() {
+            ui.text_colored(WARN, "Cyclic raw-frame override is active.");
+        } else if cfg::taa_enabled() && (!cfg::jitter() || cfg::jitter_pattern() != cfg::JPAT_ROOK) {
+            ui.text_colored(WARN, "Motion Grid requires Rook jitter. Using the fallback resolve.");
+        }
+    } else {
+        let mut enabled = cfg::taa_enabled();
+        if ui.checkbox("Enable resolve", &mut enabled) {
+            taa::request_history_clear();
+            cfg::set_taa_enabled(enabled);
+        }
+        tip(ui, "Disable the resolve and projection jitter.");
     }
-    tip(ui, "TAA resolve on/off. Off shows the raw frames only.");
 
     // Read from the resolve, not from cfg: the pause is runtime state the F9 poll also
     // writes, and the checkbox has to show whatever it is now.
@@ -1832,18 +1866,17 @@ fn taa_section(ui: &Ui) {
     tip(ui, "Legacy depth rejection. Motion Grid uses its own per-sample depth check.");
 
     section(ui, "Jitter and Motion Grid");
-    let mut jitter = cfg::jitter();
-    if ui.checkbox("Jitter", &mut jitter) {
-        cfg::set_jitter(jitter);
+    if cfg::taa_enabled() {
+        let mut jitter = cfg::jitter();
+        if ui.checkbox("Jitter", &mut jitter) {
+            cfg::set_jitter(jitter);
+        }
+        tip(ui, "Per-frame sample jitter that drives the TAA history.");
+    } else {
+        ui.text_colored(DIM, "Projection jitter is inactive while TAA is Off.");
     }
-    tip(ui, "Per-frame sample jitter that drives the TAA history.");
 
     if taa::motion_grid::requested() {
-        let mut clarity = cfg::motion_clarity();
-        if ui.checkbox("Prefer motion clarity", &mut clarity) {
-            cfg::set_motion_clarity(clarity);
-        }
-        tip(ui, "Use depth-checked motion history everywhere. Off lets repeating stationary samples accumulate.");
         let mut mask = cfg::weapon_mask();
         if ui.checkbox("Protect weapon and arms", &mut mask) {
             cfg::set_weapon_mask(mask);
