@@ -216,7 +216,7 @@ def kill(pid):
 
 def cfg_show():
     """Parse `cfg_set.py show` -> (flags_a:int, showdepth:float) or (None, None)."""
-    rc, out = run([str(PY), str(TOOLS / "cfg_set.py"), "show"])
+    rc, out = run([str(PY), str(TOOLS / "input" / "cfg_set.py"), "show"])
     m = re.search(r"FLAGS_A=0x([0-9a-fA-F]+)\s+SHOWDEPTH=([0-9.eE+-]+)", out)
     if not m:
         return None, None
@@ -224,11 +224,11 @@ def cfg_show():
 
 
 def cfg_setbits(bits):
-    return run([str(PY), str(TOOLS / "cfg_set.py"), "setbits", str(bits)])
+    return run([str(PY), str(TOOLS / "input" / "cfg_set.py"), "setbits", str(bits)])
 
 
 def cfg_showdepth(v):
-    return run([str(PY), str(TOOLS / "cfg_set.py"), "showdepth", str(v)])
+    return run([str(PY), str(TOOLS / "input" / "cfg_set.py"), "showdepth", str(v)])
 
 
 def tail_log(n=4000):

@@ -239,7 +239,13 @@ wrapper that later faulted, and the trace ran **without** the proxy. A stock pro
 repeated the crash after reaching 1,981 MiB of virtual address space; a temporary Large
 Address Aware copy stayed responsive for 241 in-world seconds with a 1,522 MiB sampled peak.
 The exe is not large-address-aware (2 GB). Open: whether live TAA churn raises the pressure —
-the LAA control was proxy-free, so that validation is still owed. The dumps cannot distinguish
+the LAA control was proxy-free, so that validation is still owed. Update (2026-12-25): a
+modded campaign session (NoIntro ASI) on the LAA-patched exe **with the proxy active** ran
+in-world stable 90 s+ under live TAA churn (`resolve #3600→4200`, 1920x1080, `depth=true`),
+sampled VA ~1,484 MiB, no index-buffer fault — confirming the LAA + proxy + TAA combination
+is stable, but the session was shorter than the 241 s proxy-free control and stayed well
+below the ~1,981 MiB fault wall, so sustained high-pressure behaviour remains unverified.
+The dumps cannot distinguish
 skipped creation, failed creation, or a later change to the field; the reported glider-exit
 correlation is unverified.
 
