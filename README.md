@@ -41,7 +41,7 @@ pwsh -NoProfile -File tools/build/build.ps1 -DeployGame
 
 That builds the mod and copies `d3d11.dll` into the game's `bin` folder
 automatically (the game must be closed). Without `-DeployGame` it builds into
-the local `smoketest_bin` folder instead. For faster iteration between changes:
+the local `tools/smoketest` folder instead. For faster iteration between changes:
 
 ```powershell
 pwsh -NoProfile -File tools/build/build.ps1 -NoClean
@@ -83,17 +83,21 @@ geometry — see [docs/MOTION_VECTOR.md](docs/MOTION_VECTOR.md). See the
 
 ## Repository layout
 
-- `taaproxy/` — the mod itself, written in Rust.
+- The repo root **is** the mod itself — the Rust crate `taamod`: `src/`
+  (including `src/shaders/`, the HLSL sources compiled into the DLL at build
+  time), `tests/`, `vendor/` (vendored Dear ImGui), `build.rs`, `Cargo.toml`.
 - `tools/` — everything that drives the mod, grouped by purpose:
   `build/` (build/test/launch scripts), `ctl/` (the game-control harness,
   `fc3_ctl.py` + `fc3_state.py`), `scripts/` (capture/crashlog/whatsat helpers),
   `probes/` (capture/measurement probes), `analysis/` (log and image analysis),
-  `input/` (input/cfg automation), `research/` (PE/Ghidra helpers), `hlsl/`
-  (shader sources), `shaderc/` (offline HLSL compiler), `probe_bins/` (the
-  standalone 32-bit Rust probe binaries). See `tools/README.md`.
-- `docs/` — technical notes from the reverse-engineering work (see "More detail").
+  `input/` (input/cfg automation), `smoketest/` (canonical deploy + smoke-run
+  location), `research/` (PE/Ghidra helpers), `shaderc/` (offline HLSL
+  compiler), `probe_bins/` (the standalone 32-bit Rust probe binaries). See
+  `tools/README.md`.
+- `docs/` — living technical notes from the reverse-engineering work (see "More detail").
 - `harness/` — the Python environment the tooling scripts run in.
-- `research/` — reverse-engineering notes and legacy Ghidra scripts.
+- `research/` — archive of superseded scripts and RE artifacts (historical notes
+  were removed 2026-12-26; they remain in git history).
 - `logs/` and `evidence/` — runtime logs and saved screenshots from testing
   (`evidence/INDEX.md` indexes the saved artifacts).
 

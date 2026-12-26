@@ -8,7 +8,7 @@ All deletions are per the §7 stage-7 row, the §1.4 publication-boundary rule, 
 `run` REPLACED row and the §7 switch mechanics ("the switch and the legacy path are
 deleted together").
 
-### `taaproxy/src/taa.rs`
+### `src/taa.rs`
 
 - `DEPTH_TEX`, `DEPTH_SRV`, `DEPTH_MODE`, `DEPTH_W`, `DEPTH_H`, `DEPTH_FMT` statics and
   `DEPTH_REFUSE_LOGGED` — the legacy publication state (§2.1 `DEPTH_MODE` REPLACED row).
@@ -35,10 +35,10 @@ deleted together").
 - `[summary]` line: `depth_mode=` field removed; `depth_src` is always the selector's
   policy (`published` / `published-none`).
 
-### `taaproxy/src/reshade_depth.rs`
+### `src/reshade_depth.rs`
 
 - `run` (frame commit + selection loop + SRV creation + publish) and `SelectionPlan`.
-- `better_than` / `workload()` (REVIEW.md A7: a degraded input is never a selection
+- `better_than` / `workload()` (archived REVIEW.md A7 — git history: a degraded input is never a selection
   signal), `best_copy_stats`, the `selected*` publication fields, the per-frame `agg`
   merge buffer, `reset_on_present`, `frame_index`, and the selection-era counters
   (`PRESENTS`, `DRAW_SEEN`, `DRAW_WITH_DSV`, `NOSEL_LOGGED`, `SRV_FAIL_LOGGED`) with
@@ -53,7 +53,7 @@ deleted together").
   Observation statistics (`DepthStencilFrameStats`, `ClearStats`, `DepthDesc` fields)
   are write-only records now; marked `#[allow(dead_code)]` as observation data.
 
-### `taaproxy/src/cfg.rs`
+### `src/cfg.rs`
 
 - `B_DEPTHSEL` (bit 12, now free), the `FC3_TAA_DEPTHSEL` env seed, the
   `depthsel=1` defaults line, `depth_selector()`, `set_depth_selector()`, and the
@@ -87,7 +87,7 @@ historical comments naming them, which were updated.
   tools type-check passed). Same counts as the stage-6 baseline.
 - **Build**: `tools/build.ps1 -DeployGame` — BUILD OK, md5-differs chain verified at
   every deploy, single `d3d11.dll`, no stale `dxgi.dll` in the game dir or
-  `smoketest_bin/`. First stage-7 deploy `md5=D531EC31680DC127C8D17C18DD2D2685`
+  `tools/smoketest/`. First stage-7 deploy `md5=D531EC31680DC127C8D17C18DD2D2685`
   (previous `9EA36C17C4A8192C4CCD0A25C225320E`); after the A/B baseline cycle below
   the final deploy is `md5=DC77ED5C14BBFDD8A1E29EBE68F43A5B`.
 - **Live run** (stage-7 build, `launch_game.ps1 -Showdepth 1` then `-Showdepth 4`):
@@ -139,7 +139,7 @@ stage 2 claimed the live tier green; this report does not claim it either.
   gone; the switch deleted together with the legacy path (§7 switch mechanics).
   Acceptance "full test suite green" — rust tier green (80/80); live tier red on
   both baseline and stage-7 builds (§4). "git diff scoped to depth system" —
-  `taaproxy/src/{cfg,depthsys,reshade_depth,taa}.rs` + `tools/launch_game.ps1` only.
+  `src/{cfg,depthsys,reshade_depth,taa}.rs` + `tools/launch_game.ps1` only.
   "All retained diagnostics still emitted" — verified live (§3).
 - **§1.4**: publication boundary is `PublishedDepthSlot` alone; device-identity
   invariant untouched; no path writes the deleted statics.

@@ -20,20 +20,21 @@ points (see `AGENTS.md` for the rules around them):
 | `input/` | Shared-section config/capture automation (`cfg_set.py`, `cfg_knobs.py`, `cfg_showdepth.py`, `cap_rect.py`, `ctrl.py`, `ctrl_sweep.py`, `si_click.py`, `stability.py`, `vtslot.py`, `vtslot_ctx.py`). |
 | `probes/` | Measurement probes run against a live process (`fps_probe.py`, `cam_probe.py`, `look_around.py`, `jitter_check.py`), the DPI-verification scripts, and `v11_getters/` (a C++ probe + its runner). |
 | `analysis/` | Offline log/image analysis (`analyze_log*.py`, `check_vp*.py`, `taa_sim.py`, `taa_diag.py`, `hist_reason.py`, …). |
-| `hlsl/` | Shader **sources**: `taa_resolve.hlsl` and `viewmodel_vectors.hlsl` (shipped) plus the probe variants. |
-| `shaderc/` | `fc3-shaderc`, the offline HLSL → DXBC compiler (workspace member; its lib is `#[path]`-included by `taaproxy/build.rs`). |
+| `shaderc/` | `fc3-shaderc`, the offline HLSL → DXBC compiler (workspace member; its lib is `#[path]`-included by the root `build.rs`). |
 | `probe_bins/` | The standalone 32-bit Rust probe binaries (`smoketest`, `sc_matrix`, `loadtest`, `dxgitest`, `cc_test`, `cc_test2`) — workspace member `fc3-tools`. |
+| `smoketest/` | Canonical deploy + smoke-run location: the deployed `d3d11.dll` and `smoketest.exe` land here (build artifacts, gitignored; see its README). |
 | `object_profiles/` | Traced object draw-range rules (`.rules`) for the object-vector experiment. |
-| `research/` | PE/Ghidra helpers (distinct from the repo-root `research/`, which is the archive of superseded code and docs). |
+| `research/` | PE/Ghidra helpers (distinct from the repo-root `research/`, which is the archive of superseded code). |
 
 ## Conventions
 
 - **Probe binaries are built from their own directory.** `probe_bins/.cargo/config.toml`
   pins `-C target-feature=+crt-static` for `i686-pc-windows-msvc`, and cargo config applies
   per cwd — so build from `tools/probe_bins/` (as `run_tests.ps1` does), not from the repo root.
-- **Shader bytecode is a build artifact.** `taaproxy/build.rs` compiles `hlsl/*.hlsl` into
-  `OUT_DIR/shaders/` on every build; `.cso` blobs are never committed and `tools/shaders/`
-  no longer exists. A clean build (`build.ps1`, default) is the rule — see AGENTS.md.
+- **Shader sources live in the crate** (`src/shaders/*.hlsl`); **bytecode is a build
+  artifact.** The root `build.rs` compiles them into `OUT_DIR/shaders/` on every build;
+  `.cso` blobs are never committed. A clean build (`build.ps1`, default) is the rule —
+  see AGENTS.md.
 - **Python runs under the harness venv:** `./harness/.venv/Scripts/python.exe`, scripts run
   by path. Screen-coordinate tools must keep their DPI-awareness initialization
   (`tools/probes/verify_dpi_init.py` checks the set; see `docs/DPI_AWARENESS_FIXES.md`).
@@ -41,4 +42,4 @@ points (see `AGENTS.md` for the rules around them):
   broken probes go to the repo-root `research/` (inventory in `research/README.md`), which
   keeps the record without cluttering the active tree.
 - **Shared-section ABI is a contract.** Offsets/flags in `input/` scripts are pinned from
-  the Rust side by `taaproxy/tests/contracts.rs`; changing one side breaks the other silently.
+  the Rust side by `tests/contracts.rs`; changing one side breaks the other silently.

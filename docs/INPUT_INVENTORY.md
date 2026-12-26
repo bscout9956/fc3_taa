@@ -259,7 +259,7 @@ send supplies both fields; `press_key` is the only path that injects keys.
 
 ## The proxy publishes the state too (verified 2026-12-09, pid 14896)
 
-`taaproxy/src/gamestate.rs` reads the same five name objects **in process** via
+`src/gamestate.rs` reads the same five name objects **in process** via
 `GetModuleHandleA("FC3_d3d11.dll")`, classifies with the same rule, and writes two
 words into the existing shared section `Local\FC3TAA_Cam`:
 

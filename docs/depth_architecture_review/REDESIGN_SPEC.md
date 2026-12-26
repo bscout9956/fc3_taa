@@ -3,10 +3,12 @@
 Status: **implemented.** Stages 0–7 all landed (2026-12-14); the legacy path, its switch,
 and the tracker's selection authority were deleted at stage 7. This file is retained as the
 authoritative design record — its `fate` columns describe decisions that were made, and
-§8/§10/§11's open items were taken up by `STAGE1_INVESTIGATION.md` through
-`STAGE7_REPORT.md`, which supersede them where they disagree.
+§8/§10/§11's open items were taken up by the stage reports (STAGE1–STAGE6, now
+archived in git history) and closed by `STAGE7_REPORT.md`, the final record.
 Revision: **Rev. 4.3** (master document).
-Companion document: `docs/depth_architecture_review/REVIEW.md` (the architectural review this spec is built on). All `file:line` citations refer to `taaproxy/src/` unless prefixed otherwise.
+Companion document: the architectural review this spec is built on (`REVIEW.md`,
+deleted 2026-12-26 in the tree restructure — the F-/A-/V- citations below remain
+resolvable in git history). All `file:line` citations refer to `src/` unless prefixed otherwise.
 
 This spec maps every existing depth-related function, static, hook, COM reference, GPU resource, cross-thread operation, and diagnostic to its fate in the rewrite, and adopts the direction approved after the review:
 
@@ -386,7 +388,7 @@ Disposition legend: **KEEP** (moves with changes noted), **KEEP-AS-OBSERVATION**
 | `DEPTH_SEEN` registry fill (inline in `note_depth_texture`) | taa.rs:721 | REPLACED | `first_seen_frame` field on `Candidate`. |
 | `DEPTH_ALL` maintenance + drain-at-cap | taa.rs:736, 1729-1741 | REPLACED | `CandidateRegistry` with generation epochs; drain-at-cap becomes policy eviction/replacement, never address reuse with stale verdicts. |
 | `snapshot_dsv` | taa.rs:1263 | REPLACED | `ObservationLayer::on_om_unbind` — resolves DSV→resource (owned view map), records observation, triggers acquisition (K1 point). Loses all verdict/probe logic. |
-| `bind_snapshot` | taa.rs:1290 | REPLACED | Same observation entry (phase-shifted second moment); retains per-call cost discipline (mutex-free fast path) per PERFORMANCE_ANALYSIS finding 2. |
+| `bind_snapshot` | taa.rs:1290 | REPLACED | Same observation entry (phase-shifted second moment); retains per-call cost discipline (mutex-free fast path) per the pre-stage-7 performance analysis (git history), finding 2. |
 | `omic_probe` | taa.rs:1314 | KEEP-AS-OBSERVATION | Chained observer; records observations into the registry, never decides. Marker-gated as today. |
 | `snapshot_tex` | taa.rs:1414 | REPLACED | Split: observation → `ObservationLayer`; capture → `CaptureManager::capture` (single mechanism, §1.7). The marker branch that stamps freshness without a verdict (taa.rs:1440-1446) is **deleted** — marker mode observes, never acquires differently. |
 | `capture_depth` | taa.rs:871 | REPLACED | `CaptureManager::capture` — same GPU-to-GPU copy on the hook's context, same `RESOLVE_OM_ACTIVE` suppression (taa.rs:1230-1236). Drops `CAPTURED.store` (write-only, REVIEW.md A10), drops the `CAPTURE_TEX/SRV/W/H/SRC` atomic group in favor of `CaptureRecord` + `PublishedDepthSlot`. |

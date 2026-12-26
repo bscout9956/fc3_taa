@@ -292,7 +292,8 @@ not a rewrite around a guessed engine interface.
 
 `logs/proxy.log` tail confirms the latest run: 57,720 presents over ~500 s,
 `decodes=0` the entire run, `rejects=32,874,234` (~570/frame). The camera never
-published once. `git diff 0f2b9a3..c2df545 -- taaproxy/src/camera.rs` (the only
+published once. `git diff 0f2b9a3..c2df545 -- taaproxy/src/camera.rs` (path as of those
+commits, before the 2026-12-26 tree restructure; the only
 camera.rs change since the provenance build) adds the F9 pause toggle and the
 jitter-signature logger; it does not touch `decode()`/`publish()`, and the new
 section offset (OFF_TAA_OFF=128) does not collide with existing fields. So no
@@ -333,7 +334,7 @@ Everything below is **verified** offline — PE parse plus a `.text` scan, no de
 
 ### 9-pre. Which module is actually loaded — and the first pass had it wrong
 
-The first pass analysed **`FC3.dll`** on the assumption from research/docs/REVERSE-TIPS §2 that it holds game logic.
+The first pass analysed **`FC3.dll`** on the assumption from the archived REVERSE-TIPS §2 (git history) that it holds game logic.
 That assumption is wrong for the build we run. `farcry3_d3d11.exe` imports **exactly one** game module:
 
 ```
@@ -432,7 +433,7 @@ This reopens the §3 method — registry/string → code — for input. The two 
 ### 9c-ter. Tooling cost for this module (verified, saves the next session time)
 
 `/c/vibedev/ghidra_fc3/fc3.gpr` (1.3 GB, analyzed) contains **only `FC3_d3d11.dll`**. FC3.dll is not in
-it, so the PyGhidra `-noanalysis` shortcut in research/docs/REVERSE-TIPS §4 does not apply to input questions — every
+it, so the PyGhidra `-noanalysis` shortcut in the archived REVERSE-TIPS §4 (git history) does not apply to input questions — every
 query against FC3.dll pays full import plus analysis.
 
 REA imports FC3.dll in ~2.6 s and defers analysis, but its default startup deadline is 330 s
@@ -643,7 +644,7 @@ the `WndProc` subclass as the input source.
 
 ### 9j. The low-level-hook route was tried and FAILED (2026-12-09) — do not repeat it
 
-Implemented in `taaproxy/src/hooks.rs` and run in game. It did not work, and it cost the
+Implemented in `src/hooks.rs` and run in game. It did not work, and it cost the
 operator control of the desktop. The close log is the whole story:
 
 ```
@@ -669,7 +670,7 @@ must never suppress Alt+Tab, Ctrl+Alt+Del or the Win key.
 
 ### 9k. The replacement: patch FC3's keyboard reader (implemented, not yet verified in game)
 
-`taaproxy/src/gamepatch.rs` replaces the prologue of `FUN_1160e140` with `ret 4` while the
+`src/gamepatch.rs` replaces the prologue of `FUN_1160e140` with `ret 4` while the
 HUD is open and restores the original bytes on teardown. Three readings from Ghidra were
 load-bearing, and guessing any of them produces a crash rather than a misbehaviour:
 
@@ -767,7 +768,7 @@ is the only place this can be confirmed.
 ## 10. Game-state machinery — how to tell menu / in-game / paused (2026-12-09)
 
 Goal: an observable, read-only signal for "where is the game right now", so an input
-harness can navigate without vision. Method is research/docs/REVERSE-TIPS (targeted PE/`.rdata`
+harness can navigate without vision. Method is the archived REVERSE-TIPS (git history; targeted PE/`.rdata`
 string search + Ghidra xrefs), then a runtime memory probe; each claim below is marked
 **verified** (observed at runtime) or **inferred** (static only).
 

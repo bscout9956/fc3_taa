@@ -20,17 +20,17 @@ The named previous-view inputs belong to the motion-blur post effect (camera mot
 
 ## 2. What the existing resolve already compensates
 
-The Motion Grid resolve (`tools/hlsl/taa_resolve.hlsl`, `AddMotionHistory`) reprojects every history slot through *that slot's own* view-projection and checks each tap against its frame's depth — exact for static geometry, which leaves no residual for a motion vector to fix. The only error a motion vector could compensate is **independent object motion**: foliage in wind, a fan blade, an animal, a vehicle.
+The Motion Grid resolve (`src/shaders/taa_resolve.hlsl`, `AddMotionHistory`) reprojects every history slot through *that slot's own* view-projection and checks each tap against its frame's depth — exact for static geometry, which leaves no residual for a motion vector to fix. The only error a motion vector could compensate is **independent object motion**: foliage in wind, a fan blade, an animal, a vehicle.
 
 ## 3. The implemented stage (opt-in)
 
 Estimates object motion per pixel from the history ring itself; no engine source needed.
 
-- **Switch:** shared-section words `OFF_MOTIONVEC = 40`, `OFF_MVRAD = 44` (`taaproxy/src/cfg.rs`); env `FC3_TAA_MOTIONVEC` (default `0.0` = off) and `FC3_TAA_MVRAD` (default 3 px, clamped 1–8); launcher `-MotionVec` / `-MvRad`; runtime `tools/input/cfg_set.py motionvec <0|1>` / `mvrad <px>` for same-session A/B.
-- **Upload:** `TaaParams.motion_vec[4]` = {enable, radius, depth weight 1.0, colour weight 0.5} → cbuffer `float4 gMotionVec` (`taaproxy/src/taa.rs`, `tools/hlsl/taa_resolve.hlsl`).
-- **Estimator** (`tools/hlsl/taa_resolve.hlsl`, `DEPTH_REJECTION == 1`): `ObjectMotion` reprojects the pixel into ring slot 0 and early-outs when that position already holds geometry with matching depth and color; otherwise `SearchMotion` scans a `(2r+1)²` window, rejecting candidates outside the depth tolerance or foreground mask, preferring smaller offsets, requiring a low-cost match that improves on the direct tap. Texel-center offsets; the same estimate scales by the gap to each slot (assumes constant screen-space velocity over three frames).
+- **Switch:** shared-section words `OFF_MOTIONVEC = 40`, `OFF_MVRAD = 44` (`src/cfg.rs`); env `FC3_TAA_MOTIONVEC` (default `0.0` = off) and `FC3_TAA_MVRAD` (default 3 px, clamped 1–8); launcher `-MotionVec` / `-MvRad`; runtime `tools/input/cfg_set.py motionvec <0|1>` / `mvrad <px>` for same-session A/B.
+- **Upload:** `TaaParams.motion_vec[4]` = {enable, radius, depth weight 1.0, colour weight 0.5} → cbuffer `float4 gMotionVec` (`src/taa.rs`, `src/shaders/taa_resolve.hlsl`).
+- **Estimator** (`src/shaders/taa_resolve.hlsl`, `DEPTH_REJECTION == 1`): `ObjectMotion` reprojects the pixel into ring slot 0 and early-outs when that position already holds geometry with matching depth and color; otherwise `SearchMotion` scans a `(2r+1)²` window, rejecting candidates outside the depth tolerance or foreground mask, preferring smaller offsets, requiring a low-cost match that improves on the direct tap. Texel-center offsets; the same estimate scales by the gap to each slot (assumes constant screen-space velocity over three frames).
 - **Diagnostic:** `SHOWDEPTH=6` cannot validate the estimate as wired — it bypasses the normal pre-HUD path and leaves the history ring unbound. Probe bits: 128 = searched, 256 = nonzero offset.
-- **Build:** clean i686 deploy, md5 `f356ad4c95c82a6868ee3279e8fdb855` identical in build output, `smoketest_bin\d3d11.dll`, and the game bin; `run_tests.ps1 -Part rust` and `-Part smoke` pass.
+- **Build:** clean i686 deploy, md5 `f356ad4c95c82a6868ee3279e8fdb855` identical in build output, `tools\smoketest\d3d11.dll`, and the game bin; `run_tests.ps1 -Part rust` and `-Part smoke` pass.
 
 ## 4. Original measurements
 

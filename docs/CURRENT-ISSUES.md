@@ -10,9 +10,10 @@ The [1.0 release plan](RELEASE-1.0.md) tracks the candidate checklist and what c
 **Revision history.** Earlier revisions carried a numbered session log (§1–§20) and a long
 chronological blockquote of dated updates. Both are superseded and recoverable from git
 (`git log -p -- docs/CURRENT-ISSUES.md`). Content that moved elsewhere: the camera buffer
-layout is documented in `taaproxy/src/camera.rs` (old §4); the Ghidra Q1–Q4 answers are in
+layout is documented in `src/camera.rs` (old §4); the Ghidra Q1–Q4 answers are in
 `GHIDRA_FINDINGS.md` §5 (old §7); input automation and game-state detection are in
-`INPUT_INVENTORY.md` (old §13). Older narrative docs are archived in `research/docs/`;
+`INPUT_INVENTORY.md` (old §13). Older narrative docs are archived in git history
+(the `research/docs/` archive was removed 2026-12-26);
 the two RE ground-truth references stay living: `GHIDRA_FINDINGS.md` (binary RE) and
 `INPUT_INVENTORY.md` (input). Trimmed 2026-12-19.
 
@@ -557,7 +558,7 @@ Each cost real effort and returned a negative.
 - **The eight-frame static history experiment.** Removed after review: its taps verified
   correctly against captured inputs, but no visible difference appeared.
 - **Stale `smoketest.exe`.** A pre-migration build once printed a PASS verifying nothing. All
-  smoketest exes were rebuilt; `smoketest_bin\smoketest.exe` is the single canonical runtime
+  smoketest exes were rebuilt; `tools\smoketest\smoketest.exe` is the single canonical runtime
   location and `-Part smoke` redeploys with an md5 check every run.
 
 ## Measurement record
@@ -589,7 +590,7 @@ Headline results; each row's evidence directory holds the captures, metrics and 
 | 12-15 | Gameplay DoF on/off boundary | 24 captures all `branch=motion-grid placement=pre-ui`; forced miss at pair 04 with `hud_fallback=true`; HUD drift 0.000, minimap on/off diff 0.003 | `evidence/fc3_dof_boundary_1440/verify` |
 | 12-15 | resolve-off jitter | 1,453 pixels ≥5 RGB8 levels with the resolve on; zero patches and zero pixels with it off | `evidence/fc3_daylight_720/resolve-off-jitter` |
 | 12-15 | depth debug range | safehouse 5th–95th percentile 3–8 at 200 units → 24–69 at the 24-unit default | `evidence/fc3_depth_debug_720` |
-| 12-11 | ReShade `Generic Depth` cross-check (proxy removed) | the 1280×720 D24S8 **is** the main scene depth (493 draws / 802,290 verts); the 640×360 field is never cleared and can hold stale content indefinitely | `docs/depth_architecture_review/REVIEW.md` |
+| 12-11 | ReShade `Generic Depth` cross-check (proxy removed) | the 1280×720 D24S8 **is** the main scene depth (493 draws / 802,290 verts); the 640×360 field is never cleared and can hold stale content indefinitely | `docs/depth_architecture_review/REVIEW.md` (archived; git history) |
 | 12-10 | offline simulator + in-game control sweep | blur is an inherent low-pass; misregistration is 5–17%; shimmer is phase-driven (burst MAD 0.91 jit-ON vs 0.002 jit-OFF) | `tools/analysis/taa_sim.py`, `ctrl_sweep.py` |
 | 12-19 | confidence-weighted history A/B, 1080p | inert in the safehouse interior: all metrics within 0.5% on/off, moving-phase mean diff 0.39 RGB8 | `evidence/fc3_confidence_1080` |
 | 12-19 | sky accumulation + `SKYGEOM` toggle | mode-5 outdoors: accept 65.92%, skydir 30.88%, skyhit 1.61%; toggle on → skyhit 0.00%, off → 0.41%; sky crisp at the canopy edges | `evidence/skydiag` |

@@ -93,7 +93,7 @@ _init_dpi_awareness()
 
 **Fix:** Added global DPI awareness initialization at module load.
 
-## Rust Code (taaproxy)
+## Rust Code (the crate)
 
 The Rust code runs inside the game process, so it inherits the game's DPI awareness. The HUD uses Dear ImGui which renders to the back buffer, so DPI awareness is handled by the game's rendering context. No changes were needed for the Rust code.
 
