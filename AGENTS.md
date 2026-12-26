@@ -2,6 +2,7 @@
 
 - **Prefer verification over speculation.** If a compiler, test, or small experiment can answer a question, use it before investigating further.
 - **Use the smallest possible search.** Start with public documentation, exports, and targeted symbol searches. Never recursively grep an entire dependency tree without a specific reason.
+- **Pay attention to the separation of concerns and the single responsibility principle.** This keeps code easier to edit, manage and reason about. It's a core tenant of software engineering. This also applies to documentation.
 - **Stop when the problem is solved.** Do not continue investigating alternative explanations after a fix has been verified.
 - **Learn from corrections.** When the user corrects an approach, identify the underlying behavioral mistake and turn it into a reusable rule.
 - **Avoid repeated reasoning.** Do not revisit already rejected hypotheses unless new evidence appears.
@@ -23,9 +24,10 @@
 - **Reconsider interpretations after corrections.** A user correction may invalidate the mental model behind an action, not merely the action itself.
 - **Don't defend a failing hypothesis.** After two unsuccessful diagnostic attempts, explicitly reconsider the explanation before continuing.
 
-## Commit rules
+## Commit and repository rules
 
 - **Do not ever commit or stage files that contain secrets or API keys.** This is a hard security requirement.
+- **Feel free to suggest to the user the creation of a new branch when adequate.** This is to keep the repository well organized and to better track changes to the code.
 
 ## FC3 Validation Rules
 
