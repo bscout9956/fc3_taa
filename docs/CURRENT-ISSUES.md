@@ -4,6 +4,7 @@ The living picture of the mod: what ships, what is still open, and which leads a
 Read this first, then `AGENTS.md` for the build/run/drive rules, then the evidence
 directories named below.
 
+The [top visual issues](TOP-ISSUES.md) list tracks current priorities and evidence.
 The [1.0 release plan](RELEASE-1.0.md) tracks the candidate checklist and what can ship later.
 
 **Revision history.** Earlier revisions carried a numbered session log (§1–§20) and a long
@@ -61,8 +62,8 @@ absence proves nothing about the launcher state.
 - **Defaults:** TAA, jitter and camera decode on (`FC3_TAA=0`, `FC3_TAA_JITTER=0`,
   `FC3_TAA_CAM=0` disable); history weight 0.5; depth threshold 0.2; `pos_w` tolerance 0.2;
   foreground weapon mask on at 1.5 world units (`FC3_TAA_WEAPON_MASK_TRIAL=0` or the HUD's
-  **Protect weapon and arms** disables it); sky accumulation on behind `SKYGEOM`
-  (`FC3_TAA_SKYGEOM`, default 1, `tools/input/cfg_set.py skygeom`).
+  **Protect weapon and arms** disables it); sky accumulation rejects older geometry
+  by default (`FC3_TAA_SKYGEOM=0`). Value `1` bypasses that guard for diagnosis.
 - **HUD (F10)** exposes the resolve, jitter pattern, history weight, depth threshold,
   depth-debug range, motion clarity, weapon mask, Gameplay DoF and the Post FX overrides.
   While TAA is Off the jitter and weapon-mask controls show DIM inactive notices (the
@@ -341,6 +342,158 @@ for mode-validation runs, logger rotation (a fresh 16 MB file resets the counter
 `Local\FC3TAA_Cfg`, which makes `logger.rs` reset `LINES`). Worth considering: exempt
 the `cfg:`/`taa:` milestone prefixes from the budget the way `taa: resolve` is exempt,
 or raise the budget. See `evidence/fc3_hud_modes/README.md` (caveat 1).
+
+### 14. The resolved output pumps on a ~0.8 s cycle with jitter on (2026-12-25, live)
+
+Operator, live at the keyboard: the log pile on the right "anti-aliases for a few frames
+then dies for a while then works again", the whole scene with it, visible jitter, and the
+right side of the screen wobbles back and forth; earlier, inside the hut, a small
+bottom-right rectangle was shaky and unsmooth (not reproduced). Evidence and numbers:
+`evidence/fc3_foliage_jag_1225` (README; 60-frame burst plus a jitter-on/jitter-off
+control). The resolve runs on every present in the window (no boundary warnings, depth
+`trusted`), and jitter-on edge sharpness is ~20% below jitter-off on rigid geometry — so
+the resolve is doing work — but its output oscillates in sharpness (±10%, ~0.8 s period)
+and in position (consecutive-frame MAD 1.0–3.5 vs a 0.4–1.0 wind-only baseline). Jitter
+off is flat but unsmoothed, as expected without sub-pixel samples. Candidate mechanism (tested, **refuted**): the hypothesis was that `motion_grid.rs` resets
+`stationary_frames` on a single non-consecutive or non-stationary shot, disarming the
+static four-tap average (`motion_static[3]`) until `REPEAT_RING_LEN = 7` stationary frames
+re-accumulate, with dead episodes falling through to the misregistering depth-checked
+motion path (open hazards §1 and §3). The shipped instrumentation tested this directly and
+**refuted it**: across ~20+ minutes of the operator standing still (present 4544 → 46695,
+`proxy.log`/`.1`) there were **zero** `[mg]` transitions — no `stationary broke`, no
+`static path off`, no gate event. The static path was continuously armed the whole window.
+The only `[mg]` activity was genuine camera movement: the present 886–940 settle-in episode
+(rot_d up to 0.058 rad, pos_d up to 0.128, decaying below the 2e-5/1e-3 tolerances, then
+`stationary ok` → `static path on` at 940) and a small settle at 4535–4544. So the toggle is
+stable while stationary and cannot be the pump. Stacked deviation map (`stack_dev.py`, operator's idea):
+per-pixel temporal std painted red over the mean; the jitter-off control lights red only
+on genuinely moving content, while jitter-on additionally lights rigid silhouette edges
+(log rims, pole, weapon) — local edge misregistration, not whole-frame jitter leakage
+(aligned global shift stays ~0 with jitter off, drifts sub-0.1 px with it on; estimator
+uncalibrated, so a lower bound). Open: whether the pump persists while the static path is stably armed (the toggle is ruled
+out), and the hut rectangle. Instrumentation shipped 2026-12-25 (build `8F82E7A3C9658B908A69D13C0452D955`):
+`motion_grid.rs` now logs transitions only — `[mg] shot gate … bits=` (1 no-cam, 2
+ineligible, 4 stale, 8 non-finite, 16 jitter-mismatch, 32 non-consecutive), `[mg]
+stationary broke … rot_d/pos_d` against the 2e-5/1e-3 tolerances, `[mg] stationary ok`,
+and `[mg] static path on/off … stat_frames/ring_len`. Rust suite green (95 tests). Next step (needs a relaunch): with the toggle refuted, settle
+whether the pump is intrinsic to the static path. A burst on the current build with the
+camera held still would answer it — if edge sharpness still oscillates while the static
+path is on, the pump lives in the four-tap static average / resolve itself (ring phase
+alignment or per-frame scene variation), not in path selection; if it's smooth, the earlier
+pump was tied to the camera-movement episodes, not the stationary view.
+
+**Result (2026-12-25, instrumented build, night scene):** a 60-frame stationary burst with
+jitter on (`flags 0x1001501`) found **0 `[mg]` transitions inside the window** (1193 log
+lines were active), so the static four-tap path stayed armed the entire burst. Yet pile
+`hf_edge` oscillated **84.3–98.0** (std 3.69) and consecutive-frame **MAD averaged 3.88**
+(max 5.66) — far above the earlier jitter-off wind-only baseline of 0.4–1.0. Visual proof:
+`evidence/fc3_foliage_jag_1225/pile_soft_vs_hard_stationary.png` and
+`dev_stationary_pile.png` (temporal-std red overlay lights up rigid silhouette edges — fence
+mesh, pole, log rims). **Conclusion: the pump/wobble persists with the static path armed, so
+it is intrinsic to the four-tap static average / resolve, not path selection.** Leading
+candidate: per-pixel tap rejection in the shader (`return cur` passthrough at edges) or
+misaligned ring phases. Diagnostics shipped 2026-12-25 (build `61EBA5FD064449B074D946F9813290E5`,
+rust suite green 95): `taa_resolve.hlsl` gained `float4 gDiag` (matches `TaaParams.diag`) and
+`cfg.rs` gained `B_FORCE_ACCEPT` (bit 16, `FC3_TAA_FORCE_ACCEPT`); when set, the static path's
+per-pixel phase-repeat colour check is bypassed so every pixel takes the four-tap average
+(H1 discriminator). `motion_grid.rs` also logs `[mg] ring present=… static=… force_accept=…
+shots=…` once per second with each window shot's jitter phase (H2), gated by `B_RING_LOG`
+(bit 25, default on). Both are HUD-toggleable: "Force accept (bypass phase-repeat check)" in
+the Jitter and Motion Grid tab and "Ring phase logging ([mg] ring)" in the Logging tab. Run
+`burst_force_accept.py` to A/B bit16 off/on with the camera still.
+
+**Operator confirmation (2026-12-25, by eye + `[mg]` log):** with force-accept ON and the
+camera still, the shimmer disappears entirely ("perfectly still and sharp"); the `[mg] ring`
+lines show the window shots hold three distinct, correctly cycling rook phases
+(e.g. `f7047 j(+0.25,+0.25) | f7046 j(-0.25,+0.25) | f7045 j(+0.25,-0.25)`), so ring
+misalignment (H2) is ruled out. Moving disarms the static path (strict 2e-5 stationary
+tolerance) and the motion path misregisters; after stopping it re-arms in ~1-2 s (7
+stationary frames) and goes sharp again. So the stationary shimmer is the per-pixel
+phase-repeat colour check rejecting edge pixels (H1), and the post-movement shimmer is the
+static-path re-arm delay. Force-accept is diagnostic only (it would ghost moving objects);
+a shipping fix needs a lenient/hysteresis stationary gate plus better edge handling than the
+tight 1.5/255 colour check. Foliage smooths less than rigid geometry and
+pumps too, consistent with history rejection at swaying alpha-tested pixels, but that is
+code-path inference, not yet instrumented.
+
+**Candidate fix (2026-12-25, live A/B below):** `taa_resolve.hlsl`
+replaces the binary phase-repeat check with a soft confidence based on the worst
+same-phase RGB error relative to per-channel tolerance. Tolerance is 25% of the
+smaller phase range of the two cycles, clamped to 3–16 RGB8 levels (24 with the
+existing static-edge trial); confidence fades smoothly from full to zero at twice
+that tolerance. Full confidence uses the original linear-light four-tap average;
+partial confidence blends into the existing sky/motion resolve in linear light.
+Foreground, sight, object-history rejection and force-accept diagnostic remain.
+`motion_grid.rs` now checks the camera pose against all seven preceding shots,
+explicitly requires seven valid ring copies, and uses enter/exit tolerances of
+1e-4/2e-4 for rotation-matrix components and 0.003/0.006 for position components.
+This tolerates small settling without silently accepting cumulative drift across
+the two-cycle window; the strict per-tap motion reprojection test is unchanged.
+These thresholds are proposed tuning values, not yet live-calibrated.
+
+Clean i686 release and shader compilation succeeded (smoketest DLL MD5
+`3CD0239E08DDBCF89D0AA24F65774D96`, differs from `A9DC97C6001AD18F20CFBF56C47D423F`).
+Rust suite: 97 passed, including two new window/hysteresis tests, and tools type-check
+passed. The first deployment was denied. The subsequent deployment copied the exact
+smoketest DLL and verified the same MD5 in the game directory. Offline confidence-only
+replay of older stationary 720p raw captures (`evidence/fc3_phase_confidence_1225`)
+showed limited change in that unrelated interior scene.
+
+**Live candidate check, 2560×1440:** returned to the affected outpost and framed the same
+log pile, fence and canopy in daylight. Camera held fixed for 90 samples each in an
+OFF → ON → OFF sequence on the candidate build. Here OFF refers to force-accept only;
+TAA and Rook jitter stayed enabled. All 23 periodic ring reports had the static path
+armed, and there were zero static-path transitions within the stationary bursts. The
+two OFF bursts bracket the ON burst to expose changes from wind and lighting.
+
+| Region | OFF | ON | OFF repeat |
+|---|---:|---:|---:|
+| Log-pile crop | 1.045 | 1.028 | 1.093 |
+| Roof trim crop | 0.580 | 0.447 | 0.780 |
+| Foliage crop | 1.117 | 0.616 | 1.454 |
+
+Values are mean absolute grayscale change between consecutive screen captures in
+8-bit levels. The pile looks similar in both variants. The roof and wind-animated
+canopy show higher variation with force-accept OFF. These crops include moving
+shadows and parts of the weapon, and the runs are successive rather than same-frame.
+The earlier hard-rejection burst used a different camera and lighting, so its numbers
+are historical context. [Stationary zoom and variation maps](../evidence/fc3_phase_confidence_live/stationary-comparison.png) ·
+[Stationary A/B clip](../evidence/fc3_phase_confidence_live/stationary-ab.mp4)
+
+With the same scripted out-and-back pan in each mode, static accumulation disarmed
+during the turns and re-armed with seven valid stationary frames. From the final
+mouse input to re-arm took 254 ms with OFF and 276 ms with ON on this 30 FPS session.
+The saved pan and recovery crops show no obvious doubled rigid edges. This scene
+exercised foliage motion and weapon sway during a camera turn. It did not include a
+separately tracked moving actor, so it does not establish object ghosting behavior.
+[Pan and recovery zooms](../evidence/fc3_phase_confidence_live/pan-stop-comparison.png) ·
+[Pan/stop clip](../evidence/fc3_phase_confidence_live/pan-stop-ab.mp4) ·
+[Measurements](../evidence/fc3_phase_confidence_live/measurements.json) ·
+[Mode and recovery logs](../evidence/fc3_phase_confidence_live/mode-validation.json)
+
+**Status remains open.** The candidate held the log-pile crop close to diagnostic
+force-accept and recovered quickly in this run. Residual foliage shimmer with normal
+confidence and moving-object history still need visual validation before closing §14.
+
+**Operator follow-up:** no visible ghosting during personal testing. Shimmer remains
+visible on independently swaying foliage. The 11.35-second crop shows the moving shrub
+behind a stationary fence during a force-accept toggle test. The crop omits the HUD,
+so individual frames have no verified toggle labels. The report narrows the remaining
+visual issue to moving foliage in this scene. Diagnose moving leaf coverage and history
+acceptance separately from the stationary camera gate. [Operator clip](../evidence/fc3_phase_confidence_live/operator-foliage-toggle.mp4)
+
+**Additional operator reports:**
+
+- **Sky silhouette trails cleared in the operator's test.** The earlier foliage crop shows several displaced leaf outlines against bright sky. The operator also saw trails on the weapon. The Motion Grid sky tap had an inverted guarded condition, and the default override accepted geometry history. The correction shares the diagnostic depth check and accepts only older sky by default in the reprojected path. The operator launched the deployed build (`ABF9B04863EEFF56182CFEFA7135A661`) normally and reported a much cleaner sky with no visible smearing. This is an in-game visual report. A paired capture with tap-depth diagnostics remains available if the issue recurs. The stationary four-phase blend can still contribute before this guard runs. [Original sky silhouette crop](../evidence/fc3_phase_confidence_live/operator-sky-edge-smear.png)
+- **Reflex sight shows visible jitter.** The foreground mask returns current color where the depth identifies nearby geometry. The rectangular aperture can carry background depth, and the targeted sight mask is capture-only. Compare raw and resolved Rook phases over the housing and aperture separately to distinguish raw projection jitter from history moving across the glass. [Sight coverage and prior swap](MOTION_VECTOR.md#10-reflex-sight-coverage-and-history-rejection)
+- **Other NPCs leave pose trails.** The crop shows displaced face, arm and torso outlines. The location and toggle state are unrecorded. `-AutoNpcVectors` is opt-in and matches verified opaque shader layouts at 1440p. It still needs a controlled A/B on an unprofiled walker, checking matched draw IDs and depth rejection in the same capture. [NPC crop](../evidence/fc3_phase_confidence_live/operator-npc-smear.png) · [Automatic matching limits](MOTION_VECTOR.md#automatic-npc-matching)
+
+The operator also supplied a 2560×1440 screenshot taken in motion after the sky guard was enabled by default. The bright sky opening shows no obvious displaced foliage or weapon silhouettes in that frame. [In-motion screenshot](../evidence/fc3_phase_confidence_live/operator-sky-guard-motion.png)
+
+- **Weak smoothing during camera motion.** The operator still sees a visibly stepped terrain silhouette in motion. Adaptive Motion Grid leaves stationary four-phase averaging during a pan and uses depth-checked history weighted by color agreement. If the steps cross a depth edge, the older texels can receive little or zero weight even with Motion Grid active. Nearby terrain can also fall inside the foreground cutoff. Neither explanation can be confirmed from the crop. In an earlier, separate 720p pan, the pre-HUD resolve changed at least one RGB channel by more than two levels on 13.39% of pixels in a central world crop. That measures output change, not edge quality. For the affected edge, compare raw and resolved frames from the same pan and record accepted weight, depth rejects, and foreground masking in a small crop. [Terrain edge in motion](../evidence/fc3_phase_confidence_live/operator-motion-terrain-edge.png)
+- **Reflex lens artifact close-up.** The operator supplied a close crop of the rectangular aperture over textured ground. The still localizes the reported smear to the glass. Compare raw and resolved frames during a pan to separate the glass material's normal tint from temporal trails. [Lens crop](../evidence/fc3_phase_confidence_live/operator-reflex-lens-smear.png)
+
+**Terrain edge in motion, live 1440p:** recorded 32 same-frame pre-HUD raw and Motion Grid pairs from an outpost road crest against dark foliage, similar to the reported edge. The weapon mask and sky guard were enabled. The 12 frames where the pose changed used Motion Grid with the stationary average inactive. For each column, the analysis sampled both sides of the first depth break above the road and compared with road pixels 8–20 pixels below it. The 15,208 edge samples averaged **60.7% historical color weight** versus **74.1%** on the road interior. Only **2.0%** of edge samples took zero history, and none hit the foreground mask. Mean rejected weight was **1.07** of up to three taps at the edge, compared with **0.047** inside the road. The zoom shows an almost unchanged stepped silhouette despite meaningful history on both sides. The evidence points toward testing coverage reconstruction across a moving depth boundary. Global history weight would give the accepted taps more influence without supplying the missing cross-edge coverage. [Same-frame zoom](../evidence/fc3_motion_edge_1440/edge-zoom.png) · [Short clip](../evidence/fc3_motion_edge_1440/pan-ab.mp4) · [Per-frame measurements](../evidence/fc3_motion_edge_1440/measurements.json)
 
 ## Closed leads — do not redo
 
