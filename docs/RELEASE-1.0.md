@@ -1,5 +1,7 @@
 # FC3 TAA 1.0 release plan
 
+The [top visual issues](TOP-ISSUES.md) list tracks the current gameplay reports and their capture evidence.
+
 **Draft.** Update each checkbox with a result and evidence link when it closes. Keep technical investigations in [Current issues](CURRENT-ISSUES.md) and [Motion vectors](MOTION_VECTOR.md).
 
 ## Proposed 1.0 scope
