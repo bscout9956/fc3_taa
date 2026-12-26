@@ -102,4 +102,6 @@ roughly facing the door. Being ~200 px off still worked (v7 → v8).
 
 - `fc3-exit-loop` skill — the how-to loop (kept in sync with this doc).
 - `docs/CONTROL_HARNESS.md` — harness contract (commands, exit codes, state/timing model, focus).
-- Minimap travel is a future alternative to this visual loop (not implemented).
+- World-map fast travel is now verified (`docs/MINIMAP_TRAVEL.md`). It teleports you to an
+  unlocked destination, but the arrival is still **indoors** — the visual loop above remains
+  how you get back outdoors.

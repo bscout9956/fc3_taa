@@ -144,15 +144,16 @@ there (AGENTS.md hard rule).
 
 - `click()` (SetCursorPos + parked down/up): the historically verified click path
   (INPUT_INVENTORY.md). Still the recommended way to click when you know coordinates.
-- `menu-*` (absolute-normalized SendInput move): **not re-verified today and observed
-  inert at the main menu.** At the main menu, injected absolute moves moved the
-  hardware cursor (`GetCursorPos` confirmed exact targets) but produced no menu
+- `menu-*` (absolute-normalized SendInput move): **inert at the main menu; verified on
+  the in-game world map (2026-12-26).** At the main menu, injected absolute moves moved
+  the hardware cursor (`GetCursorPos` confirmed exact targets) but produced no menu
   highlight, cursor or selection change; a SetCursorPos click on STORY likewise did
   nothing; arrow keys did not move the selection; Enter did. The main menu appears
-  keyboard-driven with fixed default highlights. Whether `menu-drag`/`menu-wheel` work
-  on the in-game campaign map is **untested** — treat them as unverified until a live
-  capture proves otherwise. If you must navigate menus, use `enter`/`key`/`click` and
-  confirm with captures.
+  keyboard-driven with fixed default highlights, so navigate it with `enter`/`key`/`click`
+  and confirm with captures. On the **in-game world map** all three `menu-*` paths are
+  **verified** (`evidence/minimap/`): `menu-hover` yields a name tooltip after a ~2.5 s
+  settle, `menu-wheel` zooms (+ in / − out / 0 re-centres on the player), and `menu-drag`
+  pans (drag right = pan west) — full procedure in `docs/MINIMAP_TRAVEL.md`.
 
 ## Recipes
 
