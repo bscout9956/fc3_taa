@@ -294,11 +294,11 @@ once Connect is healthy. The 7 runs that reached a definitive state are valid.
 | # | Tag | Args | Hypothesis | Result | Evidence |
 | --- | --- | --- | --- | --- | --- |
 | 20 | `bench_sectors` | `-benchmark sectors -world fc3_main -map fc3_main` | benchmark world loads without menu; `benchmark_sectors.log` artifact | **SUBSYSTEM CONFIRMED WORKING** (manual run, see note below) - boots straight into test scenes, no menu. Sweep run itself was rc=4 (Connect crash), but a clean-session manual launch loaded scenes 1-3. | `benchmark_sectors_scene1.png` / `_scene2.png` / `_scene3.png` |
-| 21 | `bench_spawnpoints` | `-benchmark spawnpoints -world fc3_main -map fc3_main` | `SpawnPoint %s (%llu)` enumeration | **INVALID - confounded by Connect crash** - rc=4; upc.exe crash 13:00:53, 2 s after launch. Re-run needed. | `sweep_log.md` |
-| 22 | `bench_path` | `-benchmark path -world fc3_main -map fc3_main` | path mode runs | **INVALID - rc=4**; no upc crash report - cause ambiguous. Re-run needed. | `sweep_log.md` |
+| 21 | `bench_spawnpoints` | `-benchmark spawnpoints -world fc3_main -map fc3_main` | `SpawnPoint %s (%llu)` enumeration | **ENGINE AV (re-run 2026-12-26 14:39, Connect healthy)** - WER 1000: `0xc0000005` in `FC3_d3d11.dll` @ offset `0x01579136`, faulting pid 0x43B0 = sweep pid 17328. Symbolized: `FUN_11578f30` +0x206 - spawn-candidate enumeration/selection over the world spawn registry (iterates a candidate vector, bounds-checks coords at +0xf8/+0xfc and flags at +0x13c/0x13d/0x148, appends 0x60-byte records to an output list); likely the retail benchmark boot has no registered spawn points, so the walk dereferences a null/garbage candidate (inference from the fault offset, not directly verified). No window ever appeared (capture fell back to fullscreen). | `bench_spawnpoints.png`, WER event |
+| 22 | `bench_path` | `-benchmark path -world fc3_main -map fc3_main` | path mode runs | **HANGS PRE-STATE, NOT A CRASH (re-run 2026-12-26 14:40)** - process alive for the full 75 s ceiling, world rendering (user observed the game live behind the desktop windows), state `unknown` throughout, no WER crash; killed by the driver. Path mode boots and renders but never completes or registers state within the ceiling. | `bench_path.png` |
 | 23 | `bench_modifiers` | `... -benchmarkloop 1 -benchmarkframeperpos 2 -benchmarkdisableai -benchmarksnapshotpath <evidence>` | modifiers consumed; snapshots written to snapshotpath | **modifiers consumed, Jason stuck drowning, NO snapshots (manual run)** - game launched with the modifiers; the character got stuck drowning (likely a water/default spawn) and no snapshot files were written to `bench_snapshots\` (dir exists, 0 files). Re-run with `-spawnpos` on land (e.g. Gamescom forest coords) to isolate. | user run; bench_snapshots empty |
-| 24 | `bench_playback_missing` | `-benchmark playback -benchmarkinputname nonexistent_input` | error path for missing input | **INVALID - rc=4**; no upc crash report - cause ambiguous. Re-run needed. | `sweep_log.md` |
-| 25 | `bench_record` | `-benchmark record -world fc3_main -map fc3_main -benchmarkoutputname sweep_record` | record writes `%sResults\%s_%i.csv` (write-target pre-checked) | **INVALID - confounded by Connect crash** - rc=4; upc.exe crash 13:05:10, 2 s after launch. Re-run needed. | `sweep_log.md` |
+| 24 | `bench_playback_missing` | `-benchmark playback -benchmarkinputname nonexistent_input` | error path for missing input | **ENGINE AV (re-run 2026-12-26 14:43, Connect healthy)** - WER 1000: `0xc0000005` in `FC3_d3d11.dll` @ offset `0x016fd3d6`, faulting pid 0x5490 = sweep pid 21648. Symbolized: `FUN_116fd3d0` +0x6 - the very first memory load of a refcounted object-pool recycle loop (`LOCK()`/refcount +/-1, `0xdeadbeef`-hash re-insert into pool slots, free-chunk range checks). With the input file nonexistent the pool/context is never built, so the recycle path runs against a null context pointer (inference from the +6 offset, not directly verified). Capture caught the live 1920x1080 window (bridge scene) moments before the process died. | `bench_playback_missing.png`, WER event |
+| 25 | `bench_record` | `-benchmark record -world fc3_main -map fc3_main -benchmarkoutputname sweep_record` | record writes `%sResults\%s_%i.csv` (write-target pre-checked) | **STALLS, NO ARTIFACT (re-run 2026-12-26 14:45)** - process alive through the 75 s ceiling, window rendering the night jungle hut scene at 1920x1080 (the same hut the user recalled from testing these switches years ago), state `unknown` throughout, no WER crash, and no `sweep_record_*.csv` / `Results\` / `Benchmarks\` artifact anywhere on disk afterwards; killed by the driver. Record mode boots into the world but never completes or writes its result file. | `bench_record.png` |
 
 **Phase-3 confounding note:** all 6 benchmark modes returned rc=4 ("no stable game pid",
 no WER crash, no files written). 3 of them (spawnpoints, modifiers, record) have a
@@ -307,7 +307,8 @@ crashed mid-launch and took the game with it. The other 3 (sectors, path,
 playback_missing) failed with no crash report. `upc.exe` has 16 crash reports on
 2026-12-26 alone (recurring since 12/7); every successful launch in the sweep had no
 crash report, every Connect-crash launch failed. **No per-mode benchmark verdict from
-this sweep is reliable** - but see the confirmation below.
+this sweep is reliable** - but see the confirmation below. (Superseded for rows
+21/22/24/25 by the 2026-12-26 14:38 clean-session re-run below.)
 
 **Phase-3 confirmation (manual run, 2026-12-26 13:17):** the benchmark subsystem is
 **functional**. A manual `-benchmark sectors` launch after the user re-authenticated
@@ -320,6 +321,21 @@ sweep failures were purely Connect instability, not the benchmark code. The indi
 modes (spawnpoints/path/modifiers/playback/record) still each need a clean-session run,
 but the subsystem itself is confirmed working. The user observed "a bunch of test
 scenes" live, matching the "static scene" they remembered from an earlier test.
+
+**Phase-3 re-run (2026-12-26 14:38-14:47, Connect healthy, automated via
+`research/run_launch_param.py`, one launch per mode, capture + kill):** the four
+confounded rows were re-run. Verdicts split into **two engine AVs** (`spawnpoints`,
+`playback_missing`: WER `0xc0000005` in `FC3_d3d11.dll`, symbolized with
+`research/ghidra_bench_crash.py` -> `logs/ghidra_bench_crash.txt`) and **two
+no-crash stalls** (`path`, `record`: world renders - the user saw `path` live behind
+the desktop windows, `record` shows the night hut at 1920x1080 - but state never
+confirms and nothing completes or writes within the 75 s ceiling). With `sectors`
+(the only mode that runs to completion) and `modifiers` (consumed, but spawns in
+water): **only 1 of 6 benchmark modes completes in retail single-player.** The
+failures reference benchmark/editor infrastructure retail SP boot never initializes
+- the same gating theme as the console (`ConsoleUiService` is FCXConsole-only).
+Every AV faulting module is `FC3_d3d11.dll` (retail engine), not the proxy
+`d3d11.dll`, so the proxy is not implicated in any of them.
 
 Untested modifiers (cataloged only): `-benchmarkframeperturn`, `-benchmarkmaxlocation`,
 `-benchmarkfixedframerate`, `-benchmarkpause`, `-benchmarkid`. Map value `fc3_main` is a
