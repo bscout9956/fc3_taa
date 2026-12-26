@@ -36,6 +36,7 @@
 #   -FixedGrid              opt in to the stationary four-phase resolve
 #   -MotionGrid             explicitly select adaptive Motion Grid (the gameplay default)
 #   -StaticEdgeTrial        allow small color drift between repeated Rook phases in adaptive Motion Grid
+#   -MotionEdgeCoverage    try depth-based subpixel coverage at moving world edges
 #   -MotionClarity          use Motion Grid and skip stationary phase averaging
 #   -Shipping               select the legacy resolve for comparison
 #   -MotionComparison       capture one longer trial in the selected resolve mode
@@ -103,6 +104,7 @@ param(
     [switch]$FixedGrid,
     [switch]$MotionGrid,
     [switch]$StaticEdgeTrial,
+    [switch]$MotionEdgeCoverage,
     [switch]$MotionClarity,
     [switch]$Shipping,
     [switch]$MotionComparison,
@@ -230,6 +232,7 @@ if ($WeaponProbe -or $HudDofProbe -or $MotionVecProbe -or $MotionGrid -or $Motio
 }
 if ($MotionClarity) { $env:FC3_TAA_MOTION_CLARITY = '1' }
 if ($StaticEdgeTrial) { $env:FC3_TAA_STATIC_EDGE_TRIAL = '1' }
+if ($MotionEdgeCoverage) { $env:FC3_TAA_MOTION_EDGE_COVERAGE = '1' }
 if ($MotionComparison) { $env:FC3_TAA_MOTION_COMPARISON = '1' }
 if ($WeaponProbe) { $env:FC3_TAA_WEAPON_PROBE = '1' }
 if ($HudDofProbe) { $env:FC3_TAA_HUD_DOF_PROBE = '1' }
