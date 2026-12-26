@@ -99,5 +99,5 @@ geometry — see [docs/MOTION_VECTOR.md](docs/MOTION_VECTOR.md). See the
 - [Top visual issues](docs/TOP-ISSUES.md) — current priorities and comparison evidence.
 - [1.0 release plan](docs/RELEASE-1.0.md) — release checklist, validation, and remaining experiments.
 - `AGENTS.md` — development rules and notes on the mod's internals.
-- `docs/GHIDRA_FINDINGS.md`, `docs/REFACTOR.md`, `docs/CURRENT-ISSUES.md` — deeper
+- `docs/GHIDRA_FINDINGS.md`, `docs/CURRENT-ISSUES.md` — deeper
   technical notes from the reverse-engineering work.

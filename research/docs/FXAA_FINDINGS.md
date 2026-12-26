@@ -449,7 +449,7 @@ the deployed `FC3_d3d11.dll` and A/B runtime runs.
 | # | site | what it does | verdict |
 | --- | --- | --- | --- |
 | 1 | factory prologue `0x115bc9ad` (`0F B6 52 20` → `31 D2 90 90`) | forces the ctor's enabled byte to 0 | **redundant**: the ctor's own branch re-derives the flag downstream, so the pixel result did not move (measured 2026-12-15: ON-vs-OFF mean abs diff 6.86/6.34, *below* the same-state repeat pairs 10.5/10.1) |
-| 2 | draw-side gate `0x115be99f` (`80 79 1F 00 75 64`) | first read of the AA byte in `FUN_115be8b0` | **dead by construction**: `tools/ghidra_fxaa13.java` (`logs/ghidra_fxaa13.txt`) shows the first gate only loads provisional locals that the *second* branch overwrites wholesale |
+| 2 | draw-side gate `0x115be99f` (`80 79 1F 00 75 64`) | first read of the AA byte in `FUN_115be8b0` | **dead by construction**: `research/ghidra_fxaa13.java` (`logs/ghidra_fxaa13.txt`) shows the first gate only loads provisional locals that the *second* branch overwrites wholesale |
 | 3 | **second read `0x115bea38`** (`80 7A 1F 00` → `31 D2 90 90`) | `cmp byte ptr [edx+0x1f],0` / `jz 0x115bea5f` | the shipped lever: forcing ZF=1 always takes the FXAA-off buffer set. EDX is reloaded at `0x115bea5f`, so the clobber is safe |
 
 Constants in `taaproxy/src/gamepatch.rs`: `AA_GATE_RVA = 0x015B_EA38`,
