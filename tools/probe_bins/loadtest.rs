@@ -27,7 +27,7 @@ fn main() {
             println!("LoadLibraryA({n}) = {h:?} err={}", GetLastError());
         }
         // Our proxy by absolute path, then GetProcAddress through it:
-        let h = LoadLibraryA(z("C:\\vibedev\\fc3_taa\\smoketest_bin\\d3d11.dll"));
+        let h = LoadLibraryA(z("C:\\vibedev\\fc3_taa\\tools\\smoketest\\d3d11.dll"));
         println!("proxy abs = {h:?} err={}", GetLastError());
         if !h.is_null() {
             let p = GetProcAddress(h, z("D3D11CreateDevice"));

@@ -15,8 +15,8 @@ __pycache__/
 # Built binaries and vendored DLLs (tracked copies predate this rule)
 *.dll
 *.exe
-smoketest_bin/*.txt
-smoketest_bin/*.log
+tools/smoketest/*.txt
+tools/smoketest/*.log
 
 # capture artifacts
 evidence/
