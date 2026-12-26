@@ -104,6 +104,22 @@ Playback/record artifacts land under `Saved Games\Benchmarks\` (pre-check before
 via Ubisoft services that no longer exist for retail FC3; treat as inert.
 Handlers: `FUN_11a9fc60` (quickmatch), `FUN_11aa07e0` (client), `FUN_11aa0c50` (host).
 
+### Editor / developer surface - dead on retail
+
+`-editorpc` (string 0x11f31c24, second argv region beside `-language`/`-affinity`)
+switches the gamer profile to `GamerProfileIGE` (`FUN_11215990`), routes the
+dispatcher (0x11aa386e) to the editor launcher `FUN_11aa2310` (launch-context
+flag +0x14 = 1, `multicommon` world, parses `-bfname`), and sets engine global
+`DAT_1218852e`, which drives editor init in `InitDuniaEngine` (`FUN_1150d280`).
+Runtime probe 2026-12-26: the engine reaches D3D11 init and then **hangs before
+the main menu** (idle CPU ~0.05 s/3 s, state `unknown` on both routes, window
+created but never presented); the control run without the flag reaches in-game in
+~27 s, so the hang is attributable to the flag - the retail bin lacks the IGE
+toolchain. The matching mode `FCXEditor` (Alias `EditorIGE`) also uses
+`DefaultUiService`, so it would not arm the console even if it launched. The
+in-game console exists only in the `FCXConsole` mode (`ConsoleUiService`); no
+launch parameter selects it. Full study: `docs/FCXCONSOLE.md`.
+
 ## Console command catalog
 
 Reachable in-game via the console, or headless at launch via `-execline` / `-exec`.
@@ -200,6 +216,8 @@ owner after renderer-init retries) - the parameter handlers definitely run on re
 | `-world`/`-spawnpos`/`-spawnangle` | parsed, no boot-flow or spawn change (save flow wins) |
 | `-norender` | consumed, startup crash (0xc0000005, `FUN_106c99b0`) - never use in visual runs |
 | Online params | services dead, but **not inert**: the dispatcher routes `-host`/`-wait` to the host handler `FUN_11aa0c50` and `-client` to `FUN_11aa07e0`; the host handler requires `-login` and **blocks launch** with an "Invalid parameters for -host, missing (-login)" modal when it is absent (proven by `wait_bfname`, see matrix). A hardcoded `a123456` sits next to `-login` in the string table (likely a default/test password). |
+| `-editorpc` | **hangs before the main menu** (D3D init OK, then idle; IGE toolchain absent in retail) - see `docs/FCXCONSOLE.md` |
+| In-game console (`` ` ``) | **inert on retail SP** - only the `FCXConsole` mode loads `ConsoleUiService`; no launch parameter selects it; the Lua `DoConsoleCommand` native is stubbed (`33 c0 c3`). See `docs/FCXCONSOLE.md` |
 
 **Harness guidance:** `-execline`/`-exec` are a working startup console-injection
 channel. Queue drains at startup (pre-world), so world-dependent commands
