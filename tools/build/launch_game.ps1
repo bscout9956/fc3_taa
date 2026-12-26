@@ -46,6 +46,10 @@
 #   -DaylightTest           enable the campaign time-of-day probe in this directory
 #   -RoofTrace              save an opt-in four-frame scene crop and binding trace
 #   -UiTrace                capture one frame's back-buffer draw boundaries
+#   -GameArgs               extra command-line arguments passed verbatim to
+#                           farcry3_d3d11.exe (the game's hidden launch commands,
+#                           e.g. -perfhud, -skipintro, -benchmark ...; see
+#                           docs/LAUNCH_COMMANDS.md)
 #
 # Every FC3_TAA_* diagnostic variable inherited from the parent shell is cleared first,
 # so this script's run is fully described by its own arguments plus the log. Env vars are
@@ -113,7 +117,10 @@ param(
     [string]$MvRad = '',
     [string]$DaylightTest = '',
     [string]$RoofTrace = '',
-    [string]$UiTrace = ''
+    [string]$UiTrace = '',
+    # Verbatim command-line arguments for farcry3_d3d11.exe (hidden launch
+    # commands). Passed through Start-Process -ArgumentList unchanged.
+    [string]$GameArgs = ''
 )
 
 if ($StaticCapture -ne '' -and $ResolveComparison -ne '') {
@@ -278,5 +285,10 @@ if ($Dump -eq '1') { Write-Host "launch: DUMP=1 -> first-chance full dump armed 
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 Write-Host "launch: the log records the startup defaults and every later HUD change."
 
-$p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru
+if ($GameArgs -ne '') {
+    Write-Host "launch: GameArgs='$GameArgs' (hidden game launch commands)"
+    $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -ArgumentList $GameArgs -PassThru
+} else {
+    $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru
+}
 Write-Host "launched parent pid=$($p.Id)"
