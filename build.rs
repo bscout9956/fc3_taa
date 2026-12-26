@@ -1,4 +1,4 @@
-// Compiles tools/hlsl/*.hlsl to DXBC .cso blobs in OUT_DIR/shaders/ before the
+// Compiles src/shaders/*.hlsl to DXBC .cso blobs in OUT_DIR/shaders/ before the
 // crate compiles, so a fresh checkout builds with no manual steps and shader
 // syntax/type errors are caught at build time. taa.rs embeds the blobs with
 // include_bytes!(concat!(env!("OUT_DIR"), ...)).
@@ -15,7 +15,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[path = "../tools/shaderc/src/lib.rs"]
+#[path = "tools/shaderc/src/lib.rs"]
 #[allow(unused_imports, dead_code)] // build-script context only reads the compile path
 mod shaderc;
 
@@ -44,10 +44,10 @@ fn outputs_for(stem: &str) -> Vec<String> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     for (src, _) in SOURCES {
-        println!("cargo:rerun-if-changed=../tools/hlsl/{src}");
+        println!("cargo:rerun-if-changed=src/shaders/{src}");
     }
     for (source, _, _) in PROBES {
-        println!("cargo:rerun-if-changed=../tools/hlsl/{source}");
+        println!("cargo:rerun-if-changed=src/shaders/{source}");
     }
     // OUT_DIR is a run-time variable for build scripts (env!() is compile-time).
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set")).join("shaders");
@@ -67,9 +67,9 @@ fn main() {
     }
 
     fs::create_dir_all(&out_dir).expect("cannot create OUT_DIR/shaders");
-    let hlsl = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/hlsl");
+    let hlsl = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
     let compiler = unsafe { shaderc::Compiler::load() }
-        .expect("d3dcompiler_47.dll load failed (needed to compile tools/hlsl/*.hlsl)");
+        .expect("d3dcompiler_47.dll load failed (needed to compile src/shaders/*.hlsl)");
     for (src, stem) in SOURCES {
         compiler
             .compile_source(&hlsl.join(src), &out_dir, stem)
@@ -91,7 +91,7 @@ fn main() {
 /// Content edits made directly to a blob are honored: the rerun-if-changed on
 /// the blob fires, and the mtime gate keeps the edited bytes.
 fn stale(out_dir: &Path) -> bool {
-    let hlsl = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/hlsl");
+    let hlsl = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
     for (src, stem) in SOURCES {
         let Ok(src_mtime) = fs::metadata(hlsl.join(src)).and_then(|m| m.modified()) else {
             return true;

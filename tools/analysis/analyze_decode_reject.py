@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Analyze a taaproxy proxy.log for the decode/reject measurement task.
+"""Analyze a taamod proxy.log for the decode/reject measurement task.
 
 Named-group parse of `cam: reject` / `cam: decode` / `pubframe` lines. Reports,
 per distinct resource: reject-reason breakdown, the pos_w (float-155) trajectory,

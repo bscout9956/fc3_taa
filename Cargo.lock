@@ -969,7 +969,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "taaproxy"
+name = "taamod"
 version = "0.1.0"
 dependencies = [
  "dear-imgui-rs",

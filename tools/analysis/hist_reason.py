@@ -1,7 +1,7 @@
 """Count a SHOWDEPTH=5 rejection-reason map into a histogram.
 
-Byte-exact match against the ReasonColor tuples in tools/hlsl/taa_resolve.hlsl (mirrored in
-readback_reason_hist in taaproxy/src/taa.rs). Pixels that match no tuple are reported as
+Byte-exact match against the ReasonColor tuples in src/shaders/taa_resolve.hlsl (mirrored in
+readback_reason_hist in src/taa.rs). Pixels that match no tuple are reported as
 "unmatched" -- black is both R_SKY and an undrawn render target, so an all-black frame is
 ambiguous and the count is printed separately rather than folded into "sky".
 

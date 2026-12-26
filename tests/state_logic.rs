@@ -1,5 +1,5 @@
 //! Pins the game-state classification that the proxy computes in-process
-//! (`taaproxy/src/gamestate.rs`) and that `tools/ctl/fc3_state.py` recomputes
+//! (`src/gamestate.rs`) and that `tools/ctl/fc3_state.py` recomputes
 //! out-of-process. The live suite (`tests/live_depth.py`, area `state`) checks the
 //! two agree on a running game; these tests pin the decision logic itself, so a
 //! refactor cannot silently change what counts as "in-game" or drift the two
@@ -13,7 +13,7 @@
 //! Realistic pointer values below are from an observed run: main-menu had
 //! endofgame=0; in-game had endofgame filled.
 
-use taaproxy::gamestate::{classify, state_name, STATE_IN_GAME, STATE_MAIN_MENU, STATE_UNKNOWN};
+use taamod::gamestate::{classify, state_name, STATE_IN_GAME, STATE_MAIN_MENU, STATE_UNKNOWN};
 
 fn names(mainmenu: u32, inprogress: u32, gameload: u32, pause: u32, endofgame: u32) -> [u32; 5] {
     [mainmenu, inprogress, gameload, pause, endofgame]

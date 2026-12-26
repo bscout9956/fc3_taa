@@ -1,7 +1,7 @@
 // Offline HLSL compile harness for the Far Cry 3 TAA mod.
 //
 // Compiles a .hlsl source to DXBC bytecode (.cso) via D3DCompile from
-// d3dcompiler_47.dll, catching shader errors at build time. taaproxy/build.rs
+// d3dcompiler_47.dll, catching shader errors at build time. build.rs
 // includes this module to compile tools/*.hlsl into OUT_DIR/shaders/; the
 // `compile_hlsl` bin exposes the same logic as a CLI.
 //

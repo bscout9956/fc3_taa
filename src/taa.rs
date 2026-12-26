@@ -258,8 +258,8 @@ pub(crate) const IID_ID3D11_TEXTURE2D: Guid = Guid {
 };
 
 // ---------------------------------------------------------------------------
-// Shader bytecode: compiled at build time by taaproxy/build.rs (tools/shaderc,
-// D3DCompile) from tools/hlsl/*.hlsl into OUT_DIR/shaders/. DXBC is
+// Shader bytecode: compiled at build time by build.rs (tools/shaderc,
+// D3DCompile) from src/shaders/*.hlsl into OUT_DIR/shaders/. DXBC is
 // architecture-neutral, so x64-compiled blobs load into the 32-bit device.
 // ---------------------------------------------------------------------------
 

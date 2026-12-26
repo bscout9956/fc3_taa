@@ -16,7 +16,7 @@ Areas (selectable with --areas):
   showdepth  each SHOWDEPTH mode renders its characteristic non-degenerate output
              (window capture, structural analysis).
 
-Ground truth for showdepth comes from tools/hlsl/taa_resolve.hlsl: mode 0/3 scene-like,
+Ground truth for showdepth comes from src/shaders/taa_resolve.hlsl: mode 0/3 scene-like,
 modes 1/4 achromatic grayscale (mode 4 solid blue only if no depth), mode 2 green/magenta
 mask, mode 5 multi-reason map (camera-dependent mix, pinned structurally; exact
 histogram recorded to baseline.json).
@@ -50,7 +50,7 @@ DEPTH_AREAS = {"resolve", "depthgate", "showdepth"}
 # SHOWDEPTH structural expectations. Thresholds deliberately loose so they hold across
 # views and the window border; the point is catching a mode collapsing to a flat colour
 # or the wrong characteristic, not matching one capture exactly.
-# The nine reprojection-reason colours from ReasonColor() in tools/hlsl/taa_resolve.hlsl
+# The nine reprojection-reason colours from ReasonColor() in src/shaders/taa_resolve.hlsl
 # (byte-exact primaries; R_SKYHIT is 0.4 green so 8-bit rounds to exactly 102).
 REASON_COLORS = [
     (0, 255, 0),      # R_ACCEPT  green   = accepted geometry

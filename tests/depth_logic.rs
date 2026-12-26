@@ -5,7 +5,7 @@
 //! (The `ProbeVerdict` content-gate tests that lived here pinned the removed
 //! depth-capture path; the ReShade port's selection is statistical.)
 
-use taaproxy::camera::{jitter_px, MIN_LEN};
+use taamod::camera::{jitter_px, MIN_LEN};
 
 #[test]
 fn jitter_is_a_two_by_two_grid_at_quarter_pixel() {

@@ -1,6 +1,6 @@
 """Check the analytic inv(VP) that camera.rs ships against a numeric inverse.
 
-taaproxy/src/camera.rs builds inv(VP) as inv(V) * inv(P) rather than general
+src/camera.rs builds inv(VP) as inv(V) * inv(P) rather than general
 cofactor inversion, because V is rigid and P keeps the projection's sparse shape:
 
     inv(V) = [R^T | -R^T p]

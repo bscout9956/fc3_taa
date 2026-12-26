@@ -3,7 +3,7 @@
 // through them, then create a swapchain through the FACTORY vtable (slot 10,
 // the FC3 path) and Present it, exercising the hook chain without the game.
 // Factory creation goes through the REAL dxgi.dll: the proxy detours its
-// CreateDXGIFactory* exports in-process at init (taaproxy/src/dxgi_patch.rs).
+// CreateDXGIFactory* exports in-process at init (src/dxgi_patch.rs).
 // NOTE: all names must be NUL-terminated (CString) for the Windows loader.
 use std::ffi::{c_void, CString};
 use std::ptr;
@@ -90,7 +90,7 @@ fn gp(h: *mut c_void, name: &str) -> *mut c_void {
     unsafe { GetProcAddress(h, c.as_bytes().as_ptr()) }
 }
 
-/// Proxy log path — hardcoded in the proxy itself (`taaproxy/src/lib.rs` `log()`),
+/// Proxy log path — hardcoded in the proxy itself (`src/lib.rs` `log()`),
 /// so this must stay in sync. Rotated at startup (see `main`) before any hook line
 /// can land, and read back at the end as the hook-chain evidence.
 const LOGP: &str = "C:/vibedev/fc3_taa/logs/proxy.log";

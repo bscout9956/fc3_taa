@@ -67,7 +67,7 @@ def _init_dpi_awareness() -> None:
 _init_dpi_awareness()
 
 SHM_NAME = "Local\\FC3TAA_Cam"
-# Byte offsets into the shared section (see taaproxy/src/camera.rs for the layout).
+# Byte offsets into the shared section (see src/camera.rs for the layout).
 # 128 is the existing TAA pause flag (taa_toggle.py); 132 is the game-state word the
 # proxy publishes — free space between OFF_TAA_OFF (128) and OFF_DSV (200).
 OFF_STATE = 132
@@ -474,7 +474,7 @@ class Section:
 def section_state() -> int:
     """State word published by the proxy, or -1 when there is no section.
 
-    The proxy reads the same five engine words in-process (taaproxy/src/gamestate.rs)
+    The proxy reads the same five engine words in-process (src/gamestate.rs)
     and writes OFF_STATE -- an independent path to the same classification.
     """
     if not pid_running(PID_GLOBAL):

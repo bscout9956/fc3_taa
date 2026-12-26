@@ -12,7 +12,7 @@
 //! the shader's descending `gResolve.z` branch chain must stay in lockstep.
 
 use std::fs;
-use taaproxy::{camera, cfg, gamestate};
+use taamod::{camera, cfg, gamestate};
 
 fn manifest(path: &str) -> String {
     concat!(env!("CARGO_MANIFEST_DIR"), "/").to_string() + path
@@ -69,7 +69,7 @@ fn flags_a_bits_match_the_python_tool() {
 fn showdepth_modes_match_between_hud_and_shader() {
     let hud = fs::read_to_string(manifest("src/hud.rs")).expect("read src/hud.rs");
     let hlsl =
-        fs::read_to_string(manifest("../tools/hlsl/taa_resolve.hlsl")).expect("read tools/hlsl/taa_resolve.hlsl");
+        fs::read_to_string(manifest("src/shaders/taa_resolve.hlsl")).expect("read src/shaders/taa_resolve.hlsl");
 
     // The HUD combo lists exactly six modes, in this order (index == gResolve.z value).
     assert!(

@@ -6,7 +6,7 @@ file mapping. ctypes gotcha: `CreateFileMappingW` needs a valid `flProtect`
 FILE_MAP_WRITE|FILE_MAP_READ = 0x06; an invalid protect value returns NULL with
 no useful error.
 
-Layout (taaproxy/src/cfg.rs): MAGIC=0, FLAGS_A=4 (u32 bitfield),
+Layout (src/cfg.rs): MAGIC=0, FLAGS_A=4 (u32 bitfield),
 SHOWDEPTH=12 (f32 bits), HW=20, DT=24, POSW=28 (f32 bits), JPAT=32 (u32:
 0=rook, 1=halton), LOGBUDGET=56, COUNTER_GEN=80.
 FLAGS_A bits: B_TAA=1, B_CAM=256, B_JITTER=1024, B_CYCLIC=131072,

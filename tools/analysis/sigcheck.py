@@ -1,4 +1,4 @@
-"""Compare declared x86 stdcall signatures in taaproxy against d3d11.h.
+"""Compare declared x86 stdcall signatures in the taamod crate against d3d11.h.
 
 Ground truth comes from the SDK's own macro wrappers, e.g.
     #define ID3D11DeviceContext_IAGetInputLayout(This,ppInputLayout) \

@@ -8,8 +8,8 @@ publish = false
 workspace = true
 
 # Offline HLSL -> DXBC compiler (replaces tools/compile_hlsl.rs). The lib is
-# also #[path]-included by taaproxy/build.rs so the proxy build compiles
-# tools/*.hlsl into OUT_DIR/shaders/ itself -- invoking cargo inside a build
+# also #[path]-included by build.rs so the proxy build compiles
+# src/shaders/*.hlsl into OUT_DIR/shaders/ itself -- invoking cargo inside a build
 # script would deadlock on the workspace target-dir lock.
 [lib]
 name = "shaderc"

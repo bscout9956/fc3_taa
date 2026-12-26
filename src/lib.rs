@@ -291,7 +291,7 @@ pub(crate) fn init(first_call: &str) {
         }));
         let dir = our_module_dir();
         log::info!(
-            "taaproxy loaded; first export call: {first_call}; module dir: {}",
+            "taamod loaded; first export call: {first_call}; module dir: {}",
             dir.display()
         );
         // Detour the real dxgi.dll's CreateDXGIFactory* exports before the

@@ -11,10 +11,10 @@
 # state classification, depth-gate verdict, jitter pattern, shared-section ABI,
 # SHOWDEPTH label<->shader consistency). It needs no game and no GPU. It also
 # type-checks the tools workspace packages (`cargo check -p fc3-tools -p fc3-shaderc`).
-# Artifacts live in the repo-root target/ (workspace root), not taaproxy/target.
+# Artifacts live in the repo-root target/ (workspace root).
 #
 # -Part smoke rebuilds the proxy (i686 release), deploys it as the single d3d11.dll
-# the loader resolves (md5-verified; any stale dxgi.dll in smoketest_bin is removed —
+# the loader resolves (md5-verified; any stale dxgi.dll in tools/smoketest is removed —
 # the proxy ships as one DLL now), rebuilds smoketest.exe, and runs it:
 # LoadLibrary -> D3D11CreateDevice -> CreateDXGIFactory1 (through the real dxgi.dll,
 # whose exports the proxy detours in-process) -> factory slot-10 CreateSwapChain ->
@@ -29,7 +29,7 @@
 #   state, cfg, resolve, depthgate, showdepth   (default: all)
 #
 # Exits 0 iff every selected part passes; non-zero otherwise. Individual parts are also
-# runnable directly (cargo test in taaproxy/, or tests/live_depth.py --areas ...).
+# runnable directly (cargo test at the repo root, or tests/live_depth.py --areas ...).
 param(
     [switch]$Help,
     [ValidateSet("all", "rust", "smoke", "live")]
@@ -66,13 +66,13 @@ function Run-Part([string]$name, [scriptblock]$block) {
 
 if ($Part -eq "all" -or $Part -eq "rust") {
     Run-Part "rust (cargo test)" {
-        Push-Location (Join-Path $root "taaproxy")
+        Push-Location $root
         cargo test --release --target i686-pc-windows-msvc
         Pop-Location
     }
     Run-Part "rust (tools type-check)" {
         # Workspace membership check: the tools/probe_bins probe bins and the shaderc
-        # lib/bin must type-check for the host. taaproxy is excluded because
+        # lib/bin must type-check for the host. The taamod package is excluded because
         # its const ABI asserts pin the 32-bit layout (x64 host fails by design).
         Push-Location $root
         cargo check -p fc3-tools -p fc3-shaderc
@@ -86,7 +86,7 @@ if ($Part -eq "all" -or $Part -eq "smoke") {
         # (AGENTS.md: never trust a binary's age). A stale dxgi.dll beside the
         # smoketest would shadow the real system DXGI and split the hook chain,
         # so it is removed every run.
-        Push-Location (Join-Path $root "taaproxy")
+        Push-Location $root
         cargo build --release --target i686-pc-windows-msvc
         Pop-Location
         if ($LASTEXITCODE -ne 0) {
@@ -95,8 +95,9 @@ if ($Part -eq "all" -or $Part -eq "smoke") {
             return
         }
 
-        $built = Join-Path $root "target\i686-pc-windows-msvc\release\taaproxy.dll"
-        $bin   = Join-Path $root "smoketest_bin"
+        $built = Join-Path $root "target\i686-pc-windows-msvc\release\taamod.dll"
+        $bin   = Join-Path $root "tools\smoketest"
+        New-Item -ItemType Directory -Path $bin -Force | Out-Null
         Copy-Item $built (Join-Path $bin "d3d11.dll") -Force
         Remove-Item (Join-Path $bin "dxgi.dll") -Force -ErrorAction SilentlyContinue
         $h  = (Get-FileHash $built -Algorithm MD5).Hash
@@ -118,7 +119,7 @@ if ($Part -eq "all" -or $Part -eq "smoke") {
             return
         }
         $smokeBuilt = Join-Path $root "target\i686-pc-windows-msvc\release\smoketest.exe"
-        # Canonical runtime location: smoketest_bin\smoketest.exe, next to the proxy
+        # Canonical runtime location: tools/smoketest\smoketest.exe, next to the proxy
         # DLLs it loads. A stale copy here once reported a false PASS from a previous
         # run's log hits; deploy every run and md5-verify so exactly one exe exists.
         $smokeExe = Join-Path $bin "smoketest.exe"
@@ -131,7 +132,7 @@ if ($Part -eq "all" -or $Part -eq "smoke") {
             return
         }
 
-        # Run from smoketest_bin: LoadLibraryA("d3d11.dll") must resolve to the
+        # Run from tools/smoketest: LoadLibraryA("d3d11.dll") must resolve to the
         # proxy copy there, not the system DLL. smoketest rotates proxy.log itself.
         Push-Location $bin
         & $smokeExe

@@ -17,7 +17,7 @@
 // Sub-pixel jitter is injected into the projection upstream (stage 2b); this
 // pass receives the offsets via gJitterCur / gJitterPrev.
 //
-// Built at build time by taaproxy/build.rs (tools/shaderc) via D3DCompile from
+// Built at build time by build.rs (tools/shaderc) via D3DCompile from
 // d3dcompiler_47.dll into .cso blobs embedded with include_bytes!, so the game
 // never loads the D3D compiler at runtime.
 //
@@ -107,7 +107,7 @@ Texture2D gDepthTex : register(t2);
 // Motion-correct cyclic ring: raw frames k-1/k-2/k-3 (gRing0..2). Bound whenever a
 // path that samples them can run -- cyclic accumulation (gCyclic.x) or the motion
 // grid (gCyclic.z via ResolveMotionGrid) -- with depth reprojection on; see
-// bind_resolve_srvs in taaproxy/src/taa.rs. Unbound slots are inert otherwise.
+// bind_resolve_srvs in src/taa.rs. Unbound slots are inert otherwise.
 // Separate textures (not an array) so every sample uses a literal resource index;
 // FXC rejects a loop-variable index here.
 Texture2D gRing0 : register(t3);
