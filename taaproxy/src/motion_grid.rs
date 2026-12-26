@@ -119,6 +119,43 @@ pub(super) fn advance(
     shot.is_some()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pose(x: f32, rotation: f32) -> Shot {
+        let mut view = [[0.0; 4]; 4];
+        view[0][0] = 1.0;
+        view[1][1] = 1.0;
+        view[2][2] = 1.0;
+        view[0][1] = rotation;
+        view[0][3] = x;
+        Shot { present: 0, frame: 0, view, projection: [0.0; 4], stable_vp: [[0.0; 4]; 4] }
+    }
+
+    #[test]
+    fn static_window_requires_both_cycles() {
+        let current = pose(0.0, 0.0);
+        let mut shots = [Some(current); REPEAT_RING_LEN];
+        shots[6] = None;
+        assert_eq!(stationary_window(&shots, current, false), 6);
+        shots[6] = Some(current);
+        assert_eq!(stationary_window(&shots, current, false), REPEAT_RING_LEN);
+    }
+
+    #[test]
+    fn static_window_has_hysteresis_but_rejects_drift() {
+        let current = pose(0.0, 0.0);
+        let mut shots = [Some(pose(0.004, 0.00015)); REPEAT_RING_LEN];
+        assert_eq!(stationary_window(&shots, current, false), 0);
+        assert_eq!(stationary_window(&shots, current, true), REPEAT_RING_LEN);
+        for (i, shot) in shots.iter_mut().enumerate() {
+            *shot = Some(pose((i + 1) as f32 * 0.001, 0.0));
+        }
+        assert!(stationary_window(&shots, current, true) < REPEAT_RING_LEN);
+    }
+}
+
 struct DepthRing {
     size: (u32, u32),
     device: usize,
