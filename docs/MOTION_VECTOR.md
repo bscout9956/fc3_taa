@@ -1,123 +1,63 @@
 # Motion vectors — investigation, implementation and verdict
 
-Branch `motion-vec`, 2026-12-19. Evidence: `evidence/fc3_motionvec_1080/`.
+Branch `motion-vec`, 2026-12-19. Evidence: `evidence/fc3_motionvec_1080/`. (Compacted 2026-12-25; section numbering unchanged.)
 
-Question: can motion vectors improve the mod's temporal resolve, and if so how should
-the proxy obtain them?
+Question: can motion vectors improve the mod's temporal resolve, and how should the proxy obtain them?
 
-**Verdict.** The current opt-in estimator infers object motion from recent color and
-depth. The proxy's camera and render hooks supply its inputs. The estimator reads no
-engine-provided object velocities, transforms, or bones. The engine census found no
-named velocity render target. It cannot rule out an unnamed resource.
+**Verdict.** The current opt-in estimator infers object motion from recent color and depth via the proxy's camera/render hooks; it reads no engine-provided velocities, transforms, or bones. The engine census found no named velocity render target (unnamed resources not ruled out). §§8–11 trace native per-draw inputs and build capture-only replay prototypes; the fan and NPC paths are the validated live results.
 
 ## 1. Engine resource census
 
-Censuses over the 40 MB `bin\FC3_d3d11.dll` string table (byte-oriented, symbols and
-config keys alike):
+Censuses over the 40 MB `bin\FC3_d3d11.dll` string table (byte-oriented, symbols and config keys alike):
 
 | pattern | hits |
 |---|---|
-| `[A-Za-z_]*[Vv]elocit[A-Za-z_]*` | Havok physics symbols (`hkp*`) only, plus the motion-blur provider's `VelocityClampMultiplier` |
-| `MotionBlur\|VelocityClamp\|PreviousView\|VelocityBuffer\|MotionVector\|PrevDepth\|PrevZ\|VelocityRT` | `CPostFxMotionBlurParameterProvider`, `PreviousViewMatrix`, `PreviousViewProjectionMatrix`, `VelocityClampMultiplier`, `NumSamples`, config strings `gfx_disablePostMotionBlur`, `MotionBlurOverride` |
-| `Flow\|MotionBuf\|MotionTex\|OpticalFlow\|VelBuf\|PrevBuffer\|PrevColor\|PrevDepth\|HistoryBuffer\|AccumBuffer` | one hit, `FlowerGirl` (a character name) |
+| `[A-Za-z_]*[Vv]elocit[A-Za-z_]*` | Havok `hkp*` symbols only, plus motion-blur `VelocityClampMultiplier` |
+| `MotionBlur\|VelocityClamp\|PreviousView\|VelocityBuffer\|MotionVector\|PrevDepth\|PrevZ\|VelocityRT` | `CPostFxMotionBlurParameterProvider`, `PreviousViewMatrix`, `PreviousViewProjectionMatrix`, `VelocityClampMultiplier`, `NumSamples`, `gfx_disablePostMotionBlur`, `MotionBlurOverride` |
+| `Flow\|MotionBuf\|MotionTex\|OpticalFlow\|VelBuf\|PrevBuffer\|PrevColor\|PrevDepth\|HistoryBuffer\|AccumBuffer` | one hit: `FlowerGirl` (a character name) |
 
-The named previous-view inputs belong to the motion-blur post effect and describe
-camera motion. See `docs/GHIDRA_FINDINGS.md` §2b for the provider inspection.
+The named previous-view inputs belong to the motion-blur post effect (camera motion only); provider inspection in `docs/GHIDRA_FINDINGS.md` §2b.
 
 ## 2. What the existing resolve already compensates
 
-The Motion Grid resolve reprojects every history slot through *that slot's own*
-view-projection and checks each tap against its frame's depth (`tools/taa_resolve.hlsl`,
-`AddMotionHistory`). For static geometry that reprojection is exact — camera translation
-and rotation carry no residual for a motion vector to fix. The residual error a motion
-vector could compensate is therefore **independent object motion only**: foliage in wind,
-a fan blade, an animal, a vehicle.
+The Motion Grid resolve (`tools/taa_resolve.hlsl`, `AddMotionHistory`) reprojects every history slot through *that slot's own* view-projection and checks each tap against its frame's depth — exact for static geometry, which leaves no residual for a motion vector to fix. The only error a motion vector could compensate is **independent object motion**: foliage in wind, a fan blade, an animal, a vehicle.
 
 ## 3. The implemented stage (opt-in)
 
 Estimates object motion per pixel from the history ring itself; no engine source needed.
 
-- **Switch.** Shared-section words `OFF_MOTIONVEC = 40`, `OFF_MVRAD = 44`
-  (`taaproxy/src/cfg.rs`); env seeds `FC3_TAA_MOTIONVEC` (default `0.0` = off) and
-  `FC3_TAA_MVRAD` (default 3 px, clamped 1–8); launcher `-MotionVec` / `-MvRad`;
-  runtime verbs `tools/input/cfg_set.py motionvec <0|1>` and `mvrad <px>` so an A/B can
-  run inside one session.
-- **Upload.** `TaaParams.motion_vec[4]` = {enable, radius, depth weight 1.0, colour
-  weight 0.5} → cbuffer `float4 gMotionVec` (`taaproxy/src/taa.rs`,
-  `tools/taa_resolve.hlsl`).
-- **Estimator** (`tools/taa_resolve.hlsl`, `DEPTH_REJECTION == 1` block):
-  `ObjectMotion` reprojects the pixel into ring slot 0 and early-outs when that position
-  already holds geometry with matching depth and color. Otherwise `SearchMotion` scans
-  a `(2r+1)²` window. It rejects candidates outside the depth tolerance or foreground
-  mask, prefers smaller offsets, and requires a low-cost match that improves on the
-  direct tap. Offsets use texel-center coordinates. The same estimate is scaled by the
-  gap to each slot, which assumes constant screen-space velocity over three frames.
-- **Diagnostic.** `SHOWDEPTH=6` cannot validate the estimate as currently wired.
-  Enabling the marker bypasses the normal pre-HUD path and leaves its history ring
-  unbound. The normal resolve's probe records bit 128 when it searches and bit 256
-  when it produces a nonzero offset. These bits describe estimator activity.
-- **Build state.** Clean i686 deploy, md5 `f356ad4c95c82a6868ee3279e8fdb855` identical in
-  the build output, `smoketest_bin\d3d11.dll` and the game bin; `run_tests.ps1 -Part rust`
-  and `-Part smoke` pass.
+- **Switch:** shared-section words `OFF_MOTIONVEC = 40`, `OFF_MVRAD = 44` (`taaproxy/src/cfg.rs`); env `FC3_TAA_MOTIONVEC` (default `0.0` = off) and `FC3_TAA_MVRAD` (default 3 px, clamped 1–8); launcher `-MotionVec` / `-MvRad`; runtime `tools/input/cfg_set.py motionvec <0|1>` / `mvrad <px>` for same-session A/B.
+- **Upload:** `TaaParams.motion_vec[4]` = {enable, radius, depth weight 1.0, colour weight 0.5} → cbuffer `float4 gMotionVec` (`taaproxy/src/taa.rs`, `tools/taa_resolve.hlsl`).
+- **Estimator** (`tools/taa_resolve.hlsl`, `DEPTH_REJECTION == 1`): `ObjectMotion` reprojects the pixel into ring slot 0 and early-outs when that position already holds geometry with matching depth and color; otherwise `SearchMotion` scans a `(2r+1)²` window, rejecting candidates outside the depth tolerance or foreground mask, preferring smaller offsets, requiring a low-cost match that improves on the direct tap. Texel-center offsets; the same estimate scales by the gap to each slot (assumes constant screen-space velocity over three frames).
+- **Diagnostic:** `SHOWDEPTH=6` cannot validate the estimate as wired — it bypasses the normal pre-HUD path and leaves the history ring unbound. Probe bits: 128 = searched, 256 = nonzero offset.
+- **Build:** clean i686 deploy, md5 `f356ad4c95c82a6868ee3279e8fdb855` identical in build output, `smoketest_bin\d3d11.dll`, and the game bin; `run_tests.ps1 -Part rust` and `-Part smoke` pass.
 
 ## 4. Original measurements
 
-Scene: the loaded save's hut interior, 1920×1080, camera levelled. A 360° yaw sweep, a
-walk sweep and an interact test found **no independent object motion** in view — only the
-vendor ("Hold E to interact"), walls, and a tarp. The object-motion evidence elsewhere in
-this repo — the outpost foliage trials (east of Amanaki Town) and the Amanaki Town fan
-trials — was captured in other sessions from save spots this reload did not reproduce.
+Scene: loaded save's hut interior, 1920×1080, camera levelled. 360° yaw sweep, walk sweep, and interact test found **no independent object motion** — only the vendor ("Hold E to interact"), walls, tarp. The repo's earlier object-motion scenes (outpost foliage east of Amanaki Town, Amanaki Town fan trials) used save spots this reload did not reproduce.
 
 | measurement | off | on | reading |
 |---|---|---|---|
-| resolve A/B at same pose, MAD (0–255) | — | — | off-vs-on **0.4442**; same-arm control (on vs on2) **0.4410** → the arm difference is inside scene noise |
-| pixels differing >8 levels | — | — | 0.193% (off-vs-on) vs 0.172% (control) |
-| diff map | — | — | unstructured specks, no ghosting or structured residue (`resolve-off_vs_resolve-on.diff.png`) |
-| frame time, HUD Frame Time window (OCR) | 12.15 / 12.16 / 12.11 ms | 12.37 / 12.43 / 11.95 ms | within noise; the search does not run on static geometry, so the early-out makes the stage free here |
-| MV field, `SHOWDEPTH=6` | olive | olive | byte-identical frames (`mvfield-off.png` / `mvfield-on.png`): the estimator returns zero everywhere in this scene — the diagnostic path executes, the search never fires |
+| resolve A/B same pose, MAD (0–255) | — | — | off-vs-on **0.4442** vs same-arm control **0.4410** → inside scene noise |
+| pixels differing >8 levels | — | — | 0.193% vs 0.172% (control) |
+| diff map | — | — | unstructured specks, no ghosting (`resolve-off_vs_resolve-on.diff.png`) |
+| frame time, HUD window (OCR) | 12.15 / 12.16 / 12.11 ms | 12.37 / 12.43 / 11.95 ms | within noise; early-out makes the stage free on static geometry |
+| MV field `SHOWDEPTH=6` | olive | olive | byte-identical (`mvfield-off.png` / `mvfield-on.png`): search never fires |
 
-The inertness is the design working as intended, not a failure: with exact camera
-reprojection the early-out suppresses the search wherever the direct tap already matches.
-It also means a static-scene A/B can never show either a benefit or the search's cost.
+Inertness is the design working as intended (exact camera reprojection → early-out wherever the direct tap matches); a static-scene A/B can show neither benefit nor search cost.
 
 ### Second attempt — the Amanaki save (2026-12-19, operator-loaded, 2560×1440)
 
-Two scenes, each blocking the measurement for a different reason
-(`evidence/fc3_mv_fan/`):
+Two scenes each blocked the measurement (`evidence/fc3_mv_fan/`):
 
-- **Indoor, fan in frame.** The ceiling fan is *static* in this session: the blade box
-  (990,550)–(1580,880) is byte-identical between frames 0.4 s apart (MAD 0.0000), full
-  frame MAD 0.0043. A 360° sweep found a second stationary fan. Neither fan exercised
-  independent motion, and the flat debug field did not validate the estimator.
-- **Outdoor village.** Real object motion is present: over 0.4 s the canopy box
-  (1700,40)–(2500,420) differs by MAD 1.1407 (3.9% of pixels >8 levels) and an NPC box
-  by 1.5431 (5.4%). But the resolve's depth reads `1.0` at every pixel there:
-  `SHOWDEPTH=4` paints white and `=6` paints black (the `depth < 1.0` guard fails), while
-  `logs/proxy.log` reports `resolve … depth=true` and two capture sources
-  (`0x6d50f064`, `0x6d509624`) copying into the same slot (`dst=0x6df790e4`) every frame.
-  With no usable depth, `SearchMotion` skips every candidate as sky and returns zero, so
-  the stage cannot fire outdoors in that session — and the depth-checked motion path is
-  equally blind there. This is the depth-capture rotation of
-  `docs/CURRENT-ISSUES.md` open issue 8, not a motion-vector problem.
+- **Indoor fan.** Static this session: blade box (990,550)–(1580,880) byte-identical 0.4 s apart (MAD 0.0000), full frame MAD 0.0043; a 360° sweep found a second stationary fan.
+- **Outdoor village.** Real motion: canopy box (1700,40)–(2500,420) MAD 1.1407 (3.9% >8 levels), NPC box MAD 1.5431 (5.4%) over 0.4 s. But resolve depth reads `1.0` everywhere: `SHOWDEPTH=4` white, `=6` black (the `depth < 1.0` guard fails), while `logs/proxy.log` shows `resolve … depth=true` with two capture sources (`0x6d50f064`, `0x6d509624`) copying into the same slot (`dst=0x6df790e4`) every frame. `SearchMotion` skips all candidates as sky → the stage cannot fire outdoors, and the depth-checked motion path is equally blind. This is the depth-capture rotation of `docs/CURRENT-ISSUES.md` issue 8, not a motion-vector problem.
 
 ## 5. Original coverage and remaining validation
 
-- The original static captures showed no visible change. The flat vector diagnostic
-  was inconclusive because it did not bind the history ring.
-- Its benefit exists only where geometry moves independently of the camera. No such scene
-  is reachable from the available save, and the object-motion scenes this repo measured
-  before (Amanaki Town fan, outpost foliage east of the town) used save spots this reload
-  did not reproduce.
-- The search's cost on moving content is unmeasured; it is bounded by `(2r+1)²` texture
-  taps per pixel, which at the default radius 3 is 49 taps × 2 textures per pixel per
-  resolve.
-- **Decision:** ship off by default; keep as an opt-in experiment (`-MotionVec`,
-  `FC3_TAA_MOTIONVEC=1`). Do not enable it as a default until an object-motion scene can
-  be captured and the A/B repeated on it. **Blocker:** validation is unreachable on two
-  independent conditions — the indoor scenes reachable have no moving geometry, and the
-  outdoor scenes that do have motion read depth `1.0` at every pixel, which disables both
-  the stage and depth rejection there (open issue 8). Fixing the outdoor depth capture is
-  the prerequisite for any outdoor motion-vector measurement.
+- Benefit exists only where geometry moves independently of the camera; no such scene is reachable from the available save.
+- Search cost on moving content unmeasured; bounded by `(2r+1)²` taps × 2 textures per pixel per resolve (49 taps at radius 3).
+- **Decision:** ship off by default; keep opt-in (`-MotionVec`, `FC3_TAA_MOTIONVEC=1`); do not enable by default until an object-motion scene can be captured and the A/B repeated. **Blocker:** validation unreachable on two independent conditions — reachable indoor scenes have no moving geometry, and outdoor scenes with motion read depth `1.0` everywhere, disabling both the stage and depth rejection (issue 8). Fixing outdoor depth capture is the prerequisite for outdoor measurement.
 
 ## 6. Re-running
 
@@ -129,472 +69,130 @@ pwsh -NoProfile -File tools/launch_game.ps1 -MotionVec   # arm the stage
 ./harness/.venv/Scripts/python.exe evidence/fc3_motionvec_1080/hud_fps.py shot.png   # F10 opens the HUD
 ```
 
-For a 1440p weapon-swap A/B without moving the camera, launch with
-`-MotionVecProbe -NoWeaponMask -ResolveComparison <directory>`. Create `off` and `on`
-under the capture directory. In each mode, select the same starting weapon and run
-`evidence/fc3_weapon_1440/trigger.py <pid> <slot-key-hex> <directory-for-mode>`.
-The weapon mask is disabled for this test so the foreground reaches the estimator.
-
-The review build compiled and deployed cleanly. Its deployed DLL matched the output
-hash `4FB8B38F2CE179487E70AABB3FFD892C`. The Rust suite and D3D11 smoke test passed.
+1440p weapon-swap A/B without camera motion: launch `-MotionVecProbe -NoWeaponMask -ResolveComparison <directory>`; create `off`/`on` under the capture directory; in each mode select the same starting weapon and run `evidence/fc3_weapon_1440/trigger.py <pid> <slot-key-hex> <directory-for-mode>` (weapon mask off so the foreground reaches the estimator). Review build deployed cleanly, hash `4FB8B38F2CE179487E70AABB3FFD892C`; Rust suite and D3D11 smoke test passed.
 
 ## 7. Live 1440p weapon swap
 
-The outpost east of Amanaki loaded after launcher sign-in. Both runs used the same
-position outside the safehouse, with no camera input, a 3 px radius, and the foreground
-mask disabled for the diagnostic. Daylight was unlocked. Each run captured 32
-raw/resolved pairs across four jitter phases. All 64 pairs used the pre-HUD depth path
-with a fresh camera and no HUD fallback. The slot-1 input went in after pair 6 in both
-runs. The raw sequences show the same weapon swap and closely matched poses.
+Outpost east of Amanaki; both runs same position outside the safehouse, no camera input, 3 px radius, foreground mask disabled, daylight unlocked. Each captured 32 raw/resolved pairs across four jitter phases; all 64 pairs used the pre-HUD depth path with a fresh camera, no HUD fallback. Slot-1 input after pair 6 in both runs; raw sequences show the same swap, closely matched poses.
 
-At pair 21, phase 3, the 950 × 760 crop included the weapon and surrounding ground.
-With vectors off, the search and estimate counts were zero. With vectors on, 96,351
-pixels searched, 47,515 produced an offset and used history, and 42,273 of those had
-resolved RGB different from raw RGB. The crop includes moving foliage, and these
-counts measure activity rather than whether the estimated correspondence was correct.
+At pair 21 phase 3 (950×760 crop with weapon + ground): vectors off → search/estimate counts zero; on → 96,351 pixels searched, 47,515 produced an offset and used history, 42,273 of those resolved RGB ≠ raw RGB. The crop includes moving foliage; counts measure activity, not correspondence correctness.
 
-The doubled red scope reflection and the arm and gun trails remained visible in both
-resolves. On a scope crop, the mean resolved-to-raw RGB difference was 4.37 levels
-with the estimator off and 4.03 on. On the arm it was 5.77 off and 5.87 on. These
-figures describe the selected frames. The separately captured raw images differed by
-1.76 and 4.15 levels in those crops, respectively, so the small differences do not
-establish a quality win. Keep the estimator opt-in and retain the default weapon mask.
+Doubled red scope reflection and arm/gun trails remained visible in both resolves. Mean resolved-to-raw RGB difference: scope crop 4.37 (off) vs 4.03 (on); arm 5.77 vs 5.87. Separately captured raw images differed by 1.76 and 4.15 levels in those crops — the differences do not establish a quality win. **Keep the estimator opt-in and retain the default weapon mask.**
 
-Evidence is in `evidence/fc3_mv_review_1440/`: `comparison.png`,
-`measurements.json`, and both sets of raw, resolved, depth, and history-probe files
-under `trace/`.
+Evidence: `evidence/fc3_mv_review_1440/` (`comparison.png`, `measurements.json`, raw/resolved/depth/history-probe files under `trace/`).
 
 ## 8. Native inputs captured at 2560×1440
 
-Two four-frame render traces at the same outpost used the default weapon and arm mask.
-The ordinary pass census and the targeted camera-turn trace with native motion blur on
-are under `evidence/fc3_native_motion_1440/`. Motion blur was enabled only for the second
-session. The observations cover the immediate-context graphics draws and sampled
-pixel-shader bindings in this configuration.
+Two four-frame render traces at the same outpost with the default weapon/arm mask: ordinary pass census and a targeted camera-turn trace with native motion blur on (blur enabled only for the second session). Covers immediate-context graphics draws and sampled pixel-shader bindings in this configuration. Evidence: `evidence/fc3_native_motion_1440/`.
 
-- **Native blur derives camera motion.** Its captured pixel shader reads current depth,
-  source color, and a scalar PostFX mask. It reconstructs position from depth, projects
-  it with current and previous view-projection, subtracts the projected positions,
-  clamps the resulting offset, and samples color. It writes blended RGB to one color
-  target. The PostFX mask changes sampling weights and count. It does not provide
-  a displacement. See `transforms/ps-0x68858af8.asm`, lines 66–74 and 110–150,
-  and `transforms/phase-3.txt`, event 5226.
-- **No reusable geometry velocity surface was found.** The weapon and arm deferred
-  draws use four full-resolution color targets. The fourth is single-channel R8
-  typeless storage. The captured arm pixel shader moves one scalar to that target;
-  the weapon shader also writes a scalar. The native blur inputs do not include
-  any of these as a velocity texture. This traces the observed passes and does not
-  rule out resources in unobserved renderer configurations.
-- **The viewmodel has the necessary current-pose inputs.** Comparing the RGB8 target
-  before and after draws identified the weapon (5,076 indices) and arm (9,549 indices).
-  Their vertex shaders both declare `_WorldMatrix` in `cb0`, the camera block in `cb1`,
-  and `_BlendMatrices[48]` in `cb3` (2,304 bytes). Both shaders dynamically index the
-  palette using vertex inputs. The engine supplied distinct palettes. Across frames
-  6839–6842 the weapon world matrix changed while its finite palette matrices stayed
-  identical. The arm world matrix changed and all 24 finite arm palette entries
-  changed on each transition. The other entries contained nonfinite values and
-  were excluded from this comparison.
+- **Native blur derives camera motion.** Its pixel shader reads current depth, source color, and a scalar PostFX mask; reconstructs position from depth, projects with current and previous view-projection, subtracts, clamps, samples color, writes blended RGB to one target. No displacement provided. See `transforms/ps-0x68858af8.asm` lines 66–74, 110–150 and `transforms/phase-3.txt` event 5226.
+- **No reusable geometry velocity surface found.** Weapon/arm deferred draws use four full-res color targets; the fourth is single-channel R8 typeless. Arm PS moves one scalar there; weapon shader also writes a scalar. Native blur inputs don't include these as a velocity texture. Traces observed passes only; unobserved configurations not ruled out.
+- **Viewmodel has the needed current-pose inputs.** RGB8 before/after comparison identified weapon (5,076 indices) and arm (9,549 indices). Both VS declare `_WorldMatrix` in `cb0`, camera block in `cb1`, `_BlendMatrices[48]` in `cb3` (2,304 bytes), dynamically indexing the palette from vertex inputs; the engine supplied distinct palettes. Frames 6839–6842: weapon world matrix changed while finite palette matrices stayed identical; arm world matrix changed and all 24 finite arm palette entries changed each transition (nonfinite entries excluded).
 
-For a viewmodel velocity pass, retain the matching prior draw's object transform,
-blend palette, and viewmodel projection. Evaluate the original vertex positions from
-the mesh's vertex weights and bone indices with both snapshots, rasterize current
-coverage, and write previous-screen-UV minus current-screen-UV in a consistent jitter
-convention. The pixel history lookup also needs previous visibility and matching
-mesh identity. A weapon swap or newly uncovered pixel can lack a valid predecessor.
-The sight aperture may need its own material coverage because its world depth does not
-describe the sight. These traces preceded the velocity prototype in §9.
+**Viewmodel velocity pass recipe:** retain the matching prior draw's object transform, blend palette, and viewmodel projection; evaluate original vertex positions from mesh vertex weights/bone indices with both snapshots; rasterize current coverage; write previous-screen-UV minus current-screen-UV in a consistent jitter convention. History lookup needs previous visibility and matching mesh identity (a swap or newly uncovered pixel can lack a predecessor). The sight aperture may need its own material coverage — its world depth doesn't describe the sight. (Traces preceded §9's prototype.)
 
-To reproduce the capture, create empty `trace-geometry` and `trace-vertex` marker
-files in the `-RoofTrace` directory before launch. At 2560×1440, write a crop rectangle
-of at most 160×160 pixels to `trace-crop` to arm the four frames. For a constants-only
-capture, write the verified decimal draw counts into `trace-geometry` before launch.
-Use the crop changes and shader signature to identify draws. A count alone is useful
-only as a diagnostic filter.
+**Capture reproduction:** create empty `trace-geometry` and `trace-vertex` markers in the `-RoofTrace` dir before launch; at 2560×1440 write a ≤160×160 crop rect to `trace-crop` to arm four frames. Constants-only: write verified decimal draw counts into `trace-geometry`. Identify draws by crop changes + shader signature; counts alone are only a diagnostic filter.
 
 ## 9. Viewmodel vector prototype and same-frame A/B
 
-`-ViewmodelProbe -ResolveComparison <trace>` replays recognized opaque shotgun,
-rifle and arm draws into a private vector/depth target. It retains each matching
-previous draw's copied object and viewport constant buffers, and the bone palette
-for skinned draws. The replay uses the game’s indexed geometry and its observed
-vertex transforms. It records previous UV minus current UV including each pose’s
-actual jitter, the replay depth, and a per-draw history identity. Part identity
-includes the geometry buffers and indexed draw range. Reappearing or changed draws
-start without history. The rigid rifle shares its shader with world geometry, so
-the prototype additionally filters it by the traced index counts and viewmodel
-camera binding. This is a capture-only hook.
+`-ViewmodelProbe -ResolveComparison <trace>` replays recognized opaque shotgun/rifle/arm draws into a private vector/depth target, retaining each matching previous draw's copied object and viewport constant buffers and the bone palette for skinned draws. Replay uses the game's indexed geometry and observed vertex transforms; records previous UV minus current UV (including actual jitter), replay depth, and per-draw history identity (geometry buffers + indexed draw range). Reappearing/changed draws start without history. The rigid rifle shares its shader with world geometry, so it is additionally filtered by traced index counts and viewmodel camera binding. Capture-only hook.
 
-The final outpost test recorded 32 pre-HUD pairs at 2560×1440, with the 1.5-unit
-weapon mask enabled in every frame. The local rerun had stopped at 1920×1080.
-The completed run used the shotgun-to-scoped-rifle input after pair 6, with no
-camera movement during the capture and Windows scaling at 125%. The deployed DLL
-matched build hash `D710D7FB3A333E8F2BA2ACDF184B7080`. All 85 Rust tests passed.
+Final outpost test: 32 pre-HUD pairs at 2560×1440, 1.5-unit weapon mask every frame, shotgun-to-scoped-rifle input after pair 6, no camera movement, Windows scaling 125%. Deployed DLL matched `D710D7FB3A333E8F2BA2ACDF184B7080`; all 85 Rust tests passed.
 
-The A/B is offline on identical inputs. A is the regular masked resolve. B blends
-the current raw pixel with one reprojected raw frame only where both samples pass
-the foreground-mask, draw-identity, and depth checks. Uncovered and rejected
-samples keep A. The debug PNGs show accepted motion direction by hue, surface
-samples without accepted history in amber, and replay fragments that fail the
-current surface check in magenta.
+A/B offline on identical inputs: A = regular masked resolve; B blends current raw with one reprojected raw frame only where both samples pass foreground-mask, draw-identity, and depth checks; uncovered/rejected samples keep A. Debug PNGs: hue = accepted motion direction, amber = surface samples without accepted history, magenta = replay fragments failing the current surface check.
 
-- At pair 16 during the rifle raise, 473,385 pixels in the displayed crop
-  accepted history. Their prior raw RGB error against current raw dropped from
-  17.51 levels at fixed screen coordinates to 4.08 levels after reprojection.
-  This measures history alignment on the accepted set. It is not a quality
-  metric against the default mask.
-- Pairs 9–13 accepted zero history through the transition. The A/B images remain
-  close because the default mask already excludes most visible arm and weapon
-  ghosting. On pair 8 the outgoing reflex lens leaves a faint orange trail in
-  both resolves. The prototype does not track the transparent sight material.
+- Pair 16 (rifle raise): 473,385 pixels in the displayed crop accepted history; prior raw RGB error vs current raw dropped 17.51 → 4.08 levels after reprojection (alignment on the accepted set, not a quality metric vs the default mask).
+- Pairs 9–13 accepted zero history through the transition; A/B stay close because the default mask already excludes most arm/weapon ghosting. Pair 8: outgoing reflex lens leaves a faint orange trail in both resolves — the prototype doesn't track the transparent sight material.
 
-Full comparison, per-frame measurements, vector PNGs, and original captures are
-under `evidence/fc3_viewmodel_vectors_1440/final/`. Regenerate the comparison
-with `evidence/fc3_viewmodel_vectors_1440/review_vectors.py <capture-root> --pairs 8 15 16 21`.
+Evidence: `evidence/fc3_viewmodel_vectors_1440/final/`; regenerate with `evidence/fc3_viewmodel_vectors_1440/review_vectors.py <capture-root> --pairs 8 15 16 21`.
 
 ## 10. Reflex sight coverage and history rejection
 
-The 1440p post-lighting draw trace isolated the circular shotgun sight's red-orange
-rim. The same indexed draw appeared in all four phases. It emits 192 indices to
-the HDR scene target, using pixel shader hash `2397d27fde20d33d` and vertex shader
-hash `d75f2e75490bbc23`. The before/after color difference covers the rim while
-leaving the scene visible through the aperture. Paired snapshots and shader
-assembly are under `evidence/fc3_reflex_sight_1440/discovery/`.
+1440p post-lighting trace isolated the circular shotgun sight's red-orange rim: same indexed draw in all four phases, 192 indices to the HDR scene target, PS `2397d27fde20d33d`, VS `d75f2e75490bbc23`; before/after color difference covers the rim while the scene stays visible through the aperture. Paired snapshots + shader assembly: `evidence/fc3_reflex_sight_1440/discovery/`.
 
-`-ViewmodelProbe -SightProbe -ResolveComparison <trace>` adds a second, offscreen
-Motion Grid output to the existing weapon-swap capture. It compares the identified
-draw's HDR color before and after in each of four consecutive presents. The
-alternate resolve keeps current color under the current rim and rejects older
-taps where the rim contributed at the tap's own coordinates. Duplicate matching
-draws and missing present stamps leave that slot unarmed. The normal live output
-retains the default weapon mask. The diagnostic uses a large paired HDR array.
-The capture does not establish a shipping implementation or frame cost.
+`-ViewmodelProbe -SightProbe -ResolveComparison <trace>` adds a second offscreen Motion Grid output to the weapon-swap capture: compares the identified draw's HDR color before/after in each of four consecutive presents; the alternate resolve keeps current color under the current rim and rejects older taps where the rim contributed at the tap's own coordinates. Duplicate matching draws / missing present stamps leave the slot unarmed; normal live output keeps the default weapon mask. Diagnostic uses a large paired HDR array; no shipping implementation or frame cost established.
 
-The final test recorded 32 pairs at 2560×1440. A uses the normal masked resolve.
-B is the in-game GPU's offscreen sight variant. C uses the identical B images
-with the earlier offline opaque-geometry vector blend where its history passed
-validation. On pair 9 the outgoing sight was gone and the normal resolve left its
-orange crescent over the fence and grass. The sight variant rejected 10,419
-history pixels on that frame. Mean RGB difference from current raw in that
-region fell from 5.20 to 0.79 levels. C contributed zero pixels on that frame,
-and the rifle and arm crops in later frames showed no clear visual win over B.
-The separate ground control saw no difference above one RGB8 level across
-4,198,400 A/B pixel samples. The exact comparison includes BGRA8 versus
-floating-point output quantization. This test covers the circular shotgun
-material.
+Final test: 32 pairs at 2560×1440. A = normal masked resolve; B = in-game GPU offscreen sight variant; C = B images + §9's offline opaque-geometry blend where history passed validation. Pair 9 (outgoing sight gone): normal resolve left an orange crescent over fence and grass; sight variant rejected 10,419 history pixels, mean RGB difference from current raw in that region fell 5.20 → 0.79 levels. C contributed zero pixels there; rifle/arm crops later showed no clear win over B. Ground control: no difference above one RGB8 level across 4,198,400 A/B samples (exact comparison includes BGRA8 vs floating-point quantization). Covers the circular shotgun material. Build `CE6468CDE698ED2E36A753CA3BB95B08`; all 85 Rust tests passed. Evidence: `evidence/fc3_reflex_sight_1440/ab/` (`rim-zoom.png`, `comparison.png`, `measurements.json`, `trace/`); regenerate with `evidence/fc3_reflex_sight_1440/review_swap.py <comparison-root>`.
 
-The build hash was `CE6468CDE698ED2E36A753CA3BB95B08`. All 85 Rust tests passed.
-Evidence is in `evidence/fc3_reflex_sight_1440/ab/`, including `rim-zoom.png`,
-`comparison.png`, `measurements.json`, and captures in `trace/`. Regenerate with
-`evidence/fc3_reflex_sight_1440/review_swap.py <comparison-root>`.
+The outpost save's map showed no fast-travel markers (even with TAA paused); the operator later teleported to the spinning fan.
 
-The outpost save's map showed no fast-travel markers, including with TAA paused.
-The operator later teleported to the spinning fan for the targeted trace below.
+**Rectangular rifle sight**, same 1440p outpost: in all four phases the 168-index rim draw (`d75f2e75490bbc23` VS / `2397d27fde20d33d` PS) is followed by 132-index edge and 186-index glass draws (`985261cc30dcd0da` VS, `40d733f409eb88bb` PS, start indices 3198 and 3330). Before/after HDR snapshots isolate the aperture in the last draw; the capture-only probe brackets rim→glass on the same color target.
 
-The rectangular rifle sight was traced at the same 1440p outpost. In all four
-phases, the 168-index rim draw (`d75f2e75490bbc23` VS, `2397d27fde20d33d` PS)
-was followed by 132-index edge and 186-index glass draws (`985261cc30dcd0da`
-VS, `40d733f409eb88bb` PS, start indices 3198 and 3330). Before/after HDR
-snapshots isolate the aperture contribution in the last draw. The capture-only
-probe brackets the sequence from the rim to the glass on the same color target.
+Fixed-camera rifle-to-shotgun swap: 32 paired pre-HUD frames, 1.5-unit weapon mask in both outputs. Pair 9: old red rim and dark glass footprint visibly recede from the fence. Pair 10: 30,226 pixels rejected older sight history; mean absolute RGB8 error vs current raw fell 3.48 → 0.94 levels. Ground crop: no sight decisions, max A/B difference one RGB8 level across the run. Evidence: `evidence/fc3_rect_sight_1440/` (`discovery/sight-draws.png`, `ab/rectangular-sight-zoom-pair-09.png`, `ab/rectangular-sight-zoom-pair-10.png`, `ab/measurements.json`).
 
-The fixed-camera rifle-to-shotgun swap saved 32 paired pre-HUD frames with the
-1.5-unit weapon mask in both outputs. On pair 9, the old red rim and dark glass
-footprint visibly recede from the fence. On pair 10, 30,226 pixels rejected
-older sight history, and their mean absolute RGB8 error versus current raw fell
-from 3.48 to 0.94 levels. A separate ground crop had no sight decisions and a
-maximum A/B difference of one RGB8 level across the run. Evidence is in
-`evidence/fc3_rect_sight_1440/`, including `discovery/sight-draws.png`,
-`ab/rectangular-sight-zoom-pair-09.png`, `ab/rectangular-sight-zoom-pair-10.png`,
-and `ab/measurements.json`.
-
-The clean build (`7D5EFFB47481B651C34BB02F12ECB5C3`) passed the D3D11 smoke
-test. The sight path is still capture-only. Its paired HDR array uses 225 MiB
-at 1440p, and pixels affected by the current sight use current color without
-temporal smoothing. A live implementation needs a compact mask and a check
-for shimmer through the aperture while aiming and panning.
+Clean build `7D5EFFB47481B651C34BB02F12ECB5C3` passed the D3D11 smoke test. The sight path is still **capture-only**: paired HDR array uses 225 MiB at 1440p, and pixels affected by the current sight use current color without temporal smoothing. A live implementation needs a compact mask and a check for shimmer through the aperture while aiming and panning.
 
 ## 11. Amanaki spinning fan draw
 
-At 2560×1440 with no camera input during capture, paired render-target snapshots
-isolated the moving blades to the same indexed 756-index draw on frames 7239–7242.
-The draw changed 7,638, 7,417, 7,239, and 8,106 pixels in the 150×145 blade crop.
-Successive draw coverage changed at 1,607, 10,126, and 9,541 pixels. The frame
-images and exact changed-pixel silhouettes are in
-`evidence/fc3_rigid_prop_1440/fan-draw-coverage.png`. The trace identifies the
-G-buffer draw and constant-buffer slots 0–3. It did not log this draw's vertex
-shader bytecode or contents because the first shader bound with that pixel pass
-was a different vertex shader.
+At 2560×1440, no camera input: paired render-target snapshots isolated the moving blades to the same indexed 756-index draw on frames 7239–7242 — changed 7,638 / 7,417 / 7,239 / 8,106 pixels in the 150×145 blade crop; successive draw coverage changed at 1,607 / 10,126 / 9,541 pixels. Images and changed-pixel silhouettes: `evidence/fc3_rigid_prop_1440/fan-draw-coverage.png`. The trace identifies the G-buffer draw and constant-buffer slots 0–3 but not the VS bytecode (first shader bound with that pixel pass was a different VS).
 
-For a pose trace, write `756` into `trace-geometry` and leave `trace-vertex` present.
-This captured vertex code and constant buffers 0–3 directly at the selected draw
-on frames 3867–3870 after the operator returned to the same spinning fan, with
-the weapon mask on and no camera input. Of the draws with 756 indices, one color
-draw per frame matched the earlier G-buffer signature with the slot-3 palette.
+**Pose trace:** write `756` into `trace-geometry`, leave `trace-vertex` present → captured vertex code and constant buffers 0–3 directly at the draw on frames 3867–3870 (weapon mask on, no camera input); one color draw per frame matched the earlier G-buffer signature with the slot-3 palette.
 
-The fan uses the same vertex shader bytecode as the traced skinned shotgun draw
-(FNV-1a `a38f7cd233bce12b`). The shader reads vertex weights and bone indices,
-combines rows from `_BlendMatrices[48]` in `cb3`, applies `_WorldMatrix` in `cb0`,
-and projects with the viewport matrices in `cb1`. The object and camera view
-matrices were byte-identical across all four frames. Only palette entry 0 changed.
-Its basis remained orthonormal with determinant near +1 and rotated about local Z
-by 1.58°, 18.00°, and 12.76° across the captured transitions. The trace performs
-synchronous readback, so these intervals do not measure ordinary fan speed.
-
-The blades use a rigid rotation encoded in a bone matrix. The vertex DXBC,
-disassembly, constant buffers, and `transform-measurements.json` are under
-`evidence/fc3_rigid_prop_1440/pose/`.
+The fan uses the same VS bytecode as the traced skinned shotgun draw (FNV-1a `a38f7cd233bce12b`): reads vertex weights/bone indices, combines rows of `_BlendMatrices[48]` in `cb3`, applies `_WorldMatrix` in `cb0`, projects with viewport matrices in `cb1`. Object and camera view matrices byte-identical across all four frames; only palette entry 0 changed — orthonormal, determinant ≈ +1, rotated about local Z by 1.58°, 18.00°, 12.76° across transitions (synchronous readback; intervals don't measure ordinary fan speed). **Blades use rigid rotation encoded in a bone matrix.** Vertex DXBC, disassembly, constant buffers, `transform-measurements.json`: `evidence/fc3_rigid_prop_1440/pose/`.
 
 ### Capture-only fan vector prototype
 
-`-FanProbe -ResolveComparison <new-directory>` enables the 2560×1440 fan probe
-with adaptive Motion Grid and the weapon mask on. Once facing the spinning fan,
-place an empty `start` marker in the comparison directory to save 32 paired
-frames. The probe matches the traced vertex shader, 756-index draw, and 1440p
-G-buffer color target. It reuses the indexed skinning replay with copies of the
-previous draw's bone palette, object constants, and jittered camera constants.
-History requires matching geometry in consecutive frames. Multiple candidates
-in one frame suppress its vector file and break the pose chain.
+`-FanProbe -ResolveComparison <new-directory>`: 2560×1440 fan probe, adaptive Motion Grid, weapon mask on; place an empty `start` marker in the comparison directory while facing the fan to save 32 paired frames. Matches the traced VS, 756-index draw, 1440p G-buffer color target; reuses the indexed skinning replay with copies of the previous draw's bone palette, object constants, jittered camera constants. History requires matching geometry in consecutive frames; multiple candidates in one frame suppress the vector file and break the pose chain. Capture-only.
 
-The `*-fan.f32` capture stores four floats per pixel. RG is previous UV minus
-current UV, B is the replay's current device depth, and A packs the mesh ID and
-previous depth. Zero A is uncovered and negative A marks invalid history. The
-paired capture also saves world depth, raw color and the masked pre-HUD resolve.
-The fan replay uses a private depth target, so the captures still need a
-current and previous world-depth check before using the vectors to blend
-history. The prototype is capture-only.
+`*-fan.f32` capture: 4 floats/pixel — RG = previous UV − current UV, B = replay current device depth, A packs mesh ID + previous depth (A=0 uncovered, A<0 invalid history). Paired capture also saves world depth, raw color, masked pre-HUD resolve. Private depth target → captures still need current + previous world-depth checks before blending history.
 
-The live 1440p run saved 32 frames (1830–1861) with one fan draw per frame
-and the 1.5-unit weapon mask active throughout. Over the 31 transitions with
-both frames saved, 2,611,713 of 2,638,441 valid vectors (99.0%) landed on the
-same fan draw at matching previous depth. Keeping the same pixel coordinates
-matched 579,124 (21.9%) under the same check. Frame 1847's overlay shows the
-vectors on all five blades, with their endpoints on the blades in the earlier
-frame. The stationary hub and ceiling are outside the fan replay. This test
-checked alignment and gathered inputs for a resolve comparison.
-
-The debug image, per-frame measurements, and capture files are under
-`evidence/fc3_rigid_prop_1440/fan-live/`. Regenerate the image with
-`evidence/fc3_rigid_prop_1440/review_fan.py evidence/fc3_rigid_prop_1440/fan-live/trace`.
+Live 1440p run: 32 frames (1830–1861), one fan draw per frame, 1.5-unit weapon mask throughout. Over 31 transitions with both frames saved, 2,611,713 of 2,638,441 valid vectors (99.0%) landed on the same fan draw at matching previous depth; same pixel coordinates matched 579,124 (21.9%). Frame 1847 overlay shows vectors on all five blades, endpoints on the earlier frame's blades; stationary hub/ceiling outside the replay. Checked alignment, gathered inputs for the resolve comparison. Evidence: `evidence/fc3_rigid_prop_1440/fan-live/`; regenerate with `evidence/fc3_rigid_prop_1440/review_fan.py evidence/fc3_rigid_prop_1440/fan-live/trace`.
 
 ### Offline fan resolve A/B
 
-A uses the saved pre-HUD Motion Grid output. B uses a 50/50 linear-light blend
-with one previous raw frame on blade pixels, after checking the current depth
-and the previous draw identity and depth at each bilinear tap. Where the fan
-has moved away, B removes only the older blade taps Motion Grid accepted and
-reweights the remaining taps. Outside those two regions B uses the saved
-output. The 1.5-unit weapon mask is active in both variants.
+A = saved pre-HUD Motion Grid output; B = 50/50 linear-light blend with one previous raw frame on blade pixels after checking current depth and previous draw identity + depth at each bilinear tap; where the fan moved away, B removes only older blade taps Motion Grid accepted and reweights remaining taps; elsewhere B = saved output. 1.5-unit weapon mask in both.
 
-Across 29 frames with a complete saved three-frame history, the mean absolute
-RGB8 difference from the current raw frame fell from 3.07 to 0.38 on the
-2,420,679 blade samples where reprojection was accepted. It fell from 2.14 to
-0.52 on the 2,508,295 samples where old blade taps were removed. The zoom shows
-ceiling texture bleeding through the blade and a blade silhouette left on the
-ceiling in A, both reduced in B. The same-position replay of A agreed with
-the saved GPU output within 1.5 RGB8 levels at every pixel considered for tap
-removal. Raw is a reference for trails in this fixed-camera sequence. This A/B
-does not measure temporal edge stability or performance of a live integration.
+Across 29 frames with complete saved three-frame history: mean absolute RGB8 difference from current raw fell 3.07 → 0.38 on 2,420,679 blade samples where reprojection was accepted, and 2.14 → 0.52 on 2,508,295 samples where old blade taps were removed. Zoom shows ceiling texture bleeding through the blade and a blade silhouette left on the ceiling in A, both reduced in B. Same-position replay of A agreed with the saved GPU output within 1.5 RGB8 levels at every pixel considered for tap removal. Raw is the trail reference in this fixed-camera sequence; A/B does not measure temporal edge stability or live-integration performance.
 
-See `fan-resolve-ab.png` and `fan-resolve-ab.json` in
-`evidence/fc3_rigid_prop_1440/fan-live/`. Reproduce with
-`evidence/fc3_rigid_prop_1440/compare_fan_resolve.py evidence/fc3_rigid_prop_1440/fan-live/trace`.
+`fan-resolve-ab.png` / `fan-resolve-ab.json` in `evidence/fc3_rigid_prop_1440/fan-live/`; reproduce with `evidence/fc3_rigid_prop_1440/compare_fan_resolve.py evidence/fc3_rigid_prop_1440/fan-live/trace`.
 
-The map route worked from the outpost save. Open the map with M, middle-click
-to center on the player if the map opens blank, then zoom out and pan west and
-north. Amanaki Town is near map coordinates X 426, Y 742. Its yellow fast-travel
-marker overlaps Knife Throwing. Zoom in and hover the lower-right side of the
-yellow marker until the Amanaki Town tooltip appears, then press Enter and
-confirm. Fast travel loads directly into the room with the fan. The arrival is
-recorded in `evidence/fc3_rigid_prop_1440/fan-live/amanaki-arrival.png`.
+**Map route from the outpost save:** M opens the map; middle-click centers on the player if blank; zoom out, pan west/north. Amanaki Town ≈ map X 426, Y 742; yellow fast-travel marker overlaps Knife Throwing. Zoom in, hover the marker's lower-right until the Amanaki Town tooltip appears, Enter, confirm. Fast travel loads directly into the fan room (`evidence/fc3_rigid_prop_1440/fan-live/amanaki-arrival.png`).
 
 ### Live fan resolve
 
-`-FanResolve` enables the fan path in the pre-HUD 2560×1440 adaptive Motion Grid
-resolve with the weapon mask on. It keeps four present-stamped fan textures.
-Visible blades sample a previous raw frame using the last bone transform. The
-resolve checks the draw identity and depth at each bilinear tap and uses current
-color when the previous surface cannot be verified. For pixels the blade has
-vacated, the existing world resolve rejects historical blade taps at their own
-coordinates. The pre-HUD, valid-depth and consecutive Motion Grid history
-requirements gate the live shader.
+`-FanResolve` enables the fan path in the pre-HUD 2560×1440 adaptive Motion Grid resolve (weapon mask on): keeps four present-stamped fan textures; visible blades sample a previous raw frame via the last bone transform; resolve checks draw identity and depth at each bilinear tap and uses current color when the previous surface can't be verified; for pixels the blade vacated, the existing world resolve rejects historical blade taps at their own coordinates. Gated by pre-HUD, valid-depth, consecutive Motion Grid history.
 
-Launch with `-FanResolve -FanClip <directory>` to enable the same-frame recorder.
-Once the camera is settled, write `left top right bottom` in `<directory>/start`
-to capture an even-sized crop. A is a second GPU draw using the normal shader,
-and B is copied from the live pre-HUD result. Both use the same raw inputs,
-history and 1.5-unit weapon mask.
+`-FanResolve -FanClip <directory>` enables the same-frame recorder: once the camera settles, write `left top right bottom` in `<directory>/start` for an even-sized crop. A = second GPU draw with the normal shader; B = copied live pre-HUD result; both use the same raw inputs, history, 1.5-unit weapon mask.
 
-The Amanaki run on build `F9CC1666D6C618D4771B626C8D48BD9F` recorded 180
-consecutive pairs at 2560×1440, presents 11624–11803. On pixels changed by
-the live variant, the RGB8 error against the current raw frame fell from 1.22
-to 0.21 levels. Within one pixel of a high-contrast raw edge where the variants
-differed in either frame, the frame-to-frame change in the signed RGB residual fell from
-4.05 to 1.28 levels. This measures temporal artifacts introduced by the resolve
-relative to raw, including trails. Aliasing present in the raw frames is outside
-that measurement.
+Amanaki run, build `F9CC1666D6C618D4771B626C8D48BD9F`: 180 consecutive pairs at 2560×1440, presents 11624–11803. On pixels changed by the live variant, RGB8 error vs current raw fell 1.22 → 0.21 levels; within one pixel of a high-contrast raw edge where variants differed in either frame, frame-to-frame change in signed RGB residual fell 4.05 → 1.28 levels. Measures temporal artifacts introduced by the resolve relative to raw (incl. trails); raw aliasing outside the measurement.
 
-`evidence/fc3_rigid_prop_1440/live-resolve/` contains the paired clips, a still,
-the measurements, and `source-frames.zip` with the three lossless raw streams.
-The side-by-side clip uses the same shadow lift on both sides. Extract the
-archive in that directory, then regenerate with
-`evidence/fc3_rigid_prop_1440/review_live_fan.py evidence/fc3_rigid_prop_1440/live-resolve`.
+`evidence/fc3_rigid_prop_1440/live-resolve/` retains paired clips, a still, measurements; side-by-side clip uses the same shadow lift both sides. Regenerating with `evidence/fc3_rigid_prop_1440/review_live_fan.py` requires a fresh capture of the three lossless streams.
 
 ### Reusing native vectors for world objects
 
-`-FanResolve` uses the built-in Amanaki rule. To enable a custom profile, use
-`-ObjectVectorRules <file>` with one traced draw per line. Both switches are
-opt-in and select adaptive Motion Grid with the weapon mask on. If the mask is
-turned off during play, the native object resolve falls back to normal Motion
-Grid.
+`-FanResolve` uses the built-in Amanaki rule; custom profiles via `-ObjectVectorRules <file>`, one traced draw per line. Both opt-in, adaptive Motion Grid with weapon mask on; if the mask is turned off during play, native object resolve falls back to normal Motion Grid.
 
 ```text
 # vertex-hash        layout   index-count start-index base-vertex instance-source
 a38f7cd233bce12b     skinned  756         0           0           single
 ```
 
-Use the hexadecimal FNV-1a vertex shader hash and the exact parameters of the
-indexed draw. `rigid` uses the object and camera constants. `skinned` also uses
-the current and previous three-weight bone palettes. Both layouts require the
-traced packed vertex data, projection conventions, and full-size slot-0 world
-G-buffer pass at 2560×1440. Position paths that add wind, morph targets, or other
-deformation need their own replay support.
+Hex FNV-1a VS hash + exact indexed-draw parameters. `rigid` uses object + camera constants; `skinned` also uses current/previous three-weight bone palettes. Both need traced packed vertex data, projection conventions, full-size slot-0 world G-buffer pass at 2560×1440. Wind/morph/other deformation needs its own replay support.
 
-Use `single` for a draw known to occur only once per frame. For shared geometry,
-use `object-cb` or, on skinned draws, `bone-cb` after verifying that the chosen
-constant buffer is stable across frames and distinct per object. Geometry and
-buffer identities are retained across consecutive presents. Duplicate identities
-and excess draws invalidate the vector target and restart pose history. The
-resolve checks both current and previous scene depth before accepting object
-history. Profiles can mix supported rigid and skinned draws. Additional draws
-need their own trace and visual validation before use in gameplay.
+`single` for draws occurring once per frame; for shared geometry use `object-cb` or (skinned) `bone-cb` after verifying the buffer is stable across frames and distinct per object. Geometry/buffer identities retained across consecutive presents; duplicate identities and excess draws invalidate the vector target and restart pose history. Resolve checks current and previous scene depth before accepting object history. Profiles mix rigid/skinned draws; additional draws need their own trace + visual validation before gameplay use.
 
 ### Amanaki Rakyat trial
 
-`tools/object_profiles/amanaki_rakyat.rules` lists the 17 draw ranges traced
-on the blue- and green-shirted villager variants. The 1440p crop traces isolated
-their materials by the pixels each draw changed. The observed skinned layouts
-used three blend weights and a 48-matrix palette. For example, the green-shirt
-torso used `e8d9d3694e695620`, 7,863 indices starting at 2,316, and the same
-slot-3 buffer across four consecutive frames while all 48 matrices changed.
-The `d891ad7e48b5bad9` materials omit an object-position offset that was zero
-in both traces. The profile is scoped to these traced draws and mesh LODs.
+`tools/object_profiles/amanaki_rakyat.rules`: 17 draw ranges traced on blue- and green-shirted villager variants (1440p crop traces isolated materials by changed pixels). Skinned layouts: three blend weights + 48-matrix palette; e.g. green-shirt torso `e8d9d3694e695620`, 7,863 indices from 2,316, same slot-3 buffer across four frames while all 48 matrices changed. `d891ad7e48b5bad9` materials omit an object-position offset that was zero in both traces. Profile scoped to traced draws/mesh LODs.
 
-For the same-frame A/B, launch with `-ObjectVectorRules
-tools/object_profiles/amanaki_rakyat.rules -ObjectClip <directory>`. Write
-the crop rectangle into `start` once the NPC enters the walking lane. The
-recorder keeps the 1440p pre-HUD inputs identical, uses the normal Motion Grid
-shader for A, and saves the live result as B. The timing CSV identifies frames
-where vector textures were available. The weapon mask remains on for both draws.
+Same-frame A/B: `-ObjectVectorRules tools/object_profiles/amanaki_rakyat.rules -ObjectClip <directory>`; write the crop rect into `start` once the NPC enters the walking lane. Recorder keeps 1440p pre-HUD inputs identical, normal Motion Grid shader for A, live result as B; timing CSV flags frames with vector textures bound; weapon mask on for both draws.
 
-The initial walking sequence in `evidence/fc3_rakyat_1440/walk-ab/` contained
-180 paired frames. Normal and experimental RGB were identical in the walking
-lane, including the 86 frames with object textures bound. A subsequent
-published-depth probe at the same viewpoint measured depth values from
-0.940586 to 0.999432 across 32 frames, with no far-plane pixels in the walking
-crop. The separate full-screen depth marker read white in this area, so the
-marker alone did not establish what the normal resolve was sampling.
-
-The follow-up in `evidence/fc3_rakyat_1440/matched-ab/` captured 180 paired
-frames with object vector textures bound throughout. The outputs differed on
-another villager behind the planter. Across the walking lane, all 49,989,600
-pixel samples had identical RGB in both outputs. Texture binding is tracked
-per frame, and the capture did not establish whether the walking villager's
-draw supplied vectors accepted by the resolve. The folder contains the paired
-clip, detail still, difference image, and measurements.
-
-To diagnose whether a live vector reaches the resolve, create an
-`object-diagnostic` marker in the `-ObjectClip` directory before writing
-`start`. The paired recorder saves an extra BGRA8 crop per present. Its
-red byte records the outcome and green/blue carry the low/high bytes of
-the replay mesh ID. Reason 0 means bindings unavailable, 1 no replay
-coverage, 2 the foreground or sight mask, 3 current depth disagreement,
-4 no valid previous pose, 5 invalid previous position, 6 insufficient
-history due to previous depth, 7 insufficient previous coverage or mesh
-identity, and 8 accepted history. The diagnostic draws separately from
-both A/B outputs.
-
-The follow-up in `evidence/fc3_rakyat_1440/diagnostic-ab/` showed zero
-replay coverage on a yellow-shirted walker, even though object textures
-were bound in all 180 pairs. The draw trace isolated its torso, pants,
-and head across four presents. Their six draw ranges were missing from
-the original 17-rule profile. The updated profile adds those ranges using
-the traced three-weight layouts and each part's bone buffer for identity.
-
-The 1440p same-frame rerun in `evidence/fc3_rakyat_1440/fixed-walker-ab/`
-propagated the added draw IDs into the resolve. It accepted 942,250
-pixel samples across 149 of 180 paired frames with the weapon mask on.
-The gray shirt variant in this run still had no torso replay coverage.
-The detail image shows accepted head and leg history alongside silhouette
-rejections. The current and previous depth checks retain their thresholds.
-
-The gray T-shirt coverage traces isolated the shirt draw and separate
-arm materials. The distant trace used 702 shirt indices and 2,358 arm
-indices. The close trace used 2,466 shirt indices with shader
-`d891ad7e48b5bad9` and 6,288 arm indices starting at 2,466 with shader
-`e8d9d3694e695620`. Both near draws kept their slot-3 buffer identity
-across the four traced presents and their bone data changed. The profile
-includes the traced close and distant ranges. Trace evidence is in
-`evidence/fc3_rakyat_1440/gray-torso-near/` and `gray-torso-far/`.
-
-The close walking A/B in `evidence/fc3_rakyat_1440/gray-torso-ab/` saved
-180 same-present 2560×1440 pairs with the weapon mask on. The 2,466-index
-shirt draw accepted 2,634,803 pixel samples across 92 presents. Of the
-90 frames with at least 1,200 accepted shirt pixels, 83 had less RGB
-error to the current raw frame in the measured silhouette band. Median
-per-frame error there fell from 4.00 to 2.27 on the 8-bit RGB scale.
-`torso-zoom.png` shows present 7553, and `torso-comparison.mp4` shows
-the full paired sequence. The distant draws were traced separately.
-
-The follow-up added eleven ranges for the gray-shirted walker. The
-distant trace supplies three head/face ranges and two lower-body ranges.
-At close range the wider, count-filtered trace isolated the 1,128-,
-6,522-, and 252-index face and head materials. It also identified the
-2,604-index lower-body variant in the same draw group. The earlier close
-trace supplies the 3,360- and 2,328-index lower-body ranges. The profile
-now contains 39 rules, within the 64-rule limit. The separate limit on
-draws replayed per frame remains 32.
-
-`evidence/fc3_rakyat_1440/gray-full-ab/` contains 180 paired pre-HUD
-2560×1440 frames of the gray-shirted villager sweeping, with a fixed
-camera and the weapon mask on. The new head and 2,604-index lower-body
-draw used reprojected history in every pair. The measured head and
-lower-body edges were closer to the current raw frame with the
-expanded profile in all 180 pairs. The zoom shows present 17293 and
-the clip uses the same inputs in both panels. This run exercised one
-close lower-body variant.
+- `evidence/fc3_rakyat_1440/walk-ab/` (180 pairs): normal and experimental RGB identical in the walking lane, incl. the 86 frames with object textures bound. Published-depth probe at the same viewpoint: 0.940586–0.999432 across 32 frames, no far-plane pixels in the crop; the full-screen depth marker read white there, so the marker alone didn't establish what the normal resolve sampled.
+- `evidence/fc3_rakyat_1440/matched-ab/` (180 pairs, textures bound throughout): outputs differed only on another villager behind the planter; all 49,989,600 walking-lane samples identical RGB. Per-frame texture binding tracked; whether the walking villager's draw supplied accepted vectors not established.
+- **Diagnostic:** `object-diagnostic` marker in the `-ObjectClip` directory before `start` → extra BGRA8 crop per present, drawn separately from A/B; red byte = outcome, green/blue = low/high bytes of replay mesh ID. Reasons: 0 bindings unavailable, 1 no replay coverage, 2 foreground/sight mask, 3 current depth disagreement, 4 no valid previous pose, 5 invalid previous position, 6 insufficient history (previous depth), 7 insufficient previous coverage/mesh identity, 8 accepted history.
+- `evidence/fc3_rakyat_1440/diagnostic-ab/`: zero replay coverage on a yellow-shirted walker despite textures bound in all 180 pairs; draw trace isolated torso/pants/head across four presents — six ranges missing from the 17-rule profile; updated profile adds them with traced three-weight layouts and per-part bone buffer identity.
+- `evidence/fc3_rakyat_1440/fixed-walker-ab/`: added draw IDs propagated; accepted 942,250 pixel samples across 149/180 frames (weapon mask on); gray-shirt variant still had no torso coverage; detail image shows accepted head/leg history with silhouette rejections; depth-check thresholds retained.
+- Gray T-shirt coverage: distant trace 702 shirt + 2,358 arm indices; close trace 2,466 shirt indices (`d891ad7e48b5bad9`) + 6,288 arm indices from 2,466 (`e8d9d3694e695620`); both near draws kept slot-3 buffer identity across four presents with changing bone data. Traces: `evidence/fc3_rakyat_1440/gray-torso-near/`, `evidence/fc3_rakyat_1440/gray-torso-far/`.
+- `evidence/fc3_rakyat_1440/gray-torso-ab/`: 180 same-present pairs, weapon mask on; 2,466-index shirt accepted 2,634,803 samples across 92 presents; of 90 frames with ≥1,200 accepted shirt pixels, 83 had less RGB error to current raw in the silhouette band; median per-frame error 4.00 → 2.27 (RGB8). `torso-zoom.png` = present 7553; `torso-comparison.mp4` = full sequence. Distant draws traced separately.
+- Follow-up added eleven ranges for the gray-shirted walker: distant trace supplies three head/face + two lower-body ranges; close count-filtered trace isolated 1,128-, 6,522-, 252-index face/head materials and a 2,604-index lower-body variant; earlier close trace supplies 3,360- and 2,328-index lower-body ranges. Profile now 39 rules (limit 64); per-frame replay limit remains 32.
+- `evidence/fc3_rakyat_1440/gray-full-ab/`: 180 paired pre-HUD 2560×1440 frames, gray-shirted villager sweeping, fixed camera, weapon mask on; new head and 2,604-index lower-body draw used reprojected history in every pair; measured head/lower-body edges closer to current raw in all 180 pairs. Zoom = present 17293. One close lower-body variant exercised.
 
 ### Automatic NPC matching
 
-Launch with `pwsh -NoProfile -File tools/launch_game.ps1 -AutoNpcVectors`.
-This opt-in path uses the verified opaque NPC vertex and pixel shader pairs
-and checks the full-size 2560×1440 world G-buffer, triangle topology, and
-the object, camera, clip-plane, and bone buffer sizes. A compatible draw
-can use any index range. The two manual modes remain available for
-individual objects and other verified shader layouts.
+Launch: `pwsh -NoProfile -File tools/launch_game.ps1 -AutoNpcVectors`. Opt-in; uses verified opaque NPC VS/PS pairs; checks full-size 2560×1440 world G-buffer, triangle topology, and object/camera/clip-plane/bone buffer sizes; a compatible draw can use any index range. The two manual modes remain for individual objects and other verified layouts.
 
-The replay key uses the live vertex and index buffers, their offsets,
-the draw range, the material shader, and both the object and bone
-buffers. A new key or a frame gap starts with fresh history. A large
-object-origin jump invalidates the previous pose even when the same
-buffers were reused. Distinct draws over the 32-draw budget are skipped.
-A duplicate admitted key withholds that frame's vector target. The
-resolve still checks both depths and requires the weapon mask.
+Replay key = live vertex + index buffers, offsets, draw range, material shader, and both object and bone buffers. New key or frame gap → fresh history; large object-origin jump invalidates the previous pose even with reused buffers; distinct draws over the 32-draw budget are skipped; a duplicate admitted key withholds that frame's vector target. Resolve still checks both depths and requires the weapon mask. Use `-ObjectClip <directory>` with the same markers; log records newly matched ranges + mesh IDs; optional diagnostic crop shows accepted history.
 
-Use `-ObjectClip <directory>` with the same capture markers described
-above. The log records newly matched ranges and their mesh IDs, and
-the optional diagnostic crop shows where history was accepted.
+First live automatic-only capture at Gaztown (fixed camera, 1440p, weapon mask): 180 paired pre-HUD frames of a villager shifting stance and raising an arm; object history accepted in every frame; six of the eight accepted draw IDs had shader/index ranges absent from the Amanaki rules. Zoom shows accepted head/torso/arms/legs; color-output difference subtle; clip doesn't establish full-walk-cycle effect. Evidence: `evidence/fc3_gaztown_auto/diagnostic-detail.png`, `evidence/fc3_gaztown_auto/gaztown-npc-ab.mp4`, `evidence/fc3_gaztown_auto/diagnostic-measurements.json`, `evidence/fc3_gaztown_auto/matched-draws.log`.
 
-The first live automatic-only capture at Gaztown used a fixed camera,
-1440p, and the weapon mask. The 180 paired pre-HUD frames show a
-villager shifting stance and raising an arm. Object history was accepted
-in every frame. Six of the eight accepted draw IDs had shader and index
-ranges absent from the Amanaki rules. The zoom shows accepted history on
-the head, torso, arms, and legs. The difference in the color output is
-subtle, and the clip does not establish the effect on a full walk cycle.
-See `evidence/fc3_gaztown_auto/diagnostic-detail.png`,
-`gaztown-npc-ab.mp4`, `diagnostic-measurements.json`, and
-`matched-draws.log` in the same directory.
-
-Two NPCs wearing the same outfit, an on-camera mesh detail transition,
-opaque materials outside the verified shader pairs, and alpha-tested
-materials still need validation.
+**Still needs validation:** two NPCs wearing the same outfit; an on-camera mesh detail transition; opaque materials outside the verified shader pairs; alpha-tested materials.
