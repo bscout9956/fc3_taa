@@ -8,6 +8,11 @@ inline; "verified" means recorded in this repo's docs/evidence, not assumed.
 > probes (`memscan.py`, `stateprobe.py`, `vtscan.py`) named below were moved from `tools/`
 > to `research/` (see `research/README.md`). `tools/` paths in this document refer to their
 > pre-archive location. The live harness is `tools/ctl/fc3_ctl.py` + `tools/ctl/fc3_state.py`.
+>
+> **2026-12-26:** the living contract for the harness (commands, exit codes, state model,
+> timing model, pointer-path verification status) is `docs/CONTROL_HARNESS.md`. This file
+> remains the historical record of how each input method was verified; where it and the
+> living doc disagree, the living doc wins.
 
 ## How FC3 actually receives input (the ground truth everything else keys off)
 
@@ -225,7 +230,10 @@ Toolhelp module entries and `MEMORY_BASIC_INFORMATION` both use 32-bit layouts w
 
 1. Focus first: EnumWindows→SetForegroundWindow (+ AttachThreadInput fallback), verify
    GetForegroundWindow == game hwnd before every send.
-2. SendInput only; scancodes for keys; split move from click; press Enter twice.
+2. SendInput only; scancodes for keys; split move from click; press Enter twice
+   (superseded 2026-12-26: `enter` now runs a backed-off, state-gated press schedule —
+   the menu is a chain of screens whose input acceptance warms up per run; see
+   `docs/CONTROL_HARNESS.md`).
 3. State detection is the missing piece — see GHIDRA_FINDINGS §9 entry points and the
    proxy's existing gamepatch on FUN_1160e140 as the RE starting point.
 

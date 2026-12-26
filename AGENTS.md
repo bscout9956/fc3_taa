@@ -38,7 +38,9 @@
 `tools/ctl/fc3_ctl.py` is the one entry point for launching, inspecting and navigating the
 game. It supersedes the older per-purpose scripts (`input.ps1`, `hold_key.ps1`,
 `click_at.ps1`, `ui_click.py`, `get_in_game.py`, `menu_probe.py`, `menu_sweep.py`,
-`taa_toggle.py`, inventoried in `docs/INPUT_INVENTORY.md`) — don't use those.
+`taa_toggle.py`, inventoried in `docs/INPUT_INVENTORY.md`) — don't use those. The living
+contract (commands, exit codes, state model, timing model, failure playbook) is
+`docs/CONTROL_HARNESS.md`; `docs/INPUT_INVENTORY.md` is the historical record.
 
 Canonical run, from a clean process:
 
@@ -46,19 +48,25 @@ Canonical run, from a clean process:
 cd /c/vibedev/fc3_taa
 pwsh -NoProfile -File tools/build/launch_game.ps1     # the only supported launcher
 # Poll for the process, then poll for state — never sleep a fixed span.
+# The first pid right after launch can be a transient bootstrap process that dies
+# seconds later: require two consecutive identical matches before acting on it.
+prev=''; pid=''
 for i in $(seq 60); do
-  pid=$(tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" //FO CSV //NH | awk -F'","' 'NR==1{gsub(/"/,"",$2); print $2}')
-  [ -n "$pid" ] && break
+  cur=$(tasklist //FI "IMAGENAME eq farcry3_d3d11.exe" //FO CSV //NH | awk -F'","' 'NR==1{gsub(/"/,"",$2); print $2}')
+  if [ -n "$cur" ] && [ "$cur" = "$prev" ]; then pid="$cur"; break; fi
+  prev="$cur"
   sleep 2
 done
 ./harness/.venv/Scripts/python.exe tools/ctl/fc3_ctl.py status "$pid"   # exit 2 until state is readable
-./harness/.venv/Scripts/python.exe tools/ctl/fc3_ctl.py enter  "$pid"   # polls until in-game
+./harness/.venv/Scripts/python.exe tools/ctl/fc3_ctl.py enter  "$pid"   # readiness gate + press loop; polls until in-game
 ./harness/.venv/Scripts/python.exe tools/ctl/fc3_ctl.py status "$pid"   # confirm in-game
 ```
 
 `python` is always `./harness/.venv/Scripts/python.exe`; run scripts by path (not by
-module name) so the sibling `fc3_state.py` resolves. Exit codes: `0` ok, `2` state
-unavailable/unknown, `3` no window or focus failed.
+module name) so the sibling `fc3_state.py` resolves. Exit codes: `0` ok, `1` usage
+error, `2` timeout/state unconfirmable (not proof of failure), `3` no window or focus
+failed, `4` game process exited, `5` menu never became live (Ubisoft Connect gate
+signature). A dead pid given to any command exits `4` immediately — correct, not a hang.
 
 ### If the game does not launch
 
@@ -99,6 +107,17 @@ cap (stop, no rotation), but passes through the same level filter — so
   as soon as the state confirms and only gives up at the ceiling (default 90 s, `--wait`
   to change). A timeout is not proof of failure — confirm with a follow-up `status`
   before reporting one.
+- **The menu is a chain of screens and its input acceptance warms up per run.** The
+  state leaves `unknown` when the menu *registers*, but the menu can ignore injected
+  Enter for further seconds (measured 2026-12-26: ≤10.5 s in one run, >19.7 s in
+  another). `enter` absorbs this with a backed-off press schedule and a state re-check
+  between presses; if the state is already in-game it returns 0 in ~0.1 s having sent
+  nothing. Don't re-press Enter by hand or retry `enter` in a loop — read the press
+  count in its output and capture the screen. `wait-state <pid> ready|in-game` waits
+  for a state sending no input.
+- **`in-game` does not mean loaded.** `endofgame` registration means the world flow has
+  *started*; the screen can still show LOADING for tens of seconds. Capture before
+  judging rendering.
 - **Always account for DPI awareness.** Any Python tool that touches screen coordinates
   (`GetWindowRect`, `ClientToScreen`, `SetCursorPos`, `SendInput`, `GetSystemMetrics`)
   must initialize DPI awareness at startup via `SetProcessDpiAwarenessContext(-4)` or

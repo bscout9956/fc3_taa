@@ -28,17 +28,30 @@ NAME_GAMELOAD = 0x12887768    # CFCXGRStateGameLoad
 NAME_PAUSE = 0x1288BED0       # CFCXGRStatePause
 NAME_ENDOFGAME = 0x12889034   # CFCXGRStateEndOfGame
 
+# The readout has exactly three values — the engine registers state-class name
+# objects lazily and only ever distinguishes unknown / main-menu / in-game. There is
+# NO "loading" and NO "currently paused" value: `pause` is a one-way latch ("pause
+# menu opened at least once"), exposed via pause_seen(), never as a state. The proxy's
+# publisher (src/game/gamestate.rs) writes the same three values. Do not add others.
 STATE_UNKNOWN = 0
 STATE_MAIN_MENU = 1
 STATE_IN_GAME = 3
-STATE_PAUSED = 4
-NAMES = {0: "unknown", 1: "main-menu", 2: "loading", 3: "in-game", 4: "paused"}
+NAMES = {0: "unknown", 1: "main-menu", 3: "in-game"}
+
+# Module-base cache: a state poll is five ReadProcessMemory calls, not a module
+# enumeration. Keyed by pid; invalidated when a read fails (pid reuse / module gone).
+_BASE_CACHE: dict[int, int] = {}
 
 
-def module_base(pid: int) -> int:
+def module_base(pid: int, refresh: bool = False) -> int:
     psapi = ctypes.windll.psapi
+    if not refresh:
+        cached = _BASE_CACHE.get(pid)
+        if cached:
+            return cached
     h = kernel32.OpenProcess(0x0400 | 0x0010, False, pid)
     if not h:
+        _BASE_CACHE.pop(pid, None)
         return 0
     mods = (ctypes.c_void_p * 1024)()
     cb = ctypes.c_ulong()
@@ -52,6 +65,8 @@ def module_base(pid: int) -> int:
                     base = mods[i]
                     break
     kernel32.CloseHandle(h)
+    if base:
+        _BASE_CACHE[pid] = base
     return base
 
 
@@ -65,22 +80,29 @@ def read_u32(h, addr):
 
 
 def read_names(pid: int):
-    """Return {name: value-or-None} for the five state name objects."""
-    base = module_base(pid)
-    if not base:
-        return None
-    h = kernel32.OpenProcess(0x0010 | 0x0400, False, pid)
-    if not h:
-        return None
-    out = {}
-    try:
-        for nm, gaddr in (("mainmenu", NAME_MAINMENU), ("inprogress", NAME_INPROGRESS),
-                          ("gameload", NAME_GAMELOAD), ("pause", NAME_PAUSE),
-                          ("endofgame", NAME_ENDOFGAME)):
-            out[nm] = read_u32(h, base + (gaddr - 0x10000000))
-    finally:
-        kernel32.CloseHandle(h)
-    return out
+    """Return {name: value-or-None} for the five state name objects.
+
+    Uses the cached module base; on any failed read (stale base, pid reuse, module
+    unloaded) it re-enumerates once and retries, so a transient miss never sticks.
+    """
+    for refresh in (False, True):
+        base = module_base(pid, refresh=refresh)
+        if not base:
+            return None
+        h = kernel32.OpenProcess(0x0010 | 0x0400, False, pid)
+        if not h:
+            return None
+        out = {}
+        try:
+            for nm, gaddr in (("mainmenu", NAME_MAINMENU), ("inprogress", NAME_INPROGRESS),
+                              ("gameload", NAME_GAMELOAD), ("pause", NAME_PAUSE),
+                              ("endofgame", NAME_ENDOFGAME)):
+                out[nm] = read_u32(h, base + (gaddr - 0x10000000))
+        finally:
+            kernel32.CloseHandle(h)
+        if all(v is not None for v in out.values()):
+            return out
+    return None
 
 
 def classify(names):

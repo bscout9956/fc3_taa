@@ -14,7 +14,7 @@ points (see `AGENTS.md` for the rules around them):
 
 | Directory | What it holds |
 | --- | --- |
-| `ctl/` | The game-control harness: `fc3_ctl.py` (state + input; the one entry point per AGENTS.md) and `fc3_state.py` (out-of-process state reader it imports). |
+| `ctl/` | The game-control harness: `fc3_ctl.py` (state + input; the one entry point per AGENTS.md) and `fc3_state.py` (out-of-process state reader it imports). Commands, exit codes and the timing model: `docs/CONTROL_HARNESS.md`. |
 | `build/` | `build.ps1`, `run_tests.ps1`, `launch_game.ps1`. |
 | `scripts/` | Ops helpers: `capture.ps1` (screenshot), `crashlog.ps1` (crash-log tails), `whatsat.ps1` (pixel probe). |
 | `input/` | Shared-section config/capture automation (`cfg_set.py`, `cfg_knobs.py`, `cfg_showdepth.py`, `cap_rect.py`, `ctrl.py`, `ctrl_sweep.py`, `si_click.py`, `stability.py`, `vtslot.py`, `vtslot_ctx.py`). |

@@ -18,7 +18,7 @@ user32 = ctypes.windll.user32
 
 SCANCODES = {
     "w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20,
-    "shift": 0x2A, "ctrl": 0x1D, "space": 0x29,
+    "shift": 0x2A, "ctrl": 0x1D, "space": 0x39,  # space is 0x39; 0x29 is the ` key
 }
 
 
