@@ -436,6 +436,9 @@ struct TaaParams {
     /// cost weights. See `docs/MOTION_VECTOR.md`.
     motion_vec: [f32; 4],
     sight_slices: [f32; 4],
+    /// x = force-accept diagnostic (§14): 1 bypasses the static path's per-pixel
+    /// phase-repeat colour check so every pixel takes the four-tap average.
+    diag: [f32; 4],
 }
 
 impl TaaParams {
@@ -459,6 +462,7 @@ impl TaaParams {
             sky: [0.0; 4],
             motion_vec: [0.0; 4],
             sight_slices: [-1.0; 4],
+            diag: [0.0; 4],
         }
     }
 }
