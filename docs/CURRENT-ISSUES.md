@@ -40,7 +40,7 @@ absence proves nothing about the launcher state.
 - **One `d3d11.dll`**, native Windows D3D11/DXGI (DXVK removed 2026-12-09; the real
   `SysWOW64\dxgi.dll`'s `CreateDXGIFactory*` exports are detoured in-process by
   `dxgi_patch.rs`). A stale `dxgi.dll` in the game bin shadows the real DXGI and splits the
-  hook chain — `tools/build.ps1` and `run_tests.ps1` remove it.
+  hook chain — `tools/build/build.ps1` and `run_tests.ps1` remove it.
 - **Default resolve: adaptive Motion Grid with rook jitter**, resolved after FC3's world
   composite and before its HUD. `motion_grid::requested()` is on for `farcry3_d3d11.exe`
   unless Fixed Grid, static capture, or resolve-comparison is requested. `-Shipping` selects
@@ -552,7 +552,7 @@ Each cost real effort and returned a negative.
 - **`mode=off` in the `taa: resolve` line does not mean TAA is disabled** — it is
   `diag_mode()` reporting no *diagnostic isolation shader*. This has already sent work down a
   wrong path once.
-- **Injected keyboard input does not move the camera.** Use `tools/fc3_ctl.py` (VK **and**
+- **Injected keyboard input does not move the camera.** Use `tools/ctl/fc3_ctl.py` (VK **and**
   scancode, held, focus verified) — see `AGENTS.md` and `INPUT_INVENTORY.md`.
 - **The eight-frame static history experiment.** Removed after review: its taps verified
   correctly against captured inputs, but no visible difference appeared.
@@ -607,7 +607,7 @@ Headline results; each row's evidence directory holds the captures, metrics and 
 - The crate is a `cdylib` (+ `rlib`) targeting `i686-pc-windows-msvc`; no `winapi` crate —
   Win32 calls are hand-declared `extern "system"`. Plain host `cargo test` fails by design
   because const ABI asserts pin the 32-bit layout; always pass the target.
-- Tests: `tools/run_tests.ps1` with `-Part rust` / `-Part smoke` / `-Part live` (exit 0 iff
-  everything passes). Build: `tools/build.ps1` (see AGENTS.md for the clean-build and
+- Tests: `tools/build/run_tests.ps1` with `-Part rust` / `-Part smoke` / `-Part live` (exit 0 iff
+  everything passes). Build: `tools/build/build.ps1` (see AGENTS.md for the clean-build and
   md5-differs rules).
 - Keep disk bounded — do not write tens of GB to the NVMe. Never `rm -rf`.

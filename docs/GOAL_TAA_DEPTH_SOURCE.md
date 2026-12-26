@@ -101,7 +101,7 @@ necessary correction without introducing parallel bookkeeping.
   history-rejection logic (only depth-input selection and the no-depth state).
 - No tracker selection changes.
 - Game files, saves and `data_win32/` read-only.
-- Build via `tools/build.ps1` (clean, single `d3d11.dll`).
+- Build via `tools/build/build.ps1` (clean, single `d3d11.dll`).
 
 ## Acceptance - all three required, chain-connected
 
@@ -194,7 +194,7 @@ full-res candidate.
 
 Change: `bind_snapshot` ("omi") no longer returns early without a marker
 (`taaproxy/src/taa.rs`). Observation-only: verdict cache/attempt rate limiting
-untouched, reprojection binding untouched. Built clean via `tools/build.ps1
+untouched, reprojection binding untouched. Built clean via `tools/build/build.ps1
 -DeployGame`, deployed md5 1C237727999161267BCCC07701B72EA9 (differs from
 previous A581085F..., verified), no stale dxgi.dll.
 
@@ -281,7 +281,7 @@ Verification run (build 7C0C69C0..., SHOWDEPTH off, in-world, ~90 s):
 
 ## Increment 4 (2026-12-13): normal-mode reprojection binding
 
-Shader inspection (tools/taa_resolve.hlsl) established the safe no-depth state
+Shader inspection (tools/hlsl/taa_resolve.hlsl) established the safe no-depth state
 before any binding change:
 - DEPTH_REJECTION=1 variant samples gDepthTex (t2) with normalized-UV point-clamp
   samplers — a 1280x720 SRV against the 2560x1440 target works in the existing

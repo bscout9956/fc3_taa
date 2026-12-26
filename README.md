@@ -36,7 +36,7 @@ You need the Rust toolchain with the 32-bit Windows target
 (`i686-pc-windows-msvc`) and PowerShell. From the repo root:
 
 ```powershell
-pwsh -NoProfile -File tools/build.ps1 -DeployGame
+pwsh -NoProfile -File tools/build/build.ps1 -DeployGame
 ```
 
 That builds the mod and copies `d3d11.dll` into the game's `bin` folder
@@ -44,7 +44,7 @@ automatically (the game must be closed). Without `-DeployGame` it builds into
 the local `smoketest_bin` folder instead. For faster iteration between changes:
 
 ```powershell
-pwsh -NoProfile -File tools/build.ps1 -NoClean
+pwsh -NoProfile -File tools/build/build.ps1 -NoClean
 ```
 
 The build is always a clean release build, and it refuses to report success if
@@ -56,8 +56,8 @@ your test run proved nothing.
 Build and deploy the proxy, then launch through the project script with `-FixedGrid`.
 
 ```powershell
-pwsh -NoProfile -File tools/build.ps1 -DeployGame
-pwsh -NoProfile -File tools/launch_game.ps1 -FixedGrid
+pwsh -NoProfile -File tools/build/build.ps1 -DeployGame
+pwsh -NoProfile -File tools/build/launch_game.ps1 -FixedGrid
 ```
 
 This opt-in mode is intended for stationary scenes with the rook jitter pattern and an
@@ -84,10 +84,13 @@ geometry — see [docs/MOTION_VECTOR.md](docs/MOTION_VECTOR.md). See the
 ## Repository layout
 
 - `taaproxy/` — the mod itself, written in Rust.
-- `tools/` — build script, game launcher, and a small automation harness used
-  to drive the game for testing (`fc3_ctl.py`), plus purpose subfolders:
+- `tools/` — everything that drives the mod, grouped by purpose:
+  `build/` (build/test/launch scripts), `ctl/` (the game-control harness,
+  `fc3_ctl.py` + `fc3_state.py`), `scripts/` (capture/crashlog/whatsat helpers),
   `probes/` (capture/measurement probes), `analysis/` (log and image analysis),
-  `input/` (input/cfg automation), `research/` (PE/Ghidra helpers).
+  `input/` (input/cfg automation), `research/` (PE/Ghidra helpers), `hlsl/`
+  (shader sources), `shaderc/` (offline HLSL compiler), `probe_bins/` (the
+  standalone 32-bit Rust probe binaries). See `tools/README.md`.
 - `docs/` — technical notes from the reverse-engineering work (see "More detail").
 - `harness/` — the Python environment the tooling scripts run in.
 - `research/` — reverse-engineering notes and legacy Ghidra scripts.

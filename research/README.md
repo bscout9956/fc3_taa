@@ -33,7 +33,7 @@ Living RE ground-truth references (cited by CURRENT-ISSUES / AGENTS.md), kept at
 
 ## Superseded input scripts (8)
 
-Reimplemented by `tools/fc3_ctl.py` (the verified `SCANS` table + focus confirmation).
+Reimplemented by `tools/ctl/fc3_ctl.py` (the verified `SCANS` table + focus confirmation).
 Listed as superseded in `AGENTS.md` / `INPUT_INVENTORY.md`:
 
 `input.ps1`, `hold_key.ps1`, `click_at.ps1`, `ui_click.py`, `get_in_game.py`,
@@ -41,7 +41,7 @@ Listed as superseded in `AGENTS.md` / `INPUT_INVENTORY.md`:
 
 ## State-reading RE probes (3)
 
-`tools/fc3_state.py` is the canonical, production game-state reader (imported by
+`tools/ctl/fc3_state.py` is the canonical, production game-state reader (imported by
 `fc3_ctl.py`). These three redundant probes each redid `OpenProcess`/`ReadProcessMemory`;
 their hypotheses are resolved and baked into `fc3_state.py`, so folding the dead
 hypothesis-scanners into the production module would add churn, not value:

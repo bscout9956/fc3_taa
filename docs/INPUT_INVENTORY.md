@@ -7,7 +7,7 @@ inline; "verified" means recorded in this repo's docs/evidence, not assumed.
 > **2026-12-10 (refactor step 7):** the superseded input scripts and the state-reading RE
 > probes (`memscan.py`, `stateprobe.py`, `vtscan.py`) named below were moved from `tools/`
 > to `research/` (see `research/README.md`). `tools/` paths in this document refer to their
-> pre-archive location. The live harness is `tools/fc3_ctl.py` + `tools/fc3_state.py`.
+> pre-archive location. The live harness is `tools/ctl/fc3_ctl.py` + `tools/ctl/fc3_state.py`.
 
 ## How FC3 actually receives input (the ground truth everything else keys off)
 
@@ -89,7 +89,7 @@ From `GHIDRA_FINDINGS.md` §9 and `CURRENT-ISSUES.md` §"input leak" (both verif
 - tools/menu_probe.py — window geometry + full-res capture (coordinate-space reference).
 - tools/taa_toggle.py — writes the shared section `Local\FC3TAA_Cam` (OFF_TAA_OFF=128);
   same section the new harness can use to publish state outward.
-- tools/launch_game.ps1 — launch only; rotates nothing, sets env, Start-Process.
+- tools/build/launch_game.ps1 — launch only; rotates nothing, sets env, Start-Process.
 
 ## Confirmed-reliable vs flaky (summary table)
 
@@ -213,15 +213,15 @@ signal (candidate, unverified: camera freeze while the proxy's frame counter
 advances). Keyboard path verified separately: focus + Enter×2 reached the world;
 Esc/Esc opened and closed the pause menu, both via SendInput with scancodes.
 
-Detector implemented in `tools/fc3_state.py` (read_names/classify/pause_seen) and
-wired into `tools/fc3_ctl.py status|enter`.
+Detector implemented in `tools/ctl/fc3_state.py` (read_names/classify/pause_seen) and
+wired into `tools/ctl/fc3_ctl.py status|enter`.
 
 Bitness traps hit and fixed in the probe tools (both cost a debugging round):
 Toolhelp module entries and `MEMORY_BASIC_INFORMATION` both use 32-bit layouts when a
 64-bit caller enumerates the 32-bit game; use `psapi.EnumProcessModulesEx` and
 `IsWow64Process`-selected layouts.
 
-## What the new harness (tools/fc3_ctl.py) inherits
+## What the new harness (tools/ctl/fc3_ctl.py) inherits
 
 1. Focus first: EnumWindows→SetForegroundWindow (+ AttachThreadInput fallback), verify
    GetForegroundWindow == game hwnd before every send.
@@ -236,7 +236,7 @@ fallback** — the mouse-fallback escape clause was not needed.
 
 | step | command | result |
 |---|---|---|
-| launch | `pwsh -NoProfile -File tools/launch_game.ps1` (proxy.log rotated to `logs/proxy_e2e_prev.log` first) | pid 24320, proxy.log growing |
+| launch | `pwsh -NoProfile -File tools/build/launch_game.ps1` (proxy.log rotated to `logs/proxy_e2e_prev.log` first) | pid 24320, proxy.log growing |
 | menu detect | `fc3_ctl.py status 24320` | `state=main-menu`, exit 0 (`endofgame=0x0`, `pause=0x0`), shot `evidence/e2e_menu.png` |
 | navigate | `fc3_ctl.py enter 24320 --wait 180` | `focused; pressing Enter x2` → `state after nav: in-game`, exit 0 |
 | confirm | `fc3_ctl.py status 24320` | `state=in-game`, exit 0 (`endofgame=0x68e54c0c`), shot `evidence/e2e_ingame.png` |
@@ -254,7 +254,7 @@ Esc sent with scan `0x01` registered the pause object immediately
 (`0x68e54d60`) and opened the real pause menu (`evidence/e2e2_paused.png`: SKILLS /
 CRAFTING / LOOT RUCKSACK / …). So the flakiness reported for keyboard navigation is
 **partly this**: VK-only events are unreliable through the raw-input path, VK+scancode
-is not. `tools/fc3_ctl.py` now carries a US set-1 scancode table (`SCANS`) and every
+is not. `tools/ctl/fc3_ctl.py` now carries a US set-1 scancode table (`SCANS`) and every
 send supplies both fields; `press_key` is the only path that injects keys.
 
 ## The proxy publishes the state too (verified 2026-12-09, pid 14896)

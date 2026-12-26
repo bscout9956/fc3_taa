@@ -814,7 +814,7 @@ table is only reachable from inside the module.
 
 ### 10c. What actually discriminates the states (verified, two processes)
 
-Reading the five name objects out of the running 32-bit process (`tools/fc3_state.py`,
+Reading the five name objects out of the running 32-bit process (`tools/ctl/fc3_state.py`,
 `tools/stateprobe.py`):
 
 | signal | main menu | in-world | after first Esc |
@@ -841,7 +841,7 @@ layout via `IsWow64Process`. See `tools/vtscan.py` and `tools/stateprobe.py`.
 
 ### 10e. Where it is used
 
-`tools/fc3_state.py` (`module_base` / `read_names` / `classify` / `pause_seen`) is the
-detector, wired into `tools/fc3_ctl.py status|enter`. End-to-end proof of the whole
+`tools/ctl/fc3_state.py` (`module_base` / `read_names` / `classify` / `pause_seen`) is the
+detector, wired into `tools/ctl/fc3_ctl.py status|enter`. End-to-end proof of the whole
 chain — launch, menu detect, Enter×2 into the world, in-game confirm — is recorded in
 `INPUT_INVENTORY.md` §"End-to-end verification".

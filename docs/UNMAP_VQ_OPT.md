@@ -149,7 +149,7 @@ unsafe.
   relaxed atomics, nanoseconds against a VirtualQuery's microseconds; the
   heartbeat log is diag-gated. These are what produced §5 and stay as the
   standing instrumentation for any future A/B.
-- **`tools/launch_game.ps1 -Diag`**: the launcher clears inherited `FC3_TAA_*`
+- **`tools/build/launch_game.ps1 -Diag`**: the launcher clears inherited `FC3_TAA_*`
   env and had no unattended path to `FC3_TAA_DIAG=1`; added following the
   `-Crashlog` pattern so measurement runs are reproducible.
 
