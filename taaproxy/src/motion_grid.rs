@@ -47,9 +47,21 @@ impl Shot {
     }
 
     fn stationary(self, next: Self) -> bool {
-        (0..3).all(|r| (0..3).all(|c| (self.view[r][c] - next.view[r][c]).abs() <= 0.00002)
-            && (self.view[r][3] - next.view[r][3]).abs() <= 0.001)
+        self.within_pose(next, 0.00002, 0.001)
     }
+
+    fn within_pose(self, next: Self, rot: f32, pos: f32) -> bool {
+        (0..3).all(|r| (0..3).all(|c| (self.view[r][c] - next.view[r][c]).abs() <= rot)
+            && (self.view[r][3] - next.view[r][3]).abs() <= pos)
+    }
+}
+
+// Require camera agreement over both complete jitter cycles, not merely between
+// adjacent frames (which can incorrectly accept cumulative motion). A slightly
+// wider exit band keeps tiny settle-in fluctuations from restarting the window.
+fn stationary_window(shots: &[Option<Shot>; REPEAT_RING_LEN], current: Shot, armed: bool) -> usize {
+    let (rot, pos) = if armed { (0.0002, 0.006) } else { (0.0001, 0.003) };
+    shots.iter().take_while(|shot| shot.is_some_and(|s| s.within_pose(current, rot, pos))).count()
 }
 
 struct Window {
@@ -58,33 +70,83 @@ struct Window {
     stationary_frames: usize,
 }
 
+/// Previous gate state so `[mg]` diagnostics log transitions, never per-frame spam.
+struct MgPrev {
+    lost: u32,
+    stat_broken: bool,
+    static_on: bool,
+}
+
+static MG_PREV: Mutex<MgPrev> = Mutex::new(MgPrev { lost: 0, stat_broken: false, static_on: false });
+
 pub(super) fn advance(
     camera: Option<&PresentMatrices>, present: u32, eligible: bool, params: &mut TaaParams,
 ) -> bool {
-    let shot = camera.filter(|m| {
-        let (x, y) = camera::jitter_px(m.cam_frame);
-        eligible && !m.stale && m.finite && m.jitter_cur[..2] == [x, y]
-    }).map(|m| {
-        let mut stable = m.vp_cur;
-        let jx = 2.0 * m.jitter_cur[0] * params.inv_res[0];
-        let jy = 2.0 * m.jitter_cur[1] * params.inv_res[1];
-        for col in 0..4 {
-            stable[0][col] -= jx * stable[3][col];
-            stable[1][col] -= jy * stable[3][col];
+    // Force-accept diagnostic (§14): bypass the static path's per-pixel phase-repeat
+    // colour check so every pixel takes the four-tap average when armed.
+    params.diag[0] = if crate::cfg::force_accept() { 1.0 } else { 0.0 };
+    params.diag[1] = if crate::cfg::motion_edge_coverage() { 1.0 } else { 0.0 };
+    // Gate reason bits: 1 no camera, 2 not eligible, 4 stale, 8 non-finite,
+    // 16 jitter mismatch, 32 shots not consecutive.
+    let mut lost: u32 = 0;
+    let shot = match camera {
+        None => {
+            lost |= 1;
+            None
         }
-        Shot { present, frame: m.cam_frame, view: m.inv_view_cur, projection: m.proj_cur,
-               stable_vp: transpose_for_hlsl(stable) }
-    });
+        Some(m) => {
+            let (x, y) = camera::jitter_px(m.cam_frame);
+            if !eligible {
+                lost |= 2;
+            }
+            if m.stale {
+                lost |= 4;
+            }
+            if !m.finite {
+                lost |= 8;
+            }
+            if m.jitter_cur[..2] != [x, y] {
+                lost |= 16;
+            }
+            if lost != 0 {
+                None
+            } else {
+                let mut stable = m.vp_cur;
+                let jx = 2.0 * m.jitter_cur[0] * params.inv_res[0];
+                let jy = 2.0 * m.jitter_cur[1] * params.inv_res[1];
+                for col in 0..4 {
+                    stable[0][col] -= jx * stable[3][col];
+                    stable[1][col] -= jy * stable[3][col];
+                }
+                Some(Shot { present, frame: m.cam_frame, view: m.inv_view_cur, projection: m.proj_cur,
+                           stable_vp: transpose_for_hlsl(stable) })
+            }
+        }
+    };
     let mut window = WINDOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let consecutive = window.shots[0].zip(shot).filter(|(old, next)| old.consecutive(*next));
+    if window.shots[0].is_some() && shot.is_some() && consecutive.is_none() {
+        lost |= 32;
+    }
+    let mut stat_break: Option<(f32, f32)> = None;
     if ring_valid_count() == 0 || consecutive.is_none() {
         FRAME_N.store(0, Ordering::Relaxed);
-        window.shots = [None; 3];
+        window.shots = [None; REPEAT_RING_LEN];
         window.stationary_frames = 0;
-    } else if consecutive.is_some_and(|(old, next)| old.stationary(next)) {
-        window.stationary_frames = (window.stationary_frames + 1).min(REPEAT_RING_LEN);
-    } else {
-        window.stationary_frames = 0;
+    } else if let Some((old, next)) = consecutive {
+        let armed = window.stationary_frames == REPEAT_RING_LEN;
+        window.stationary_frames = stationary_window(&window.shots, next, armed);
+        if window.stationary_frames == 0 {
+            let mut rot = 0.0f32;
+            let mut pos = 0.0f32;
+            for r in 0..3 {
+                for c in 0..3 {
+                    rot = rot.max((old.view[r][c] - next.view[r][c]).abs());
+                }
+                pos = pos.max((old.view[r][3] - next.view[r][3]).abs());
+            }
+            stat_break = Some((rot, pos));
+        }
     }
 
     let ready = shot.is_some() && ring_valid_count() == 3;
@@ -93,11 +155,12 @@ pub(super) fn advance(
             // The Amanaki trace separates weapon depth from world depth at 1.5 units.
             params.inv_res[3] = 1.5;
         }
-        for (i, previous) in window.shots.iter().flatten().enumerate() {
+        for (i, previous) in window.shots.iter().take(BASIC_RING_LEN).flatten().enumerate() {
             params.view_proj_m2[i] = previous.stable_vp;
             params.motion_static[i] = if previous.stationary(current) { 1.0 } else { 0.0 };
         }
         if RING_LEN.load(Ordering::Relaxed) == REPEAT_RING_LEN
+            && FRAME_N.load(Ordering::Relaxed) >= REPEAT_RING_LEN as u32
             && window.stationary_frames == REPEAT_RING_LEN
         {
             params.motion_static[3] = 1.0;
@@ -107,6 +170,7 @@ pub(super) fn advance(
         }
         params.cyclic[2] = 1.0;
     }
+    let static_on = params.motion_static[3] > 0.5;
     if window.ready && !ready {
         params.resolve[0] = 0.0;
         if marker_depth_mode() {
@@ -116,6 +180,49 @@ pub(super) fn advance(
     window.ready = ready;
     window.shots.rotate_right(1);
     window.shots[0] = shot;
+
+    // Ring phase logging (§14 H2): once per second, dump the window shots' jitter
+    // phases so ring misalignment is visible without per-frame spam.
+    if present % 30 == 0 && crate::cfg::ring_log() {
+        let mut parts: Vec<String> = Vec::new();
+        for s in window.shots.iter().take(BASIC_RING_LEN).flatten() {
+            let (jx, jy) = camera::jitter_px(s.frame);
+            parts.push(format!("p{} f{} j({:+.3},{:+.3})", s.present, s.frame, jx, jy));
+        }
+        log::info!(
+            "[mg] ring present={} static={} force_accept={} shots={}",
+            present, static_on, params.diag[0] > 0.5, parts.join(" | ")
+        );
+    }
+
+    // Transition-only diagnostics: the pump hypothesis (§14) needs to know which
+    // gate condition flickers, and when the static path arms and disarms.
+    let mut prev = MG_PREV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if lost != prev.lost {
+        log::info!(
+            "[mg] shot gate present={} bits={:06x} (1 no-cam 2 ineligible 4 stale 8 non-finite \
+             16 jitter-mismatch 32 non-consecutive)",
+            present, lost
+        );
+    }
+    if let Some((rot, pos)) = stat_break.filter(|_| !prev.stat_broken) {
+        log::info!(
+            "[mg] stationary broke present={} rot_d={:.7} pos_d={:.7} (window gate)",
+            present, rot, pos
+        );
+    } else if stat_break.is_none() && consecutive.is_some() && prev.stat_broken {
+        log::info!("[mg] stationary ok present={}", present);
+    }
+    if static_on != prev.static_on {
+        log::info!(
+            "[mg] static path {} present={} stat_frames={} ring_len={}",
+            if static_on { "on" } else { "off" }, present, window.stationary_frames,
+            RING_LEN.load(Ordering::Relaxed)
+        );
+    }
+    prev.lost = lost;
+    prev.stat_broken = stat_break.is_some() || (prev.stat_broken && consecutive.is_none());
+    prev.static_on = static_on;
     shot.is_some()
 }
 
