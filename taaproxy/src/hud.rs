@@ -1846,6 +1846,12 @@ fn taa_section(ui: &Ui) {
     }
     tip(ui, "Keep a ring of raw frames for the cyclic capture tool. The box average covers one 4-frame rook cycle; with the halton pattern it averages a partial cycle.");
 
+    let mut fa = cfg::force_accept();
+    if ui.checkbox("Force accept (bypass phase-repeat check)", &mut fa) {
+        cfg::set_force_accept(fa);
+    }
+    tip(ui, "§14 diagnostic: with the static path armed, every pixel takes the four-tap average even if the per-pixel phase-repeat colour check fails. Use to test edge tap rejection.");
+
     section(ui, "FXAA override");
     let mut fxaa_off = cfg::fxaa_off();
     if ui.checkbox("FXAA off (force engine's AA-disabled state)", &mut fxaa_off) {
@@ -1942,6 +1948,12 @@ fn logging_section(ui: &Ui) {
         cfg::set_diag_enabled(diag);
     }
     tip(ui, "Enables the ml/probe/discovery log lines; off keeps them silent.");
+
+    let mut ring = cfg::ring_log();
+    if ui.checkbox("Ring phase logging ([mg] ring)", &mut ring) {
+        cfg::set_ring_log(ring);
+    }
+    tip(ui, "§14 diagnostic: once per second, log the Motion Grid window shots' jitter phases to expose ring misalignment.");
     ui.text_colored(
         DIM,
         "Off: no lifecycle scans or discovery lines; functional paths unchanged."
