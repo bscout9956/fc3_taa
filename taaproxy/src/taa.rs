@@ -48,7 +48,7 @@ type HRESULT = i32;
 
 // ---------------------------------------------------------------------------
 // Vtable slots. Every number was read out of the local Windows SDK
-// (10.0.26100.0) with tools/vtslot.py — MIDL `typedef struct IXxxVtbl` member
+// (10.0.26100.0) with tools/input/vtslot.py — MIDL `typedef struct IXxxVtbl` member
 // order IS the vtable order.
 // ---------------------------------------------------------------------------
 
@@ -259,7 +259,7 @@ pub(crate) const IID_ID3D11_TEXTURE2D: Guid = Guid {
 
 // ---------------------------------------------------------------------------
 // Shader bytecode: compiled at build time by taaproxy/build.rs (tools/shaderc,
-// D3DCompile) from tools/*.hlsl into OUT_DIR/shaders/. DXBC is
+// D3DCompile) from tools/hlsl/*.hlsl into OUT_DIR/shaders/. DXBC is
 // architecture-neutral, so x64-compiled blobs load into the 32-bit device.
 // ---------------------------------------------------------------------------
 

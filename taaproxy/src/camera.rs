@@ -48,7 +48,7 @@ const FILE_MAP_WRITE: u32 = 0x0002;
 
 /// The camera is decoded in the Map/Unmap hooks and read by the resolve at the
 /// Present hook — different hook paths, and external tools (`fc3_state.py`,
-/// `tools/live_depth.py`) read the section too. A plain `static` is per-image and
+/// `tests/live_depth.py`) read the section too. A plain `static` is per-image and
 /// invisible across them, so the section is named: shared by every part of the
 /// process, first toucher creates it, handle never closed.
 pub const SHM_NAME: &str = "Local\\FC3TAA_Cam";
@@ -716,7 +716,7 @@ fn build_vp(cam: &Camera, jitter: Option<(f32, f32)>) -> M4 {
 ///
 /// Deliberately *not* `inv(VP)`: cond(VP) is 4.4e7 (zn=0.1 vs zf~=7993), and in float32
 /// the composed inverse leaves a residual of 0.26. `inv(V)` alone has unit rotation and
-/// bounded translation, so intermediates stay bounded. `tools/check_vp_inv.py` checks
+/// bounded translation, so intermediates stay bounded. `tools/analysis/check_vp_inv.py` checks
 /// the product against a numeric inverse.
 fn inv_view(cam: &Camera) -> M4 {
     let mut out = [[0f32; 4]; 4];
@@ -1183,7 +1183,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize, map_kind: u32) ->
     let r2 = [-get(12), -get(13), -get(14)];
     // Negated, and the sign is not arbitrary: row3.head is -R_row2, so adding
     // `A * R_row2` to row 0 moves ndc.x by -A; the shader inverts +jx, so A must be -jx.
-    // tools/jitter_check.py measures both: -jx reprojects to 3.6e-15, +jx to 2.3e-3.
+    // tools/probes/jitter_check.py measures both: -jx reprojects to 3.6e-15, +jx to 2.3e-3.
     for (j, r) in r2.iter().enumerate() {
         write_f32(p, j * 4, get(j) - jx * r);
         write_f32(p, (4 + j) * 4, get(4 + j) - jy * r);
@@ -1194,7 +1194,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize, map_kind: u32) ->
 
 /// A live self-check of the decode, in the game's own numbers: `VP * (pos, 1)` must land
 /// on `(0, 0, m23, 0)` — the camera origin sits at the principal point, one near-plane
-/// unit down the axis. If the live decode disagrees with `tools/check_vp.py`, the
+/// unit down the axis. If the live decode disagrees with `tools/analysis/check_vp.py`, the
 /// plumbing — not the math — is what broke.
 #[must_use]
 pub fn report() -> Option<String> {

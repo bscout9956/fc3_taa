@@ -3,8 +3,8 @@
 //!
 //! The proxy keeps its live settings in two named file-mapping sections
 //! (`Local\FC3TAA_Cfg`, `Local\FC3TAA_Cam`) at fixed word offsets that
-//! `tools/cfg_set.py`, `tools/cfg_showdepth.py`, `tools/taa_toggle.py` and
-//! `tools/fc3_ctl.py` hardcode from outside the process. A refactor that moves
+//! `tools/input/cfg_set.py`, `tools/input/cfg_showdepth.py`,
+//! `research/taa_toggle.py` and `tools/ctl/fc3_ctl.py` hardcode from outside the process. A refactor that moves
 //! an offset or renumbers a flag silently breaks every external consumer; these
 //! tests make that drift loud.
 //!
@@ -20,7 +20,7 @@ fn manifest(path: &str) -> String {
 
 #[test]
 fn cfg_section_abi() {
-    // tools/cfg_set.py: MAGIC=0, FLAGS_A=4, SHOWDEPTH=12; magic "FCcf".
+    // tools/input/cfg_set.py: MAGIC=0, FLAGS_A=4, SHOWDEPTH=12; magic "FCcf".
     assert_eq!(cfg::MAGIC, 0x4643_4366);
     assert_eq!(cfg::SHM_NAME, "Local\\FC3TAA_Cfg");
     assert_eq!(cfg::OFF_MAGIC, 0);
@@ -33,8 +33,8 @@ fn cfg_section_abi() {
 #[test]
 #[allow(clippy::assertions_on_constants)]
 fn camera_and_state_section_abi() {
-    // tools/taa_toggle.py: pause/off flag at OFF_TAA_OFF=128 in Local\FC3TAA_Cam.
-    // tools/fc3_ctl.py + AGENTS.md: state word at offset 132, pause latch at 136.
+    // research/taa_toggle.py: pause/off flag at OFF_TAA_OFF=128 in Local\FC3TAA_Cam.
+    // tools/ctl/fc3_ctl.py + AGENTS.md: state word at offset 132, pause latch at 136.
     assert_eq!(camera::SHM_NAME, "Local\\FC3TAA_Cam");
     assert_eq!(camera::OFF_TAA_OFF, 128);
     assert_eq!(gamestate::OFF_STATE, 132);
@@ -47,7 +47,7 @@ fn camera_and_state_section_abi() {
 
 #[test]
 fn flags_a_bits_match_the_python_tool() {
-    // tools/cfg_set.py header: B_TAA=1, B_CAM=256, B_JITTER=1024, B_CYCLIC=131072,
+    // tools/input/cfg_set.py header: B_TAA=1, B_CAM=256, B_JITTER=1024, B_CYCLIC=131072,
     // B_CRASHLOG=1048576.
     assert_eq!(cfg::B_TAA, 1);
     assert_eq!(cfg::B_CAM, 256);
@@ -69,7 +69,7 @@ fn flags_a_bits_match_the_python_tool() {
 fn showdepth_modes_match_between_hud_and_shader() {
     let hud = fs::read_to_string(manifest("src/hud.rs")).expect("read src/hud.rs");
     let hlsl =
-        fs::read_to_string(manifest("../tools/taa_resolve.hlsl")).expect("read tools/taa_resolve.hlsl");
+        fs::read_to_string(manifest("../tools/hlsl/taa_resolve.hlsl")).expect("read tools/hlsl/taa_resolve.hlsl");
 
     // The HUD combo lists exactly six modes, in this order (index == gResolve.z value).
     assert!(

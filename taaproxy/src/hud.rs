@@ -82,7 +82,7 @@ struct ScDesc {
 const _: () = assert!(std::mem::offset_of!(ScDesc, output_window) == 44);
 
 /// `IDXGISwapChain::GetDesc` — dxgi.h member order, `IUnknown` 0-2, `IDXGIObject` 3-6,
-/// then `GetDesc` at 12. Verified with tools/vtslot.py.
+/// then `GetDesc` at 12. Verified with tools/input/vtslot.py.
 const SC_GET_DESC: usize = 12;
 
 // ---------------------------------------------------------------------------
@@ -1181,7 +1181,7 @@ fn remove_wndproc() {
 
 // ---------------------------------------------------------------------------
 // COM helpers: slot numbers come from taa.rs (verified against the SDK headers
-// with tools/vtslot.py); hud.rs deliberately does not restate them.
+// with tools/input/vtslot.py); hud.rs deliberately does not restate them.
 // ---------------------------------------------------------------------------
 
 unsafe fn ensure_hwnd(swapchain: *mut c_void) -> *mut c_void {
