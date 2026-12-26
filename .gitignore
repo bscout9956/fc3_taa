@@ -15,7 +15,6 @@ __pycache__/
 # Built binaries and vendored DLLs (tracked copies predate this rule)
 *.dll
 *.exe
-tools/shaders/*.cso
 smoketest_bin/*.txt
 smoketest_bin/*.log
 

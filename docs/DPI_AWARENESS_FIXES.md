@@ -21,11 +21,11 @@ This creates coordinate mismatches when:
 ### Files that already had DPI awareness (correctly handled):
 1. **tools/input/si_click.py** - Has `_make_dpi_aware()` function
 2. **tools/input/stability.py** - Calls `SetProcessDPIAware()` in `window_rect()`
-3. **tools/probes/ab_probe.py** - Calls `SetProcessDPIAware()` at line 75
+3. **research/ab_probe.py** (archived 2026-12-25) - Calls `SetProcessDPIAware()` at line 75
 
 ### Files that were missing DPI awareness (fixed):
 
-#### 1. tools/fc3_ctl.py
+#### 1. tools/ctl/fc3_ctl.py
 **Issue:** Only had DPI awareness in `window_geometry()` and `menu_pointer_at()`, but not globally. The `click_at()` function used `ClientToScreen` and `SetCursorPos` without ensuring DPI awareness.
 
 **Fix:** Added global DPI awareness initialization at module load:
@@ -68,7 +68,7 @@ _init_dpi_awareness()
 
 **Fix:** Added global DPI awareness initialization at module load.
 
-#### 6. tools/probes/hover_scan.py
+#### 6. research/hover_scan.py (archived 2026-12-25)
 **Issue:** Used `GetWindowRect` and `SendInput` with absolute coordinates but didn't ensure DPI awareness.
 
 **Fix:** Added global DPI awareness initialization at module load.
@@ -116,12 +116,12 @@ The initialization is idempotent, so calling it multiple times is safe. This pro
 ## Verification
 
 Created verification scripts:
-- `tools/verify_dpi_init.py` - Checks that all files have DPI awareness initialization
-- `tools/test_dpi_coordinates.py` - Tests coordinate consistency with a running game
+- `tools/probes/verify_dpi_init.py` - Checks that all files have DPI awareness initialization
+- `tools/probes/test_dpi_coordinates.py` - Tests coordinate consistency with a running game
 
 Run verification:
 ```bash
-./harness/.venv/Scripts/python.exe tools/verify_dpi_init.py
+./harness/.venv/Scripts/python.exe tools/probes/verify_dpi_init.py
 ```
 
 ## Impact

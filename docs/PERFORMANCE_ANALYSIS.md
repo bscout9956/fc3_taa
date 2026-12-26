@@ -230,8 +230,8 @@ collection, so it stays.
 
 | # | Fix | File | Verification |
 |---|-----|------|--------------|
-| 5 | `cap_clear` on `MAP_INFO` insert and `MAPLIFE` insert | `thunks.rs` | PASS — cargo tests (45, incl. 2 new cap tests) + clean `tools/build.ps1` (BUILD OK, deployed md5 `AD971F56…` differs from previous) |
-| 8 | 4000-line budget on the `omset_rt_uav` change log | `thunks.rs` | PASS — cargo tests (45) + clean `tools/build.ps1` (BUILD OK, deployed md5 `F787F207…` differs from previous) |
+| 5 | `cap_clear` on `MAP_INFO` insert and `MAPLIFE` insert | `thunks.rs` | PASS — cargo tests (45, incl. 2 new cap tests) + clean `tools/build/build.ps1` (BUILD OK, deployed md5 `AD971F56…` differs from previous) |
+| 8 | 4000-line budget on the `omset_rt_uav` change log | `thunks.rs` | PASS — cargo tests (45) + clean `tools/build/build.ps1` (BUILD OK, deployed md5 `F787F207…` differs from previous) |
 | — | `cap_clear`/`cap_clear_set` boundary unit tests | `lib.rs` | PASS — both run green in the suites above |
 
 Both fixes deploy to `smoketest_bin\d3d11.dll` only; the game bin was not touched
@@ -303,7 +303,7 @@ changes:
   visible (six clock reads per visible present, none when hidden), so the hidden-HUD
   invariant ("one atomic load per frame") is preserved.
 - **Verification:** `cargo test --release --target i686-pc-windows-msvc -p taaproxy`
-  — 46 tests green (45 prior + the new bit-overlap test); clean `tools/build.ps1`
+  — 46 tests green (45 prior + the new bit-overlap test); clean `tools/build/build.ps1`
   deployed to `smoketest_bin` only. The smoke test's log markers (`dxgi patch`,
   `hook CreateSwapChain`, `hook Present`, `present #`) are all outside the gated set,
   so gating cannot produce a false PASS.
@@ -312,5 +312,5 @@ changes:
 
 Ranked costs 1, 2, 3, 4, 6, 7 are reasoning from call frequency and per-call work. The
 repo already has the bisect switch for this (`FC3_TAA_NOHOOKS=1`, `cfg.rs:439-446`) and
-the profiling tooling (`tools/whatsat.ps1`, `evidence/profiling/`); a measured A/B is the
+the profiling tooling (`tools/scripts/whatsat.ps1`, `evidence/profiling/`); a measured A/B is the
 only way to turn this ranking into numbers.

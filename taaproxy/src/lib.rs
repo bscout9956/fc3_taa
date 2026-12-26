@@ -10,7 +10,7 @@
 //! its render swapchain through the DXGI factory's `CreateSwapChain` slot 10
 //! (reached via the `dxgi_patch` detour); both paths funnel into
 //! `thunk_present`. Slots verified from SDK 10.0.26100.0 headers with
-//! tools/vtslot.py. Note: `ID3D11DeviceContext` has NO `OMSetDepthStencilView`
+//! tools/input/vtslot.py. Note: `ID3D11DeviceContext` has NO `OMSetDepthStencilView`
 //! — the DSV arrives via `OMSetRenderTargets` (slot 33).
 
 use std::ffi::{c_void, CStr};

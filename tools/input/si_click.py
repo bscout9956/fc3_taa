@@ -13,10 +13,12 @@ window ever moves, add its origin to x/y before passing them in.
 """
 
 import ctypes
+import os
 import sys
 import time
 
-sys.path.insert(0, r"C:\vibedev\fc3_taa\tools")
+# get_in_game.py is an archived RE script (research/), not part of the active tree.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "research"))
 import get_in_game as g
 
 

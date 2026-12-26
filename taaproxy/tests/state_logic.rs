@@ -1,5 +1,5 @@
 //! Pins the game-state classification that the proxy computes in-process
-//! (`taaproxy/src/gamestate.rs`) and that `tools/fc3_state.py` recomputes
+//! (`taaproxy/src/gamestate.rs`) and that `tools/ctl/fc3_state.py` recomputes
 //! out-of-process. The live suite (`tests/live_depth.py`, area `state`) checks the
 //! two agree on a running game; these tests pin the decision logic itself, so a
 //! refactor cannot silently change what counts as "in-game" or drift the two
@@ -73,7 +73,7 @@ fn pause_latch_does_not_change_state() {
 
 #[test]
 fn state_constants_match_the_python_mirror() {
-    // tools/fc3_state.py: STATE_UNKNOWN=0, STATE_MAIN_MENU=1, STATE_IN_GAME=3.
+    // tools/ctl/fc3_state.py: STATE_UNKNOWN=0, STATE_MAIN_MENU=1, STATE_IN_GAME=3.
     assert_eq!(STATE_UNKNOWN, 0);
     assert_eq!(STATE_MAIN_MENU, 1);
     assert_eq!(STATE_IN_GAME, 3);
@@ -81,7 +81,7 @@ fn state_constants_match_the_python_mirror() {
 
 #[test]
 fn state_names_match_the_python_mirror() {
-    // tools/fc3_state.py NAMES: {0: unknown, 1: main-menu, 3: in-game}.
+    // tools/ctl/fc3_state.py NAMES: {0: unknown, 1: main-menu, 3: in-game}.
     assert_eq!(state_name(STATE_UNKNOWN), "unknown");
     assert_eq!(state_name(STATE_MAIN_MENU), "main-menu");
     assert_eq!(state_name(STATE_IN_GAME), "in-game");

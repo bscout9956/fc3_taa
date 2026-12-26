@@ -16,7 +16,7 @@ Areas (selectable with --areas):
   showdepth  each SHOWDEPTH mode renders its characteristic non-degenerate output
              (window capture, structural analysis).
 
-Ground truth for showdepth comes from tools/taa_resolve.hlsl: mode 0/3 scene-like,
+Ground truth for showdepth comes from tools/hlsl/taa_resolve.hlsl: mode 0/3 scene-like,
 modes 1/4 achromatic grayscale (mode 4 solid blue only if no depth), mode 2 green/magenta
 mask, mode 5 multi-reason map (camera-dependent mix, pinned structurally; exact
 histogram recorded to baseline.json).
@@ -50,7 +50,7 @@ DEPTH_AREAS = {"resolve", "depthgate", "showdepth"}
 # SHOWDEPTH structural expectations. Thresholds deliberately loose so they hold across
 # views and the window border; the point is catching a mode collapsing to a flat colour
 # or the wrong characteristic, not matching one capture exactly.
-# The nine reprojection-reason colours from ReasonColor() in tools/taa_resolve.hlsl
+# The nine reprojection-reason colours from ReasonColor() in tools/hlsl/taa_resolve.hlsl
 # (byte-exact primaries; R_SKYHIT is 0.4 green so 8-bit rounds to exactly 102).
 REASON_COLORS = [
     (0, 255, 0),      # R_ACCEPT  green   = accepted geometry
@@ -125,7 +125,7 @@ def rotate_log():
 def launch():
     """Launch the game and return its pid, or None on failure."""
     subprocess.run(
-        ["pwsh", "-NoProfile", "-File", str(TOOLS / "launch_game.ps1")],
+        ["pwsh", "-NoProfile", "-File", str(TOOLS / "build" / "launch_game.ps1")],
         capture_output=True, text=True, timeout=120)
     # The process spawns quickly; D3D11 init (and proxy.log) takes ~26 s.
     deadline = time.time() + 45
@@ -155,7 +155,7 @@ def wait_menu_ready(pid, timeout=90):
     """
     deadline = time.time() + timeout
     while time.time() < deadline:
-        rc, out = run([str(PY), str(TOOLS / "fc3_ctl.py"), "status", str(pid)])
+        rc, out = run([str(PY), str(TOOLS / "ctl" / "fc3_ctl.py"), "status", str(pid)])
         if "state=main-menu" in out or "state=in-game" in out:
             return True
         time.sleep(3)
@@ -173,7 +173,7 @@ def enter_world(pid, attempts=2):
         log("menu never became ready (state stayed unknown) — not navigating")
         return False
     for i in range(attempts):
-        rc, out = run([str(PY), str(TOOLS / "fc3_ctl.py"), "enter", str(pid)], timeout=180)
+        rc, out = run([str(PY), str(TOOLS / "ctl" / "fc3_ctl.py"), "enter", str(pid)], timeout=180)
         log(out.strip())
         if rc == 0:
             return True
@@ -309,7 +309,7 @@ def check_mode(stats, spec):
 # --------------------------------------------------------------------------- areas
 
 def area_state(pid):
-    rc, out = run([str(PY), str(TOOLS / "fc3_ctl.py"), "status", str(pid)])
+    rc, out = run([str(PY), str(TOOLS / "ctl" / "fc3_ctl.py"), "status", str(pid)])
     log(out.strip())
     if rc != 0:
         return False, f"fc3_ctl status exited {rc}"
@@ -379,7 +379,7 @@ def area_showdepth(pid):
         cfg_showdepth(mode)
         time.sleep(3)
         cap = EVID / f"mode{mode}.png"
-        rc, out = run(["powershell", "-NoProfile", "-File", str(TOOLS / "capture.ps1"),
+        rc, out = run(["powershell", "-NoProfile", "-File", str(TOOLS / "scripts" / "capture.ps1"),
                        "-OutFile", str(cap), "-ProcId", str(pid)], timeout=60)
         if rc != 0 or not cap.exists():
             all_ok = False

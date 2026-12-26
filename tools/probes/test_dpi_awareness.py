@@ -8,9 +8,10 @@ import ctypes
 import sys
 from pathlib import Path
 
-# Add tools directory to path
-TOOLS_DIR = Path(__file__).parent
+# Add the tools/ root (for input.*, probes.*) and tools/ctl/ (fc3_ctl) to path
+TOOLS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS_DIR))
+sys.path.insert(0, str(TOOLS_DIR / "ctl"))
 
 user32 = ctypes.windll.user32
 
@@ -70,11 +71,10 @@ def main():
     print("Tool module imports (triggers DPI awareness initialization):")
     
     tools_to_check = [
-        ("fc3_ctl", "tools/fc3_ctl.py"),
+        ("fc3_ctl", "tools/ctl/fc3_ctl.py"),
         ("input.ctrl", "tools/input/ctrl.py"),
         ("input.cap_rect", "tools/input/cap_rect.py"),
         ("probes.fps_probe", "tools/probes/fps_probe.py"),
-        ("probes.hover_scan", "tools/probes/hover_scan.py"),
     ]
     
     for module_name, file_path in tools_to_check:
@@ -89,15 +89,13 @@ def main():
     # List all tools that should have DPI awareness
     print("Tools with DPI awareness initialization:")
     tools_with_dpi = [
-        "tools/fc3_ctl.py - main automation harness",
+        "tools/ctl/fc3_ctl.py - main automation harness",
         "tools/input/si_click.py - SendInput click handler",
         "tools/input/stability.py - temporal stability measurement",
         "tools/input/ctrl.py - control capture (via fc3_ctl import)",
         "tools/input/ctrl_sweep.py - control sweep (via fc3_ctl import)",
         "tools/input/cap_rect.py - screen region capture",
         "tools/probes/fps_probe.py - FPS counter reader",
-        "tools/probes/hover_scan.py - menu hitbox scanner",
-        "tools/probes/ab_probe.py - A/B comparison probe",
         "research/get_in_game.py - menu navigation",
         "research/ui_click.py - UI click handler",
         "research/menu_probe.py - menu geometry probe",

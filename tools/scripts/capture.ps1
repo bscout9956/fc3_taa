@@ -1,9 +1,9 @@
 # Capture a screenshot of the Far Cry window (or a specific process's window) to PNG.
 #
-#   pwsh -NoProfile -File tools/capture.ps1                 # first window titled *Far Cry*
-#   pwsh -NoProfile -File tools/capture.ps1 -ProcId 17416   # a specific process's window
-#   pwsh -NoProfile -File tools/capture.ps1 -OutFile evidence\capture.png
-#   pwsh -NoProfile -File tools/capture.ps1 -Help           # show this help
+#   pwsh -NoProfile -File tools/scripts/capture.ps1                 # first window titled *Far Cry*
+#   pwsh -NoProfile -File tools/scripts/capture.ps1 -ProcId 17416   # a specific process's window
+#   pwsh -NoProfile -File tools/scripts/capture.ps1 -OutFile evidence\capture.png
+#   pwsh -NoProfile -File tools/scripts/capture.ps1 -Help           # show this help
 param(
     [switch]$Help,
     [string]$OutFile = "C:\vibedev\fc3_taa\evidence\capture.png",

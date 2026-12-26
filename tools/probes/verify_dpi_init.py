@@ -7,19 +7,17 @@ or imports a module that has it.
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 
 # Files that should have DPI awareness initialization (directly or via import)
 files_to_check = [
-    ("tools/fc3_ctl.py", "direct"),
+    ("tools/ctl/fc3_ctl.py", "direct"),
     ("tools/input/si_click.py", "direct"),
     ("tools/input/stability.py", "direct"),
     ("tools/input/ctrl.py", "via_fc3_ctl"),  # imports fc3_ctl
     ("tools/input/ctrl_sweep.py", "via_fc3_ctl"),  # imports fc3_ctl
     ("tools/input/cap_rect.py", "direct"),
     ("tools/probes/fps_probe.py", "direct"),
-    ("tools/probes/hover_scan.py", "direct"),
-    ("tools/probes/ab_probe.py", "direct"),
     ("research/get_in_game.py", "direct"),
     ("research/ui_click.py", "direct"),
     ("research/menu_probe.py", "direct"),

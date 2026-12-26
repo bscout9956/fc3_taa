@@ -1,4 +1,4 @@
-// Compiles tools/*.hlsl to DXBC .cso blobs in OUT_DIR/shaders/ before the
+// Compiles tools/hlsl/*.hlsl to DXBC .cso blobs in OUT_DIR/shaders/ before the
 // crate compiles, so a fresh checkout builds with no manual steps and shader
 // syntax/type errors are caught at build time. taa.rs embeds the blobs with
 // include_bytes!(concat!(env!("OUT_DIR"), ...)).
@@ -44,10 +44,10 @@ fn outputs_for(stem: &str) -> Vec<String> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     for (src, _) in SOURCES {
-        println!("cargo:rerun-if-changed=../tools/{src}");
+        println!("cargo:rerun-if-changed=../tools/hlsl/{src}");
     }
     for (source, _, _) in PROBES {
-        println!("cargo:rerun-if-changed=../tools/{source}");
+        println!("cargo:rerun-if-changed=../tools/hlsl/{source}");
     }
     // OUT_DIR is a run-time variable for build scripts (env!() is compile-time).
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set")).join("shaders");
@@ -67,19 +67,19 @@ fn main() {
     }
 
     fs::create_dir_all(&out_dir).expect("cannot create OUT_DIR/shaders");
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools");
+    let hlsl = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/hlsl");
     let compiler = unsafe { shaderc::Compiler::load() }
-        .expect("d3dcompiler_47.dll load failed (needed to compile tools/*.hlsl)");
+        .expect("d3dcompiler_47.dll load failed (needed to compile tools/hlsl/*.hlsl)");
     for (src, stem) in SOURCES {
         compiler
-            .compile_source(&tools.join(src), &out_dir, stem)
+            .compile_source(&hlsl.join(src), &out_dir, stem)
             .unwrap_or_else(|e| panic!("shader compile failed for {src}: {e}"));
     }
     // Rename only the entry point in the probe's copy of the source. This
     // compiles the same classifier without changing the shipping shader.
-    let resolve = fs::read_to_string(tools.join("taa_resolve.hlsl")).expect("read resolve source");
+    let resolve = fs::read_to_string(hlsl.join("taa_resolve.hlsl")).expect("read resolve source");
     for (source, stem, defines) in PROBES {
-        let probe = fs::read_to_string(tools.join(source)).expect("read probe source");
+        let probe = fs::read_to_string(hlsl.join(source)).expect("read probe source");
         let combined = out_dir.join(format!("{stem}_combined.hlsl"));
         fs::write(&combined, format!("{defines}#define MainPS ShippingPS\n{resolve}\n#undef MainPS\n{probe}"))
             .expect("write combined probe source");
@@ -91,9 +91,9 @@ fn main() {
 /// Content edits made directly to a blob are honored: the rerun-if-changed on
 /// the blob fires, and the mtime gate keeps the edited bytes.
 fn stale(out_dir: &Path) -> bool {
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools");
+    let hlsl = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/hlsl");
     for (src, stem) in SOURCES {
-        let Ok(src_mtime) = fs::metadata(tools.join(src)).and_then(|m| m.modified()) else {
+        let Ok(src_mtime) = fs::metadata(hlsl.join(src)).and_then(|m| m.modified()) else {
             return true;
         };
         for name in outputs_for(stem) {
@@ -103,11 +103,11 @@ fn stale(out_dir: &Path) -> bool {
             }
         }
     }
-    let Ok(source_time) = fs::metadata(tools.join("taa_resolve.hlsl")).and_then(|m| m.modified()) else {
+    let Ok(source_time) = fs::metadata(hlsl.join("taa_resolve.hlsl")).and_then(|m| m.modified()) else {
         return true;
     };
     PROBES.into_iter().any(|(source, stem, _)| {
-        let Ok(probe_time) = fs::metadata(tools.join(source)).and_then(|m| m.modified()) else {
+        let Ok(probe_time) = fs::metadata(hlsl.join(source)).and_then(|m| m.modified()) else {
             return true;
         };
         outputs_for(stem).into_iter().any(|name| {

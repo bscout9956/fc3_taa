@@ -5,7 +5,7 @@ Branch `clippy_pass`, 41 commits from `a18e5f0` (setup) to `e354b86` (last lint 
 ## Setup
 
 `[workspace.lints.clippy]` in the root Cargo.toml enables `all` + `pedantic` at `warn`
-(priority -1); members `taaproxy`, `tools` (fc3-tools), and `tools/shaderc` (fc3-shaderc)
+(priority -1); members `taaproxy`, `tools/probe_bins` (fc3-tools), and `tools/shaderc` (fc3-shaderc)
 inherit via `[lints] workspace = true` (commit a18e5f0).
 
 ## Verification
@@ -23,7 +23,7 @@ inherit via `[lints] workspace = true` (commit a18e5f0).
   `--workspace -- -D warnings` form cannot exit 0. Documented deviation forced by the
   vendor boundary, not a maintained-code gap.
 - `cargo check --workspace --target i686-pc-windows-msvc --release`: green, no warnings.
-- `pwsh -NoProfile -File tools/run_tests.ps1 -Part rust`: SUITE PASSED after every batch.
+- `pwsh -NoProfile -File tools/build/run_tests.ps1 -Part rust`: SUITE PASSED after every batch.
 - `git status --porcelain`: clean.
 
 ## Journey

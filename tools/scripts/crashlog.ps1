@@ -1,8 +1,8 @@
 # List Application Error events for the last N hours: time, app, faulting module, exception.
 #
-#   pwsh -NoProfile -File tools/crashlog.ps1             # last 24 hours (default)
-#   pwsh -NoProfile -File tools/crashlog.ps1 -Hours 6    # last 6 hours
-#   pwsh -NoProfile -File tools/crashlog.ps1 -Help       # show this help
+#   pwsh -NoProfile -File tools/scripts/crashlog.ps1             # last 24 hours (default)
+#   pwsh -NoProfile -File tools/scripts/crashlog.ps1 -Hours 6    # last 6 hours
+#   pwsh -NoProfile -File tools/scripts/crashlog.ps1 -Help       # show this help
 param([switch]$Help, [int]$Hours = 24)
 
 if ($Help) {

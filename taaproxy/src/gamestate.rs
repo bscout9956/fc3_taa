@@ -4,7 +4,7 @@
 //! registration never un-registers. Reading those five words out of the loaded
 //! `FC3_d3d11.dll` image distinguishes the main menu from the world and records
 //! whether the pause menu has ever been opened. This module is the in-process
-//! version of `tools/fc3_state.py`'s read, so section consumers can pick the
+//! version of `tools/ctl/fc3_state.py`'s read, so section consumers can pick the
 //! state up without opening the game.
 //!
 //! Slot addresses are Ghidra addresses for a module based at 0x10000000, so the
@@ -66,7 +66,7 @@ fn read_word(base: usize, ghidra: usize) -> u32 {
     unsafe { std::ptr::read_volatile((base + ghidra - IMAGE_BASE) as *const u32) }
 }
 
-/// Classify from the five name objects. Mirrors `tools/fc3_state.py::classify`.
+/// Classify from the five name objects. Mirrors `tools/ctl/fc3_state.py::classify`.
 #[must_use]
 pub fn classify(names: [u32; 5]) -> u32 {
     // names order: mainmenu, inprogress, gameload, pause, endofgame

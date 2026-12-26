@@ -16,8 +16,8 @@ import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
-sys.path.insert(0, os.path.join(_HERE, ".."))
-import fc3_ctl  # noqa: E402  (tools/ root)
+sys.path.insert(0, os.path.join(_HERE, "..", "ctl"))
+import fc3_ctl  # noqa: E402  (tools/ctl)
 import look_around as la  # noqa: E402  (sibling)
 
 

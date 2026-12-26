@@ -1,7 +1,7 @@
 # research/ — archived RE artifacts, superseded tools, and superseded docs
 
-Everything here was moved out of the active tree by the refactor (REFACTOR.md steps 7–8,
-2026-12-10). Nothing in the active tree imports or depends on these for current state;
+Everything here was moved out of the active tree by the 2026-12-10 refactor and the
+2026-12-25 tools cleanup. Nothing in the active tree imports or depends on these for current state;
 they are kept as the record. Findings they produced live in `INPUT_INVENTORY.md` and
 `GHIDRA_FINDINGS.md` (both still living, at the repo root).
 
@@ -33,7 +33,7 @@ Living RE ground-truth references (cited by CURRENT-ISSUES / AGENTS.md), kept at
 
 ## Superseded input scripts (8)
 
-Reimplemented by `tools/fc3_ctl.py` (the verified `SCANS` table + focus confirmation).
+Reimplemented by `tools/ctl/fc3_ctl.py` (the verified `SCANS` table + focus confirmation).
 Listed as superseded in `AGENTS.md` / `INPUT_INVENTORY.md`:
 
 `input.ps1`, `hold_key.ps1`, `click_at.ps1`, `ui_click.py`, `get_in_game.py`,
@@ -41,7 +41,7 @@ Listed as superseded in `AGENTS.md` / `INPUT_INVENTORY.md`:
 
 ## State-reading RE probes (3)
 
-`tools/fc3_state.py` is the canonical, production game-state reader (imported by
+`tools/ctl/fc3_state.py` is the canonical, production game-state reader (imported by
 `fc3_ctl.py`). These three redundant probes each redid `OpenProcess`/`ReadProcessMemory`;
 their hypotheses are resolved and baked into `fc3_state.py`, so folding the dead
 hypothesis-scanners into the production module would add churn, not value:
@@ -53,9 +53,21 @@ hypothesis-scanners into the production module would add churn, not value:
 - `memscan.py` — camera-matrix scanner (camera RE, not state); the proxy reads the camera
   through its own hooks/cbread path.
 
-## Ghidra one-offs (28)
+## Ghidra one-offs (35)
 
-23 `.java` scripts + 5 `ghidra_*.py` helpers. RE artifacts, not production code.
+30 `.java` scripts + 5 `ghidra_*.py` helpers. RE artifacts, not production code.
+
+## FXAA investigation one-offs (2026-12-25)
+
+`fxaa_bytes.py`, `fxaa_post_xml.py`, `fxaa_pairs.ps1` plus `ghidra_fxaa8.java`–
+`ghidra_fxaa13.java` (continuing the `fxaa`–`fxaa7` series already archived here).
+The investigation is complete; its findings live in `docs/FXAA_FINDINGS.md`.
+
+## Broken RE probes (2026-12-25)
+
+`ab_probe.py` and `hover_scan.py` imported `taa_toggle` / `ui_click`, which were
+archived here in 2026-12-10 — they were broken in the active tree, so they are
+archived alongside their dependency set rather than repathed.
 
 ## fc3harness_src/
 
