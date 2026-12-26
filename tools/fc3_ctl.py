@@ -360,7 +360,14 @@ def turn_capture(pid: int, directory: Path, dx: int) -> int:
                 log.write(f"{index},{observed},{dx},0\n")
                 log.flush()
                 target = observed + 2
-        wait_for_pairs(64)
+        # The ordinary comparison records 64 pairs. The 1440p depth probe
+        # records 32, so use the recorder's completion marker for both.
+        while not done.exists():
+            if error.exists():
+                raise RuntimeError(error.read_text())
+            if time.monotonic() >= deadline:
+                raise RuntimeError("timed out waiting for the comparison capture to finish")
+            time.sleep(0.002)
     except RuntimeError as err:
         print(f"FAIL: {err}")
         return 2
