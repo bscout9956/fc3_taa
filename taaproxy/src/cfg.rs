@@ -56,7 +56,7 @@ const OFF_POSW: usize = 28; // f32 bits
 /// Jitter pattern selector (`JPAT_*`), u32.
 const OFF_JPAT: usize = 32;
 /// Runtime toggle for accepting sky-onto-geometry history taps, f32 bits.
-/// Default 1.0 (accepted); 0.0 restores guarded behaviour. `FC3_TAA_SKYGEOM`.
+/// Default 0.0 keeps sky history restricted to earlier sky. `FC3_TAA_SKYGEOM=1` bypasses the guard.
 const OFF_SKYGEOM: usize = 36;
 /// Motion-vector stage on/off, f32 bits. Default 0.0 (off): the stage searches a
 /// window of the history frame per pixel the camera-only reprojection misses.
@@ -112,6 +112,12 @@ pub const B_DUMP: u32 = 1 << 21;
 const B_MOTION_CLARITY: u32 = 1 << 22;
 const B_STATIC_EDGE_TRIAL: u32 = 1 << 23;
 const B_WEAPON_MASK: u32 = 1 << 24;
+/// Diagnostic (§14): bypass the static path's per-pixel phase-repeat colour check so
+/// every pixel takes the four-tap average when the static path is armed.
+pub const B_FORCE_ACCEPT: u32 = 1 << 16;
+/// Ring-phase logging (§14 H2) on/off. Default ON; the HUD Logging tab toggles it.
+pub const B_RING_LOG: u32 = 1 << 25;
+pub const B_MOTION_EDGE_COVERAGE: u32 = 1 << 26;
 /// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, persistent-map and
 /// UpdateSubresource probes, per-hook discovery lines. Gating it off removes the
 /// periodic full-map scans from the render thread without losing any functional
@@ -156,11 +162,14 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_eq1("FC3_TAA_MOTION_CLARITY") { flags |= B_MOTION_CLARITY; }
     if env_eq1("FC3_TAA_STATIC_EDGE_TRIAL") { flags |= B_STATIC_EDGE_TRIAL; }
     if env_ne0("FC3_TAA_WEAPON_MASK_TRIAL", true) { flags |= B_WEAPON_MASK; }
+    if env_eq1("FC3_TAA_FORCE_ACCEPT") { flags |= B_FORCE_ACCEPT; }
+    if env_ne0("FC3_TAA_RING_LOG", true) { flags |= B_RING_LOG; }
+    if env_eq1("FC3_TAA_MOTION_EDGE_COVERAGE") { flags |= B_MOTION_EDGE_COVERAGE; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
     w[OFF_SHOWDEPTH / 4] = env_f32("FC3_TAA_SHOWDEPTH").unwrap_or(0.0).to_bits();
-    w[OFF_SKYGEOM / 4] = env_f32("FC3_TAA_SKYGEOM").unwrap_or(1.0).to_bits();
+    w[OFF_SKYGEOM / 4] = env_f32("FC3_TAA_SKYGEOM").unwrap_or(0.0).to_bits();
     // Motion vectors default OFF: per-pixel search cost unknown until measured
     // (docs/MOTION_VECTOR.md).
     w[OFF_MOTIONVEC / 4] = env_f32("FC3_TAA_MOTIONVEC").unwrap_or(0.0).to_bits();
@@ -345,6 +354,9 @@ fn log_defaults_line() {
     if word(OFF_JPAT) != JPAT_ROOK { parts.push("jpat=halton".into()); }
     if flag(B_CYCLIC) { parts.push("cyclic=1".into()); }
     if flag(B_STATIC_EDGE_TRIAL) { parts.push("static_edge_trial=1".into()); }
+    if flag(B_FORCE_ACCEPT) { parts.push("force_accept=1".into()); }
+    if !flag(B_RING_LOG) { parts.push("ring_log=0".into()); }
+    if motion_edge_coverage() { parts.push("motion_edge_coverage=1".into()); }
     if !flag(B_WEAPON_MASK) { parts.push("weapon_mask=0".into()); }
     if flag(B_VALIDATE) { parts.push("validate=1".into()); }
     if flag(B_VSAMPLE) { parts.push("vsample=1".into()); }
@@ -352,7 +364,7 @@ fn log_defaults_line() {
     let sd = rd_f32(OFF_SHOWDEPTH);
     if sd != 0.0 { parts.push(format!("showdepth={sd}")); }
     let sg = rd_f32(OFF_SKYGEOM);
-    if sg != 1.0 { parts.push(format!("skygeom={sg}")); }
+    if sg != 0.0 { parts.push(format!("skygeom={sg}")); }
     if rd_f32(OFF_MOTIONVEC) != 0.0 { parts.push(format!("motionvec={}", rd_f32(OFF_MOTIONVEC))); }
     if rd_f32(OFF_MVRAD) != DEFAULT_MVRAD { parts.push(format!("mvrad={}", rd_f32(OFF_MVRAD))); }
     let hw = rd_f32(OFF_HW);
@@ -383,6 +395,21 @@ pub fn cyclic() -> bool { flag(B_CYCLIC) }
 pub fn static_edge_trial() -> bool { flag(B_STATIC_EDGE_TRIAL) }
 
 pub fn weapon_mask() -> bool { flag(B_WEAPON_MASK) }
+
+/// Force-accept diagnostic (§14): bypass the static path's per-pixel phase-repeat check.
+#[must_use]
+pub fn force_accept() -> bool { flag(B_FORCE_ACCEPT) }
+
+#[must_use]
+pub fn motion_edge_coverage() -> bool { flag(B_MOTION_EDGE_COVERAGE) }
+
+pub fn set_force_accept(v: bool) { set_flag(B_FORCE_ACCEPT, v); log::info!("cfg: force_accept = {v}"); }
+
+/// Ring-phase logging on/off (`B_RING_LOG`).
+#[must_use]
+pub fn ring_log() -> bool { flag(B_RING_LOG) }
+
+pub fn set_ring_log(v: bool) { set_flag(B_RING_LOG, v); log::info!("cfg: ring_log = {v}"); }
 
 pub fn set_weapon_mask(v: bool) { set_flag(B_WEAPON_MASK, v); log::info!("cfg: weapon_mask = {v}"); }
 
@@ -722,7 +749,7 @@ mod tests {
         // would make two toggles flip each other.
         let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE,
                     B_CRASHLOG, B_DUMP, B_FXAA_OFF, B_MOTION_CLARITY, B_STATIC_EDGE_TRIAL,
-                    B_WEAPON_MASK];
+                    B_WEAPON_MASK, B_FORCE_ACCEPT, B_RING_LOG];
         for (i, a) in bits.iter().enumerate() {
             for b in &bits[i + 1..] {
                 assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");
