@@ -77,19 +77,25 @@ cbuffer TaaParams : register(b0)
     float4 gCyclic;
     // xyz = older cameras stationary relative to current; w = two stationary cycles ready.
     float4 gMotionStatic;
-    // Runtime knob from the cfg word SKYGEOM. x > 0.5 accepts history taps whose
-    // reprojected ray lands on geometry (sky-onto-geometry); 0 keeps the guard.
+    // SKYGEOM override. x > 0.5 lets a current sky pixel sample past geometry.
     float4 gSky;
     // Motion-vector stage. x = enable, y = search radius in pixels, z = depth cost
     // weight, w = colour cost weight. See docs/MOTION_VECTOR.md.
     float4 gMotionVec;
     // Pre/post draw texture-array offsets for this frame and its three predecessors.
     float4 gSightSlices;
+    // x = force-accept diagnostic (§14), y = experimental motion edge coverage.
+    float4 gDiag;
 };
 
 Texture2D gCurTex : register(t0);
 Texture2D gHistTex : register(t1);
 #if DEPTH_REJECTION == 1
+bool AcceptSkyHistory(float previousDepth)
+{
+    return previousDepth >= 1.0 || gSky.x > 0.5;
+}
+
 bool IsMaskedForeground(float depth)
 {
     float distance = gProjCur.w / (depth + gProjCur.z);
@@ -291,7 +297,7 @@ uint ReprojectSky(float2 uv, out float2 prevUv)
     // (on: tap taken anyway, pixel reported as accepted sky so the mode-5 map matches
     // the resolve's decision).
     float prevDepth = gDepthTex.Sample(gPointClamp, prevUv).r;
-    return (prevDepth >= 1.0 || gSky.x > 0.5) ? R_SKYDIR : R_SKYHIT;
+    return AcceptSkyHistory(prevDepth) ? R_SKYDIR : R_SKYHIT;
 }
 #endif
 
@@ -484,7 +490,7 @@ void SkyTap(Texture2D color, Texture2D depths, float4x4 vp, float2 uv, uint age,
     int2 px = int2(floor(tapUv * size));
     if (any(px < 0) || any(px >= int2(size + 0.5)))
         return;
-    if (gSky.x > 0.5 || depths.Load(int3(px, 0)).r < 1.0)
+    if (AcceptSkyHistory(depths.Load(int3(px, 0)).r))
     {
         if (SightAt(px, age))
         {
@@ -654,6 +660,114 @@ float4 ResolveObject(int2 pixel, float4 cur, float4 velocity, out float historyW
 }
 #endif
 
+// Same-phase drift is a better motion discriminator than the contrast between
+// different jitter phases. Give genuine coverage edges a larger noise budget,
+// but only when BOTH cycles exhibit contrast, and fade rather than flip paths.
+float PhaseRepeatConfidence(float3 c0, float3 c1, float3 c2, float3 c3,
+                            float3 p0, float3 p1, float3 p2, float3 p3)
+{
+    float3 rangeNow = max(max(c0, c1), max(c2, c3)) - min(min(c0, c1), min(c2, c3));
+    float3 rangeOld = max(max(p0, p1), max(p2, p3)) - min(min(p0, p1), min(p2, p3));
+    float3 tolerance = clamp(min(rangeNow, rangeOld) * .25, 3.0 / 255.0,
+                             (gCyclic.w > 0.5 ? 24.0 : 16.0) / 255.0);
+    float3 error = max(max(abs(c0 - p0), abs(c1 - p1)), max(abs(c2 - p2), abs(c3 - p3)));
+    float3 relative = error / tolerance;
+    return 1.0 - smoothstep(1.0, 2.0, max(relative.r, max(relative.g, relative.b)));
+}
+
+float4 BlendStaticHistory(float3 motionColor, float3 staticColor, float confidence,
+                          float alpha, inout float2 weights, inout uint historyMask)
+{
+    if (confidence > 0.0)
+    {
+        weights.x = lerp(weights.x, 3.0, confidence);
+        weights.y *= 1.0 - confidence;
+        historyMask |= 15u;
+    }
+    return float4(saturate(LinearToSdr(lerp(motionColor, staticColor, confidence))), alpha);
+}
+
+// Let history vote on coverage while keeping the color of the other surface
+// from a current-frame texel. Skip samples where parallax separates the two
+// projected positions or the depth matches neither of the current surfaces.
+void VoteEdgeCoverage(Texture2D depths, float4x4 vp, uint age, float4 world,
+                      float4 otherWorld, inout uint same, inout uint other)
+{
+    float4 clip = mul(vp, world);
+    float4 opposite = mul(vp, otherWorld);
+    if (min(clip.w, opposite.w) <= 1e-5 || !all(isfinite(clip)) || !all(isfinite(opposite)))
+        return;
+    float2 size = rcp(gInvRes.xy);
+    float2 pos = float2(.5, .5) + float2(.5, -.5) * clip.xy / clip.w;
+    float2 otherPos = float2(.5, .5) + float2(.5, -.5) * opposite.xy / opposite.w;
+    if (any(abs(pos - otherPos) * size > .75) || any(pos < 0.0) || any(pos >= 1.0))
+        return;
+    int2 tap = int2(pos * size);
+    float oldDepth = depths.Load(int3(tap, 0)).r;
+    if (oldDepth >= 1.0 || IsMaskedForeground(oldDepth) || SightAt(tap, age) || ObjectHistoryAt(tap, age, oldDepth))
+        return;
+    float distance = gProjCur.w / (oldDepth + gProjCur.z);
+    bool matchesSame = abs(distance - clip.w) <= max(.025, .02 * clip.w);
+    bool matchesOther = abs(distance - opposite.w) <= max(.025, .02 * opposite.w);
+    if (matchesSame != matchesOther)
+    {
+        same += matchesSame ? 1u : 0u;
+        other += matchesOther ? 1u : 0u;
+    }
+}
+
+float3 ResolveEdgeCoverage(float2 stableUv, int2 pixel, float4 world, float depth,
+                           float3 current, float3 resolved, inout uint historyMask)
+{
+    const int2 neighbors[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    int2 size = int2(rcp(gInvRes.xy) + .5);
+    float distance = gProjCur.w / (depth + gProjCur.z);
+    float minGap = max(.12, distance * .08);
+    float otherDepth = 1.0;
+    float3 otherColor = current;
+    float bestContrast = 10.0 / 255.0;
+    [unroll]
+    for (uint n = 0; n < 4; ++n)
+    {
+        int2 px = pixel + neighbors[n];
+        if (any(px < 0) || any(px >= size))
+            continue;
+        float d = gDepthTex.Load(int3(px, 0)).r;
+        float otherDistance = gProjCur.w / (d + gProjCur.z);
+        if (d >= 1.0 || otherDistance <= 0.0 || abs(otherDistance - distance) < minGap ||
+            IsMaskedForeground(d) || SightAt(px, 0))
+            continue;
+#if defined(OBJECT_VECTORS)
+        if (VisibleObject(gObjectNow.Load(int3(px, 0)), d))
+            continue;
+#endif
+        float3 color = gCurTex.Load(int3(px, 0)).rgb;
+        float3 diff = abs(color - current);
+        float contrast = max(diff.r, max(diff.g, diff.b));
+        if (contrast > bestContrast)
+        {
+            bestContrast = contrast;
+            otherDepth = d;
+            otherColor = color;
+        }
+    }
+    if (otherDepth >= 1.0)
+        return resolved;
+    float3 otherView = ReconstructView(stableUv, otherDepth);
+    float4 otherWorld = mul(gInvViewCur, float4(otherView, 1.0));
+    uint same = 0;
+    uint other = 0;
+    VoteEdgeCoverage(gDepthRing0, gViewProjM2[0], 1, world, otherWorld, same, other);
+    VoteEdgeCoverage(gDepthRing1, gViewProjM2[1], 2, world, otherWorld, same, other);
+    VoteEdgeCoverage(gDepthRing2, gViewProjM2[2], 3, world, otherWorld, same, other);
+    // Require history to support both surfaces. An entirely different history
+    // is more likely to be disocclusion than a partially covered pixel.
+    if (same == 0 || other == 0)
+        return resolved;
+    historyMask |= 2048u;
+    return lerp(resolved, SdrToLinear(otherColor), float(other) / float(1 + same + other));
+}
+
 float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, out uint historyMask)
 {
     weights = 0.0;
@@ -681,6 +795,8 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         return resolved;
     }
 #endif
+    float3 staticColor = 0.0;
+    float staticConfidence = 0.0;
     if (gMotionStatic.w > 0.5)
     {
         int3 texel = int3(pixel, 0);
@@ -698,27 +814,20 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         float3 c = gRing2.Load(texel).rgb;
         // Compare each phase with its own predecessor, not with its neighbors.
         // A roof/sky coverage change repeats. A passing object usually does not.
-        float3 tolerance = 1.5 / 255.0;
-        if (gCyclic.w > 0.5)
-        {
-            // Accept small changes only in channels with repeatable phase contrast:
-            // drift capped at an eighth of measured contrast, six RGB8 levels max.
-            float3 high = max(max(cur.rgb, a), max(b, c));
-            float3 low = min(min(cur.rgb, a), min(b, c));
-            tolerance = clamp((high - low) * .125, tolerance, 6.0 / 255.0);
-        }
         float3 older0 = gPreviousPhase0.Load(texel).rgb;
         float3 older1 = gPreviousPhase1.Load(texel).rgb;
         float3 older2 = gPreviousPhase2.Load(texel).rgb;
         float3 older3 = gPreviousPhase3.Load(texel).rgb;
-        if (!maskedHistory && !rejectedHistory && all(abs(cur.rgb - older0) <= tolerance) &&
-            all(abs(a - older1) <= tolerance) && all(abs(b - older2) <= tolerance) &&
-            all(abs(c - older3) <= tolerance))
+        // Force-accept (§14): with gDiag.x > 0.5 the per-pixel phase-repeat colour
+        // comparison is bypassed so every pixel takes the four-tap average.
+        if (!maskedHistory && !rejectedHistory)
         {
-            float3 sum = SdrToLinear(cur.rgb) + SdrToLinear(a) + SdrToLinear(b) + SdrToLinear(c);
-            weights.x = 3.0;
-            historyMask = 15; // alternate path: all three taps passed the phase-repeat check
-            return float4(saturate(LinearToSdr(sum * .25)), cur.a);
+            staticConfidence = gDiag.x > 0.5 ? 1.0 :
+                PhaseRepeatConfidence(cur.rgb, a, b, c, older0, older1, older2, older3);
+            if (staticConfidence > 0.0)
+                staticColor = (SdrToLinear(cur.rgb) + SdrToLinear(a) + SdrToLinear(b) + SdrToLinear(c)) * .25;
+            if (staticConfidence >= 1.0)
+                return BlendStaticHistory(staticColor, staticColor, 1.0, cur.a, weights, historyMask);
         }
     }
     float3 curLin = SdrToLinear(cur.rgb);
@@ -733,12 +842,12 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         SkyTap(gRing2, gDepthRing2, gViewProjM2[2], i.uv, 3, skySum, skyWeight, historyMask);
         weights.x = skyWeight - 1.0;
         historyMask |= skyWeight > 1.0 ? 1u : 0u;
-        return float4(saturate(LinearToSdr(skySum / skyWeight)), cur.a);
+        return BlendStaticHistory(skySum / skyWeight, staticColor, staticConfidence, cur.a, weights, historyMask);
     }
     float2 screenJitter = float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
     float3 view = ReconstructView(i.uv + screenJitter, depth);
     if (!all(isfinite(view)) || view.z >= 0.0)
-        return cur;
+        return staticConfidence > 0.0 ? BlendStaticHistory(curLin, staticColor, staticConfidence, cur.a, weights, historyMask) : cur;
     float4 world = mul(gInvViewCur, float4(view, 1.0));
     float3 sum = curLin;
     float weight = 1.0;
@@ -759,7 +868,13 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
     AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, 3, pixel, world, curLin, motionPx, 3.0, sum, weight, rejected, historyMask);
     historyMask |= weight > lastWeight ? 4 : 0;
     weights = float2(weight - 1.0, rejected);
-    return weight > 1.0 ? float4(saturate(LinearToSdr(sum / weight)), cur.a) : cur;
+    float3 motionColor = sum / weight;
+    if (gDiag.y > 0.5 && gMotionStatic.w <= 0.5 && any(gMotionStatic.xyz < 0.5) && weight > 1.0)
+    {
+        motionColor = ResolveEdgeCoverage(i.uv + screenJitter, pixel, world, depth, cur.rgb, motionColor, historyMask);
+    }
+    return weight > 1.0 || staticConfidence > 0.0
+        ? BlendStaticHistory(motionColor, staticColor, staticConfidence, cur.a, weights, historyMask) : cur;
 }
 #endif
 
