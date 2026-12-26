@@ -644,7 +644,7 @@ the `WndProc` subclass as the input source.
 
 ### 9j. The low-level-hook route was tried and FAILED (2026-12-09) — do not repeat it
 
-Implemented in `src/hooks.rs` and run in game. It did not work, and it cost the
+Implemented in `src/intercept/hooks.rs` and run in game. It did not work, and it cost the
 operator control of the desktop. The close log is the whole story:
 
 ```
@@ -670,7 +670,7 @@ must never suppress Alt+Tab, Ctrl+Alt+Del or the Win key.
 
 ### 9k. The replacement: patch FC3's keyboard reader (implemented, not yet verified in game)
 
-`src/gamepatch.rs` replaces the prologue of `FUN_1160e140` with `ret 4` while the
+`src/game/gamepatch.rs` replaces the prologue of `FUN_1160e140` with `ret 4` while the
 HUD is open and restores the original bytes on teardown. Three readings from Ghidra were
 load-bearing, and guessing any of them produces a crash rather than a misbehaviour:
 

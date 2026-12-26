@@ -8,7 +8,7 @@ archived in git history) and closed by `STAGE7_REPORT.md`, the final record.
 Revision: **Rev. 4.3** (master document).
 Companion document: the architectural review this spec is built on (`REVIEW.md`,
 deleted 2026-12-26 in the tree restructure — the F-/A-/V- citations below remain
-resolvable in git history). All `file:line` citations refer to `src/` unless prefixed otherwise.
+resolvable in git history). All `file:line` citations refer to the `src/` tree unless prefixed otherwise; they are historical — line numbers predate the current tree, which is now grouped into `resolve/`, `depth/`, `intercept/`, `game/`, `vectors/`, `probes/`, and `diag/`.
 
 This spec maps every existing depth-related function, static, hook, COM reference, GPU resource, cross-thread operation, and diagnostic to its fate in the rewrite, and adopts the direction approved after the review:
 

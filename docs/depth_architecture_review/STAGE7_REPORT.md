@@ -8,7 +8,7 @@ All deletions are per the §7 stage-7 row, the §1.4 publication-boundary rule, 
 `run` REPLACED row and the §7 switch mechanics ("the switch and the legacy path are
 deleted together").
 
-### `src/taa.rs`
+### `src/resolve/taa.rs`
 
 - `DEPTH_TEX`, `DEPTH_SRV`, `DEPTH_MODE`, `DEPTH_W`, `DEPTH_H`, `DEPTH_FMT` statics and
   `DEPTH_REFUSE_LOGGED` — the legacy publication state (§2.1 `DEPTH_MODE` REPLACED row).
@@ -35,7 +35,7 @@ deleted together").
 - `[summary]` line: `depth_mode=` field removed; `depth_src` is always the selector's
   policy (`published` / `published-none`).
 
-### `src/reshade_depth.rs`
+### `src/depth/reshade_depth.rs`
 
 - `run` (frame commit + selection loop + SRV creation + publish) and `SelectionPlan`.
 - `better_than` / `workload()` (archived REVIEW.md A7 — git history: a degraded input is never a selection

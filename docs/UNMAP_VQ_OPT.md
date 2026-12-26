@@ -5,21 +5,21 @@ path without weakening the memory-safety guarantee it exists for. Date: 2026-12-
 
 ## 1. The lifecycle (what the code actually does)
 
-- `thunk_map` (`src/thunks.rs:157`): on a successful original `Map`,
+- `thunk_map` (`src/intercept/thunks.rs:157`): on a successful original `Map`,
   inserts `MapRec { data, map_type }` into `MAP_INFO`, keyed by resource address.
   Runs at 15k–80k maps/s for **all** resources. The record is what attributes the
   Unmap-time decode.
-- `thunk_unmap` (`src/thunks.rs:403`): removes the record, reads the
+- `thunk_unmap` (`src/intercept/thunks.rs:403`): removes the record, reads the
   cached width `w = res_byte_width(res)`, and — **before** the original Unmap runs,
   so the mapping is still live — if `w >= camera::MIN_LEN` (624 B), verifies
   `region_readable(data, w)` over the **full cached width**, then decodes
   (`camera::note`) and jitter-patches (`camera::patch_jitter`).
-- `res_byte_width` (`src/lib.rs:468`): caches `ByteWidth` per resource
+- `res_byte_width` (`src/lib.rs:540`): caches `ByteWidth` per resource
   **address** in `RES_SIZE`, never invalidated except by cap-clear. Address reuse
   by the streaming system makes the cached width stale — this is the hazard the
   check exists for (crashdump `farcry3_d3d11.exe.13164.dmp`: cached width 6276,
   first 512 bytes committed, AV at ptr+0x200).
-- `region_readable` (`src/lib.rs:127`): one `VirtualQuery` per region
+- `region_readable` (`src/lib.rs:122`): one `VirtualQuery` per region
   covering `[ptr, ptr+len)`, rejecting uncommitted / `PAGE_NOACCESS` /
   `PAGE_GUARD` / non-readable regions.
 - Other `region_readable` call sites — `probe_persistent` (thunks.rs:387,

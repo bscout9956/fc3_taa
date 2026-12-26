@@ -10,7 +10,7 @@
 - **Report uncertainty honestly.** Distinguish verified facts from assumptions.
 - **Do not over-investigate.** Set a small investigation budget. If the next step is obvious and reversible, take it.
 - **Update the relevant MD files.** Once steps have been completed, update any relevant MD files so progress is tracked accordingly.
-- **Build via `tools/build/build.ps1`** — `pwsh -NoProfile -File tools/build/build.ps1` (add `-DeployGame` to also deploy into the Far Cry 3 bin, `-NoClean` for incremental iterations, `-Diagnostic` for the crash-investigation build). It enforces the rules below: clean build, i686 release, single-`d3d11.dll` deploy, stale-`dxgi.dll` removal, and md5-differs verification. `-Diagnostic` builds the `diagnostic` cargo profile (release + debug info, `strip = "none"`, lto off) and deploys `d3d11.pdb` beside every `d3d11.dll` copy for symbolization — the release path removes a stale `d3d11.pdb` so it can never symbolize against the wrong binary. The crash trace itself is runtime-gated: runs need `FC3_TAA_CRASHLOG=1` (see `src/crashlog.rs`, `logs/crash.log`).
+- **Build via `tools/build/build.ps1`** — `pwsh -NoProfile -File tools/build/build.ps1` (add `-DeployGame` to also deploy into the Far Cry 3 bin, `-NoClean` for incremental iterations, `-Diagnostic` for the crash-investigation build). It enforces the rules below: clean build, i686 release, single-`d3d11.dll` deploy, stale-`dxgi.dll` removal, and md5-differs verification. `-Diagnostic` builds the `diagnostic` cargo profile (release + debug info, `strip = "none"`, lto off) and deploys `d3d11.pdb` beside every `d3d11.dll` copy for symbolization — the release path removes a stale `d3d11.pdb` so it can never symbolize against the wrong binary. The crash trace itself is runtime-gated: runs need `FC3_TAA_CRASHLOG=1` (see `src/diag/crashlog.rs`, `logs/crash.log`).
 - **Always build clean; never trust a binary's age.** A stale artifact invalidates every conclusion drawn from it. Before a diagnostic run, force a fresh build (`cargo clean` or touch the changed sources) and confirm the deployed file's md5 differs from the previous one. The proxy ships as a **single `d3d11.dll`** — if a stale `dxgi.dll` proxy copy is ever left in the game dir it shadows the real system DXGI and splits the hook chain, so delete it (the merged build detours the real dxgi.dll's `CreateDXGIFactory*` exports in-process; `tools/build/run_tests.ps1` removes stale copies in `tools/smoketest/`).
 - **Close the game when not actively testing it.** Far Cry 3 and the Strata model that runs this agent share the same GPU; a running game competes for GPU resources and slows the agent down. Close the game after a measurement run (`taskkill /IM farcry3_d3d11.exe /F`) and relaunch only for the next test, not before.
 - **Be mindful of instrumentation.** When adding instrumentation, make sure that the user is aware of it. If possible, attach enable/disable to the HUD. Ask the user if this instrumentation should be removed after the session or not.
@@ -73,7 +73,7 @@ Credential Manager when the prompt needs it; never guess. History of this gate:
 
 ### Logging
 
-`src/logger.rs`: the `log` facade (`info!`/`warn!`/`error!`/`debug!`) writes
+`src/diag/logger.rs`: the `log` facade (`info!`/`warn!`/`error!`/`debug!`) writes
 asynchronously to `logs/proxy.log` through a batched writer thread, so the render
 thread never blocks on disk I/O. Lines are stamped `[ts_ms] LEVEL message`. Rotation
 is automatic at 16 MB (`proxy.log.1`–`.4`, oldest dropped) — **no manual rotation
@@ -114,7 +114,7 @@ Two independent routes; `status` prints both plus `(agree)` / `(DISAGREE)`:
 | route | source | how |
 | --- | --- | --- |
 | out-of-process memory read | `tools/ctl/fc3_state.py` | `ReadProcessMemory` on the five state name objects |
-| in-process publish | `src/gamestate.rs` | shared section `Local\FC3TAA_Cam`, offset 132 (`OFF_STATE`), 136 (`OFF_PAUSE_SEEN`) |
+| in-process publish | `src/game/gamestate.rs` | shared section `Local\FC3TAA_Cam`, offset 132 (`OFF_STATE`), 136 (`OFF_PAUSE_SEEN`) |
 
 A disagreement means the deployed DLL is not the build that publishes state — rebuild
 clean, redeploy the single `d3d11.dll`, and confirm no stale `dxgi.dll` proxy remains
@@ -128,12 +128,12 @@ problem (unverified candidate: camera freeze while the proxy's frame counter adv
 
 ### Depth acquisition: depthsys (sole authority since stage 7)
 
-`depthsys.rs` (`CandidateRegistry` → `CaptureManager` → `DepthSelector` →
+`src/depth/depthsys.rs` (`CandidateRegistry` → `CaptureManager` → `DepthSelector` →
 `PublishedDepthSlot` → `read_published`) is the **only** depth authority. Stage 7
 (2026-12-14) retired the legacy tracker path and the `FC3_TAA_DEPTHSEL` switch with it;
 the deleted symbols and the full stage 0–7 history are in
 `docs/depth_architecture_review/STAGE7_REPORT.md` and `REDESIGN_SPEC.md` Rev. 4.3.
-`reshade_depth.rs` (the ReShade port, BSD-3-Clause Patrick Mours) remains **observation
+`src/depth/reshade_depth.rs` (the ReShade port, BSD-3-Clause Patrick Mours) remains **observation
 only**: its `note_texture`/`note_dsv`/`on_bind`/`on_draw`/`on_viewport`/`on_clear`/
 `on_execute_command_list` hooks feed diagnostics (including the `track depth-stencil …`
 log line) and its descriptor/DSV-view fixers still run, but it has no selection
