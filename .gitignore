@@ -18,6 +18,9 @@ __pycache__/
 tools/smoketest/*.txt
 tools/smoketest/*.log
 
+# Vendored third-party modding tool (Gibbed.Dunia2 archive unpacker/packer)
+tools/gibbed_dunia2/
+
 # capture artifacts
 evidence/
 

@@ -82,7 +82,6 @@ def main():
     pid = wait_pid(60)
     if not pid:
         notes.append("- result: game process never stabilized (exit 4)")
-        log_path.write_text(log_path.read_text(encoding="utf-8") if log_path.exists() else "")
         with open(log_path, "a", encoding="utf-8") as f:
             f.write("\n".join(notes) + "\n")
         print("FAIL: no stable game pid within 60 s")

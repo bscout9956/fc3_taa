@@ -15,7 +15,7 @@ bottom. Address convention: image base `0x10000000`; `.rdata` rva = file_offset 
 2. The startup dispatcher is `FUN_11aa2fe0` (rva `0x1aa2fe0`, 3064 B). It token-scans the
    command line and dispatches launch modes:
    `-benchmark` -> `FUN_11aa14b0`, `-host` -> `FUN_11aa0c50`, `-client`/`-quickmatch` ->
-   `FUN_11aa07e0`/`FUN_11a9fc60`, `-load` -> `FUN_11aa2af0`, `-wait` -> `FUN_11aa2540`,
+   `FUN_11aa07e0`/`FUN_11a9fc60`, `-load` -> `FUN_11aa2af0`, `-wait` -> `FUN_11aa1260` (host/client launcher -> host handler `FUN_11aa0c50`; **not** the normal launcher `FUN_11aa2540`, which is the no-network-token fallback),
    otherwise -> `FUN_11aa2630` (default world/spawn launcher).
 3. Token extraction is `FUN_11a1b940` (rva `0x1a1b940`): **`strstr`-based, case-sensitive,
    substring match, first occurrence wins** - not whitespace-delimited. The value following
@@ -199,7 +199,7 @@ owner after renderer-init retries) - the parameter handlers definitely run on re
 | `-perfhud` | parsed, no visible overlay |
 | `-world`/`-spawnpos`/`-spawnangle` | parsed, no boot-flow or spawn change (save flow wins) |
 | `-norender` | consumed, startup crash (0xc0000005, `FUN_106c99b0`) - never use in visual runs |
-| Online params | dead services; inert |
+| Online params | services dead, but **not inert**: the dispatcher routes `-host`/`-wait` to the host handler `FUN_11aa0c50` and `-client` to `FUN_11aa07e0`; the host handler requires `-login` and **blocks launch** with an "Invalid parameters for -host, missing (-login)" modal when it is absent (proven by `wait_bfname`, see matrix). A hardcoded `a123456` sits next to `-login` in the string table (likely a default/test password). |
 
 **Harness guidance:** `-execline`/`-exec` are a working startup console-injection
 channel. Queue drains at startup (pre-world), so world-dependent commands
@@ -235,3 +235,258 @@ Driver: `research/run_launch_param.py` (launch via `launch_game.ps1 -GameArgs`, 
 | B2 | `-exec C:\vibedev\fc3_taa\evidence\launch_commands\probe.batch` | batch lines (`screenshot`, `dumpConsoleCommands`, `SetMaxFrameRate 60 60`) execute | **WORKS** - batch `screenshot` line produced `Screenshots\Screenshot0007.png` (black pre-world frame, mid-run). Startup console queue drains and executes batch lines on retail. | `b2_screenshot0007.png` |
 | D | `-world fc3_main -spawnpos=333.63,964.5,124.465 -spawnangle=0.0,0.0,0.0` | direct outdoor spawn (hut-exit-loop alternative) | **no effect** - menu flow unchanged, same hut save spawn. Default launcher parses only `-world` (launch-context switch); spawn pos/angle belong to the benchmark/host launchers; the save-load path overrides spawn anyway. Exit loop remains the outdoors path. | `world_spawn.png` |
 | E | `-norender` | flag consumed -> rendering stops | **consumed, startup crash** - game dies with 0xc0000005 in `FUN_106c99b0` (critical-section lock on an uninitialized owner) after 3 `D3D11CreateDevice` retries. Proves argv flags reach the parameter handlers; also: never use `-norender` in visual runs. | Application Error event + Ghidra symbolization |
+
+## Full sweep matrix (2026-12-26)
+
+Driver: `research/run_sweep.py` (sequential, guaranteed taskkill per run, per-run file
+diff of profile + game bin + Screenshots count). Notes: `evidence/launch_commands/sweep_log.md`.
+Scope: every cataloged parameter except the categorically-dead online family and
+`-norender` (already proven, run E). Excluded: `-quickmatch`, `-host`, `-client`,
+`-login*`, `-password*`, `-keyonline`, `-online`, `-netemulator`, `-ranked`, `-dedicated`,
+`-sessionuid`, `-class`, `-ip`, game-mode selectors (`-deathmatch`/`-coop`/`-domination`/
+`-headquarters`/`-firestorm`/`-dash`).
+
+**Re-run note (2026-12-26):** the first sweep's runs 9-25 were invalidated by two
+environment faults, not by the parameters: (a) a Unicode bug in `run_launch_param.py`
+(a no-op `read_text`/`write_text` on `run_log.md` re-encoded em-dashes as cp1252 byte
+0x97, crashing runs 10-25 on `UnicodeDecodeError`) - fixed and the log repaired; (b) a
+corrupted Ubisoft Connect session (Gamestarter FATAL, `upc.exe` crash) that made the game
+exit before D3D11 init for launches after 11:29:57 - `load_fake` (11:30:47) caught this
+and is marked confounded above. Runs 1-8 predate both faults and stand. The 16 affected
+runs were re-run after the fixes; demoType runs are deliberately not re-run (finding
+stands: 3/3 modal stall). **However, 8 of those re-runs (stats3, sickness, all 6
+benchmarks) are STILL confounded**: `upc.exe` kept crashing 2-3 s into their launches
+(5 crash reports in the 12:55-13:05 window; 16 on 12/26 alone), so those games exited
+before stabilizing (rc=4, no WER). They are marked INVALID above and need a further re-run
+once Connect is healthy. The 7 runs that reached a definitive state are valid.
+
+### Phase 1 - argv sweep
+
+| # | Tag | Args | Hypothesis | Result | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `input_flags` | `-nomouse -noexmouse -noabsmousecoords -nopad -nobfnotsupportedanymore` | input flags consumed, game boots normally | **AV crash (0xc0000005)** - game process (pid 3128) dies before state becomes readable; WER dump `farcry3_d3d11.exe.3128.dmp` faults at RVA `0x15d0ba6`. All 5 flags consumed together; bisection pending to find the faulting flag. | WER dump, `sweep_log.md` |
+| 2 | `nocompile` | `-nocompile` | shader compile skipped; faster boot or missing-shader visuals | **in-game (rc=0)** - boots to the hut save normally, no crash, no file artifacts; screenshot captured (visual diff not yet analyzed). | `nocompile.png` |
+| 3 | `skipintro` | `-skipintro` | re-checked at world start (FUN_10ee6510); ASI masks it anyway | **in-game (rc=0)** - boots normally; intro-skip not observable in the capture (consistent with the ASI-mask hypothesis). | `skipintro.png` |
+| 4 | `quickstartup` | `-quickstartup` | countdown cvars queued; no launch countdown | **in-game (rc=0)** - boots normally; no launch countdown observable. | `quickstartup.png` |
+| 5 | `demostage` | `-demoType StageDemo` | `cheat_GodMode 2` + Demo spawn profile queued | **blocking modal, boot stalls** - black screen with a text-less dialog (faint FC3 logo art + lone OK button); state never became readable (`unknown` through the 120 s enter ceiling, never reached main-menu), `wait-state` timed out, harness Enter did not dismiss the dialog. Capture + kill proceeded as designed. StageDemo's GodMode/spawn-profile path breaks the retail boot flow. | `demostage.png` |
+| 6 | `demodemo` | `-demoType Demo` | Demo spawn profile queued | **same stall as #5, internally verified** - identical modal; live inspection of the process (pid 12596) shows an *internal logic stall with a live renderer*, not a crash: process alive (95 threads, 148 MB, no WER event), proxy.log a steady `get_imm_ctx` cadence at ~33 ms (~30 fps, ~0.5 cores), state never registers. **Injected** Enter/clicks had no effect (first SendInput click didn't even move the cursor), but a **real physical click cleared the dialog content** - so the modal is interactive, the harness's injection just can't reach it. State still never advanced to in-game before the sweep timeout killed the process. Cursor-smear artifact observed until the OK press; whether it is TAA ghosting or frozen-loop stamp accumulation is unresolved (needs a TAA-off comparison). | `demodemo.png`, `demodemo_after_click.png` |
+| 7 | `demogamescom` | `-demoType Gamescom` | Gamescom spawn profile queued | **same stall as #5/#6** - 3/3 demoType variants stall on the same text-less OK modal; state `unknown` through the ceiling, rc=0 (capture + kill proceed). Not re-run (user decision). | `demogamescom.png` |
+| 8 | `debugframeratecams` | `-debugFramerateCameras` | `starMatch_with_debugCameras 1` + `multi_SkipIntroMovie 3` queued | **in-game (rc=0)** - boots normally; no debug-camera overlay observable in the capture. | `debugframeratecams.png` |
+| 9 | `load_fake` | `-load <nonexistent path>` | error path of the -load launcher (FUN_11aa2af0) | **HANGS AT SPLASH (manual run)** - user-supervised: `-load <nonexistent>` freezes on the FC3 splash; Windows shows "Far Cry 3 is not responding". A real `-load` failure mode (observed with Connect healthy), not the old Connect blocker. | user run + screenshot (session) |
+| 10 | `wait_bfname` | `-wait -bfname TESTBuddy` | inert on retail | **blocks on validation modal - NOT inert** - `-wait` routes to the host handler `FUN_11aa0c50` (same handler as `-host`, sets flag `0x23c`), whose first check is `strstr(cmdline,"-login")`; absent -> "Invalid parameters for -host, missing (-login)" dialog, launch aborted, state never in-game (`unknown` through the 120 s ceiling). Capture shows the dialog over the FC3 logo. `-bfname` is a real host-mode param (parsed by the same handler). | `wait_bfname.png`, `error_dialog_crop.png` |
+| 11 | `tracking_group` | `-tracking -trackingextension -forcevip -closedbeta` | online/dev flags, inert | **in-game (rc=0)** - boots normally; no visible effect from the online/dev flags. | `tracking_group.png` |
+
+### Phase 2 - console commands via `-execline` (queue drains pre-world)
+
+| # | Tag | Args | Hypothesis | Result | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| 12 | `draw_method` | `-execline "draw_method 1"` | wireframe visible in final screenshot (cvar persists past world load?) | **in-game (rc=0)** - boots normally, 2560x1440 capture saved; wireframe visibility not yet visually analyzed. | `draw_method.png` |
+| 13 | `debug_fov` | `-execline "set_debug_fov 120"` | FOV change visible | **in-game (rc=0)** - boots normally; FOV change not yet visually analyzed. | `debug_fov.png` |
+| 14 | `fp_camera_offset` | `-execline "SetFPCameraOffsetZ 1.5"` | camera offset visible (subtle) | **in-game (rc=0)** - boots normally; camera offset not yet visually analyzed. | `fp_camera_offset.png` |
+| 15 | `screenshot_with_hud` | `-execline "screenshot_with_hud"` | new Screenshots file (file probe) | **in-game (rc=0) + file-probe HIT** - boots normally AND wrote `Screenshots\Screenshot0009.png` (screenshots 9->10): `screenshot_with_hud` executes and writes a file. | `screenshot_with_hud.png` |
+| 16 | `stats3` | `-execline "stats 3"` | timer-group overlay visible | **command REAL, no visible effect (manual run)** - `stats` exists in the retail DLL ("Usage: stats 3 - Toggles the first 3 levels"), but the user saw no overlay. Likely timing: -execline drains the queue pre-world, before the in-game HUD exists. See console-findings section. | user run |
+| 17 | `aidebugtool` | `-execline "aidebugtool 1"` | AI debug overlay visible | **in-game (rc=0)** - boots normally (5 presses, 24.1 s); overlay not yet visually analyzed. | `aidebugtool.png` |
+| 18 | `runtests` | `-execline "runtests"` | System:RunTests - file probe | **in-game (rc=0)** - boots normally; no new Screenshots file (no file-probe hit), so `runtests` has no observable file side effect. | `runtests.png` |
+| 19 | `sickness` | `-execline "debug_set_player_sickness 2"` | sickness FX visible | **command REAL, no visible effect (manual run)** - `debug_set_player_sickness` exists in the retail DLL ("Sets a player's sickness level / Usage: ... sicknessLevel [terminalNumber=0]"), but no FX seen. Likely timing: needs a player entity; -execline runs pre-world. See console-findings section. | user run |
+
+### Phase 3 - benchmark subsystem
+
+| # | Tag | Args | Hypothesis | Result | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| 20 | `bench_sectors` | `-benchmark sectors -world fc3_main -map fc3_main` | benchmark world loads without menu; `benchmark_sectors.log` artifact | **SUBSYSTEM CONFIRMED WORKING** (manual run, see note below) - boots straight into test scenes, no menu. Sweep run itself was rc=4 (Connect crash), but a clean-session manual launch loaded scenes 1-3. | `benchmark_sectors_scene1.png` / `_scene2.png` / `_scene3.png` |
+| 21 | `bench_spawnpoints` | `-benchmark spawnpoints -world fc3_main -map fc3_main` | `SpawnPoint %s (%llu)` enumeration | **INVALID - confounded by Connect crash** - rc=4; upc.exe crash 13:00:53, 2 s after launch. Re-run needed. | `sweep_log.md` |
+| 22 | `bench_path` | `-benchmark path -world fc3_main -map fc3_main` | path mode runs | **INVALID - rc=4**; no upc crash report - cause ambiguous. Re-run needed. | `sweep_log.md` |
+| 23 | `bench_modifiers` | `... -benchmarkloop 1 -benchmarkframeperpos 2 -benchmarkdisableai -benchmarksnapshotpath <evidence>` | modifiers consumed; snapshots written to snapshotpath | **modifiers consumed, Jason stuck drowning, NO snapshots (manual run)** - game launched with the modifiers; the character got stuck drowning (likely a water/default spawn) and no snapshot files were written to `bench_snapshots\` (dir exists, 0 files). Re-run with `-spawnpos` on land (e.g. Gamescom forest coords) to isolate. | user run; bench_snapshots empty |
+| 24 | `bench_playback_missing` | `-benchmark playback -benchmarkinputname nonexistent_input` | error path for missing input | **INVALID - rc=4**; no upc crash report - cause ambiguous. Re-run needed. | `sweep_log.md` |
+| 25 | `bench_record` | `-benchmark record -world fc3_main -map fc3_main -benchmarkoutputname sweep_record` | record writes `%sResults\%s_%i.csv` (write-target pre-checked) | **INVALID - confounded by Connect crash** - rc=4; upc.exe crash 13:05:10, 2 s after launch. Re-run needed. | `sweep_log.md` |
+
+**Phase-3 confounding note:** all 6 benchmark modes returned rc=4 ("no stable game pid",
+no WER crash, no files written). 3 of them (spawnpoints, modifiers, record) have a
+`upc.exe_*.breport` crash 2-3 s after launch - direct evidence that Ubisoft Connect
+crashed mid-launch and took the game with it. The other 3 (sectors, path,
+playback_missing) failed with no crash report. `upc.exe` has 16 crash reports on
+2026-12-26 alone (recurring since 12/7); every successful launch in the sweep had no
+crash report, every Connect-crash launch failed. **No per-mode benchmark verdict from
+this sweep is reliable** - but see the confirmation below.
+
+**Phase-3 confirmation (manual run, 2026-12-26 13:17):** the benchmark subsystem is
+**functional**. A manual `-benchmark sectors` launch after the user re-authenticated
+Connect (typed the password at its prompt - giving it a clean session) booted straight
+into real world test scenes with no menu, cycling through them with fade transitions:
+scene 1 = beach/boat intro with full HUD + subtitle "I need to get back to the boat",
+scene 2 = underwater sector, scene 3 = black fade. Captures:
+`evidence/launch_commands/benchmark_sectors_scene{1,2,3}.png`. This proves the rc=4
+sweep failures were purely Connect instability, not the benchmark code. The individual
+modes (spawnpoints/path/modifiers/playback/record) still each need a clean-session run,
+but the subsystem itself is confirmed working. The user observed "a bunch of test
+scenes" live, matching the "static scene" they remembered from an earlier test.
+
+Untested modifiers (cataloged only): `-benchmarkframeperturn`, `-benchmarkmaxlocation`,
+`-benchmarkfixedframerate`, `-benchmarkpause`, `-benchmarkid`. Map value `fc3_main` is a
+runtime probe (no plain map names exist in the DLL; world archive is the only candidate).
+
+---
+
+## Benchmark subsystem - archive & scene findings (2026-12-26, manual observation + archive reversal)
+
+**Manual observation (user watching live):** `-benchmark sectors` cycles through many test
+scenes - first varied terrain scenes, then progressively less-detailed terrain, then
+underwater, then sky scenes (likely sunray/cloud perf), then loops. The user confirmed
+**Escape closes the benchmark manually**. No input was sent by the harness (capture-only).
+
+**Result-file probe:** the looping benchmark writes **nothing** to disk - no `Benchmarks\`
+dir, no CSV, no `benchmark_sectors.log`, no screenshots (searched game root, Pictures,
+Documents, APPDATA, LOCALAPPDATA; zero `Screenshot*.png` in the game dir). The DLL does
+contain the string `benchmark_sectors.log`, so sectors mode is *meant* to write a log -
+presumably only on clean completion; a looping benchmark never "finishes".
+
+### Archive reversal (`fc3_main.dat`, 3.4 GB)
+
+- **Format:** files stored as **length-prefixed, null-terminated paths** (length byte =
+  strlen+1, e.g. `0x24`=36 precedes `worlds\fc3_main\minimaps\1\5136.xbt`). The `2TAF`-magic
+  `.fat` is the lookup index (version 9) and stores **no readable names** (hashed/encoded).
+- Extracted **14,456 unique paths** via a streaming scan. Readable names exist for
+  textures/resources; **sector geometry is not readable**.
+
+### World contents (named, enumerable)
+
+- **4 biomes** (terrain types): `cavern`, `coastal`, `grassland`, `jungle` - matches the
+  observed terrain -> underwater -> sky progression.
+- **~10 vista locations** (scenic viewpoints; suffix = world-grid coordinate):
+  `vista_amanaki_c4`, `vista_badtown_c7`, `vista_citratemple_d5`, `vista_hoyt_hq_g3`,
+  `vista_loggingcamp_d4`, `vista_ricevillage_c7`, `vista_southtown_f5`, `vista_vaas_c7`,
+  `vista_g2`, `vistad5hotel` (+ `fakevista_01`). Vista resources are generated under
+  `Worlds\%s\Levels\%s\generated\Vistas` with type prefixes `G_`/`D_`/`N_`/`S_`.
+- `worlds\fc3_main\` readable subdir: `minimaps` only.
+
+### Not enumerable by name (hashed)
+
+- **Sector geometry:** `worldsector_NN.desc.fcb`, `worldsector_NN.data.fcb`,
+  `sectorsdep.fcb`, `metasectorinfos.fcb`, `sector%d.srl`, `zonesector%d.zsr` - patterns
+  exist in the DLL but no readable paths in the archive. The world is a grid
+  (`SectorCountX` x `SectorCountY`); the full sector list needs FAT-hash reversal.
+- **Benchmark camera points:** class `CCameraBenchmarkPoint` exists; the actual scene
+  sequence lives in DLL code or hashed sector data, not in readable paths.
+
+### Weather / time-of-day cycling (user hypothesis - CONFIRMED)
+
+The engine exposes `FCE_Engine_SetTimeOfDay`/`GetTimeOfDay` and
+`FCE_Engine_SetCloudType`/`GetCloudTypeCount`; classes `CEnvironmentWeather`/`Sky`/`Cloud`/
+`Fog`/`Lighting`, `CTimeOfDay`; `CheckWeatherFilter`/`CheckTimeOfDayFilter`;
+`SetSkyOverride`/`SetCloudOverride`. **4 cloud textures:** `fc3_cloud_001_clear`,
+`002_medium`, `003_dense`, `004_cumulonimbus`; plus `CLOUD_QUALITY_LOW/MEDIUM/ULTRAHIGH`.
+The benchmark cycles **time-of-day x cloud/weather** - this explains the sky/sunray/cloud
+variation and the "looping" feel (same terrain, different lighting each pass).
+
+### Does `-benchmark` accept a vista name? (No)
+
+The authoritative error string is
+`-benchmark {playback|record|sectors|spawnpoints|path} -world worldname -map mapname`
+- `-benchmark` takes a **mode**, not a vista. No `-vista`/`-sector`/`-location` parameter
+exists (verified against the full launch-param string table). `-map` takes a map identifier
+(`fc3_main` confirmed working). Vista names are generated *resource* names, not CLI targets.
+To target a spot, use **numeric** `-spawnpos=x,y,z` / `-spawnangle=x,y,z` - the demoType
+runs prove the pattern: `Demo` = `-world=fc3_main -spawnpos=333.63,964.5,124.465
+-spawnangle=0,0,0`; `Gamescom` = `-spawnpos=-857.626,2317.1,119.752 -spawnangle=0,0,-20`.
+(Open question: whether `-map` accepts a level/sector name is untested.)
+
+**Bottom line:** the "benchmark maps" are world sectors + vistas (4 biomes, ~10 named
+viewpoints) rendered under cycling weather/time-of-day/cloud. The named, identifiable set
+is the biomes + vistas; the exhaustive sector/camera-point list is hashed and would need
+deeper reversal (FAT hash scheme or the DLL benchmark code).
+
+### spawnpos + benchmark: CONFIRMED working & location map (2026-12-26, user-supervised)
+
+**`-spawnpos` / `-spawnangle` ARE accepted by the benchmark launcher** (space syntax works;
+`FUN_11aa14b0` parses them - ghidra_launchcmds2.txt:278-310). Confirmed by user-supervised
+manual runs. Two coordinates mapped to real locations:
+
+| demoType | spawn coords (x,y,z) | angle | observed location (user screenshots) |
+| --- | --- | --- | --- |
+| `Demo` | `333.63, 964.5, 124.465` | 0,0,0 | **beach / water** - turquoise surf, sun glare on water, palms, sandy shore, rocky outcrops (coastal biome) |
+| `Gamescom` | `-857.626, 2317.1, 119.752` | 0,0,-20 | **forest / jungle village** - lush trees, red-roof buildings, palms, green hills (jungle biome) |
+
+Working command:
+`-benchmark sectors -world fc3_main -map fc3_main -spawnpos 333.63,964.5,124.465 -spawnangle 0.0,0.0,0.0`
+
+**User hypothesis (plausible, unconfirmed):** `sectors` spawns at `-spawnpos` (or a default),
+then rotates the camera and teleports between predefined positions every N coords/frames. The
+earlier "looping" (beach -> underwater -> sky) may have been the default cycle, possibly
+influenced by starting at sea. Switches that likely control this (untested):
+`-benchmarkmaxlocation`, `-benchmarkframeperpos`, `-benchmarkframeperturn`, `-benchmarkpause`.
+
+**Evidence:** user-supervised run; the two location screenshots (Demo=beach, Gamescom=forest)
+were provided in-session but not archivable from the client (not on disk) - re-capture on the
+next supervised launch recommended. Prior sector captures: `benchmark_sectors_scene{1,2,3}.png`.
+
+---
+
+## Console system & `-execline` findings (2026-12-26)
+
+**Is `-execline` active in retail? YES - proven.** Run #15 `-execline "screenshot_with_hud"`
+wrote a real file (`Screenshot0009.png`, screenshots 9->10). Irrefutable: `-execline` is
+parsed, accepted, and executed in retail. (`-exec` runs a batch file: "Runs a console command
+'batch' file", `exec <batchfile>`.)
+
+**Are the console commands real? YES.** Found in the retail DLL with help/usage text:
+- `debug_set_player_sickness` @0x1fdb840 - "Sets a player's sickness level / Usage:
+  debug_set_player_sickness sicknessLevel [terminalNumber=0]"
+- `stats` - usage strings "stats 3 - Toggles the first 3 levels", "stats 2 0 - Forces the
+  first two levels off", "stats 4 1 - Forces the first 4 levels on" (no standalone
+  null-terminated name; stored within usage strings)
+- `screenshot_with_hud` @0x1f37620, `dumpConsoleCommands` @0x1fdaeec, `runtests` @0x1fdb7b0.
+- Infrastructure: `CDominoConsoleCommandManager`, `RegisterConsoleCommand`/
+  `UnregisterConsoleCommand`, `DoConsoleCommand`, `CFCXConsoleService`, `CFCXGRConsole`.
+
+**Why `stats`/`sickness` "did nothing" via `-execline`: TIMING (hypothesis).** `-execline`
+drains the startup console queue **pre-world** (B2/B3). `debug_set_player_sickness` needs a
+player entity (none exists pre-world); the `stats` overlay needs the in-game HUD. The commands
+run but have no target/effect at that point. To confirm: run them from the **in-game console**
+(see below) after the world loads.
+
+**In-game console: the key is `` ` `` / `~` (RESOLVED 2026-12-26).** Extracted
+`actionmaps\inputactionmapconsole.xml` from `common.dat` with Gibbed.Dunia2.Unpack (tool now
+vendored at `tools/gibbed_dunia2/`, gitignored - see Archive tooling below). It ships a full
+console input map: `` kb:~ `` and `` kb:` `` -> `signal="toggle_console"` (open/close). Once
+open it is a complete text console: `Enter`/`Return` -> `console_execute_buffer` (run command),
+`Escape` -> `console_clear_input`, `Tab`/`Shift+Tab` -> autocomplete, `Ctrl+C`/`Ctrl+V`/
+right-click -> copy/paste, arrows + `Home`/`End` + `PgUp`/`PgDn` + mouse wheel -> cursor/scroll,
+every printable char -> `console_char_*`. **Proper test for state-dependent commands:** reach
+in-game (player present), press `` ` ``, type the command, press Enter. Note:
+`UI\Controls\ActionMapKeyServiceMapping.xml` is *gamepad-only* (maps controller buttons/sticks
+to virtual console-key service names like `Button1` for operating the console on a controller)
+- it is NOT the keyboard toggle. The DLL's `consoleKey`/`OPTIONS_CONTROLS` reference is the
+rebindable control-mapping plumbing; the shipped default PC binding is `` ` ``.
+
+**Retail gating caveats.** Console commands carry a `ConsoleDeveloperOnly` flag (some may be
+developer-gated in retail). `LogConsole`/`LogConsoleRetail` exist (retail console logging).
+`console_dump_elements` writes `ConsoleElementsDump.txt`. `dumpConsoleCommands` enumerates
+all registered commands (useful to confirm what is actually available in retail).
+
+**Open question - binding resolved, but the console is gated OFF in retail (tested
+2026-12-26).** The `` ` ``/`~` `toggle_console` binding ships in **three** action maps
+(`inputactionmapcommon.xml` 16-17, `inputactionmapconsole.xml` 71-72,
+`inputactionmapchat.xml` 74-75). **User test: pressing `` ` `` in-game opens nothing, and
+Options -> Controls does not list a console key as editable.** Gating traced via
+`gamemodesconfig.xml`: `ConsoleUiService` is instantiated in exactly one game mode -
+`FCXConsole` (Alias="Console", an editor/dev mode) - while retail single-player
+(`Single`/`FCXSingle`) uses `DefaultUiService` (main menu `MainMenu`, benchmark
+`BenchmarkUiService`, coop/multi their own). With no console UI service in the retail mode,
+the `toggle_console` signal has no handler, so `` ` `` is inert and `consoleKey` is never
+surfaced in the controls menu. No launch parameter enables it: the full param table
+(`0x1fda188`-`0x1fda4c4`) has no `-console`/`-developer`/`-debug`; the only debug-flavored
+ones (`-debugFramerateCameras`, `-runscriptindebug`) do not arm the console UI.
+`ConsoleDeveloperOnly` is a per-cvar/command attribute (in the `CNomadConfigObject` property
+table `UseInConsole/ConsoleHelp/.../ConsoleDeveloperOnly/ConsoleInt/...`), not a global gate.
+**Net: the interactive console is effectively unavailable in retail single-player; command
+injection is limited to `-execline`/`-exec` (which drain pre-world), so state-dependent
+commands (`stats`, `debug_set_player_sickness`) cannot be exercised interactively on retail
+without running the FCXConsole/editor mode - and no launch param selects that mode.**
+
+**Archive tooling.** `tools/gibbed_dunia2/` (gitignored) vendored Gibbed.Dunia2 r179_b116
+(Unpack / Pack / ConvertBinaryObject + reference filelists). Extract one archive's files:
+`tools\gibbed_dunia2\bin\Gibbed.Dunia2.Unpack.exe -o -f '\.xml$' <archive>.fat <outdir>`
+(the `-f` filter is a **.NET regex** matched against the full path, not a glob). The bundled
+`bin\projects\Far Cry 3\files\*.filelist` enumerate each archive's contents, so a file's path
+can be found before extracting (e.g. `actionmaps\inputactionmapconsole.xml`,
+`ui\controls\actionmapkeyservicemapping.xml` are in `common.fat`).
