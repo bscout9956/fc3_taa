@@ -4,7 +4,7 @@ use crate::camera::{self, PresentMatrices};
 
 static REQUESTED: OnceLock<bool> = OnceLock::new();
 static STATIC_TRIAL: AtomicBool = AtomicBool::new(false);
-static WINDOW: Mutex<Window> = Mutex::new(Window { shots: [None; 3], ready: false, stationary_frames: 0 });
+static WINDOW: Mutex<Window> = Mutex::new(Window { shots: [None; REPEAT_RING_LEN], ready: false, stationary_frames: 0 });
 static DEPTH: Mutex<DepthRing> = Mutex::new(DepthRing::new());
 
 pub(crate) fn requested() -> bool {
@@ -53,7 +53,7 @@ impl Shot {
 }
 
 struct Window {
-    shots: [Option<Shot>; 3],
+    shots: [Option<Shot>; REPEAT_RING_LEN],
     ready: bool,
     stationary_frames: usize,
 }
