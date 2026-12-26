@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use crate::taa::{
+use crate::resolve::taa::{
     addref, hr_name, qi, release, vt, Guid, SyncPtr, Tex2DDesc, TexGetDescFn, IID_ID3D11_TEXTURE2D,
     TEX_GET_DESC, DSV_GET_RESOURCE, BIND_DEPTH_STENCIL, CreateTexture2DFn, CreateSrvFn,
     SrvDesc, CopyResourceFn, CTX_COPY_RESOURCE, DEV_CREATE_TEXTURE2D, DEV_CREATE_SRV,
@@ -115,7 +115,7 @@ unsafe fn query_multithread_protected(ctx: *mut c_void) -> Option<bool> {
         log::warn!("[devreg] ID3D11Multithread QI failed ctx={ctx:p} — V9 unreadable");
         return None;
     }
-    let get = *crate::taa::vt(mt).add(VT_GET_MT_PROTECTED);
+    let get = *crate::resolve::taa::vt(mt).add(VT_GET_MT_PROTECTED);
     if get.is_null() {
         release(mt);
         log::warn!("[devreg] GetMultithreadProtected vtable slot null ctx={ctx:p}");
@@ -407,7 +407,7 @@ pub unsafe fn register_from_create(dev: *mut c_void, tex: *mut c_void, desc: &Te
         return;
     }
     let (device_id, generation) = next_generation_for_dev(dev);
-    let frame = crate::taa::current_frame();
+    let frame = crate::resolve::taa::current_frame();
     match insert_candidate_locked(
         tex as usize,
         CandidateId { device_id, generation },
@@ -442,12 +442,12 @@ pub unsafe fn note_bound_dsv(ctx: *mut c_void, dsv: *mut c_void) {
     // advances the observation stamp.
     let known = dsv_view_texture(dsv);
     if !known.is_null() && is_candidate(known as usize) {
-        touch_candidate(known as usize, crate::taa::current_frame());
+        touch_candidate(known as usize, crate::resolve::taa::current_frame());
         return;
     }
     let mut res: *mut c_void = std::ptr::null_mut();
     let f_res: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
-        std::mem::transmute(*crate::taa::vt(dsv).add(DSV_GET_RESOURCE));
+        std::mem::transmute(*crate::resolve::taa::vt(dsv).add(DSV_GET_RESOURCE));
     f_res(dsv, &raw mut res);
     if res.is_null() {
         log_once_null_res(dsv);
@@ -461,7 +461,7 @@ pub unsafe fn note_bound_dsv(ctx: *mut c_void, dsv: *mut c_void) {
         return;
     }
     let mut d = Tex2DDesc::default();
-    let f_desc: TexGetDescFn = std::mem::transmute(*crate::taa::vt(tex).add(TEX_GET_DESC));
+    let f_desc: TexGetDescFn = std::mem::transmute(*crate::resolve::taa::vt(tex).add(TEX_GET_DESC));
     f_desc(tex, &raw mut d);
     if d.width == 0 || d.height == 0 {
         let k = ZERO_DESC_LOGGED.fetch_add(1, Ordering::Relaxed);
@@ -489,7 +489,7 @@ pub unsafe fn note_bound_dsv(ctx: *mut c_void, dsv: *mut c_void) {
         return;
     }
     let (device_id, generation) = next_generation_for_ctx(ctx);
-    let frame = crate::taa::current_frame();
+    let frame = crate::resolve::taa::current_frame();
     match insert_candidate_locked(
         tex as usize,
         CandidateId { device_id, generation },
@@ -907,7 +907,7 @@ pub fn note_unknown_dsv(dsv: *mut c_void, site: u32) {
         if UNK_LOGGED.fetch_add(1, Ordering::Relaxed) < UNK_DSV_LOG_CAP {
             log::info!(
                 "[ddiag] unknown-dsv dsv={dsv:p} site={site} frame={} — bound but absent from the registry view map (discovery did not register it)",
-                crate::taa::current_frame()
+                crate::resolve::taa::current_frame()
             );
         }
     }
@@ -1001,7 +1001,7 @@ pub fn note_bind_ring(dsv: *mut c_void, site: u32) {
         return;
     }
     if let Ok(mut ring) = BIND_RING.lock() {
-        ring.push_back([dsv as u64, crate::taa::current_frame(), site as u64]);
+        ring.push_back([dsv as u64, crate::resolve::taa::current_frame(), site as u64]);
         while ring.len() > BIND_RING_LEN {
             ring.pop_front();
         }
@@ -1172,7 +1172,7 @@ pub unsafe fn capture(ctx: *mut c_void, tex: *mut c_void, w: u32, h: u32) -> Opt
     crate::cl!("capture src={:p} dst={:p} {}x{} ctx={:p}", tex, slot_tex as *mut c_void, w, h, ctx);
     f_copy(ctx, slot_tex as *mut c_void, tex);
     let record = CaptureRecord {
-        frame: crate::taa::resolves_now(),
+        frame: crate::resolve::taa::resolves_now(),
         src: tex as usize,
         src_candidate: candidate_id(tex as usize),
         slot_tex,
@@ -2444,7 +2444,7 @@ unsafe fn ingest_s_c(
     if t.is_multiple_of(120) {
         log::info!(
             "taa: [mdpres] frame={} ingested={} vsrc={} vcap={} vslot={} vslot-mismatch={} vsample={}",
-            crate::taa::resolves_now(), t, n, m,
+            crate::resolve::taa::resolves_now(), t, n, m,
             VSLOT_N.load(Ordering::Relaxed), VSLOT_MISMATCH_N.load(Ordering::Relaxed),
             VSAMPLE_N.load(Ordering::Relaxed)
         );
@@ -2465,7 +2465,7 @@ struct Mapped {
 unsafe fn map_read(ctx: *mut c_void, tex: usize, size: (u32, u32)) -> Option<Mapped> {
     let v = vt(ctx);
     let mut msr = MappedSubresource { data: std::ptr::null_mut(), row_pitch: 0, depth_pitch: 0 };
-    let f_map: MapFn = std::mem::transmute(*v.add(crate::taa::CTX_MAP));
+    let f_map: MapFn = std::mem::transmute(*v.add(crate::resolve::taa::CTX_MAP));
     let hr = f_map(ctx, tex as *mut c_void, 0, MAP_READ, 0, (&raw mut msr).cast::<c_void>());
     if hr != 0 || msr.data.is_null() {
         let k = VMAP_FAIL_LOGGED.fetch_add(1, Ordering::Relaxed);
@@ -2489,7 +2489,7 @@ unsafe fn map_read(ctx: *mut c_void, tex: usize, size: (u32, u32)) -> Option<Map
 /// # Safety
 /// `ctx` must be a live device context; `tex` a mapped staging texture.
 unsafe fn unmap(ctx: *mut c_void, tex: usize) {
-    let f_unmap: UnmapFn = std::mem::transmute(*vt(ctx).add(crate::taa::CTX_UNMAP));
+    let f_unmap: UnmapFn = std::mem::transmute(*vt(ctx).add(crate::resolve::taa::CTX_UNMAP));
     f_unmap(ctx, tex as *mut c_void, 0);
 }
 

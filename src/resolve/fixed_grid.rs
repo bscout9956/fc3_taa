@@ -1,11 +1,13 @@
 //! History validity for the opt-in stationary four-phase resolve.
-use super::*;
+use crate::resolve::taa::*;
+use std::sync::atomic::{Ordering};
+use std::sync::{Mutex, OnceLock};
 use crate::camera::{self, PresentMatrices};
 
 static REQUESTED: OnceLock<bool> = OnceLock::new();
 static WINDOW: Mutex<Window> = Mutex::new(Window { anchor: None, ready: false });
 
-pub(super) fn requested() -> bool {
+pub(crate) fn requested() -> bool {
     *REQUESTED.get_or_init(|| std::env::var("FC3_TAA_FIXED_GRID").as_deref() == Ok("1"))
 }
 
@@ -48,13 +50,13 @@ struct Window {
     ready: bool,
 }
 
-pub(super) struct Decision {
+pub(crate) struct Decision {
     pub record: bool,
     pub ready: bool,
     pub drop_feedback: bool,
 }
 
-pub(super) fn advance(
+pub(crate) fn advance(
     camera: Option<&PresentMatrices>,
     present: u32,
     eligible: bool,

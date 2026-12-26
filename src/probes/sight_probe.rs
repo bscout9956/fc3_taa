@@ -1,5 +1,8 @@
 //! Capture the identified reflex material's color contribution for a paired resolve.
-use super::*;
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use std::sync::{Mutex, OnceLock};
+use crate::d3d::{GetShaderFn, PsSrvSetFn};
 
 const RIM_PS: u64 = 0x2397d27fde20d33d;
 const RIM_VS: u64 = 0xd75f2e75490bbc23;
@@ -25,16 +28,16 @@ struct Storage {
 // thread, and this lock serializes draw callbacks and resolve access.
 unsafe impl Send for Storage {}
 
-pub(super) struct Draw {
+pub(crate) struct Draw {
     source: OwnedRef,
     present: u32,
 }
 
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("FC3_TAA_SIGHT_PROBE").as_deref() == Ok("1"))
 }
 
-pub(super) fn record_vertex_shader(shader: usize, bytecode: &[u8]) {
+pub(crate) fn record_vertex_shader(shader: usize, bytecode: &[u8]) {
     if !enabled() {
         return;
     }
@@ -97,7 +100,7 @@ unsafe fn copy(ctx: *mut c_void, storage: &Storage, source: *mut c_void, present
     func(ctx, storage.texture.0, slice, 0, 0, 0, source, 0, std::ptr::null());
 }
 
-pub(super) unsafe fn before(ctx: *mut c_void, count: u32, start: u32, base: i32) -> Option<Draw> {
+pub(crate) unsafe fn before(ctx: *mut c_void, count: u32, start: u32, base: i32) -> Option<Draw> {
     let (ps, vertex_hash) = match (count, start, base) {
         (192, _, _) | (168, 0, 0) => (RIM_PS, RIM_VS),
         (186, 3330, 0) => (GLASS_PS, GLASS_VS),
@@ -106,8 +109,8 @@ pub(super) unsafe fn before(ctx: *mut c_void, count: u32, start: u32, base: i32)
     if !enabled() {
         return None;
     }
-    let present = ui_boundary::pending_present(ctx)?;
-    if ui_boundary::pixel_shader(ctx) != ps {
+    let present = crate::resolve::ui_boundary::pending_present(ctx)?;
+    if crate::resolve::ui_boundary::pixel_shader(ctx) != ps {
         return None;
     }
     let get_vs: GetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_VS_GET_SHADER));
@@ -121,8 +124,8 @@ pub(super) unsafe fn before(ctx: *mut c_void, count: u32, start: u32, base: i32)
     let mut rtv = std::ptr::null_mut();
     get_rt(ctx, 1, &raw mut rtv, std::ptr::null_mut());
     let rtv = OwnedRef(rtv);
-    let source = roof_trace::resource(rtv.0);
-    let desc = roof_trace::describe_texture(source.0)?;
+    let source = crate::probes::roof_trace::resource(rtv.0);
+    let desc = crate::probes::roof_trace::describe_texture(source.0)?;
     if (desc.width, desc.height, desc.format, desc.sample_count, desc.array_size) != (WIDTH, HEIGHT, 9, 1, 1) {
         return None;
     }
@@ -161,7 +164,7 @@ pub(super) unsafe fn before(ctx: *mut c_void, count: u32, start: u32, base: i32)
     Some(Draw { source, present })
 }
 
-pub(super) unsafe fn after(ctx: *mut c_void, draw: Draw) {
+pub(crate) unsafe fn after(ctx: *mut c_void, draw: Draw) {
     let mut slot = STORAGE.lock().unwrap();
     if let Some(storage) = slot.as_mut().filter(|state| state.ctx.0 == ctx) {
         copy(ctx, storage, draw.source.0, draw.present, true);
@@ -169,7 +172,7 @@ pub(super) unsafe fn after(ctx: *mut c_void, draw: Draw) {
     }
 }
 
-pub(super) fn slices(ctx: *mut c_void, present: u32) -> [f32; AGES] {
+pub(crate) fn slices(ctx: *mut c_void, present: u32) -> [f32; AGES] {
     if !enabled() {
         return [-1.0; AGES];
     }
@@ -187,7 +190,7 @@ pub(super) fn slices(ctx: *mut c_void, present: u32) -> [f32; AGES] {
     })
 }
 
-pub(super) unsafe fn bind(ctx: *mut c_void) {
+pub(crate) unsafe fn bind(ctx: *mut c_void) {
     let slot = STORAGE.lock().unwrap();
     let srv = slot.as_ref().filter(|storage| storage.ctx.0 == ctx)
         .map_or(std::ptr::null_mut(), |storage| storage.srv.0);

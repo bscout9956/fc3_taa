@@ -1,5 +1,9 @@
 //! Consecutive color/depth history for the opt-in moving-camera resolve.
-use super::*;
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use crate::d3d::{transpose_for_hlsl};
 use crate::camera::{self, PresentMatrices};
 
 static REQUESTED: OnceLock<bool> = OnceLock::new();
@@ -13,17 +17,17 @@ pub(crate) fn requested() -> bool {
             Ok(value) => value == "1",
             Err(_) => std::env::current_exe().ok().is_some_and(|path| {
                 path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("farcry3_d3d11.exe"))
-            }) && !super::fixed_grid::requested()
+            }) && !crate::resolve::fixed_grid::requested()
                 && std::env::var_os("FC3_TAA_STATIC_CAPTURE").is_none()
                 && std::env::var_os("FC3_TAA_RESOLVE_COMPARISON").is_none(),
         })
 }
 
-pub(super) fn active() -> bool {
+pub(crate) fn active() -> bool {
     requested() && !crate::cfg::cyclic()
 }
 
-pub(super) fn enable_static_trial() {
+pub(crate) fn enable_static_trial() {
     STATIC_TRIAL.store(true, Ordering::Relaxed);
 }
 
@@ -79,7 +83,7 @@ struct MgPrev {
 
 static MG_PREV: Mutex<MgPrev> = Mutex::new(MgPrev { lost: 0, stat_broken: false, static_on: false });
 
-pub(super) fn advance(
+pub(crate) fn advance(
     camera: Option<&PresentMatrices>, present: u32, eligible: bool, params: &mut TaaParams,
 ) -> bool {
     // Force-accept diagnostic (§14): bypass the static path's per-pixel phase-repeat
@@ -284,8 +288,8 @@ impl DepthRing {
     }
 }
 
-pub(super) unsafe fn source(
-    dev: *mut c_void, desc: &Tex2DDesc, depth: Option<crate::depthsys::PublishedDepth>,
+pub(crate) unsafe fn source(
+    dev: *mut c_void, desc: &Tex2DDesc, depth: Option<crate::depth::depthsys::PublishedDepth>,
 ) -> Option<OwnedRef> {
     let depth = depth?;
     let size = (desc.width, desc.height);
@@ -338,15 +342,15 @@ pub(super) unsafe fn source(
     Some(texture)
 }
 
-pub(super) fn views() -> [SyncPtr; BASIC_RING_LEN] {
+pub(crate) fn views() -> [SyncPtr; BASIC_RING_LEN] {
     DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).views
 }
 
-pub(super) fn texture(frame: u32) -> SyncPtr {
+pub(crate) fn texture(frame: u32) -> SyncPtr {
     let ring = DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     ring.textures[frame as usize % BASIC_RING_LEN]
 }
 
-pub(super) unsafe fn release_ring() {
+pub(crate) unsafe fn release_ring() {
     DEPTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }

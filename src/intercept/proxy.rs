@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-use crate::hooks::{install_swapchain_hooks, on_device_created, SC_HOOKED, SWAPCHAIN};
+use crate::intercept::hooks::{install_swapchain_hooks, on_device_created, SC_HOOKED, SWAPCHAIN};
 use crate::{hud, init, Ptr, HRESULT, UINT};
 
 #[link(name = "kernel32")]

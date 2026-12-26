@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use crate::hooks::{
+use crate::intercept::hooks::{
     ensure_device_hooks, ensure_obs_hooks, ensure_release_hook_dsv, ensure_release_hook_tex,
     hook_slot, ORIG_CLEAR_DSV, ORIG_CREATE_DEFERRED,
     ORIG_CREATE_DSV, ORIG_CREATE_SC, ORIG_CREATE_SRV, ORIG_CREATE_TEX2D, ORIG_DRAW, ORIG_DRAW_AUTO,
@@ -19,8 +19,8 @@ use crate::hooks::{
     ORIG_SET_VIEWPORTS, ORIG_UNMAP, ORIG_UPDATE_SUBRES, ORIG_VSCB, SC_VTABLE, SWAPCHAIN,
 };
 use crate::{
-    camera, cap_clear, cap_clear_set, cb_note_bind, cb_seen, cfg, cl, clt, crashlog, gamestate,
-    hud, vq_calls, Ptr, region_readable, res_byte_width, taa, LAST_DSV, HRESULT,
+    camera, cap_clear, cap_clear_set, cb_note_bind, cb_seen, cfg, cl, clt, diag::crashlog, game::gamestate,
+    hud, vq_calls, Ptr, region_readable, res_byte_width, resolve::taa, LAST_DSV, HRESULT,
 };
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -488,33 +488,33 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
     pp_rtvs: *const *mut c_void,
     p_dsv: *mut c_void,
 ) {
-    if taa::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
+    if crate::vectors::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
         let original: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
         original(this, num_views, pp_rtvs, p_dsv);
         return;
     }
     let incoming = if num_views != 0 && !pp_rtvs.is_null() { *pp_rtvs } else { std::ptr::null_mut() };
-    crate::taa::roof_trace::render_event(this, "om", incoming as usize);
-    crate::taa::ui_boundary::before_om(this, incoming, p_dsv);
+    crate::probes::roof_trace::render_event(this, "om", incoming as usize);
+    crate::resolve::ui_boundary::before_om(this, incoming, p_dsv);
     let f: OmSetRtFn = std::mem::transmute(ORIG_OMSET_RT.load(Ordering::Relaxed));
     note_om_event(this);
-    crate::depthsys::note(crate::depthsys::site::OMSET_RT, this);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::OMSET_RT, this);
     // Stage 3 (§7): binding-driven candidate discovery. The DSV bound here
     // resolves to its texture through the registry regardless of how FC3 created
     // it — the hooked `CreateTexture2D` path never sees the game's depth
     // resources (STAGE2_REPORT §5). Observation only; ordering untouched.
     if !p_dsv.is_null() {
-        crate::depthsys::note_bound_dsv(this, p_dsv);
+        crate::depth::depthsys::note_bound_dsv(this, p_dsv);
     }
     // [ddiag] Unknown-DSV census: a non-null DSV the view map does not know is the
     // discovery-hole signal; a null bind is the depth-less-scene signal. Bounded.
     if p_dsv.is_null() {
-        crate::depthsys::note_null_dsv();
-    } else if crate::depthsys::dsv_view_texture(p_dsv).is_null() {
-        crate::depthsys::note_unknown_dsv(p_dsv, crate::depthsys::site::OMSET_RT);
+        crate::depth::depthsys::note_null_dsv();
+    } else if crate::depth::depthsys::dsv_view_texture(p_dsv).is_null() {
+        crate::depth::depthsys::note_unknown_dsv(p_dsv, crate::depth::depthsys::site::OMSET_RT);
     }
     // [ddiag] Bind-sequence ring for the thrash detector (all non-null binds).
-    crate::depthsys::note_bind_ring(p_dsv, crate::depthsys::site::OMSET_RT);
+    crate::depth::depthsys::note_bind_ring(p_dsv, crate::depth::depthsys::site::OMSET_RT);
     let last = LAST_DSV.load(Ordering::Relaxed);
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
@@ -522,17 +522,17 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt(
         this, num_views, pp_rtvs, p_dsv, last);
     // ReShade's unbind trigger: copy the outgoing attachment out while readable.
     if last != p_dsv {
-        crate::taa::snapshot_dsv(this, last);
+        crate::resolve::taa::snapshot_dsv(this, last);
     }
     // Phase-shifted second observation moment (taa::bind_snapshot): the unbind
     // moment read cleared every time in the merged build, so also observe the
     // bound moment of a depth-candidate DSV while a marker is up.
-    crate::taa::bind_snapshot(this, p_dsv);
+    crate::resolve::taa::bind_snapshot(this, p_dsv);
     // Share the bound DSV with the resolve image: this hook runs in `[d3d11.dll]`
     // but the readback/resolve runs in `[dxgi.dll]`. See camera.rs OFF_DSV.
     crate::camera::publish_dsv(p_dsv);
     // ReShade path: track the bound depth-stencil per context.
-    crate::reshade_depth::on_bind(this, p_dsv);
+    crate::depth::reshade_depth::on_bind(this, p_dsv);
     // [dsv2] unconditional (capped) bind log: a verbose gate left "never called"
     // ambiguous with "shared section broken".
     if p_dsv.is_null() {
@@ -575,14 +575,14 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_cap(
         log::info!("omset_rt_cap: chain orig null, dropping call");
         return;
     }
-    if taa::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
+    if crate::vectors::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
         let original: OmSetRtFn = std::mem::transmute(orig);
         original(this, num_views, pp_rtvs, p_dsv);
         return;
     }
     clt!("enter OMSetRenderTargets(cap) this={:p} num={} dsv_in={:p}", this, num_views, p_dsv);
-    crate::depthsys::note(crate::depthsys::site::OMSET_RT_CAP, this);
-    crate::taa::omic_probe(this, p_dsv);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::OMSET_RT_CAP, this);
+    crate::resolve::taa::omic_probe(this, p_dsv);
     let f: OmSetRtFn = std::mem::transmute(orig);
     f(this, num_views, pp_rtvs, p_dsv);
     clt!("exit OMSetRenderTargets(cap)");
@@ -598,21 +598,21 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     pp_uavs: *const *mut c_void,
     p_uav_initial_counts: *const u32,
 ) {
-    crate::depthsys::note(crate::depthsys::site::OMSET_RT_UAV, this);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::OMSET_RT_UAV, this);
     // Stage 3 (§7): binding-driven candidate discovery — same observation role as
     // `thunk_omset_rt`; covering both OM functions keeps a valid DSV binding from
     // bypassing discovery.
     if !p_dsv.is_null() {
-        crate::depthsys::note_bound_dsv(this, p_dsv);
+        crate::depth::depthsys::note_bound_dsv(this, p_dsv);
     }
     // [ddiag] Unknown-DSV census, same role as in `thunk_omset_rt`.
     if p_dsv.is_null() {
-        crate::depthsys::note_null_dsv();
-    } else if crate::depthsys::dsv_view_texture(p_dsv).is_null() {
-        crate::depthsys::note_unknown_dsv(p_dsv, crate::depthsys::site::OMSET_RT_UAV);
+        crate::depth::depthsys::note_null_dsv();
+    } else if crate::depth::depthsys::dsv_view_texture(p_dsv).is_null() {
+        crate::depth::depthsys::note_unknown_dsv(p_dsv, crate::depth::depthsys::site::OMSET_RT_UAV);
     }
     // [ddiag] Bind-sequence ring for the thrash detector (all non-null binds).
-    crate::depthsys::note_bind_ring(p_dsv, crate::depthsys::site::OMSET_RT_UAV);
+    crate::depth::depthsys::note_bind_ring(p_dsv, crate::depth::depthsys::site::OMSET_RT_UAV);
     let f: OmSetRtUavFn = std::mem::transmute(ORIG_OMSET_RTUAV.load(Ordering::Relaxed));
     let last = LAST_DSV.load(Ordering::Relaxed);
     // Crashlog: incoming (newly bound) and outgoing (replaced) DSV pointers.
@@ -622,9 +622,9 @@ pub(crate) unsafe extern "system" fn thunk_omset_rt_uav(
     // resolve reprojects against a dead depth buffer.
     LAST_DSV.store(p_dsv, Ordering::Relaxed);
     crate::camera::publish_dsv(p_dsv);
-    crate::reshade_depth::on_bind(this, p_dsv);
+    crate::depth::reshade_depth::on_bind(this, p_dsv);
     if last != p_dsv {
-        crate::taa::snapshot_dsv(this, last);
+        crate::resolve::taa::snapshot_dsv(this, last);
     }
     if cfg::diag() && p_dsv != last && !p_dsv.is_null() {
         let k = OMSETUAV_LOGGED.fetch_add(1, Ordering::Relaxed);
@@ -643,7 +643,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
     num_viewports: u32,
     p_viewports: *const f32,
 ) {
-    crate::depthsys::note(crate::depthsys::site::SET_VIEWPORTS, this);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::SET_VIEWPORTS, this);
     let f: SetViewportsFn = std::mem::transmute(ORIG_SET_VIEWPORTS.load(Ordering::Relaxed));
     clt!("enter RSSetViewports this={:p} n={num_viewports}", this);
     if !p_viewports.is_null() && num_viewports >= 1 {
@@ -657,7 +657,7 @@ pub(crate) unsafe extern "system" fn thunk_set_viewports(
         }
         // The main viewport feeds the per-depth-stencil stats.
         let vp0: [f32; 6] = unsafe { std::ptr::read(p_viewports.cast::<[f32; 6]>()) };
-        crate::reshade_depth::on_viewport(this, vp0[2] as u32, vp0[3] as u32);
+        crate::depth::reshade_depth::on_viewport(this, vp0[2] as u32, vp0[3] as u32);
         if cfg::diag() && seen_vp((arr, num_viewports)) {
             let mut s = format!("set_viewports n={num_viewports}");
             for i in 0..n {
@@ -680,7 +680,7 @@ pub(crate) unsafe extern "system" fn thunk_update_subresource(
     src_row_pitch: u32,
     src_depth_pitch: u32,
 ) {
-    crate::depthsys::note(crate::depthsys::site::UPDATE_SUBRES, this);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::UPDATE_SUBRES, this);
     let f: UpdateSubresFn = std::mem::transmute(ORIG_UPDATE_SUBRES.load(Ordering::Relaxed));
     clt!("enter UpdateSubresource this={:p} dst={:p} sub={dst_sub_resource} row={src_row_pitch}",
         this, p_dst_resource);
@@ -738,14 +738,14 @@ pub(crate) unsafe extern "system" fn thunk_pscb(
     num_buffers: u32,
     pp_cbs: *const *mut c_void,
 ) {
-    if taa::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
+    if crate::vectors::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
         let original: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
         original(this, start_slot, num_buffers, pp_cbs);
         return;
     }
-    crate::taa::ui_boundary::before_ps_constants(this, start_slot);
-    crate::taa::roof_trace::render_event(this, "ps-cb", start_slot as usize);
-    crate::depthsys::note(crate::depthsys::site::PS_CB, this);
+    crate::resolve::ui_boundary::before_ps_constants(this, start_slot);
+    crate::probes::roof_trace::render_event(this, "ps-cb", start_slot as usize);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::PS_CB, this);
     let f: PscbFn = std::mem::transmute(ORIG_PSCB.load(Ordering::Relaxed));
     clt!("enter PSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
         this,
@@ -784,7 +784,7 @@ pub(crate) unsafe extern "system" fn thunk_vscb(
     num_buffers: u32,
     pp_cbs: *const *mut c_void,
 ) {
-    crate::depthsys::note(crate::depthsys::site::VS_CB, this);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::VS_CB, this);
     let f: PscbFn = std::mem::transmute(ORIG_VSCB.load(Ordering::Relaxed));
     clt!("enter VSSetConstantBuffers this={:p} slot={start_slot} n={num_buffers} cb={:p}",
         this,
@@ -820,8 +820,8 @@ pub(crate) unsafe extern "system" fn thunk_present(
 ) -> HRESULT {
     let f: PresentFn = std::mem::transmute(ORIG_PRESENT.load(Ordering::Relaxed));
     let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-    crate::depthsys::note(crate::depthsys::site::PRESENT, this);
-    crate::depthsys::present_tick();
+    crate::depth::depthsys::note(crate::depth::depthsys::site::PRESENT, this);
+    crate::depth::depthsys::present_tick();
     // Rate-limited heartbeat: the first frames and every 300th. Analysis places
     // events against the present count, so these lines must exist without flooding.
     if n <= 5 || n.is_multiple_of(300) {
@@ -845,7 +845,7 @@ pub(crate) unsafe extern "system" fn thunk_present(
     unsafe { hud::render_frame(this) };
     // The game finished issuing this frame's draw calls. Apply any FXAA setting
     // change here, including changes made while the HUD is hidden.
-    unsafe { crate::gamepatch::sync_fxaa() };
+    unsafe { crate::game::gamepatch::sync_fxaa() };
     let t2 = if perf { crate::now_us() } else { 0 };
     let hr = f(this, sync_interval, flags);
     // [ddiag] A non-zero Present HRESULT would let the game retry-spin (frozen
@@ -885,16 +885,16 @@ pub(crate) unsafe extern "system" fn thunk_create_texture2d(
     // be SRV'd directly; record it in the tracker with the original descriptor.
     if !p_desc.is_null() {
         let orig = *p_desc;
-        if let Some(rewritten) = crate::reshade_depth::rewrite_texture_desc(&orig) {
+        if let Some(rewritten) = crate::depth::reshade_depth::rewrite_texture_desc(&orig) {
             let hr = f(this, &raw const rewritten, p_initial_data, pp_texture);
             if hr == 0 && !pp_texture.is_null() {
                 let tex = *pp_texture;
-                crate::reshade_depth::note_texture(tex, &orig);
+                crate::depth::reshade_depth::note_texture(tex, &orig);
                 // Stage 3 auxiliary discovery path: single-sample depth-stencils
                 // flow through this branch (the reshade rewrite intercepts them
                 // before the BIND_DEPTH_STENCIL branch below), so register here too.
                 if orig.bind_flags & taa::BIND_DEPTH_STENCIL != 0 {
-                    crate::depthsys::register_from_create(this, tex, &orig);
+                    crate::depth::depthsys::register_from_create(this, tex, &orig);
                 }
                 // Stage 3 (§4.2): the Release hook is installed unconditionally —
                 // soft-state recording; the crashlog line stays gated inside.
@@ -1134,19 +1134,19 @@ pub(crate) unsafe extern "system" fn thunk_clear_dsv(
     depth: f32,
     stencil: u32,
 ) {
-    if taa::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
+    if crate::vectors::viewmodel_vectors::DRAWING.load(Ordering::Relaxed) {
         let original: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
             std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
         original(this, dsv, clear_flags, depth, stencil);
         return;
     }
-    crate::depthsys::note(crate::depthsys::site::CLEAR_DSV, this);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::CLEAR_DSV, this);
     taa::note_clear_dsv(this, dsv);
     clt!("enter ClearDepthStencilView this={:p} dsv={:p} flags={clear_flags} depth={depth} stencil={stencil}",
         this, dsv);
     // ReShade path: DepthCopyBeforeClears — queue the backup copy before the
     // native clear executes, so the backup holds the written depth.
-    crate::reshade_depth::on_clear(this, dsv, clear_flags, depth);
+    crate::depth::reshade_depth::on_clear(this, dsv, clear_flags, depth);
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, f32, u32) =
         std::mem::transmute(ORIG_CLEAR_DSV.load(Ordering::Relaxed));
     f(this, dsv, clear_flags, depth, stencil);
@@ -1171,9 +1171,9 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     let desc_arg: *const c_void = if !p_desc.is_null() {
         std::ptr::copy_nonoverlapping(p_desc.cast::<u32>(), fixed_desc.as_mut_ptr(), 8);
         let fmt = fixed_desc[0];
-        let typed = crate::reshade_depth::dsv_view_format(
+        let typed = crate::depth::reshade_depth::dsv_view_format(
             fmt,
-            crate::reshade_depth::resource_typeless_format(p_resource),
+            crate::depth::reshade_depth::resource_typeless_format(p_resource),
         );
         if typed != fmt {
             fixed_desc[0] = typed;
@@ -1186,7 +1186,7 @@ pub(crate) unsafe extern "system" fn thunk_create_dsv(
     let hr = f(this, p_resource, desc_arg, pp_dsv);
     if hr == 0 && !pp_dsv.is_null() {
         note_dsv_tex(*pp_dsv, p_resource);
-        crate::reshade_depth::note_dsv(*pp_dsv, p_resource);
+        crate::depth::reshade_depth::note_dsv(*pp_dsv, p_resource);
         // Stage 3 (§4.2): observe destruction unconditionally — soft-state recording.
         unsafe { ensure_release_hook_dsv(*pp_dsv) };
     }
@@ -1226,7 +1226,7 @@ unsafe fn tex_identity(p: *mut c_void) -> String {
 /// decrement, never a retirement signal), then the crashlog identity line, then
 /// the native Release.
 pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) -> u32 {
-    crate::depthsys::note_candidate_release(this as usize);
+    crate::depth::depthsys::note_candidate_release(this as usize);
     if crashlog::enabled() {
         crashlog::line(format!("release tex={:p} {}", this, tex_identity(this)));
     }
@@ -1237,7 +1237,7 @@ pub(crate) unsafe extern "system" fn thunk_release_tex(this: *mut c_void) -> u32
 /// Stage 3 (§4.2): soft-state note for the engine's DSV reference decrement;
 /// the crashlog line stays gated inside.
 pub(crate) unsafe extern "system" fn thunk_release_dsv(this: *mut c_void) -> u32 {
-    crate::depthsys::note_view_release(this);
+    crate::depth::depthsys::note_view_release(this);
     if crashlog::enabled() {
         crashlog::line(format!("release dsv={this:p}"));
     }
@@ -1278,7 +1278,7 @@ pub(crate) unsafe extern "system" fn thunk_psr(
     clt!("enter PSSetShaderResources this={:p} slot={start_slot} n={num_views}", this);
     if !pp_views.is_null() {
         for i in 0..num_views.min(32) {
-            crate::taa::psr_snapshot(this, *pp_views.add(i as usize));
+            crate::resolve::taa::psr_snapshot(this, *pp_views.add(i as usize));
         }
     }
     f(this, start_slot, num_views, pp_views);
@@ -1292,7 +1292,7 @@ pub(crate) unsafe extern "system" fn thunk_get_imm_ctx(this: *mut c_void, pp_ctx
     f(this, pp_ctx);
     clt!("exit GetImmediateContext ctx={:p}",
         if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx });
-    crate::depthsys::note(crate::depthsys::site::GET_IMM_CTX, this);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::GET_IMM_CTX, this);
     if !pp_ctx.is_null() {
         let ctx = *pp_ctx;
         // V1 census: the device→context mapping the engine itself asks for.
@@ -1321,9 +1321,9 @@ pub(crate) unsafe extern "system" fn thunk_create_deferred(
     let hr = f(this, flags, pp_ctx);
     clt!("exit CreateDeferredContext hr={hr:#x}");
     // V2 census (E6): does the engine create deferred contexts at all?
-    crate::depthsys::note(crate::depthsys::site::CREATE_DEFERRED, this);
+    crate::depth::depthsys::note(crate::depth::depthsys::site::CREATE_DEFERRED, this);
     let deferred_ctx = if pp_ctx.is_null() { std::ptr::null_mut() } else { *pp_ctx };
-    let n = crate::depthsys::note_deferred(this);
+    let n = crate::depth::depthsys::note_deferred(this);
     log::info!(
         "[census] create_deferred dev={this:p} hr={hr:#x} ctx={deferred_ctx:p} device_count={n}"
     );
@@ -1358,18 +1358,18 @@ static DRAW_PER_CTX: OnceLock<Mutex<std::collections::HashMap<usize, (u64, u64)>
 // cap eviction. These forwarders keep the existing call sites unchanged.
 
 pub(crate) fn note_dsv_tex(view: *mut c_void, tex: *mut c_void) {
-    unsafe { crate::depthsys::note_dsv_view(view, tex) };
+    unsafe { crate::depth::depthsys::note_dsv_view(view, tex) };
 }
 
 pub(crate) fn note_srv_tex(srv: *mut c_void, tex: *mut c_void) {
-    unsafe { crate::depthsys::note_srv_view(srv, tex) };
+    unsafe { crate::depth::depthsys::note_srv_view(srv, tex) };
 }
 pub(crate) fn srv_texture(srv: *mut c_void) -> *mut c_void {
-    crate::depthsys::srv_view_texture(srv)
+    crate::depth::depthsys::srv_view_texture(srv)
 }
 
 pub(crate) fn dsv_texture(view: *mut c_void) -> *mut c_void {
-    crate::depthsys::dsv_view_texture(view)
+    crate::depth::depthsys::dsv_view_texture(view)
 }
 
 // Per-context OMSetRenderTargets event counts: which contexts issue output-merger
@@ -1412,8 +1412,8 @@ static DRAWS_WITH_DSV: AtomicU64 = AtomicU64::new(0);
 static DRAW_CTXS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
 
 unsafe fn note_draw(this: *mut c_void, dsv: *mut c_void, n: u64) {
-    crate::taa::ui_boundary::before_draw(this, n);
-    crate::taa::roof_trace::render_event(this, "draw", n as usize);
+    crate::resolve::ui_boundary::before_draw(this, n);
+    crate::probes::roof_trace::render_event(this, "draw", n as usize);
     DRAWS_SEEN.fetch_add(1, Ordering::Relaxed);
     let mut seen = DRAW_CTXS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
     let k = this as usize;
@@ -1464,7 +1464,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed(
     let f: DrawIndexedFn = std::mem::transmute(ORIG_DRAW_INDEXED.load(Ordering::Relaxed));
     clt!("enter DrawIndexed this={:p} index_count={index_count} start={start} base={base}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(index_count));
-    crate::reshade_depth::on_draw(this, u64::from(index_count), 1, false);
+    crate::depth::reshade_depth::on_draw(this, u64::from(index_count), 1, false);
     f(this, index_count, start, base);
     clt!("exit DrawIndexed");
 }
@@ -1473,7 +1473,7 @@ pub(crate) unsafe extern "system" fn thunk_draw(this: *mut c_void, count: u32, s
     let f: DrawFn = std::mem::transmute(ORIG_DRAW.load(Ordering::Relaxed));
     clt!("enter Draw this={:p} count={count} start={start}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count));
-    crate::reshade_depth::on_draw(this, u64::from(count), 1, false);
+    crate::depth::reshade_depth::on_draw(this, u64::from(count), 1, false);
     f(this, count, start);
     clt!("exit Draw");
 }
@@ -1490,7 +1490,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_indexed_instanced(
         std::mem::transmute(ORIG_DRAW_INDEXED_INSTANCED.load(Ordering::Relaxed));
     clt!("enter DrawIndexedInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count_per_instance) * u64::from(instance_count));
-    crate::reshade_depth::on_draw(this, u64::from(count_per_instance), u64::from(instance_count), false);
+    crate::depth::reshade_depth::on_draw(this, u64::from(count_per_instance), u64::from(instance_count), false);
     f(this, count_per_instance, instance_count, start_index, base_vertex, start_instance);
     clt!("exit DrawIndexedInstanced");
 }
@@ -1505,7 +1505,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_instanced(
     let f: DrawInstancedFn = std::mem::transmute(ORIG_DRAW_INSTANCED.load(Ordering::Relaxed));
     clt!("enter DrawInstanced this={:p} cpi={count_per_instance} inst={instance_count}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), u64::from(count_per_instance) * u64::from(instance_count));
-    crate::reshade_depth::on_draw(this, u64::from(count_per_instance), u64::from(instance_count), false);
+    crate::depth::reshade_depth::on_draw(this, u64::from(count_per_instance), u64::from(instance_count), false);
     f(this, count_per_instance, instance_count, start_vertex, start_instance);
     clt!("exit DrawInstanced");
 }
@@ -1518,7 +1518,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_auto(this: *mut c_void) {
         std::mem::transmute(ORIG_DRAW_AUTO.load(Ordering::Relaxed));
     clt!("enter DrawAuto this={:p}", this);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
-    crate::reshade_depth::on_draw(this, 0, 1, false);
+    crate::depth::reshade_depth::on_draw(this, 0, 1, false);
     f(this);
     clt!("exit DrawAuto");
 }
@@ -1532,7 +1532,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_ii_ind(
         std::mem::transmute(ORIG_DRAW_II_IND.load(Ordering::Relaxed));
     clt!("enter DrawIndexedInstancedIndirect this={:p} ib={:p} args={:p}", this, p_index_buffer, p_args);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
-    crate::reshade_depth::on_draw(this, 0, 0, true);
+    crate::depth::reshade_depth::on_draw(this, 0, 0, true);
     f(this, p_index_buffer, p_args);
     clt!("exit DrawIndexedInstancedIndirect");
 }
@@ -1542,7 +1542,7 @@ pub(crate) unsafe extern "system" fn thunk_draw_i_ind(this: *mut c_void, p_args:
         std::mem::transmute(ORIG_DRAW_I_IND.load(Ordering::Relaxed));
     clt!("enter DrawInstancedIndirect this={:p} args={:p} offset={offset}", this, p_args);
     note_draw(this, LAST_DSV.load(Ordering::Relaxed), 0);
-    crate::reshade_depth::on_draw(this, 0, 0, true);
+    crate::depth::reshade_depth::on_draw(this, 0, 0, true);
     f(this, p_args, offset);
     clt!("exit DrawInstancedIndirect");
 }
@@ -1570,8 +1570,8 @@ pub(crate) unsafe extern "system" fn thunk_execute_command_list(
         std::mem::transmute(ORIG_EXECUTE_COMMAND_LIST.load(Ordering::Relaxed));
     clt!("enter ExecuteCommandList this={:p} list={:p}", this, p_command_list);
     // ReShade path: a recorded command list executed on a context inherits its state.
-    crate::reshade_depth::on_execute_command_list(this, p_command_list);
-    crate::taa::roof_trace::render_event(this, "command-list", p_command_list as usize);
+    crate::depth::reshade_depth::on_execute_command_list(this, p_command_list);
+    crate::probes::roof_trace::render_event(this, "command-list", p_command_list as usize);
     f(this, p_command_list);
     clt!("exit ExecuteCommandList");
 }

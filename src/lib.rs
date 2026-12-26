@@ -20,21 +20,21 @@ use std::sync::{Mutex, Once, OnceLock};
 
 // taa/camera/cfg/gamestate are pub so the tests/ integration tests can reach
 // their pure logic. hud is pub(crate) because the key-poll thread drives it.
-pub mod taa;
 pub mod camera;
 pub mod cfg;
-pub(crate) mod crashlog;
-pub(crate) mod depthsys;
-pub(crate) mod hud;
-mod gamepatch;
-pub mod gamestate;
-mod crashdump;
-pub(crate) mod logger;
-pub(crate) mod proxy;
-pub(crate) mod dxgi_patch;
-pub(crate) mod hooks;
-pub(crate) mod reshade_depth;
-pub(crate) mod thunks;
+pub mod hud;
+
+// Grouped subsystems (see each group's mod.rs).
+pub mod resolve;
+pub mod game;
+pub(crate) mod depth;
+pub(crate) mod intercept;
+pub(crate) mod vectors;
+pub(crate) mod probes;
+pub(crate) mod diag;
+
+// Shared Win32/D3D11 interop primitives (types + function-pointer shapes).
+pub(crate) mod d3d;
 
 // Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
 #[allow(clippy::upper_case_acronyms)]
@@ -198,12 +198,12 @@ pub(crate) unsafe fn describe_unreadable(ptr: usize, len: usize) -> String {
 
 #[must_use]
 pub fn log_lines() -> u32 {
-    logger::log_lines()
+    crate::diag::logger::log_lines()
 }
 
 #[must_use]
 pub fn log_exhausted() -> bool {
-    logger::log_exhausted()
+    crate::diag::logger::log_exhausted()
 }
 
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x4;
@@ -264,12 +264,12 @@ fn our_module_dir() -> PathBuf {
 pub(crate) fn init(first_call: &str) {
     INIT.call_once(|| {
         // The logger must be registered before anything can log (logger.rs).
-        logger::init();
+        crate::diag::logger::init();
         // WER-independent full dumps on the first hardware-class exception,
         // gated on FC3_TAA_DUMP=1 (crashdump.rs).
         if crate::cfg::dump() {
-            let dump_dir = std::path::Path::new(logger::LOG_PATH).with_file_name("crashdumps");
-            crashdump::install(dump_dir);
+            let dump_dir = std::path::Path::new(crate::diag::logger::LOG_PATH).with_file_name("crashdumps");
+            crate::diag::crashdump::install(dump_dir);
         }
         // Panic evidence: GUI processes have no stderr, so route panics through
         // the logger (file:line in proxy.log) and the crash trace when armed.
@@ -285,8 +285,8 @@ pub(crate) fn init(first_call: &str) {
                 |l| format!("{}:{}", l.file(), l.line()),
             );
             log::error!("panic: {payload} at {at}");
-            if crate::crashlog::enabled() && crate::logger::level_enabled(log::Level::Info) {
-                crate::crashlog::line(format!("panic: {payload} at {at}"));
+            if crate::diag::crashlog::enabled() && crate::diag::logger::level_enabled(log::Level::Info) {
+                crate::diag::crashlog::line(format!("panic: {payload} at {at}"));
             }
         }));
         let dir = our_module_dir();
@@ -297,7 +297,7 @@ pub(crate) fn init(first_call: &str) {
         // Detour the real dxgi.dll's CreateDXGIFactory* exports before the
         // first forward to the real d3d11.dll, so the factory hook installs
         // for every caller in the process (dxgi_patch).
-        unsafe { dxgi_patch::patch_dxgi_exports() };
+        unsafe { crate::intercept::dxgi_patch::patch_dxgi_exports() };
         // Settings come from the shared cfg section, which seeds itself from the
         // FC3_TAA_* environment on first touch. Budget atomics are
         // remaining-count counters; they re-arm when the HUD bumps the budget
@@ -306,8 +306,8 @@ pub(crate) fn init(first_call: &str) {
         // Default overrides before the first game frame; later HUD/shared-config
         // changes are synchronized in Present.
         unsafe {
-            gamepatch::sync_fxaa();
-            gamepatch::apply_post_fx_defaults();
+            crate::game::gamepatch::sync_fxaa();
+            crate::game::gamepatch::apply_post_fx_defaults();
         }
         // F10 (HUD) and F9 (resolve pause) key polling live in hud.rs.
         hud::spawn_key_thread();
@@ -502,25 +502,14 @@ pub fn res_bound_frame(res: usize) -> Option<u32> {
 // ---------------------------------------------------------------------------
 
 // um/d3d11.h:15169 DEFINE_GUID(IID_ID3D11Buffer, ...)
-const IID_ID3D11_BUFFER: taa::Guid = taa::Guid {
+const IID_ID3D11_BUFFER: crate::resolve::taa::Guid = crate::resolve::taa::Guid {
     data1: 0x4857_0b85,
     data2: 0xd1ee,
     data3: 0x4fcd,
     data4: [0xa2, 0x50, 0xeb, 0x35, 0x07, 0x22, 0xb0, 0x37],
 };
 
-// um/d3d11.h:2398-2406 D3D11_BUFFER_DESC — ByteWidth first, 24 bytes on x86.
-#[repr(C)]
-#[derive(Default)]
-struct BufferDesc {
-    byte_width: u32,
-    usage: u32,
-    bind_flags: u32,
-    cpu_access_flags: u32,
-    misc_flags: u32,
-    structure_byte_stride: u32,
-}
-type BufGetDescFn = unsafe extern "system" fn(*mut c_void, *mut BufferDesc);
+type BufGetDescFn = unsafe extern "system" fn(*mut c_void, *mut d3d::BufferDesc);
 
 // um/d3d11.h:2464-2540 ID3D11BufferVtbl, counted from QueryInterface:
 // QI=0 … GetDesc=10.
@@ -558,14 +547,14 @@ pub(crate) unsafe fn res_byte_width(res: *mut c_void) -> Option<u32> {
     if let Some(w) = RES_SIZE.get().and_then(|m| m.lock().ok()).and_then(|m| m.get(&key).copied()) {
         return if w == 0 { None } else { Some(w) };
     }
-    let buf = taa::qi(res, &IID_ID3D11_BUFFER);
-    let mut d = BufferDesc::default();
+    let buf = crate::resolve::taa::qi(res, &IID_ID3D11_BUFFER);
+    let mut d = d3d::BufferDesc::default();
     let width = if buf.is_null() {
         0
     } else {
-        let f: BufGetDescFn = std::mem::transmute(*taa::vt(buf).add(OBJ_BUF_GET_DESC));
+        let f: BufGetDescFn = std::mem::transmute(*crate::resolve::taa::vt(buf).add(OBJ_BUF_GET_DESC));
         f(buf, &raw mut d);
-        taa::release(buf);
+        crate::resolve::taa::release(buf);
         d.byte_width
     };
     RES_SIZE

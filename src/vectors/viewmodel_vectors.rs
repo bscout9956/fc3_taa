@@ -1,7 +1,12 @@
 //! Geometry replay for traced viewmodels and opt-in world objects.
 
-use super::*;
-use super::object_vector_rules::{self, PoseLayout};
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use crate::HRESULT;
+use crate::d3d::{BufferDesc, Viewport, CreateBufferFn, CreateShaderFn, GetOmBlendFn, GetOmDsFn, GetShaderFn, GetTopologyFn, GetVbFn, GetViewportsFn, OmBlendFn, OmDsFn, PsCbFn, PsSrvSetFn, SetShaderFn, VsCbFn};
+use crate::vectors::object_vector_rules::PoseLayout;
 use std::collections::{HashMap, HashSet};
 
 const WIDTH: u32 = 2560;
@@ -22,7 +27,7 @@ const VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/viewmodel_ve
 const RIGID_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/viewmodel_vectors_vs_nodepth.cso"));
 const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/viewmodel_vectors_ps_depth.cso"));
 const DESC: Tex2DDesc = Tex2DDesc {
-    width: WIDTH, height: HEIGHT, mip_levels: 1, array_size: 1, format: depth_probe::FORMAT,
+    width: WIDTH, height: HEIGHT, mip_levels: 1, array_size: 1, format: crate::probes::depth_probe::FORMAT,
     sample_count: 1, sample_quality: 0, usage: 0, bind_flags: BIND_RENDER_TARGET,
     cpu_access_flags: 0, misc_flags: 0,
 };
@@ -33,12 +38,12 @@ pub(crate) static DRAWING: AtomicBool = AtomicBool::new(false);
 
 type IndexedDraw = unsafe extern "system" fn(*mut c_void, u32, u32, i32);
 
-pub(super) fn enabled() -> bool {
-    object_vector_rules::selected().is_some() || object_vector_rules::automatic_npc()
+pub(crate) fn enabled() -> bool {
+    crate::vectors::object_vector_rules::selected().is_some() || crate::vectors::object_vector_rules::automatic_npc()
         || *ENABLED.get_or_init(|| std::env::var("FC3_TAA_VIEWMODEL_PROBE").as_deref() == Ok("1"))
 }
 
-pub(super) fn record_shader(shader: usize, bytecode: &[u8]) {
+pub(crate) fn record_shader(shader: usize, bytecode: &[u8]) {
     if !enabled() {
         return;
     }
@@ -47,9 +52,9 @@ pub(super) fn record_shader(shader: usize, bytecode: &[u8]) {
     });
     let mut shaders = MATCHED_SHADERS.lock().unwrap();
     shaders.retain(|(ptr, _)| *ptr != shader);
-    let eligible = match object_vector_rules::selected() {
+    let eligible = match crate::vectors::object_vector_rules::selected() {
         Some(rules) => rules.iter().any(|rule| rule.shader == hash),
-        None if object_vector_rules::automatic_npc() => object_vector_rules::npc_vertex_shader(hash),
+        None if crate::vectors::object_vector_rules::automatic_npc() => crate::vectors::object_vector_rules::npc_vertex_shader(hash),
         None => matches!(hash, GUN_VS | ARM_VS | RIFLE_VS),
     };
     if eligible {
@@ -155,10 +160,10 @@ impl WorldFrame {
 // context thread. The mutex guards the handoff between draw and Present callbacks.
 unsafe impl Send for ReplayState {}
 
-pub(super) unsafe fn make_texture(dev: *mut c_void, desc: &Tex2DDesc) -> Option<OwnedRef> {
+pub(crate) unsafe fn make_texture(dev: *mut c_void, desc: &Tex2DDesc) -> Option<OwnedRef> {
     let entry = *vt(dev).add(DEV_CREATE_TEXTURE2D);
-    let original = if entry == crate::thunks::thunk_create_texture2d as *mut c_void {
-        crate::hooks::ORIG_CREATE_TEX2D.load(Ordering::Relaxed)
+    let original = if entry == crate::intercept::thunks::thunk_create_texture2d as *mut c_void {
+        crate::intercept::hooks::ORIG_CREATE_TEX2D.load(Ordering::Relaxed)
     } else {
         entry
     };
@@ -168,11 +173,11 @@ pub(super) unsafe fn make_texture(dev: *mut c_void, desc: &Tex2DDesc) -> Option<
     (hr >= 0 && !out.is_null()).then(|| OwnedRef(out))
 }
 
-pub(super) unsafe fn make_view(dev: *mut c_void, slot: usize, texture: *mut c_void) -> Option<OwnedRef> {
+pub(crate) unsafe fn make_view(dev: *mut c_void, slot: usize, texture: *mut c_void) -> Option<OwnedRef> {
     type CreateView = unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT;
     let entry = *vt(dev).add(slot);
-    let original = if entry == crate::thunks::thunk_create_dsv as *mut c_void {
-        crate::hooks::ORIG_CREATE_DSV.load(Ordering::Relaxed)
+    let original = if entry == crate::intercept::thunks::thunk_create_dsv as *mut c_void {
+        crate::intercept::hooks::ORIG_CREATE_DSV.load(Ordering::Relaxed)
     } else {
         entry
     };
@@ -182,7 +187,7 @@ pub(super) unsafe fn make_view(dev: *mut c_void, slot: usize, texture: *mut c_vo
     (hr >= 0 && !out.is_null()).then(|| OwnedRef(out))
 }
 
-pub(super) unsafe fn make_shader(dev: *mut c_void, slot: usize, code: &[u8]) -> Option<OwnedRef> {
+pub(crate) unsafe fn make_shader(dev: *mut c_void, slot: usize, code: &[u8]) -> Option<OwnedRef> {
     let func: CreateShaderFn = std::mem::transmute(*vt(dev).add(slot));
     let mut out = std::ptr::null_mut();
     let hr = func(dev, code.as_ptr(), code.len(), std::ptr::null(), &raw mut out);
@@ -198,7 +203,7 @@ unsafe fn make_cb(dev: *mut c_void, byte_width: u32) -> Option<OwnedRef> {
 }
 
 unsafe fn make_state(dev: *mut c_void, ctx: *mut c_void) -> Option<ReplayState> {
-    let live = object_vector_rules::live();
+    let live = crate::vectors::object_vector_rules::live();
     let count = if live { 4 } else { 1 };
     let mut targets = Vec::with_capacity(count);
     let desc = Tex2DDesc { bind_flags: DESC.bind_flags | if live { BIND_SHADER_RESOURCE } else { 0 }, ..DESC };
@@ -225,7 +230,7 @@ unsafe fn make_state(dev: *mut c_void, ctx: *mut c_void) -> Option<ReplayState> 
     })
 }
 
-pub(super) unsafe fn advance(swapchain: *mut c_void, present: u32) {
+pub(crate) unsafe fn advance(swapchain: *mut c_void, present: u32) {
     if !enabled() {
         return;
     }
@@ -233,7 +238,7 @@ pub(super) unsafe fn advance(swapchain: *mut c_void, present: u32) {
     if ctx.is_null() || dev.is_null() {
         return;
     }
-    roof_trace::install_indexed_draw(ctx);
+    crate::probes::roof_trace::install_indexed_draw(ctx);
     let mut slot = STATE.lock().unwrap();
     if slot.as_ref().is_none_or(|state| state.ctx.0 != ctx) {
         *slot = make_state(dev, ctx);
@@ -289,16 +294,16 @@ unsafe fn get_shader(ctx: *mut c_void, slot: usize) -> OwnedRef {
 }
 
 unsafe fn is_gbuffer(rtv: *mut c_void, format: u32) -> bool {
-    let resource = roof_trace::resource(rtv);
-    roof_trace::describe_texture(resource.0).is_some_and(|desc| {
+    let resource = crate::probes::roof_trace::resource(rtv);
+    crate::probes::roof_trace::describe_texture(resource.0).is_some_and(|desc| {
         (desc.width, desc.height, desc.format, desc.sample_count) == (WIDTH, HEIGHT, format, 1)
     })
 }
 
 /// Invoked at the real DrawIndexed entry. The caller issues the game draw separately.
-pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start: u32, base: i32) {
-    let rules = object_vector_rules::selected();
-    let automatic = object_vector_rules::automatic_npc();
+pub(crate) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start: u32, base: i32) {
+    let rules = crate::vectors::object_vector_rules::selected();
+    let automatic = crate::vectors::object_vector_rules::automatic_npc();
     if !enabled() || rules.map_or(count < if automatic { 3 } else { 24 }, |rules| !rules.iter().any(|rule| {
         (rule.count, rule.start, rule.base) == (count, start, base)
     })) {
@@ -306,7 +311,7 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     }
     let mut guard = STATE.lock().unwrap();
     let Some(state) = guard.as_mut().filter(|s| s.ctx.0 == ctx) else { return };
-    if state.world_frame.ambiguous || (object_vector_rules::live() && ui_boundary::pending_present(ctx) != Some(state.frame)) {
+    if state.world_frame.ambiguous || (crate::vectors::object_vector_rules::live() && crate::resolve::ui_boundary::pending_present(ctx) != Some(state.frame)) {
         return;
     }
     let target_index = state.frame as usize % state.targets.len();
@@ -339,8 +344,8 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
         return;
     }
     let material = if automatic {
-        let ps = ui_boundary::pixel_shader(ctx);
-        if !object_vector_rules::npc_material(hash, ps) {
+        let ps = crate::resolve::ui_boundary::pixel_shader(ctx);
+        if !crate::vectors::object_vector_rules::npc_material(hash, ps) {
             return;
         }
         let get_topology: GetTopologyFn = std::mem::transmute(*vtable.add(CTX_IA_GET_TOPOLOGY));
@@ -435,7 +440,7 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
             id = id % MAX_MESH_ID + 1;
         }
         state.next_mesh_id = id % MAX_MESH_ID + 1;
-        let label = if object_vector_rules::fan_profile() { "fan" } else if world_draw { "object vectors" } else { "viewmodel" };
+        let label = if crate::vectors::object_vector_rules::fan_profile() { "fan" } else if world_draw { "object vectors" } else { "viewmodel" };
         log::info!("[{label}] id={id} shader={hash:016x} indices={count} start={start} base={base} present={}", state.frame);
         id
     };
@@ -445,7 +450,7 @@ pub(super) unsafe fn draw(ctx: *mut c_void, draw: IndexedDraw, count: u32, start
     let source = previous.map_or(&pose, |mesh| &mesh.pose);
     let mesh_id = id as f32 * if matched { 1.0 } else { -1.0 };
     let flags = if automatic {
-        2 + u32::from(!object_vector_rules::npc_uses_object_offset(hash))
+        2 + u32::from(!crate::vectors::object_vector_rules::npc_uses_object_offset(hash))
     } else { 0 };
     let info = [1.0 / WIDTH as f32, 1.0 / HEIGHT as f32, mesh_id, flags as f32];
     let replay_vs = if rigid { state.rigid_vs.0 } else { state.vs.0 };
@@ -521,16 +526,16 @@ unsafe fn replay(
     DRAWING.store(false, Ordering::Relaxed);
 }
 
-pub(super) unsafe fn save(ctx: *mut c_void, directory: &std::path::Path, stem: &str) -> Result<String, String> {
+pub(crate) unsafe fn save(ctx: *mut c_void, directory: &std::path::Path, stem: &str) -> Result<String, String> {
     let slot = STATE.lock().unwrap();
     let state = slot.as_ref().filter(|s| s.ctx.0 == ctx).ok_or("viewmodel replay unavailable")?;
-    let fan = object_vector_rules::fan_profile();
+    let fan = crate::vectors::object_vector_rules::fan_profile();
     let label = if fan { "fan" } else { "viewmodel" };
     let file = directory.join(format!("{stem}-{label}.f32"));
     let unique = !state.world_frame.ambiguous;
     if unique && state.draw_count > 0 {
         let target = &state.targets[state.frame as usize % state.targets.len()];
-        let data = static_capture::readback(state.dev.0, ctx, target.texture.0, &DESC)?;
+        let data = crate::probes::static_capture::readback(state.dev.0, ctx, target.texture.0, &DESC)?;
         std::fs::write(file, data).map_err(|err| err.to_string())?;
     }
     if fan {
@@ -541,7 +546,7 @@ pub(super) unsafe fn save(ctx: *mut c_void, directory: &std::path::Path, stem: &
     }
 }
 
-pub(super) unsafe fn bind_world(ctx: *mut c_void, present: u32) -> bool {
+pub(crate) unsafe fn bind_world(ctx: *mut c_void, present: u32) -> bool {
     let slot = STATE.lock().unwrap();
     let Some(state) = slot.as_ref().filter(|s| s.ctx.0 == ctx && s.targets.len() == 4 && !s.world_frame.ambiguous) else { return false };
     let srvs: [_; 4] = std::array::from_fn(|age| {
@@ -583,7 +588,7 @@ mod tests {
         let mut frame = WorldFrame::default();
         let first = shared_mesh(0);
         let second = MeshKey { vertices: 9, ..first };
-        let rule = object_vector_rules::MAX_RULES - 1;
+        let rule = crate::vectors::object_vector_rules::MAX_RULES - 1;
         assert!(frame.admit(first, rule, true));
         assert!(!frame.admit(second, rule, true));
     }

@@ -1,16 +1,18 @@
 //! Diagnostic draw using the shipping classifier and the bindings of the preceding resolve.
 
-use super::*;
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use crate::d3d::{CreateShaderFn, PsSrvFn, SetShaderFn};
 
-pub(super) const FORMAT: u32 = 2; // DXGI_FORMAT_R32G32B32A32_FLOAT
+pub(crate) const FORMAT: u32 = 2; // DXGI_FORMAT_R32G32B32A32_FLOAT
 const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_probe_ps_depth.cso"));
 const SIGHT_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_sight_ps_depth.cso"));
 
-pub(super) struct Frame {
-    pub(super) texture: SyncPtr,
-    pub(super) desc: Tex2DDesc,
-    pub(super) bound_srv: usize,
-    pub(super) sight: Option<Box<Frame>>,
+pub(crate) struct Frame {
+    pub(crate) texture: SyncPtr,
+    pub(crate) desc: Tex2DDesc,
+    pub(crate) bound_srv: usize,
+    pub(crate) sight: Option<Box<Frame>>,
 }
 
 impl Drop for Frame {
@@ -21,12 +23,12 @@ impl Drop for Frame {
 
 /// Run while the resolve's VS, sampler, SRVs and constant buffer are still bound.
 /// The caller restores game state and reads the diagnostic texture afterward.
-pub(super) unsafe fn draw(
+pub(crate) unsafe fn draw(
     dev: *mut c_void,
     ctx: *mut c_void,
     desc: &Tex2DDesc,
     use_depth: bool,
-    published: Option<crate::depthsys::PublishedDepth>,
+    published: Option<crate::depth::depthsys::PublishedDepth>,
     params: &TaaParams,
 ) -> Result<Frame, String> {
     if !use_depth || params.resolve[3] <= 0.5 || params.resolve[2] != 0.0
@@ -44,8 +46,8 @@ pub(super) unsafe fn draw(
     }
 
     let mut frame = draw_capture(dev, ctx, desc, PS, srv as usize)?;
-    if sight_probe::enabled() && params.cyclic[2] > 0.5 {
-        sight_probe::bind(ctx);
+    if crate::probes::sight_probe::enabled() && params.cyclic[2] > 0.5 {
+        crate::probes::sight_probe::bind(ctx);
         frame.sight = Some(Box::new(draw_capture(dev, ctx, desc, SIGHT_PS, srv as usize)?));
     }
     Ok(frame)

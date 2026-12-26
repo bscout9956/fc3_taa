@@ -1,5 +1,10 @@
 //! Identification and tracing of game draws on the swap-chain target.
-use super::*;
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use crate::HRESULT;
+use crate::d3d::{CreateShaderFn, GetShaderFn};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,17 +69,17 @@ fn hud_fallback_bind(
     slot <= 1 && shader == HUD_ENTRY_PS && depth_bound && target_is_back
 }
 
-pub(super) fn skip_primary_once(after_pairs: u32) {
+pub(crate) fn skip_primary_once(after_pairs: u32) {
     SKIP_PRIMARY_AFTER.store(after_pairs, Ordering::Relaxed);
 }
 
 pub(crate) fn jitter_safe() -> bool {
-    !motion_grid::active() || crate::cfg::showdepth() != 0.0
+    !crate::resolve::motion_grid::active() || crate::cfg::showdepth() != 0.0
         || JITTER_SAFE.load(Ordering::Relaxed)
 }
 
 struct Pending {
-    comparison: static_capture::Comparison,
+    comparison: crate::probes::static_capture::Comparison,
     raw: SyncPtr,
     scene: SyncPtr,
     params: TaaParams,
@@ -82,8 +87,8 @@ struct Pending {
     index: u32,
     history_index: usize,
     use_depth: bool,
-    published: Option<crate::depthsys::PublishedDepth>,
-    probe: Option<Result<depth_probe::Frame, String>>,
+    published: Option<crate::depth::depthsys::PublishedDepth>,
+    probe: Option<Result<crate::probes::depth_probe::Frame, String>>,
 }
 
 impl Drop for Pending {
@@ -115,10 +120,10 @@ fn trace_dir() -> Option<&'static Path> {
 }
 
 pub(crate) unsafe fn install(dev: *mut c_void) {
-    if dev.is_null() || (trace_dir().is_none() && !motion_grid::requested()) {
+    if dev.is_null() || (trace_dir().is_none() && !crate::resolve::motion_grid::requested()) {
         return;
     }
-    crate::hooks::hook_slot(
+    crate::intercept::hooks::hook_slot(
         "game pixel shader identity",
         dev,
         DEV_CREATE_PS,
@@ -129,7 +134,7 @@ pub(crate) unsafe fn install(dev: *mut c_void) {
 
 pub(crate) unsafe fn install_context(ctx: *mut c_void) {
     if trace_dir().is_some() {
-        crate::hooks::hook_slot(
+        crate::intercept::hooks::hook_slot(
             "trace final copy",
             ctx,
             CTX_COPY_RESOURCE,
@@ -158,7 +163,7 @@ unsafe extern "system" fn create_ps(
     let hr = f(dev, code, len, linkage.cast(), out);
     if hr >= 0 && !out.is_null() && !(*out).is_null() && !code.is_null() {
         let code = std::slice::from_raw_parts(code, len);
-        super::roof_trace::record_pixel_shader(*out as usize, code);
+        crate::probes::roof_trace::record_pixel_shader(*out as usize, code);
         let hash = code.iter().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
         });
@@ -171,7 +176,7 @@ unsafe extern "system" fn create_ps(
     hr
 }
 
-pub(super) unsafe fn pixel_shader(ctx: *mut c_void) -> u64 {
+pub(crate) unsafe fn pixel_shader(ctx: *mut c_void) -> u64 {
     let get: GetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_PS_GET_SHADER));
     let mut shader = std::ptr::null_mut();
     get(
@@ -187,7 +192,7 @@ pub(super) unsafe fn pixel_shader(ctx: *mut c_void) -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn pending_present(ctx: *mut c_void) -> Option<u32> {
+pub(crate) fn pending_present(ctx: *mut c_void) -> Option<u32> {
     let present = NEXT_PRESENT.load(Ordering::Relaxed);
     (present != 0 && CONTEXT.load(Ordering::Relaxed) == ctx
         && RESOLVED_PRESENT.load(Ordering::Relaxed) != present).then_some(present)
@@ -245,7 +250,7 @@ unsafe fn save(
             desc.width, desc.height, desc.format, desc.sample_count
         ));
     }
-    let bytes = static_capture::readback(dev, ctx, tex, &desc)?;
+    let bytes = crate::probes::static_capture::readback(dev, ctx, tex, &desc)?;
     std::fs::write(dir.join(format!("{stem}.bgra")), bytes).map_err(|e| e.to_string())
 }
 
@@ -292,7 +297,7 @@ pub(crate) unsafe fn before_om(
     if incoming.is_null()
         || incoming_depth.is_null()
         || CONTEXT.load(Ordering::Relaxed) != ctx
-        || !motion_grid::active()
+        || !crate::resolve::motion_grid::active()
         || crate::cfg::showdepth() != 0.0
     {
         return;
@@ -326,11 +331,11 @@ pub(crate) unsafe fn before_om(
         return;
     };
     if old_depth || target.0 != back
-        || crate::gamestate::poll() != Some(crate::gamestate::STATE_IN_GAME) {
+        || crate::game::gamestate::poll() != Some(crate::game::gamestate::STATE_IN_GAME) {
         return;
     }
     let skip_after = SKIP_PRIMARY_AFTER.load(Ordering::Relaxed);
-    if skip_after != u32::MAX && static_capture::completed_pairs() >= skip_after {
+    if skip_after != u32::MAX && crate::probes::static_capture::completed_pairs() >= skip_after {
         SKIP_PRIMARY_AFTER.store(u32::MAX, Ordering::Relaxed);
         SKIPPED_PRIMARY_PRESENT.store(present, Ordering::Relaxed);
         log::info!("[pre-ui] forced primary miss present={present}");
@@ -381,7 +386,7 @@ pub(crate) unsafe fn before_ps_constants(ctx: *mut c_void, slot: u32) {
         }
         return;
     }
-    if slot > 1 || CONTEXT.load(Ordering::Relaxed) != ctx || !motion_grid::active()
+    if slot > 1 || CONTEXT.load(Ordering::Relaxed) != ctx || !crate::resolve::motion_grid::active()
         || crate::cfg::showdepth() != 0.0 {
         return;
     }
@@ -420,7 +425,7 @@ pub(crate) unsafe fn before_ps_constants(ctx: *mut c_void, slot: u32) {
         let previous = CLAIMED_PRESENT.load(Ordering::Relaxed);
         if previous != present
             && hud_fallback_bind(slot, pixel_shader(ctx), depth, on_back)
-            && crate::gamestate::poll() == Some(crate::gamestate::STATE_IN_GAME)
+            && crate::game::gamestate::poll() == Some(crate::game::gamestate::STATE_IN_GAME)
         {
             resolve_before_hud(previous, present, true);
         }
@@ -480,9 +485,9 @@ unsafe fn record(ctx: *mut c_void, tex: *mut c_void, event: &str, force: bool) {
     });
 }
 
-pub(super) unsafe fn at_present(swapchain: *mut c_void, present: u32) -> bool {
+pub(crate) unsafe fn at_present(swapchain: *mut c_void, present: u32) -> bool {
     trace_present(swapchain);
-    if !motion_grid::active() || crate::cfg::showdepth() != 0.0 {
+    if !crate::resolve::motion_grid::active() || crate::cfg::showdepth() != 0.0 {
         NEXT_PRESENT.store(0, Ordering::Relaxed);
         JITTER_SAFE.store(false, Ordering::Relaxed);
         return false;
@@ -535,8 +540,8 @@ pub(super) unsafe fn at_present(swapchain: *mut c_void, present: u32) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn queue_comparison(
-    comparison: static_capture::Comparison,
+pub(crate) unsafe fn queue_comparison(
+    comparison: crate::probes::static_capture::Comparison,
     raw: *mut c_void,
     scene: *mut c_void,
     params: TaaParams,
@@ -544,8 +549,8 @@ pub(super) unsafe fn queue_comparison(
     index: u32,
     history_index: usize,
     use_depth: bool,
-    published: Option<crate::depthsys::PublishedDepth>,
-    probe: Option<Result<depth_probe::Frame, String>>,
+    published: Option<crate::depth::depthsys::PublishedDepth>,
+    probe: Option<Result<crate::probes::depth_probe::Frame, String>>,
 ) {
     *PENDING.lock().unwrap() = Some(Pending {
         comparison,
@@ -585,7 +590,7 @@ unsafe fn trace_present(swapchain: *mut c_void) {
         TRACE_STATE.store(2, Ordering::Relaxed);
         let captures = std::mem::take(&mut *TRACE_CAPTURES.lock().unwrap());
         for item in captures {
-            if let Ok(bytes) = static_capture::read_staging(ctx, item.stage.0, &item.desc) {
+            if let Ok(bytes) = crate::probes::static_capture::read_staging(ctx, item.stage.0, &item.desc) {
                 let _ = std::fs::write(dir.join(format!("{}.bgra", item.name)), bytes);
                 let _ = std::fs::write(dir.join(format!("{}.txt", item.name)), &item.info);
             }

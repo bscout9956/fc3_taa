@@ -18,8 +18,8 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use crate::hooks::hook_factory;
-use crate::proxy::system_dll_path;
+use crate::intercept::hooks::hook_factory;
+use crate::intercept::proxy::system_dll_path;
 use crate::{HRESULT};
 
 #[link(name = "kernel32")]

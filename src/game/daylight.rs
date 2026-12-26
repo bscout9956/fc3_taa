@@ -1,5 +1,8 @@
 //! Opt-in campaign time-of-day probe and native frame capture.
-use super::*;
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{OnceLock};
 use std::path::{Path, PathBuf};
 
 static DIRECTORY: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -124,7 +127,7 @@ unsafe fn snapshot(
             desc.width, desc.height, desc.format, desc.sample_count
         ));
     }
-    let data = static_capture::readback(dev, ctx, tex.0, &desc)?;
+    let data = crate::probes::static_capture::readback(dev, ctx, tex.0, &desc)?;
     std::fs::write(directory.join(format!("{label}.bgra")), data).map_err(|e| e.to_string())?;
     Ok(format!("snapshot={label}"))
 }
@@ -135,7 +138,7 @@ unsafe fn command(swapchain: *mut c_void, directory: &Path, input: &str) -> Resu
     if operation == "snapshot" {
         return snapshot(swapchain, directory, words.next().unwrap_or(""));
     }
-    if crate::gamestate::poll() != Some(crate::gamestate::STATE_IN_GAME) {
+    if crate::game::gamestate::poll() != Some(crate::game::gamestate::STATE_IN_GAME) {
         return Err("campaign is not loaded".into());
     }
     if operation == "gameplay-dof" {
@@ -145,23 +148,23 @@ unsafe fn command(swapchain: *mut c_void, directory: &Path, input: &str) -> Resu
             Some("preset") => (0, "preset"),
             _ => return Err("expected gameplay-dof on, off or preset".into()),
         };
-        crate::gamepatch::set_post_fx_mode(1, mode);
-        if crate::gamepatch::post_fx_mode(1) != Some(mode) {
+        crate::game::gamepatch::set_post_fx_mode(1, mode);
+        if crate::game::gamepatch::post_fx_mode(1) != Some(mode) {
             return Err("gameplay DoF override unavailable".into());
         }
         return Ok(format!("gameplay DoF {label}"));
     }
     let clock = Clock::campaign()?;
-    if operation == "miss-pre-hud" && motion_grid::requested() {
+    if operation == "miss-pre-hud" && crate::resolve::motion_grid::requested() {
         let after = words.next().unwrap_or("0").parse().map_err(|_| "expected a completed pair count")?;
-        ui_boundary::skip_primary_once(after);
+        crate::resolve::ui_boundary::skip_primary_once(after);
         return Ok(format!("armed one primary pre-HUD miss after {after} captured pairs"));
     }
     if operation == "motion-grid" {
         if clock.scale != 0.0 {
             return Err("lock daylight before switching comparison modes".into());
         }
-        static_capture::begin_same_camera_motion_grid()?;
+        crate::probes::static_capture::begin_same_camera_motion_grid()?;
         return Ok("motion-grid trial ready; arm motion-grid/start after settling".into());
     }
     if operation == "release" {
@@ -205,7 +208,7 @@ unsafe fn command(swapchain: *mut c_void, directory: &Path, input: &str) -> Resu
     ))
 }
 
-pub(super) unsafe fn on_present(swapchain: *mut c_void, present: u32) {
+pub(crate) unsafe fn on_present(swapchain: *mut c_void, present: u32) {
     let Some(directory) =
         DIRECTORY.get_or_init(|| std::env::var_os("FC3_TAA_DAYLIGHT_TEST").map(PathBuf::from))
     else {

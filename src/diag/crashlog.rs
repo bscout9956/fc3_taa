@@ -47,8 +47,8 @@ pub fn enabled() -> bool {
 #[macro_export]
 macro_rules! cl {
     ($($arg:tt)*) => {
-        if $crate::crashlog::enabled() && $crate::logger::level_enabled(log::Level::Info) {
-            $crate::crashlog::line(format!($($arg)*));
+        if $crate::diag::crashlog::enabled() && $crate::diag::logger::level_enabled(log::Level::Info) {
+            $crate::diag::crashlog::line(format!($($arg)*));
         }
     };
 }
@@ -59,8 +59,8 @@ macro_rules! cl {
 #[macro_export]
 macro_rules! clt {
     ($($arg:tt)*) => {
-        if $crate::crashlog::enabled() && $crate::logger::level_enabled(log::Level::Trace) {
-            $crate::crashlog::line_trace(format!($($arg)*));
+        if $crate::diag::crashlog::enabled() && $crate::diag::logger::level_enabled(log::Level::Trace) {
+            $crate::diag::crashlog::line_trace(format!($($arg)*));
         }
     };
 }
@@ -87,7 +87,7 @@ fn admit() -> bool {
 
 /// Write one gated, capped, thread-stamped milestone line (info level).
 pub fn line(msg: impl AsRef<str>) {
-    if !enabled() || !crate::logger::level_enabled(log::Level::Info) || !admit() {
+    if !enabled() || !crate::diag::logger::level_enabled(log::Level::Info) || !admit() {
         return;
     }
     log::info!(target: "crashlog", "tid={} {}", tid(), msg.as_ref());
@@ -95,7 +95,7 @@ pub fn line(msg: impl AsRef<str>) {
 
 /// Write one gated, capped, thread-stamped per-call trace line (trace level).
 pub fn line_trace(msg: impl AsRef<str>) {
-    if !enabled() || !crate::logger::level_enabled(log::Level::Trace) || !admit() {
+    if !enabled() || !crate::diag::logger::level_enabled(log::Level::Trace) || !admit() {
         return;
     }
     log::trace!(target: "crashlog", "tid={} {}", tid(), msg.as_ref());

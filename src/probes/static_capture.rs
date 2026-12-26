@@ -1,5 +1,9 @@
 //! Raw and paired Present readbacks for the opt-in static tests.
-use super::*;
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{OnceLock};
+use crate::d3d::{transpose_for_hlsl};
 use std::path::{Path, PathBuf};
 
 const SETTLE: u32 = 8;
@@ -22,7 +26,7 @@ static MOTION_VECTOR_PROBE: OnceLock<bool> = OnceLock::new();
 static PROBE_DIRS: OnceLock<[PathBuf; 2]> = OnceLock::new();
 static PROBE_SEQUENCES: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 
-pub(super) fn completed_pairs() -> u32 {
+pub(crate) fn completed_pairs() -> u32 {
     if let Some(index) = paired_probe_index() {
         return PROBE_SEQUENCES[index].load(Ordering::Relaxed);
     }
@@ -40,7 +44,7 @@ fn paired_probe_index() -> Option<usize> {
 }
 
 fn hud_dof_index() -> Option<usize> {
-    match crate::gamepatch::post_fx_mode(1)? {
+    match crate::game::gamepatch::post_fx_mode(1)? {
         2 => Some(0),
         1 => Some(1),
         _ => None,
@@ -57,7 +61,7 @@ pub(crate) fn jitter_override() -> Option<bool> {
     directory().map(|_| SEQUENCE.load(Ordering::Relaxed) / BLOCK == 1)
 }
 
-pub(super) unsafe fn present(swapchain: *mut c_void) -> bool {
+pub(crate) unsafe fn present(swapchain: *mut c_void) -> bool {
     let Some(dir) = directory() else { return false };
     let n = SEQUENCE.load(Ordering::Relaxed);
     if n >= 3 * BLOCK || (n == 0 && !dir.join("start").is_file()) {
@@ -130,7 +134,7 @@ unsafe fn capture(dir: &Path, swapchain: *mut c_void, n: u32) -> Result<(), Stri
     )).map_err(|err| err.to_string())
 }
 
-pub(super) unsafe fn readback(
+pub(crate) unsafe fn readback(
     dev: *mut c_void,
     ctx: *mut c_void,
     texture: *mut c_void,
@@ -146,7 +150,7 @@ pub(super) unsafe fn readback(
     read_staging(ctx, stage, d)
 }
 
-pub(super) unsafe fn read_staging(
+pub(crate) unsafe fn read_staging(
     ctx: *mut c_void,
     stage: *mut c_void,
     d: &Tex2DDesc,
@@ -164,7 +168,7 @@ pub(super) unsafe fn read_staging(
         return Err(format!("staging Map failed: {}", hr_name(hr)));
     }
     let stride = d.width as usize * match d.format {
-        depth_probe::FORMAT => 16,
+        crate::probes::depth_probe::FORMAT => 16,
         9 | 10 => 8, // Paired scene trace can read RGBA16F render targets.
         _ => 4,
     };
@@ -181,7 +185,7 @@ pub(super) unsafe fn read_staging(
     Ok(pixels)
 }
 
-pub(super) struct Comparison {
+pub(crate) struct Comparison {
     dir: &'static Path,
     sequence: u32,
     counter: &'static AtomicU32,
@@ -201,7 +205,7 @@ fn comparison_directory() -> Option<&'static Path> {
         .as_deref()
 }
 
-pub(super) fn fixed_grid_active() -> bool {
+pub(crate) fn fixed_grid_active() -> bool {
     comparison_directory().is_none()
         || motion_comparison()
         || COMPARISON_SEQUENCE.load(Ordering::Relaxed) >= SAMPLES
@@ -211,10 +215,10 @@ fn motion_comparison() -> bool {
     *MOTION_COMPARISON.get_or_init(|| std::env::var("FC3_TAA_MOTION_COMPARISON").as_deref() == Ok("1"))
 }
 
-pub(super) fn begin_same_camera_motion_grid() -> Result<(), String> {
+pub(crate) fn begin_same_camera_motion_grid() -> Result<(), String> {
     let dir = comparison_directory().ok_or("no comparison directory")?;
-    let motion_clarity = motion_grid::requested() && crate::cfg::motion_clarity();
-    if !motion_comparison() || (motion_grid::requested() && !motion_clarity) || fixed_grid::requested()
+    let motion_clarity = crate::resolve::motion_grid::requested() && crate::cfg::motion_clarity();
+    if !motion_comparison() || (crate::resolve::motion_grid::requested() && !motion_clarity) || crate::resolve::fixed_grid::requested()
         || COMPARISON_SEQUENCE.load(Ordering::Relaxed) != MOTION_SAMPLES
         || !dir.join("done").is_file() || dir.join("error").exists()
     {
@@ -227,11 +231,11 @@ pub(super) fn begin_same_camera_motion_grid() -> Result<(), String> {
     if motion_clarity {
         crate::cfg::set_motion_clarity(false);
     }
-    motion_grid::enable_static_trial();
+    crate::resolve::motion_grid::enable_static_trial();
     Ok(())
 }
 
-pub(super) fn comparison_start(present: u32) -> Option<Comparison> {
+pub(crate) fn comparison_start(present: u32) -> Option<Comparison> {
     let dir = SECOND_TRIAL_DIR.get().map(PathBuf::as_path).or_else(comparison_directory)?;
     let hud_dof_probe = *HUD_DOF_PROBE.get_or_init(|| std::env::var("FC3_TAA_HUD_DOF_PROBE").as_deref() == Ok("1"));
     let motion_vector_probe = *MOTION_VECTOR_PROBE.get_or_init(|| std::env::var("FC3_TAA_MOTION_VECTOR_PROBE").as_deref() == Ok("1"));
@@ -245,14 +249,14 @@ pub(super) fn comparison_start(present: u32) -> Option<Comparison> {
     let sequence = counter.load(Ordering::Relaxed);
     let depth_probe = *DEPTH_PROBE
         .get_or_init(|| std::env::var("FC3_TAA_DEPTH_PROBE").as_deref() == Ok("1"));
-    let fixed_ab = fixed_grid::requested();
+    let fixed_ab = crate::resolve::fixed_grid::requested();
     let moving = motion_comparison();
     let weapon_probe = motion_vector_probe || *WEAPON_PROBE.get_or_init(|| std::env::var("FC3_TAA_WEAPON_PROBE").as_deref() == Ok("1"));
     let limit = if weapon_probe { WEAPON_SAMPLES } else if moving { MOTION_SAMPLES } else if fixed_ab { FIXED_AB_SAMPLES } else if depth_probe { PROBE_SAMPLES } else { SAMPLES };
     if sequence >= limit || (sequence == 0 && !dir.join("start").is_file()) {
         return None;
     }
-    let configuration = if motion_grid::active() { "motion-grid" }
+    let configuration = if crate::resolve::motion_grid::active() { "motion-grid" }
         else if fixed_ab && (moving || sequence >= SAMPLES) { "prototype" } else { "shipping" };
     Some(Comparison { dir, sequence, counter, frame: unsafe { crate::camera::frame_index() }, present,
         depth_probe, limit, configuration, report_progress: moving || weapon_probe || hud_dof_probe,
@@ -260,12 +264,12 @@ pub(super) fn comparison_start(present: u32) -> Option<Comparison> {
 }
 
 impl Comparison {
-    pub(super) fn depth_probe_enabled(&self, pre_ui: bool, motion_ready: bool) -> bool {
+    pub(crate) fn depth_probe_enabled(&self, pre_ui: bool, motion_ready: bool) -> bool {
         self.weapon_probe || (!pre_ui && (self.depth_probe || (motion_ready && self.report_progress && matches!(self.sequence, 5 | 9 | 17 | 21 | 31 | 40))))
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn save(
+    pub(crate) unsafe fn save(
         &self,
         dev: *mut c_void,
         ctx: *mut c_void,
@@ -275,9 +279,9 @@ impl Comparison {
         resolve: u32,
         history_index: usize,
         use_depth: bool,
-        published: Option<crate::depthsys::PublishedDepth>,
+        published: Option<crate::depth::depthsys::PublishedDepth>,
         params: &TaaParams,
-        probe: Option<Result<depth_probe::Frame, String>>,
+        probe: Option<Result<crate::probes::depth_probe::Frame, String>>,
         pre_ui_scene: Option<(*mut c_void, bool)>,
     ) {
         let limit = self.limit;
@@ -357,8 +361,8 @@ impl Comparison {
                 params.proj_cur, transpose_for_hlsl(params.inv_view_cur), params.motion_static, params.inv_res[3],
             );
             let metadata = metadata.trim_end();
-            let viewmodel = if viewmodel_vectors::enabled() {
-                viewmodel_vectors::save(ctx, self.dir, &stem)?
+            let viewmodel = if crate::vectors::viewmodel_vectors::enabled() {
+                crate::vectors::viewmodel_vectors::save(ctx, self.dir, &stem)?
             } else {
                 String::new()
             };

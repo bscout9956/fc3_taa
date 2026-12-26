@@ -958,13 +958,13 @@ pub fn jitter_px_sel(k: u32) -> (f32, f32) {
 
 #[must_use]
 pub fn jitter_enabled() -> bool {
-    if let Some(jitter) = crate::taa::static_capture::jitter_override() {
+    if let Some(jitter) = crate::probes::static_capture::jitter_override() {
         return jitter;
     }
     // Leave the projection stable when the resolve is disabled or paused. Only
     // the explicit static capture above requests jitter without a resolve.
-    crate::cfg::jitter() && crate::cfg::taa_enabled() && !crate::taa::runtime_paused()
-        && crate::taa::ui_boundary::jitter_safe()
+    crate::cfg::jitter() && crate::cfg::taa_enabled() && !crate::resolve::taa::runtime_paused()
+        && crate::resolve::ui_boundary::jitter_safe()
 }
 
 /// Frame index of the frame about to be rendered. Both images read this: d3d11 while
@@ -1188,7 +1188,7 @@ pub unsafe fn patch_jitter(res: usize, ptr: usize, len: usize, map_kind: u32) ->
         write_f32(p, j * 4, get(j) - jx * r);
         write_f32(p, (4 + j) * 4, get(4 + j) - jy * r);
     }
-    crate::taa::roof_trace::camera_patch(res, map_kind);
+    crate::probes::roof_trace::camera_patch(res, map_kind);
     true
 }
 

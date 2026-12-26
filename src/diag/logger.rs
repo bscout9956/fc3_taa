@@ -164,7 +164,7 @@ pub fn init() {
         std::thread::Builder::new()
             .name("fc3taclog".into())
             .stack_size(64 * 1024)
-            .spawn(move || writer_loop(&crx, crate::crashlog::CRASHLOG_PATH, 0))
+            .spawn(move || writer_loop(&crx, crate::diag::crashlog::CRASHLOG_PATH, 0))
             .ok();
         let filter = level_filter();
         let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(filter));

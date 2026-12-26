@@ -35,7 +35,7 @@ use dear_imgui_rs::render::{
     TextureUploadIdentity, TextureUploadRect,
 };
 
-use crate::{camera, cfg, gamepatch, taa, thunks};
+use crate::{camera, cfg, game::gamepatch, resolve::taa, intercept::thunks};
 
 // ---------------------------------------------------------------------------
 // Win32. Hand-declared rather than pulled from a crate: the project links no
@@ -1724,7 +1724,7 @@ fn post_fx_section(ui: &Ui) {
     for (i, label) in EFFECTS.into_iter().enumerate() {
         ui.text(label);
         ui.same_line_with_pos(200.0);
-        let mode = if i == 3 { Some(crate::gamepatch::fxaa_mode()) } else { crate::gamepatch::post_fx_mode(i) };
+        let mode = if i == 3 { Some(crate::game::gamepatch::fxaa_mode()) } else { crate::game::gamepatch::post_fx_mode(i) };
         let Some(mut selected) = mode else {
             ui.text_colored(WARN, "Unsupported game build");
             continue;
@@ -1732,9 +1732,9 @@ fn post_fx_section(ui: &Ui) {
         ui.set_next_item_width(ui.content_region_avail_width());
         if ui.combo_simple_string(format!("##{label}"), &mut selected, &CHOICES) {
             if i == 3 {
-                crate::gamepatch::set_fxaa_mode(selected);
+                crate::game::gamepatch::set_fxaa_mode(selected);
             } else {
-                unsafe { crate::gamepatch::set_post_fx_mode(i, selected) };
+                unsafe { crate::game::gamepatch::set_post_fx_mode(i, selected) };
             }
         }
     }
@@ -1742,7 +1742,7 @@ fn post_fx_section(ui: &Ui) {
 
 fn taa_section(ui: &Ui) {
     section(ui, "Resolve");
-    if taa::motion_grid::requested() {
+    if crate::resolve::motion_grid::requested() {
         const MODES: [(&str, &str); 3] = [
             ("Adaptive", "Smooth settled edges and adapt history during motion."),
             ("Prefer motion clarity", "Use depth-checked motion history even when the camera is still."),
@@ -1818,7 +1818,7 @@ fn taa_section(ui: &Ui) {
         ui.text_colored(DIM, "Projection jitter is inactive while TAA is Off.");
     }
 
-    if taa::motion_grid::requested() {
+    if crate::resolve::motion_grid::requested() {
         let mut mask = cfg::weapon_mask();
         if ui.checkbox("Protect weapon and arms", &mut mask) {
             cfg::set_weapon_mask(mask);
@@ -1855,7 +1855,7 @@ fn taa_section(ui: &Ui) {
     section(ui, "FXAA override");
     let mut fxaa_off = cfg::fxaa_off();
     if ui.checkbox("FXAA off (force engine's AA-disabled state)", &mut fxaa_off) {
-        crate::gamepatch::set_fxaa_mode(usize::from(fxaa_off));
+        crate::game::gamepatch::set_fxaa_mode(usize::from(fxaa_off));
     }
     tip(ui, "On (default): the game's FXAA pass runs disabled, whatever the PostFX preset says — it would compete with the TAA resolve. Off: FXAA follows the game's own PostFX setting.");
 

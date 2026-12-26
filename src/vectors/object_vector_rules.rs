@@ -4,20 +4,20 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PoseLayout {
+pub(crate) enum PoseLayout {
     Rigid,
     Skinned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InstanceSource {
+pub(crate) enum InstanceSource {
     Single,
     ObjectBuffer,
     BoneBuffer,
 }
 
 impl InstanceSource {
-    pub(super) fn slot(self) -> Option<usize> {
+    pub(crate) fn slot(self) -> Option<usize> {
         match self {
             Self::Single => None,
             Self::ObjectBuffer => Some(0),
@@ -27,17 +27,17 @@ impl InstanceSource {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Rule {
-    pub(super) shader: u64,
-    pub(super) count: u32,
-    pub(super) start: u32,
-    pub(super) base: i32,
-    pub(super) layout: PoseLayout,
-    pub(super) instance: InstanceSource,
+pub(crate) struct Rule {
+    pub(crate) shader: u64,
+    pub(crate) count: u32,
+    pub(crate) start: u32,
+    pub(crate) base: i32,
+    pub(crate) layout: PoseLayout,
+    pub(crate) instance: InstanceSource,
 }
 
 impl Rule {
-    pub(super) fn matches(self, shader: u64, count: u32, start: u32, base: i32) -> bool {
+    pub(crate) fn matches(self, shader: u64, count: u32, start: u32, base: i32) -> bool {
         (self.shader, self.count, self.start, self.base) == (shader, count, start, base)
     }
 }
@@ -50,7 +50,7 @@ const FAN: [Rule; 1] = [Rule {
     layout: PoseLayout::Skinned,
     instance: InstanceSource::Single,
 }];
-pub(super) const MAX_RULES: usize = u64::BITS as usize;
+pub(crate) const MAX_RULES: usize = u64::BITS as usize;
 static FAN_LIVE: OnceLock<bool> = OnceLock::new();
 static FAN_PROBE: OnceLock<bool> = OnceLock::new();
 static EXTERNAL: OnceLock<Option<Vec<Rule>>> = OnceLock::new();
@@ -60,20 +60,20 @@ const NPC_SKIN: u64 = 0xe8d9d3694e695620;
 const NPC_CLOTH: u64 = 0xd891ad7e48b5bad9;
 const NPC_SKIN_VARIANT: u64 = 0x770c83a8fe827e31;
 
-pub(super) fn npc_vertex_shader(hash: u64) -> bool {
+pub(crate) fn npc_vertex_shader(hash: u64) -> bool {
     matches!(hash, NPC_SKIN | NPC_CLOTH | NPC_SKIN_VARIANT)
 }
 
 /// Validated opaque G-buffer material shaders. The replay pixel shader does
 /// not reproduce alpha testing or custom depth.
-pub(super) fn npc_material(vertex: u64, pixel: u64) -> bool {
+pub(crate) fn npc_material(vertex: u64, pixel: u64) -> bool {
     matches!((vertex, pixel),
         (NPC_SKIN, 0x383a1668d62c3bff | 0x42cd0fa64402bd83)
         | (NPC_CLOTH, 0xbbba4f3a2e39257e | 0xff71df2693a9ec89)
         | (NPC_SKIN_VARIANT, 0x29d2e0fb516d1803 | 0xdee6b2da6815278c))
 }
 
-pub(super) fn npc_uses_object_offset(vertex: u64) -> bool {
+pub(crate) fn npc_uses_object_offset(vertex: u64) -> bool {
     vertex != NPC_CLOTH
 }
 
@@ -81,7 +81,7 @@ fn fan_live() -> bool {
     *FAN_LIVE.get_or_init(|| std::env::var("FC3_TAA_FAN_RESOLVE").as_deref() == Ok("1"))
 }
 
-pub(super) fn fan_profile() -> bool {
+pub(crate) fn fan_profile() -> bool {
     fan_live() || *FAN_PROBE.get_or_init(|| std::env::var("FC3_TAA_FAN_PROBE").as_deref() == Ok("1"))
 }
 
@@ -101,11 +101,11 @@ fn external() -> Option<&'static [Rule]> {
     }).as_deref()
 }
 
-pub(super) fn live() -> bool {
+pub(crate) fn live() -> bool {
     fan_live() || external().is_some() || automatic_npc()
 }
 
-pub(super) fn automatic_npc() -> bool {
+pub(crate) fn automatic_npc() -> bool {
     *AUTOMATIC_NPC.get_or_init(|| {
         let enabled = std::env::var("FC3_TAA_AUTO_NPC_VECTORS").as_deref() == Ok("1")
             && selected().is_none();
@@ -114,7 +114,7 @@ pub(super) fn automatic_npc() -> bool {
     })
 }
 
-pub(super) fn selected() -> Option<&'static [Rule]> {
+pub(crate) fn selected() -> Option<&'static [Rule]> {
     if fan_profile() { Some(&FAN) } else { external() }
 }
 

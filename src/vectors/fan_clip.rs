@@ -1,5 +1,9 @@
 //! Same-frame pre-HUD A/B, armed separately from the native object resolve.
-use super::*;
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use crate::d3d::{SetShaderFn};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -48,23 +52,23 @@ impl Clip {
             return Err("invalid BGRA8 crop rectangle".into());
         }
         let baseline_desc = Tex2DDesc { bind_flags: BIND_RENDER_TARGET, ..*desc };
-        let baseline = viewmodel_vectors::make_texture(dev, &baseline_desc).ok_or("baseline texture")?;
-        let rtv = viewmodel_vectors::make_view(dev, DEV_CREATE_RTV, baseline.0).ok_or("baseline RTV")?;
+        let baseline = crate::vectors::viewmodel_vectors::make_texture(dev, &baseline_desc).ok_or("baseline texture")?;
+        let rtv = crate::vectors::viewmodel_vectors::make_view(dev, DEV_CREATE_RTV, baseline.0).ok_or("baseline RTV")?;
         let crop_desc = Tex2DDesc {
             width: right - left, height: bottom - top, mip_levels: 1, array_size: 1,
             sample_count: 1, format: desc.format, usage: USAGE_STAGING,
             cpu_access_flags: CPU_ACCESS_READ, ..Tex2DDesc::default()
         };
-        let staging = viewmodel_vectors::make_texture(dev, &crop_desc).ok_or("crop staging texture")?;
+        let staging = crate::vectors::viewmodel_vectors::make_texture(dev, &crop_desc).ok_or("crop staging texture")?;
         fs::write(dir.join("crop.txt"), format!("{} {} {} {}\n", left, top, crop_desc.width, crop_desc.height))
             .map_err(|e| e.to_string())?;
         let output = |name| File::create(dir.join(name)).map(BufWriter::new).map_err(|e| e.to_string());
         let diagnostic = if dir.join("object-diagnostic").is_file() {
-            let texture = viewmodel_vectors::make_texture(dev, &Tex2DDesc { format: 87, ..baseline_desc })
+            let texture = crate::vectors::viewmodel_vectors::make_texture(dev, &Tex2DDesc { format: 87, ..baseline_desc })
                 .ok_or("object diagnostic texture")?;
-            let rtv = viewmodel_vectors::make_view(dev, DEV_CREATE_RTV, texture.0).ok_or("object diagnostic RTV")?;
+            let rtv = crate::vectors::viewmodel_vectors::make_view(dev, DEV_CREATE_RTV, texture.0).ok_or("object diagnostic RTV")?;
             let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_object_diagnostic_ps_depth.cso"));
-            let ps = viewmodel_vectors::make_shader(dev, DEV_CREATE_PS, code).ok_or("object diagnostic shader")?;
+            let ps = crate::vectors::viewmodel_vectors::make_shader(dev, DEV_CREATE_PS, code).ok_or("object diagnostic shader")?;
             Some(Diagnostic { texture, rtv, ps, output: output("object-diagnostic.bgra")? })
         } else {
             None
@@ -80,7 +84,7 @@ impl Clip {
         );
         let copy: CopyRegion = std::mem::transmute(*vt(ctx).add(46));
         copy(ctx, self.staging.0, 0, 0, 0, 0, source, 0, self.region.as_ptr());
-        static_capture::read_staging(ctx, self.staging.0, &self.crop_desc)
+        crate::probes::static_capture::read_staging(ctx, self.staging.0, &self.crop_desc)
     }
 
     unsafe fn append(&mut self, ctx: *mut c_void, r: &ResolveRes, normal_ps: *mut c_void, present: u32,
@@ -127,7 +131,7 @@ impl Clip {
     }
 }
 
-pub(super) unsafe fn capture(dev: *mut c_void, ctx: *mut c_void, r: &ResolveRes, desc: &Tex2DDesc,
+pub(crate) unsafe fn capture(dev: *mut c_void, ctx: *mut c_void, r: &ResolveRes, desc: &Tex2DDesc,
                              normal_ps: *mut c_void, present: u32, objects_bound: bool) {
     if FINISHED.load(Ordering::Relaxed) { return; }
     let Some(dir) = DIRECTORY.get_or_init(|| std::env::var_os("FC3_TAA_OBJECT_CLIP")

@@ -9,7 +9,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use crate::thunks::{
+use crate::intercept::thunks::{
     thunk_clear_dsv, thunk_create_deferred, thunk_create_dsv, thunk_create_srv,
     thunk_create_swapchain, thunk_create_texture2d, thunk_draw, thunk_draw_auto, thunk_draw_i_ind,
     thunk_draw_ii_ind, thunk_draw_indexed, thunk_draw_indexed_instanced, thunk_draw_instanced,
@@ -18,7 +18,7 @@ use crate::thunks::{
     thunk_release_dsv, thunk_release_tex,
     thunk_set_viewports, thunk_unmap, thunk_update_subresource, thunk_vscb,
 };
-use crate::{cfg, taa, CTX, DEVICE};
+use crate::{cfg, resolve::taa, CTX, DEVICE};
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
@@ -205,7 +205,7 @@ pub(crate) unsafe fn ensure_obs_hooks(ctx: *mut c_void) {
     );
     // Chain the capture observer first so the slot order ends up rt -> cap -> native.
     chain_capture_observer(ctx);
-    crate::taa::ui_boundary::install_context(ctx);
+    crate::resolve::ui_boundary::install_context(ctx);
     hook_slot("obs OMSetRenderTargets", ctx, 33, thunk_omset_rt as *mut c_void, &ORIG_OMSET_RT);
     hook_slot("obs OMSetRTUAV", ctx, 34, thunk_omset_rt_uav as *mut c_void, &ORIG_OMSET_RTUAV);
     hook_slot("obs ClearDepthStencilView", ctx, 53, thunk_clear_dsv as *mut c_void, &ORIG_CLEAR_DSV);
@@ -330,12 +330,12 @@ pub(crate) unsafe fn install_swapchain_hooks(sc: *mut c_void) -> bool {
 }
 
 pub(crate) unsafe fn on_device_created(dev: *mut c_void, ctx: *mut c_void) {
-    crate::taa::ui_boundary::install(dev);
-    crate::taa::roof_trace::install_vertex_capture(dev);
+    crate::resolve::ui_boundary::install(dev);
+    crate::probes::roof_trace::install_vertex_capture(dev);
     // Stage-1 DeviceRegistry skeleton (REDESIGN_SPEC §1.2/§7): structural
     // identity + the read-only V9 multithread-protection reading. Observation
     // only; the legacy DEVICE/CTX statics below are untouched.
-    crate::depthsys::register_device(dev, ctx);
+    crate::depth::depthsys::register_device(dev, ctx);
     if !dev.is_null() {
         log::info!("device={dev:p}");
     }

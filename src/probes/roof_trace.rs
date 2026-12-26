@@ -1,5 +1,10 @@
 //! Opt-in, four-frame trace of one small color crop and outgoing depth targets.
-use super::*;
+use crate::resolve::taa::*;
+use std::ffi::{c_void};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::{Mutex, OnceLock};
+use crate::HRESULT;
+use crate::d3d::{BufferDesc, CreateBufferFn, CreateShaderFn, GetShaderFn, PsSrvFn, VsCbFn};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -26,7 +31,7 @@ fn geometry_enabled() -> bool {
     *GEOMETRY_TRACE.get_or_init(|| directory().is_some_and(|dir| dir.join("trace-geometry").is_file()))
 }
 
-pub(super) fn record_pixel_shader(shader: usize, code: &[u8]) {
+pub(crate) fn record_pixel_shader(shader: usize, code: &[u8]) {
     if geometry_enabled() && code.len() <= 64 * 1024 {
         let mut shaders = PIXEL_SHADERS.get_or_init(Mutex::default).lock().unwrap();
         if shaders.len() < 4096 {
@@ -37,8 +42,8 @@ pub(super) fn record_pixel_shader(shader: usize, code: &[u8]) {
 
 pub(crate) unsafe fn install_vertex_capture(device: *mut c_void) {
     if !device.is_null() && (directory().is_some_and(|dir| dir.join("trace-vertex").is_file())
-        || viewmodel_vectors::enabled()) {
-        crate::hooks::hook_slot(
+        || crate::vectors::viewmodel_vectors::enabled()) {
+        crate::intercept::hooks::hook_slot(
             "roof CreateVertexShader",
             device,
             DEV_CREATE_VS,
@@ -64,8 +69,8 @@ unsafe extern "system" fn create_vertex(
         && size <= 64 * 1024
     {
         let code = std::slice::from_raw_parts(code, size);
-        viewmodel_vectors::record_shader(*shader as usize, code);
-        sight_probe::record_vertex_shader(*shader as usize, code);
+        crate::vectors::viewmodel_vectors::record_shader(*shader as usize, code);
+        crate::probes::sight_probe::record_vertex_shader(*shader as usize, code);
         if directory().is_some_and(|dir| dir.join("trace-vertex").is_file()) {
             let mut saved = VERTEX_SHADERS.get_or_init(Mutex::default).lock().unwrap();
             if saved.len() < 4096 {
@@ -103,25 +108,25 @@ unsafe extern "system" fn indexed(ctx: *mut c_void, count: u32, start: u32, base
     };
     let draw: unsafe extern "system" fn(*mut c_void, u32, u32, i32) = std::mem::transmute(original);
     render_event_inner(ctx, "native-indexed-before", count as usize, Some((start, base)));
-    viewmodel_vectors::draw(ctx, draw, count, start, base);
-    let sight = sight_probe::before(ctx, count, start, base);
+    crate::vectors::viewmodel_vectors::draw(ctx, draw, count, start, base);
+    let sight = crate::probes::sight_probe::before(ctx, count, start, base);
     draw(ctx, count, start, base);
     if let Some(sight) = sight {
-        sight_probe::after(ctx, sight);
+        crate::probes::sight_probe::after(ctx, sight);
     }
     render_event_inner(ctx, "native-indexed-after", count as usize, Some((start, base)));
 }
 trace_draw!(instanced, INLINE_INSTANCED, "native-instanced", instances: u32, start: u32, first_instance: u32);
 trace_draw!(indexed_instanced, INLINE_INDEXED_INSTANCED, "native-indexed-instanced", instances: u32, start: u32, base: i32, first_instance: u32);
 
-pub(super) unsafe fn install_indexed_draw(ctx: *mut c_void) {
+pub(crate) unsafe fn install_indexed_draw(ctx: *mut c_void) {
     install_draw(ctx, 12, "DrawIndexed", indexed as *mut c_void, &INLINE_INDEXED);
 }
 
 unsafe fn install_draw(ctx: *mut c_void, slot: usize, label: &str, hook: *mut c_void, original: &AtomicPtr<c_void>) {
     let entry = *vt(ctx).add(slot);
     if original.load(Ordering::Relaxed).is_null() && crate::region_readable(entry as usize, 5) {
-        let trampoline = crate::dxgi_patch::patch_export("roof trace", label, entry, hook);
+        let trampoline = crate::intercept::dxgi_patch::patch_export("roof trace", label, entry, hook);
         if !trampoline.is_null() {
             original.store(trampoline, Ordering::Release);
         }
@@ -309,7 +314,7 @@ pub(crate) fn camera_patch(resource: usize, map_kind: u32) {
     }
 }
 
-pub(super) unsafe fn resource(view: *mut c_void) -> OwnedRef {
+pub(crate) unsafe fn resource(view: *mut c_void) -> OwnedRef {
     if view.is_null() {
         return OwnedRef(view);
     }
@@ -320,7 +325,7 @@ pub(super) unsafe fn resource(view: *mut c_void) -> OwnedRef {
     OwnedRef(value)
 }
 
-pub(super) unsafe fn describe_texture(texture: *mut c_void) -> Option<Tex2DDesc> {
+pub(crate) unsafe fn describe_texture(texture: *mut c_void) -> Option<Tex2DDesc> {
     let texture = OwnedRef(qi(texture, &IID_ID3D11_TEXTURE2D));
     if texture.0.is_null() {
         return None;
@@ -461,7 +466,7 @@ unsafe fn snapshot(
 fn upcoming_frame() -> u32 {
     let frame = unsafe { crate::camera::frame_index() };
     // The pre-HUD resolve already advanced the index before Present.
-    if motion_grid::requested() {
+    if crate::resolve::motion_grid::requested() {
         frame
     } else {
         frame.wrapping_add(1)
@@ -586,7 +591,7 @@ unsafe fn render_event_inner(ctx: *mut c_void, kind: &str, detail: usize, indexe
     trace.events.push(format!("{index} {kind} detail={detail:x} ctx={ctx:p} color={:p} format={format:?} dsv={:p} depth={:p} depth_format={depth_format:?} vs={:p} vs_cb={bound}{range}{pass}", color.0, dsv.0, depth.0, shader.0));
 }
 
-pub(super) unsafe fn on_present(swapchain: *mut c_void) {
+pub(crate) unsafe fn on_present(swapchain: *mut c_void) {
     let Some(dir) = directory() else {
         return;
     };
@@ -612,7 +617,7 @@ pub(super) unsafe fn on_present(swapchain: *mut c_void) {
         );
         for capture in trace.images.drain(..) {
             if let Ok(bytes) =
-                static_capture::read_staging(trace.context.0, capture.stage.0, &capture.desc)
+                crate::probes::static_capture::read_staging(trace.context.0, capture.stage.0, &capture.desc)
             {
                 let kind = if capture.depth { "depth" } else { "color" };
                 let _ = std::fs::write(

@@ -13,34 +13,11 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-#[path = "static_capture.rs"]
-pub(crate) mod static_capture;
-
-#[path = "daylight.rs"]
-mod daylight;
-
-#[path = "roof_trace.rs"]
-pub(crate) mod roof_trace;
-#[path = "viewmodel_vectors.rs"]
-pub(crate) mod viewmodel_vectors;
-#[path = "object_vector_rules.rs"]
-mod object_vector_rules;
-
-#[path = "depth_probe.rs"]
-mod depth_probe;
-#[path = "sight_probe.rs"]
-mod sight_probe;
-#[path = "fan_clip.rs"]
-mod fan_clip;
-
-#[path = "fixed_grid.rs"]
-mod fixed_grid;
-
-#[path = "motion_grid.rs"]
-pub(crate) mod motion_grid;
-
-#[path = "ui_boundary.rs"]
-pub(crate) mod ui_boundary;
+use crate::d3d::{
+    BufferDesc, Viewport, transpose_for_hlsl, CreateBufferFn, CreateShaderFn, GetOmBlendFn,
+    GetOmDsFn, GetShaderFn, GetTopologyFn, GetViewportsFn, GetVbFn, OmBlendFn, OmDsFn, PsCbFn,
+    PsSrvFn, PsSrvSetFn, SetShaderFn, ViewportsFn, VsCbFn,
+};
 
 // Win32 SDK type name; renaming would diverge from the D3D11/DXGI headers.
 #[allow(clippy::upper_case_acronyms)]
@@ -53,38 +30,38 @@ type HRESULT = i32;
 // ---------------------------------------------------------------------------
 
 // ID3D11Device (43 slots)
-const DEV_CREATE_BUFFER: usize = 3;
+pub(crate) const DEV_CREATE_BUFFER: usize = 3;
 pub(crate) const DEV_CREATE_TEXTURE2D: usize = 5;
 pub(crate) const DEV_CREATE_SRV: usize = 7;
 pub(crate) const DEV_CREATE_RTV: usize = 9;
 
-const DEV_CREATE_VS: usize = 12;
-const DEV_CREATE_PS: usize = 15;
-const DEV_CREATE_RS: usize = 22;
-const DEV_CREATE_SAMPLER: usize = 23;
+pub(crate) const DEV_CREATE_VS: usize = 12;
+pub(crate) const DEV_CREATE_PS: usize = 15;
+pub(crate) const DEV_CREATE_RS: usize = 22;
+pub(crate) const DEV_CREATE_SAMPLER: usize = 23;
 /// Stage 6 (§1.8): EVENT-query creation for the async validation ring.
 pub(crate) const DEV_CREATE_QUERY: usize = 24;
 pub(crate) const DEV_GET_IMMEDIATE_CONTEXT: usize = 40;
 
 // ID3D11DeviceContext (115 slots)
-const CTX_VS_CB: usize = 7;
-const CTX_PS_SRV: usize = 8;
-const CTX_PS_SHADER: usize = 9;
-const CTX_PS_SAMPLERS: usize = 10;
-const CTX_VS_SHADER: usize = 11;
-const CTX_DRAW: usize = 13;
+pub(crate) const CTX_VS_CB: usize = 7;
+pub(crate) const CTX_PS_SRV: usize = 8;
+pub(crate) const CTX_PS_SHADER: usize = 9;
+pub(crate) const CTX_PS_SAMPLERS: usize = 10;
+pub(crate) const CTX_VS_SHADER: usize = 11;
+pub(crate) const CTX_DRAW: usize = 13;
 pub(crate) const CTX_MAP: usize = 14;
 pub(crate) const CTX_UNMAP: usize = 15;
-const CTX_PS_CB: usize = 16;
-const CTX_IA_SET_IL: usize = 17;
-const CTX_IA_SET_VB: usize = 18;
-const CTX_TOPOLOGY: usize = 24;
+pub(crate) const CTX_PS_CB: usize = 16;
+pub(crate) const CTX_IA_SET_IL: usize = 17;
+pub(crate) const CTX_IA_SET_VB: usize = 18;
+pub(crate) const CTX_TOPOLOGY: usize = 24;
 pub(crate) const CTX_OM_RT: usize = 33;
-const CTX_OM_BLEND: usize = 35;
-const CTX_OM_DS: usize = 36;
-const CTX_RS_STATE: usize = 43;
-const CTX_RS_VIEWPORTS: usize = 44;
-const CTX_RS_SCISSORS: usize = 45;
+pub(crate) const CTX_OM_BLEND: usize = 35;
+pub(crate) const CTX_OM_DS: usize = 36;
+pub(crate) const CTX_RS_STATE: usize = 43;
+pub(crate) const CTX_RS_VIEWPORTS: usize = 44;
+pub(crate) const CTX_RS_SCISSORS: usize = 45;
 pub(crate) const CTX_COPY_RESOURCE: usize = 47;
 /// Stage 6 (§1.8): `ID3D11DeviceContext::GetData` — EVENT-query poll at
 /// Present-time ingestion (§6.1 G3: signals completion, validates no content).
@@ -92,32 +69,32 @@ pub(crate) const CTX_GET_DATA: usize = 29;
 /// `ID3D11DeviceContext::End` — what signals an EVENT query: EVENT needs only
 /// End (no Begin); GetData stays S_FALSE until the stream reaches it.
 pub(crate) const CTX_END: usize = 28;
-const CTX_VS_GET_CB: usize = 72;
-const CTX_PS_GET_SRV: usize = 73;
-const CTX_PS_GET_SHADER: usize = 74;
-const CTX_PS_GET_SAMPLERS: usize = 75;
-const CTX_VS_GET_SHADER: usize = 76;
-const CTX_PS_GET_CB: usize = 77;
-const CTX_IA_GET_IL: usize = 78;
-const CTX_IA_GET_VB: usize = 79;
-const CTX_IA_GET_TOPOLOGY: usize = 83;
+pub(crate) const CTX_VS_GET_CB: usize = 72;
+pub(crate) const CTX_PS_GET_SRV: usize = 73;
+pub(crate) const CTX_PS_GET_SHADER: usize = 74;
+pub(crate) const CTX_PS_GET_SAMPLERS: usize = 75;
+pub(crate) const CTX_VS_GET_SHADER: usize = 76;
+pub(crate) const CTX_PS_GET_CB: usize = 77;
+pub(crate) const CTX_IA_GET_IL: usize = 78;
+pub(crate) const CTX_IA_GET_VB: usize = 79;
+pub(crate) const CTX_IA_GET_TOPOLOGY: usize = 83;
 pub(crate) const CTX_OM_GET_RT: usize = 89;
-const CTX_OM_GET_BLEND: usize = 91;
-const CTX_OM_GET_DS: usize = 92;
-const CTX_RS_GET_STATE: usize = 94;
-const CTX_RS_GET_VIEWPORTS: usize = 95;
-const CTX_RS_GET_SCISSORS: usize = 96;
+pub(crate) const CTX_OM_GET_BLEND: usize = 91;
+pub(crate) const CTX_OM_GET_DS: usize = 92;
+pub(crate) const CTX_RS_GET_STATE: usize = 94;
+pub(crate) const CTX_RS_GET_VIEWPORTS: usize = 95;
+pub(crate) const CTX_RS_GET_SCISSORS: usize = 96;
 
 // Geometry / hull / domain shader stages. The resolve binds only VS and PS, so
 // a stage the game left bound would still run alongside ours: save, unbind for
 // the resolve, restore after. ID3D11DeviceContext is a standalone vtable
 // hierarchy, so slot = 7 + position (verified against all 30+ anchors above).
-const CTX_GS_SHADER: usize = 23;
-const CTX_HS_SHADER: usize = 60;
-const CTX_DS_SHADER: usize = 64;
-const CTX_GS_GET_SHADER: usize = 82;
-const CTX_HS_GET_SHADER: usize = 98;
-const CTX_DS_GET_SHADER: usize = 102;
+pub(crate) const CTX_GS_SHADER: usize = 23;
+pub(crate) const CTX_HS_SHADER: usize = 60;
+pub(crate) const CTX_DS_SHADER: usize = 64;
+pub(crate) const CTX_GS_GET_SHADER: usize = 82;
+pub(crate) const CTX_HS_GET_SHADER: usize = 98;
+pub(crate) const CTX_DS_GET_SHADER: usize = 102;
 
 /// D3D11 allows eight render targets, sixteen viewports and sixteen scissors;
 /// restoring a smaller count silently clears the game's remaining bindings.
@@ -318,17 +295,6 @@ const _: () = assert!(std::mem::offset_of!(RasterizerDesc, consistent_rasterizer
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct BufferDesc {
-    byte_width: u32,
-    usage: u32,
-    bind_flags: u32,
-    cpu_access_flags: u32,
-    misc_flags: u32,
-    structure_byte_stride: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
 pub(crate) struct RtvDesc {
     format: u32,
     view_dimension: u32,
@@ -382,17 +348,6 @@ struct RasterizerDesc {
     consistent_rasterizer: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Viewport {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    min_depth: f32,
-    max_depth: f32,
-}
-
 /// `DXGI_SCISSOR_RECT`
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -412,33 +367,33 @@ const MV_COLOR_WEIGHT: f32 = 0.5;
 /// Matches the `TaaParams` cbuffer in `taa_resolve.hlsl` — edit both together.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct TaaParams {
+pub(crate) struct TaaParams {
     /// World <- view, current frame. Not inv(VP): cond(VP) is 4.4e7 on this
     /// camera, so the composed float32 inverse is lossy (`camera::inv_view`).
-    inv_view_cur: [[f32; 4]; 4],
-    view_proj_prev: [[f32; 4]; 4],
+    pub(crate) inv_view_cur: [[f32; 4]; 4],
+    pub(crate) view_proj_prev: [[f32; 4]; 4],
     /// m00, m11, m22, m23 of the current projection: lets the shader recover `w`
     /// from depth instead of assuming it.
-    proj_cur: [f32; 4],
-    jitter_cur: [f32; 4],
-    jitter_prev: [f32; 4],
-    resolve: [f32; 4],
-    inv_res: [f32; 4],
+    pub(crate) proj_cur: [f32; 4],
+    pub(crate) jitter_cur: [f32; 4],
+    pub(crate) jitter_prev: [f32; 4],
+    pub(crate) resolve: [f32; 4],
+    pub(crate) inv_res: [f32; 4],
     /// World -> clip of history frames k-1..k-3, transposed on upload like
     /// `view_proj_prev`; only the cyclic accumulation (gCyclic.x) reads these.
-    view_proj_m2: [[[f32; 4]; 4]; 3],
+    pub(crate) view_proj_m2: [[[f32; 4]; 4]; 3],
     /// Cyclic, fixed grid, motion grid, adaptive static edge trial selector.
-    cyclic: [f32; 4],
-    motion_static: [f32; 4],
+    pub(crate) cyclic: [f32; 4],
+    pub(crate) motion_static: [f32; 4],
     /// x = skygeom: accept sky-onto-geometry history taps.
-    sky: [f32; 4],
+    pub(crate) sky: [f32; 4],
     /// Motion-vector stage: x = enable, y = search radius px, z/w = depth/colour
     /// cost weights. See `docs/MOTION_VECTOR.md`.
-    motion_vec: [f32; 4],
-    sight_slices: [f32; 4],
+    pub(crate) motion_vec: [f32; 4],
+    pub(crate) sight_slices: [f32; 4],
     /// x = force-accept diagnostic (§14): 1 bypasses the static path's per-pixel
     /// phase-repeat colour check so every pixel takes the four-tap average.
-    diag: [f32; 4],
+    pub(crate) diag: [f32; 4],
 }
 
 impl TaaParams {
@@ -475,19 +430,6 @@ fn identity() -> [[f32; 4]; 4] {
     m
 }
 
-/// HLSL's `mul(M, v)` is row-vector times matrix, so a cbuffer `float4x4` must
-/// hold the *transpose* of the math matrix to act as `M_math * v` — both camera
-/// matrices are transposed on the way into the constant buffer for this reason.
-fn transpose_for_hlsl(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
-    let mut out = [[0.0f32; 4]; 4];
-    for i in 0..4 {
-        for j in 0..4 {
-            out[i][j] = m[j][i];
-        }
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------
 // Function-pointer types.
 // ---------------------------------------------------------------------------
@@ -495,9 +437,6 @@ fn transpose_for_hlsl(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
 type QiFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT;
 type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
 type AddRefFn = unsafe extern "system" fn(*mut c_void) -> u32;
-type CreateBufferFn = unsafe extern "system" fn(
-    *mut c_void, *const BufferDesc, *const c_void, *mut *mut c_void,
-) -> HRESULT;
 pub(crate) type CreateTexture2DFn = unsafe extern "system" fn(
     *mut c_void, *const Tex2DDesc, *const c_void, *mut *mut c_void,
 ) -> HRESULT;
@@ -506,9 +445,6 @@ pub(crate) type CreateSrvFn = unsafe extern "system" fn(
 ) -> HRESULT;
 pub(crate) type CreateRtvFn = unsafe extern "system" fn(
     *mut c_void, *mut c_void, *const RtvDesc, *mut *mut c_void,
-) -> HRESULT;
-type CreateShaderFn = unsafe extern "system" fn(
-    *mut c_void, *const u8, usize, *const *mut c_void, *mut *mut c_void,
 ) -> HRESULT;
 type CreateRsFn = unsafe extern "system" fn(
     *mut c_void, *const RasterizerDesc, *mut *mut c_void,
@@ -524,13 +460,6 @@ pub(crate) type TexGetDescFn = unsafe extern "system" fn(*mut c_void, *mut Tex2D
 pub(crate) type GetDeviceFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT;
 // ID3D11Device::GetImmediateContext(This, ID3D11DeviceContext**)
 pub(crate) type GetImmediateContextFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void);
-type VsCbFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
-type PsCbFn = VsCbFn;
-// PSSetShaderResources / PSGetShaderResources: (This, StartSlot, NumViews,
-// ppViews) — four parameters, no trailing class-instance count.
-type PsSrvFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
-type SetShaderFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const *mut c_void, u32);
-type PsSrvSetFn = PsSrvFn;
 type PsSamplersFn = unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void);
 type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32);
 /// The resolve is one oversized fullscreen triangle: (-1,-1) (3,-1) (-1,3).
@@ -564,38 +493,18 @@ type GetIlFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void);
 type SetVbFn = unsafe extern "system" fn(
     *mut c_void, u32, u32, *const *mut c_void, *const u32, *const u32,
 );
-// IAGetVertexBuffers(This, StartSlot, NumBuffers, ppVertexBuffers, pStrides,
-// pOffsets); um/d3d11.h:9319 — NumBuffers is a UINT passed *by value*, unlike
-// RSSetViewports' in/out count. Declaring it `*mut u32` made the callee read
-// the caller's stack address as the count and run off into unmapped memory.
-type GetVbFn = unsafe extern "system" fn(
-    *mut c_void, u32, u32, *mut *mut c_void, *mut u32, *mut u32,
-);
 pub(crate) type OmRtFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void);
-type OmBlendFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32, u32);
-type OmDsFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 type RsStateFn = unsafe extern "system" fn(*mut c_void, *mut c_void);
-type ViewportsFn = unsafe extern "system" fn(*mut c_void, u32, *const Viewport);
 // CopyResource and ClearRenderTargetView return void; declaring either HRESULT
 // logs whatever the callee left in EAX as a failure code (session 44 printed
 // pointer-shaped "hr" values that meant nothing). Not every method is void —
 // check the header per method: d3d11.h CopyResource 6398 (void), Map 6236
 // (HRESULT), Unmap 6243 (void).
 pub(crate) type CopyResourceFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
-// VSGetShader / PSGetShader take (This, ppShader, ppClassInstances,
-// pNumClassInstances) — four, not three.
-type GetShaderFn = unsafe extern "system" fn(
-    *mut c_void, *mut *mut c_void, *mut *mut c_void, *mut u32,
-);
 type GetRsFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void);
-type GetViewportsFn = unsafe extern "system" fn(*mut c_void, *mut u32, *mut Viewport);
 type ScissorsFn = unsafe extern "system" fn(*mut c_void, u32, *const ScissorRect);
 type GetScissorsFn = unsafe extern "system" fn(*mut c_void, *mut u32, *mut ScissorRect);
-type GetTopologyFn = unsafe extern "system" fn(*mut c_void, *mut u32);
-
 pub(crate) type GetOmRtFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void);
-type GetOmBlendFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut f32, *mut u32);
-type GetOmDsFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut u32);
 
 // ---------------------------------------------------------------------------
 // State. Present runs only on the game's render thread; the atomics are for
@@ -639,12 +548,12 @@ static HIST_INDEX: AtomicU32 = AtomicU32::new(0);
 /// Whether the history holds a real resolve. False after every clear or
 /// (re)creation, which holds the next frame at weight 0 instead of blending the
 /// cleared black (see `upload_params`).
-static HIST_VALID: AtomicBool = AtomicBool::new(false);
+pub(crate) static HIST_VALID: AtomicBool = AtomicBool::new(false);
 /// History clear requested; performed after `save_state` so the ordinary restore
 /// repairs the clear's own render-target binding.
 static HIST_CLEAR_PENDING: AtomicBool = AtomicBool::new(false);
 /// Last Present found no new camera publication (reported in the cam line).
-static CAM_STALE: AtomicBool = AtomicBool::new(false);
+pub(crate) static CAM_STALE: AtomicBool = AtomicBool::new(false);
 /// One-shot guard for the [ident] resource-identity line in the resolve.
 static IDENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
@@ -660,18 +569,18 @@ static SRC_FMT: AtomicU32 = AtomicU32::new(0);
 // --- Motion-correct cyclic accumulation (gCyclic) -----------------------------
 // First three previous colors support the resolve; the adaptive motion grid
 // also keeps the four same-phase colors from the preceding rook cycle.
-const BASIC_RING_LEN: usize = 3;
-const REPEAT_RING_LEN: usize = 7;
+pub(crate) const BASIC_RING_LEN: usize = 3;
+pub(crate) const REPEAT_RING_LEN: usize = 7;
 static RING_TEX: [AtomicPtr<c_void>; REPEAT_RING_LEN] =
     [const { AtomicPtr::new(std::ptr::null_mut()) }; REPEAT_RING_LEN];
 static RING_SRV: [AtomicPtr<c_void>; REPEAT_RING_LEN] =
     [const { AtomicPtr::new(std::ptr::null_mut()) }; REPEAT_RING_LEN];
-static RING_LEN: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static RING_LEN: AtomicUsize = AtomicUsize::new(0);
 static RING_W: AtomicU32 = AtomicU32::new(0);
 static RING_H: AtomicU32 = AtomicU32::new(0);
 static RING_FMT: AtomicU32 = AtomicU32::new(0);
 /// Frame counter for the ring; incremented once per present after the resolve copy.
-static FRAME_N: AtomicU32 = AtomicU32::new(0);
+pub(crate) static FRAME_N: AtomicU32 = AtomicU32::new(0);
 
 /// The single monotonic "now" the depth system stamps observations with (§3.1:
 /// `FRAME_N` becomes the frame counter the depth system reads).
@@ -697,7 +606,7 @@ static RING_SKIP_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// branch has no per-slot validity input, so the enable flag stays off until the
 /// ring is full (post-(re)creation resolves run the EMA path instead of
 /// sampling uninitialized textures).
-fn ring_valid_count() -> u32 {
+pub(crate) fn ring_valid_count() -> u32 {
     FRAME_N.load(Ordering::Relaxed).min(3)
 }
 
@@ -727,7 +636,7 @@ unsafe fn invalidate_ring() {
 // inspection; created on demand, sized to what is read back (CopyResource
 // requires identical format and size). Sole remaining consumer: the reason-map
 // histogram diagnostic ([hist], SHOWDEPTH=5), outside the depth system.
-static STAGING_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub(crate) static STAGING_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static STAGING_W: AtomicU32 = AtomicU32::new(0);
 static STAGING_H: AtomicU32 = AtomicU32::new(0);
 static STAGING_FMT: AtomicU32 = AtomicU32::new(0);
@@ -854,13 +763,13 @@ pub unsafe fn snapshot_dsv(ctx: *mut c_void, dsv: *mut c_void) {
     if RESOLVE_OM_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
-    snapshot_tex(ctx, crate::thunks::dsv_texture(dsv), "om");
+    snapshot_tex(ctx, crate::intercept::thunks::dsv_texture(dsv), "om");
 }
 
 // Compare the actual context state against the OM hooks when full-size copies stop.
 unsafe fn trace_depth_sources(ctx: *mut c_void, native_dsv: *mut c_void, frame: u32, size: (u32, u32)) {
     let tracked_dsv = crate::LAST_DSV.load(Ordering::Relaxed);
-    let cached_resource = crate::depthsys::dsv_view_texture(native_dsv);
+    let cached_resource = crate::depth::depthsys::dsv_view_texture(native_dsv);
     let mut resource = std::ptr::null_mut();
     if !native_dsv.is_null() {
         let get_resource: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
@@ -884,7 +793,7 @@ unsafe fn trace_depth_sources(ctx: *mut c_void, native_dsv: *mut c_void, frame: 
         FULL_DEPTH_OM_BIND.load(Ordering::Relaxed),
         FULL_DEPTH_OM_UNBIND.load(Ordering::Relaxed),
         FULL_DEPTH_PS_READ.load(Ordering::Relaxed),
-        crate::depthsys::last_capture_frame(size.0, size.1),
+        crate::depth::depthsys::last_capture_frame(size.0, size.1),
     );
 }
 
@@ -904,7 +813,7 @@ pub unsafe fn bind_snapshot(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() {
         return;
     }
-    snapshot_tex(ctx, crate::thunks::dsv_texture(dsv), "omi");
+    snapshot_tex(ctx, crate::intercept::thunks::dsv_texture(dsv), "omi");
 }
 
 /// Chained inner-observer moment (`[omic]`): a census of the back-buffer-sized
@@ -926,7 +835,7 @@ pub unsafe fn omic_probe(ctx: *mut c_void, dsv: *mut c_void) {
     if dsv.is_null() || !marker_depth_mode() {
         return;
     }
-    let tex = crate::thunks::dsv_texture(dsv);
+    let tex = crate::intercept::thunks::dsv_texture(dsv);
     if tex.is_null() || ctx.is_null() {
         return;
     }
@@ -975,7 +884,7 @@ pub unsafe fn psr_snapshot(ctx: *mut c_void, srv: *mut c_void) {
     if srv.is_null() {
         return;
     }
-    let tex = crate::thunks::srv_texture(srv);
+    let tex = crate::intercept::thunks::srv_texture(srv);
     if tex.is_null() || !is_depth_candidate(tex) {
         return;
     }
@@ -985,7 +894,7 @@ pub unsafe fn psr_snapshot(ctx: *mut c_void, srv: *mut c_void) {
 fn is_depth_candidate(tex: *mut c_void) -> bool {
     // Stage 3: registry membership (§2.1) — the pointer scan over the deleted
     // `DEPTH_ALL` vec is replaced by the owned-reference candidate registry.
-    crate::depthsys::is_candidate(tex as usize)
+    crate::depth::depthsys::is_candidate(tex as usize)
 }
 
 unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
@@ -1017,7 +926,7 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
     }
     if src == "om" {
         if full_size && is_depth_candidate(tex) {
-            if let Some(record) = crate::depthsys::capture(ctx, tex, d.width, d.height) {
+            if let Some(record) = crate::depth::depthsys::capture(ctx, tex, d.width, d.height) {
                 // A-E trace: capture executions while a depth marker is up, so
                 // "the marker refreshes the snapshot" is observable, not inferred.
                 let t = MDCAP_TICK.fetch_add(1, Ordering::Relaxed);
@@ -1048,15 +957,15 @@ unsafe fn snapshot_tex(ctx: *mut c_void, tex: *mut c_void, src: &str) {
         // which actually issue geometry. Answers "is the scene-rendering context
         // hooked at all" without guessing from rate-limited single-event traces.
         if t.is_multiple_of(600) {
-            let om = crate::thunks::om_per_ctx();
-            let (seen, with_dsv, ctxs) = crate::thunks::draw_stats();
+            let om = crate::intercept::thunks::om_per_ctx();
+            let (seen, with_dsv, ctxs) = crate::intercept::thunks::draw_stats();
             log::info!(
                 "taa: [mdctx] frame={} om_per_ctx={:?} draws seen={} with_dsv={} ecl={} draw_ctxs={:?}",
                 RESOLVES.load(Ordering::Relaxed),
                 om,
                 seen,
                 with_dsv,
-                crate::thunks::ecl_count(),
+                crate::intercept::thunks::ecl_count(),
                 ctxs
             );
         }
@@ -1117,7 +1026,7 @@ pub unsafe fn note_clear_dsv(ctx: *mut c_void, dsv: *mut c_void) {
 pub(crate) unsafe fn note_depth_texture(dev: *mut c_void, tex: *mut c_void, desc: &Tex2DDesc) {
     // Stage 3/7: discovery and ownership belong to the registry (§2.1) — fresh
     // identity per registration, owned reference, policy eviction at the cap.
-    crate::depthsys::register_from_create(dev, tex, desc);
+    crate::depth::depthsys::register_from_create(dev, tex, desc);
 }
 
 /// Depth-rejection threshold, `gResolve.y`: the shader rejects history whose depth
@@ -1179,9 +1088,9 @@ pub fn history_valid() -> bool {
 /// REPLACED row).
 #[must_use]
 pub fn depth_mode_name() -> &'static str {
-    match crate::depthsys::policy() {
-        crate::depthsys::DepthPolicy::Published => "published",
-        crate::depthsys::DepthPolicy::None => "none",
+    match crate::depth::depthsys::policy() {
+        crate::depth::depthsys::DepthPolicy::Published => "published",
+        crate::depth::depthsys::DepthPolicy::None => "none",
     }
 }
 
@@ -1251,10 +1160,10 @@ struct ResolveSpan;
 
 impl ResolveSpan {
     fn new() -> Option<ResolveSpan> {
-        if !crate::crashlog::enabled() {
+        if !crate::diag::crashlog::enabled() {
             return None;
         }
-        crate::crashlog::line(format!(
+        crate::diag::crashlog::line(format!(
             "resolve begin sc_resolves={}",
             RESOLVES.load(Ordering::Relaxed)
         ));
@@ -1264,7 +1173,7 @@ impl ResolveSpan {
 
 impl Drop for ResolveSpan {
     fn drop(&mut self) {
-        crate::crashlog::line("resolve end");
+        crate::diag::crashlog::line("resolve end");
     }
 }
 
@@ -1291,7 +1200,7 @@ pub(crate) unsafe fn addref(p: *mut c_void) -> *mut c_void {
 /// many early returns make per-path release error-prone; the guard makes
 /// "once, on every path" structural. Holds the reference until the function
 /// returns: every copy that reads/writes the surface needs it alive.
-struct OwnedRef(*mut c_void);
+pub(crate) struct OwnedRef(pub(crate) *mut c_void);
 
 /// A COM reference allowed to live in a `static`: raw pointers are not `Sync`,
 /// so this wrapper says the pointer is only touched under its mutex.
@@ -1351,7 +1260,7 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
         return false;
     }
     PS_DEPTH_OBJ.store(ps, Ordering::Relaxed);
-    if object_vector_rules::live() {
+    if crate::vectors::object_vector_rules::live() {
         let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_object_vectors_ps_depth.cso"));
         let mut shader = std::ptr::null_mut();
         let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut shader);
@@ -1755,7 +1664,7 @@ fn cyclic_enabled() -> bool {
 }
 
 /// A `USAGE_STAGING` texture matching `fmt` at `w`x`h`, for readback only.
-unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
+pub(crate) unsafe fn ensure_staging(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     let tex = STAGING_TEX.load(Ordering::Relaxed);
     if !tex.is_null()
         && STAGING_W.load(Ordering::Relaxed) == w
@@ -1993,7 +1902,7 @@ fn show_reason_map() -> bool {
 /// live depth, but must NOT seed it into the ping-pong history (it would ghost back
 /// when the mode turns off). `SHOWDEPTH=3` (history-feedback pulse) is excluded: it
 /// exists to show the marker decaying through history, so it feeds back.
-fn marker_depth_mode() -> bool {
+pub(crate) fn marker_depth_mode() -> bool {
     let sd = crate::cfg::showdepth();
     (sd > 0.5 && sd < 2.5) || sd > 3.5
 }
@@ -2001,8 +1910,8 @@ fn marker_depth_mode() -> bool {
 /// Camera frame indices of the matrices the last upload used, for the `cam #N` line:
 /// recorded here because `frame_index()` advances inside `take_for_present` before
 /// the log line runs.
-static CAMF_CUR: AtomicU32 = AtomicU32::new(u32::MAX);
-static CAMF_PREV: AtomicU32 = AtomicU32::new(u32::MAX);
+pub(crate) static CAMF_CUR: AtomicU32 = AtomicU32::new(u32::MAX);
+pub(crate) static CAMF_PREV: AtomicU32 = AtomicU32::new(u32::MAX);
 
 // ---------------------------------------------------------------------------
 // Saved pipeline state.
@@ -2388,7 +2297,7 @@ unsafe fn upload_params(
         }
     }
     if let Some(eligible) = fixed_grid_eligible {
-        let decision = fixed_grid::advance(prov.as_ref(), present, eligible);
+        let decision = crate::resolve::fixed_grid::advance(prov.as_ref(), present, eligible);
         RING_VP_PUSHED.store(decision.record, Ordering::Relaxed);
         p.cyclic[1] = if decision.ready { 1.0 } else { 0.0 };
         if decision.drop_feedback {
@@ -2399,10 +2308,10 @@ unsafe fn upload_params(
         }
     }
     if let Some(eligible) = motion {
-        let record = motion_grid::advance(prov.as_ref(), present, eligible, &mut p);
+        let record = crate::resolve::motion_grid::advance(prov.as_ref(), present, eligible, &mut p);
         RING_VP_PUSHED.store(record, Ordering::Relaxed);
         if p.cyclic[2] > 0.5 {
-            p.sight_slices = sight_probe::slices(ctx, present);
+            p.sight_slices = crate::probes::sight_probe::slices(ctx, present);
         }
     }
     if p.resolve[2] > 2.5 {
@@ -2427,7 +2336,7 @@ unsafe fn upload_params(
 /// Instead derive both from the swapchain already held: `GetDevice` (slot 7) and
 /// `GetImmediateContext` (slot 40). Both return `AddRef`'d pointers kept for the
 /// process lifetime, so the cache can never dangle.
-unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_void) {
+pub(crate) unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_void) {
     let mut dev = crate::DEVICE.load(Ordering::Relaxed);
     if dev.is_null() && !swapchain.is_null() {
         let f_get_device: GetDeviceFn =
@@ -2449,7 +2358,7 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
         crate::DEVICE.store(dev, Ordering::Relaxed);
         // Depth discovery has to happen in this image, not just in the one that
         // saw D3D11CreateDevice.
-        crate::hooks::ensure_device_hooks(dev);
+        crate::intercept::hooks::ensure_device_hooks(dev);
     }
     let mut ctx = crate::CTX.load(Ordering::Relaxed);
     if ctx.is_null() && !dev.is_null() {
@@ -2467,10 +2376,10 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
     // [dsv2] The resolve image needs its own observation chain: a DSV bound on a
     // context this image never hooked leaves LAST_DSV null and the readback
     // reports "no DSV bound yet" even though the game binds one.
-    crate::hooks::ensure_obs_hooks(ctx);
+    crate::intercept::hooks::ensure_obs_hooks(ctx);
     // This image runs the resolve, so it needs its own clear hook: the depth capture
     // is only usable here, where BACK_W is known and the SRV can be bound.
-    crate::hooks::ensure_clear_hook(ctx);
+    crate::intercept::hooks::ensure_clear_hook(ctx);
     (dev, ctx)
 }
 
@@ -2480,14 +2389,14 @@ unsafe fn device_and_context(swapchain: *mut c_void) -> (*mut c_void, *mut c_voi
 // ---------------------------------------------------------------------------
 
 /// The temporal-path resources this frame's resolve draws with, gathered once.
-struct ResolveRes {
-    idx: usize,
-    other: usize,
-    render_tex: *mut c_void,
-    render_rtv: *mut c_void,
-    history_srv: *mut c_void,
-    src_tex: *mut c_void,
-    cur_srv: *mut c_void,
+pub(crate) struct ResolveRes {
+    pub(crate) idx: usize,
+    pub(crate) other: usize,
+    pub(crate) render_tex: *mut c_void,
+    pub(crate) render_rtv: *mut c_void,
+    pub(crate) history_srv: *mut c_void,
+    pub(crate) src_tex: *mut c_void,
+    pub(crate) cur_srv: *mut c_void,
 }
 
 /// Pick the resolve shader pair for the active mode. Returns (vs, ps, `n_srvs`).
@@ -2561,7 +2470,7 @@ unsafe fn log_resource_identity(r: &ResolveRes) {
 /// # Safety
 /// `ctx` must be a valid, live context and `render_rtv` a live RTV for the
 /// history slot the resolve draws into.
-unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void) {
+pub(crate) unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void) {
     // Suppress the capture observer for this OM-state change only: binding the
     // proxy RT with a NULL depth-stencil unbinds the game's (post-clear) DSV,
     // which would re-capture cleared depth over the valid slot.
@@ -2641,7 +2550,7 @@ unsafe fn bind_resolve_srvs(
     r: &ResolveRes,
     use_depth: bool,
     n_srvs: usize,
-    published: Option<crate::depthsys::PublishedDepth>,
+    published: Option<crate::depth::depthsys::PublishedDepth>,
     ring: bool,
     motion_depth: bool,
 ) {
@@ -2660,7 +2569,7 @@ unsafe fn bind_resolve_srvs(
         let mut full_fresh = false;
         // Stage 4: the pool's most recent capture replaces the deleted
         // CAPTURE_SRV/CAPTURE_W/H borrowed-alias group (§2.1).
-        let latest = crate::depthsys::latest_slot();
+        let latest = crate::depth::depthsys::latest_slot();
         if marker_depth_mode() {
             // The most recent capture is the marker's depth source at any size:
             // in the merged build the engine leaves the attachment cleared
@@ -2677,10 +2586,10 @@ unsafe fn bind_resolve_srvs(
             let bh = BACK_H.load(Ordering::Relaxed);
             if bw != 0 {
                 let now = resolves_now();
-                full_fresh = crate::depthsys::last_capture_frame(bw, bh)
-                    .is_some_and(|s| crate::depthsys::capture_fresh(s, now, CAP_FRESH_FRAMES));
+                full_fresh = crate::depth::depthsys::last_capture_frame(bw, bh)
+                    .is_some_and(|s| crate::depth::depthsys::capture_fresh(s, now, CAP_FRESH_FRAMES));
                 if full_fresh {
-                    if let Some((_, srv)) = crate::depthsys::slot_ptrs(bw, bh) {
+                    if let Some((_, srv)) = crate::depth::depthsys::slot_ptrs(bw, bh) {
                         depth = srv as *mut c_void;
                         origin = "capture_full";
                     }
@@ -2720,7 +2629,7 @@ unsafe fn bind_resolve_srvs(
             if t.is_multiple_of(120) {
                 let n = RESOLVES.load(Ordering::Relaxed);
                 let (cw, ch) = latest.map_or((0, 0), |(_, _, w, h)| (w, h));
-                let rec = crate::depthsys::capture_record(cw, ch);
+                let rec = crate::depth::depthsys::capture_record(cw, ch);
                 let src = rec.map_or(0u64, |r| r.src as u64);
                 let age = rec.map(|r| u64::from(n).wrapping_sub(r.frame));
                 // §5.2: on the published path the origin's provenance is the
@@ -2747,7 +2656,7 @@ unsafe fn bind_resolve_srvs(
         }
     }
     let repeat = motion_depth && RING_LEN.load(Ordering::Relaxed) == REPEAT_RING_LEN;
-    let depth_views = motion_grid::views();
+    let depth_views = crate::resolve::motion_grid::views();
     let n = if repeat { 13 } else if motion_depth { 9 } else if ring { 6 } else { n_srvs };
     if ring {
         let k = FRAME_N.load(Ordering::Relaxed);
@@ -2990,7 +2899,7 @@ unsafe fn trace_state_readback(
 /// because the count was 0. State read back perfect, draw painted nothing, no
 /// error logged, and `ClearRenderTargetView` was unaffected — "clear paints, draw
 /// does not" survived because of it.
-unsafe fn draw_resolve(ctx: *mut c_void, trace: bool) {
+pub(crate) unsafe fn draw_resolve(ctx: *mut c_void, trace: bool) {
     let v = vt(ctx);
     let f_draw: DrawFn = std::mem::transmute(*v.add(CTX_DRAW));
     f_draw(ctx, RESOLVE_VERT_COUNT, 0);
@@ -3051,21 +2960,21 @@ unsafe fn report_camera(n: u32) {
 #[allow(clippy::cast_possible_truncation)]  // i686 target: index fits u32
 #[allow(clippy::too_many_lines)]  // per-present pipeline orchestration; splitting it would be a restructure (out of scope)
 pub unsafe fn on_present(swapchain: *mut c_void, present: u32) {
-    daylight::on_present(swapchain, present);
-    roof_trace::on_present(swapchain);
-    let pre_ui_handled = ui_boundary::at_present(swapchain, present);
-    viewmodel_vectors::advance(swapchain, present);
+    crate::game::daylight::on_present(swapchain, present);
+    crate::probes::roof_trace::on_present(swapchain);
+    let pre_ui_handled = crate::resolve::ui_boundary::at_present(swapchain, present);
+    crate::vectors::viewmodel_vectors::advance(swapchain, present);
     if pre_ui_handled {
         return;
     }
-    if static_capture::present(swapchain) {
+    if crate::probes::static_capture::present(swapchain) {
         return;
     }
     resolve(swapchain, present, false);
 }
 
 #[allow(clippy::too_many_lines)]
-unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
+pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if !enabled() {
         return;
     }
@@ -3079,7 +2988,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     }
     // V1 census: the context the resolve actually issues on, correlated
     // against the OM-hook contexts in the census dump.
-    crate::depthsys::note_resolve_ctx(ctx);
+    crate::depth::depthsys::note_resolve_ctx(ctx);
     if !ensure_init(dev) {
         return;
     }
@@ -3125,7 +3034,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     // Stage 7 (§5.1): the selector runs at Present — evaluate the capture records
     // and publish the winner through `depthsys::PublishedDepthSlot`, the sole
     // publication boundary (§1.4).
-    crate::depthsys::select_and_publish(ctx, (desc.width, desc.height), resolves_now(), CAP_FRESH_FRAMES);
+    crate::depth::depthsys::select_and_publish(ctx, (desc.width, desc.height), resolves_now(), CAP_FRESH_FRAMES);
 
     if !ensure_history(dev, desc.width, desc.height, desc.format) {
         return;
@@ -3140,15 +3049,15 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if !ensure_source(dev, desc.width, desc.height, desc.format) {
         return;
     }
-    let motion_mode = motion_grid::active();
-    let fixed_mode = !motion_mode && fixed_grid::requested() && static_capture::fixed_grid_active();
+    let motion_mode = crate::resolve::motion_grid::active();
+    let fixed_mode = !motion_mode && crate::resolve::fixed_grid::requested() && crate::probes::static_capture::fixed_grid_active();
     let cyclic = !motion_mode && !fixed_mode && cyclic_enabled();
     let mut grid_eligible = (fixed_mode || motion_mode)
         && matches!(desc.format, 28 | 87 | 88)
         && crate::cfg::showdepth() == 0.0
         && crate::cfg::jitter_pattern() == crate::cfg::JPAT_ROOK
         && crate::camera::jitter_enabled()
-        && crate::gamestate::poll() == Some(crate::gamestate::STATE_IN_GAME);
+        && crate::game::gamestate::poll() == Some(crate::game::gamestate::STATE_IN_GAME);
     if cyclic || grid_eligible {
         let len = if motion_mode && !crate::cfg::motion_clarity() { REPEAT_RING_LEN } else { BASIC_RING_LEN };
         if !ensure_ring(dev, desc.width, desc.height, desc.format, len) {
@@ -3177,23 +3086,23 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     let published = if marker_depth_mode() {
         None
     } else {
-        crate::depthsys::read_published(ctx, resolves_now(), CAP_FRESH_FRAMES)
+        crate::depth::depthsys::read_published(ctx, resolves_now(), CAP_FRESH_FRAMES)
     };
     // Marker view gate: the capture pool must hold a slot for the marker to
     // present — the pool's own contents are the honest gate (stage 7 deleted the
     // legacy `DEPTH_MODE == 2` tracker state).
     let use_depth = if marker_depth_mode() {
-        crate::depthsys::latest_slot().is_some()
+        crate::depth::depthsys::latest_slot().is_some()
     } else {
         published.is_some()
     };
     let motion_source = if motion_mode && grid_eligible {
-        motion_grid::source(dev, &desc, published)
+        crate::resolve::motion_grid::source(dev, &desc, published)
     } else {
         None
     };
     if motion_mode && !grid_eligible {
-        motion_grid::release_ring();
+        crate::resolve::motion_grid::release_ring();
     }
     // Edge semantics belong to normal mode only: with the marker up, `use_depth`
     // describes the marker view, not the publication, and logging the conjunction
@@ -3222,8 +3131,8 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     log_resource_identity(&r);
 
     let history_weight = history_weight();
-    let comparison = static_capture::comparison_start(present);
-    let mut captured_params = (comparison.is_some() || object_vector_rules::live())
+    let comparison = crate::probes::static_capture::comparison_start(present);
+    let mut captured_params = (comparison.is_some() || crate::vectors::object_vector_rules::live())
         .then(|| TaaParams::new(desc.width, desc.height));
     let saved = save_state(ctx, n < 3);
     if crate::cfg::diag() && n.is_multiple_of(120) {
@@ -3253,7 +3162,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     let objects_bound = pre_ui && motion_source.is_some() && use_depth && !object_shader.is_null()
         && crate::cfg::weapon_mask()
         && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.resolve[2] == 0.0)
-        && (desc.width, desc.height) == (2560, 1440) && viewmodel_vectors::bind_world(ctx, present);
+        && (desc.width, desc.height) == (2560, 1440) && crate::vectors::viewmodel_vectors::bind_world(ctx, present);
     let active_ps = if objects_bound { object_shader } else { ps };
     bind_resolve_shaders(ctx, vs, active_ps, &saved);
 
@@ -3279,11 +3188,11 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     if pre_ui && !object_shader.is_null() && (desc.width, desc.height) == (2560, 1440)
         && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.inv_res[3] > 0.0)
     {
-        fan_clip::capture(dev, ctx, &r, &desc, ps, present, objects_bound);
+        crate::vectors::fan_clip::capture(dev, ctx, &r, &desc, ps, present, objects_bound);
     }
     let probe = match (comparison.as_ref(), captured_params.as_ref()) {
         (Some(comparison), Some(params)) if comparison.depth_probe_enabled(pre_ui, params.cyclic[2] > 0.5) => {
-            Some(depth_probe::draw(dev, ctx, &desc, use_depth, published, params))
+            Some(crate::probes::depth_probe::draw(dev, ctx, &desc, use_depth, published, params))
         }
         _ => None,
     };
@@ -3297,7 +3206,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
             let f_copy_ring: CopyResourceFn = std::mem::transmute(*v.add(CTX_COPY_RESOURCE));
             f_copy_ring(ctx, RING_TEX[ring_slot(n)].load(Ordering::Relaxed), r.src_tex);
             if let Some(depth) = motion_source {
-                f_copy_ring(ctx, motion_grid::texture(n).0, depth.0);
+                f_copy_ring(ctx, crate::resolve::motion_grid::texture(n).0, depth.0);
             }
             FRAME_N.store(n + 1, Ordering::Relaxed);
         } else if cyclic {
@@ -3318,7 +3227,7 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     restore_state(ctx, &saved);
     if let (Some(comparison), Some(params)) = (comparison, captured_params) {
         if pre_ui {
-            ui_boundary::queue_comparison(comparison, r.src_tex, r.render_tex, params, present,
+            crate::resolve::ui_boundary::queue_comparison(comparison, r.src_tex, r.render_tex, params, present,
                                           n, r.idx, use_depth, published, probe);
         } else {
             comparison.save(dev, ctx, r.src_tex, surface, &desc, n, r.idx, use_depth, published,
@@ -3333,9 +3242,9 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
     // then the contract-I copy is enqueued AFTER this frame's draws, never
     // mid-frame (F6 lesson: observation must not perturb the measured).
     if crate::cfg::validation() {
-        crate::depthsys::ingest_validation(ctx);
-        crate::depthsys::contract_i_enqueue(dev, ctx);
-        crate::depthsys::contract_r::note_gate();
+        crate::depth::depthsys::ingest_validation(ctx);
+        crate::depth::depthsys::contract_i_enqueue(dev, ctx);
+        crate::depth::depthsys::contract_r::note_gate();
     }
     // Mode 5 (reason map): the render target *is* the reason map, so report its
     // byte-lane histogram. One readback, one stall, opt-in with the marker view.
@@ -3359,9 +3268,9 @@ unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool) {
             "taa: [summary] depth_src={} resolve=FULL jitter={} jpat={} cyclic={} hw={} dt={} posw={} showdepth={}",
             // The selector's policy (§2.1 DEPTH_MODE REPLACED row): whether the
             // publication boundary actually holds a published slot.
-            match crate::depthsys::policy() {
-                crate::depthsys::DepthPolicy::Published => "published",
-                crate::depthsys::DepthPolicy::None => "published-none",
+            match crate::depth::depthsys::policy() {
+                crate::depth::depthsys::DepthPolicy::Published => "published",
+                crate::depth::depthsys::DepthPolicy::None => "published-none",
             },
             crate::cfg::jitter(),
             crate::cfg::jitter_pattern_name(),

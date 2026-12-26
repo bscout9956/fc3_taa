@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
-use crate::taa::{qi, release, IID_ID3D11_RESOURCE, SyncPtr, Tex2DDesc};
+use crate::resolve::taa::{qi, release, IID_ID3D11_RESOURCE, SyncPtr, Tex2DDesc};
 
 // ---------------------------------------------------------------------------
 // DXGI formats (dxgiformat.h), depth-relevant only. Values cross-checked

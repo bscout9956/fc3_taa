@@ -12,7 +12,7 @@
 //! the shader's descending `gResolve.z` branch chain must stay in lockstep.
 
 use std::fs;
-use taamod::{camera, cfg, gamestate};
+use taamod::{camera, cfg, game::gamestate};
 
 fn manifest(path: &str) -> String {
     concat!(env!("CARGO_MANIFEST_DIR"), "/").to_string() + path
