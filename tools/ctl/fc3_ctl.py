@@ -238,24 +238,25 @@ def get_hwnd(pid: int) -> int:
 def focus(pid: int, confirm_s: float = 2.0) -> int:
     """Focus the game window and *verify* it is foreground before returning.
 
-    AttachThreadInput fallback: SetForegroundWindow silently fails when another
-    thread owns the foreground; attaching to the foreground thread's input queue
-    makes the call stick.
+    Two mechanisms; the ALT tap is the one that actually steals focus:
+
+    * AttachThreadInput — attaching to the foreground thread's input queue helps
+      SetForegroundWindow, but does NOT by itself release the foreground lock
+      (verified 2026-12-26: against a desktop foreground the attach succeeded and
+      SetForegroundWindow still returned False).
+    * Synthetic ALT tap — keybd_event 0x12 down+up releases the foreground lock
+      for one call, which makes SetForegroundWindow stick. Sent unconditionally
+      whenever the game is not already foreground (and again on the re-assert).
 
     Verification is a bounded poll, not a fixed sleep: activation can lag (the
-    foreground thread processes WM_ACTIVATE asynchronously) and the foreground
-    lock can refuse the first call while the user is actively typing or moving
-    the mouse. Poll for up to `confirm_s`, then re-assert once after that window
-    (the lock expires once the user stops interacting) and poll again. Total
-    worst case ~2.5 s; a refusal that survives that is a real failure (exit 3),
-    and the agent-facing remedy is to wait for user idle or have the user click
-    the game once — not to retry in a loop.
+    foreground thread processes WM_ACTIVATE asynchronously). Poll for up to
+    `confirm_s`, then re-assert once (ALT tap + SetForegroundWindow) and poll
+    again. A refusal that survives that is a real failure (exit 3).
 
-    Side effect to know about: when the attach is refused, a synthetic ALT tap
-    (keybd_event 0x12 down+up) is sent to release the foreground lock. keybd_event
-    does not reach the game (raw-input path), but it CAN be seen by whatever app
-    currently owns the foreground — e.g. an open menu in another window. This is
-    the only keybd_event use in the harness.
+    Side effect to know about: the synthetic ALT tap travels the system input
+    stream, so it CAN be seen by whatever app currently owns the foreground —
+    e.g. an open menu in another window. keybd_event does not reach the game
+    (raw-input path). This is the only keybd_event use in the harness.
     """
     h = get_hwnd(pid)
     if not h:
@@ -270,13 +271,14 @@ def focus(pid: int, confirm_s: float = 2.0) -> int:
     attached = False
     if fg_tid and fg_tid != my_tid:
         attached = bool(user32.AttachThreadInput(my_tid, fg_tid, True))
-    if not attached:
-        # AttachThreadInput fails when the foreground thread refuses the attach (here:
-        # the hosting console). A synthetic ALT tap releases the foreground lock for
-        # one call, which makes SetForegroundWindow stick.
-        user32.keybd_event(0x12, 0, 0, 0)
-        user32.keybd_event(0x12, 0, 2, 0)
-        time.sleep(0.15)
+    # Synthetic ALT tap: releases the foreground lock for one call so that
+    # SetForegroundWindow sticks. Required even when the attach succeeds — the
+    # attach shares the input queue but does not release the lock (verified
+    # 2026-12-26: attach-only SetForegroundWindow returned False against a desktop
+    # foreground; ALT-tap + SetForegroundWindow returned True).
+    user32.keybd_event(0x12, 0, 0, 0)
+    user32.keybd_event(0x12, 0, 2, 0)
+    time.sleep(0.15)
     user32.SetForegroundWindow(h)
 
     def confirmed(window_s: float) -> bool:
@@ -289,8 +291,11 @@ def focus(pid: int, confirm_s: float = 2.0) -> int:
 
     ok = confirmed(confirm_s)
     if not ok:
-        # First call may have been refused by the foreground lock (active user
-        # input); re-assert once after the window and re-check.
+        # Re-assert once after the window: ALT tap again (active user input may
+        # have re-acquired the lock) + SetForegroundWindow, then re-check.
+        user32.keybd_event(0x12, 0, 0, 0)
+        user32.keybd_event(0x12, 0, 2, 0)
+        time.sleep(0.15)
         user32.SetForegroundWindow(h)
         ok = confirmed(0.5)
     if attached:

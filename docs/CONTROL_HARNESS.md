@@ -40,7 +40,7 @@ dead pid exits 4 immediately; that is correct behavior, not a hang.
 | 0 | success / state confirmed | proceed |
 | 1 | usage error (bad args; `key` vk not in `SCANS`) | fix the call; extend `SCANS` if the key is genuinely needed — never send VK-only |
 | 2 | timeout / state unconfirmable | **a timeout is not failure.** Capture the screen and look before retrying. For `enter`, the message includes the press count. |
-| 3 | window not found / focus failed | wait for user idle or have the user click the game once; do not loop |
+| 3 | window not found / focus failed | `focus()` now steals focus programmatically (ALT tap, verified 2026-12-26); a surviving refusal is rare — check what holds the foreground, do not loop |
 | 4 | game process exited | check `logs/proxy.log` / `logs/crash.log`; the process is gone, nothing to retry |
 | 5 | `enter`: menu never became live | the Ubisoft Connect gate signature (AGENTS.md). Look at the screen; do not spam `enter` |
 
@@ -124,13 +124,16 @@ there (AGENTS.md hard rule).
 - **Hold keys.** Down and up are separate SendInput calls with a hold between (the
   proxy's 20 ms poll and the game's buffered ring only see held presses).
 - **Focus is verified, not assumed.** `focus()` polls `GetForegroundWindow` for up to
-  2 s and re-asserts once after that window — activation can lag and the foreground
-  lock refuses steals while the user is actively typing (verified 2026-12-26: ten
-  classical steal variants all failed while the user was active; the game arrived in
-  the foreground on its own afterwards). When focus truly fails (exit 3), the remedy
-  is user idle or one user click — not a retry loop. `focus()` may send a synthetic
-  ALT tap via `keybd_event` when the thread attach is refused; that tap is visible to
-  whatever app owns the foreground.
+  2 s and re-asserts once after that window — activation can lag. The mechanism that
+  actually steals focus is a **synthetic ALT tap** (`keybd_event` 0x12 down+up), which
+  releases the foreground lock for one `SetForegroundWindow` call; it is sent
+  unconditionally whenever the game is not already foreground (and again on the
+  re-assert). `AttachThreadInput` alone is *not* sufficient: verified 2026-12-26,
+  against a desktop foreground the attach succeeded but `SetForegroundWindow` returned
+  False, while ALT-tap + `SetForegroundWindow` returned True. End-to-end, `focus()`
+  stole focus back from the desktop in 0.26 s. The ALT tap travels the system input
+  stream, so it is visible to whatever app owns the foreground. A refusal that survives
+  the re-assert is a real failure (exit 3) — do not retry in a loop.
 - **SendInput only.** `PostMessage` and `keybd_event` do not reach the game's input
   path (INPUT_INVENTORY.md). F10 (HUD toggle) is the cheapest live proof that injected
   keyboard input arrives (verified 2026-12-26, `dbg_f10_hud.png`).

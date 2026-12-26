@@ -40,7 +40,9 @@ game. It supersedes the older per-purpose scripts (`input.ps1`, `hold_key.ps1`,
 `click_at.ps1`, `ui_click.py`, `get_in_game.py`, `menu_probe.py`, `menu_sweep.py`,
 `taa_toggle.py`, inventoried in `docs/INPUT_INVENTORY.md`) — don't use those. The living
 contract (commands, exit codes, state model, timing model, failure playbook) is
-`docs/CONTROL_HARNESS.md`; `docs/INPUT_INVENTORY.md` is the historical record.
+`docs/CONTROL_HARNESS.md`; `docs/INPUT_INVENTORY.md` is the historical record. To get
+**outdoors** (sky/TAA/depth captures need it), a loaded save starts inside a hut — the
+visual exit loop is the `fc3-exit-loop` skill; the verified reference is `docs/EXIT_HUT.md`.
 
 Canonical run, from a clean process:
 
