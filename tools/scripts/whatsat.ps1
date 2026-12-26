@@ -1,8 +1,8 @@
 # Report the top-level window at a screen point: hwnd, pid, title, exstyle, child window.
 #
-#   pwsh -NoProfile -File tools/whatsat.ps1               # default point (714,302)
-#   pwsh -NoProfile -File tools/whatsat.ps1 -X 100 -Y 200
-#   pwsh -NoProfile -File tools/whatsat.ps1 -Help         # show this help
+#   pwsh -NoProfile -File tools/scripts/whatsat.ps1               # default point (714,302)
+#   pwsh -NoProfile -File tools/scripts/whatsat.ps1 -X 100 -Y 200
+#   pwsh -NoProfile -File tools/scripts/whatsat.ps1 -Help         # show this help
 param([switch]$Help, [int]$X = 714, [int]$Y = 302)
 
 if ($Help) {

@@ -1,11 +1,11 @@
 # Single entry point for the FC3 TAA regression test suite.
 #
-#   pwsh -NoProfile -File tools/run_tests.ps1                 # everything (default)
-#   pwsh -NoProfile -File tools/run_tests.ps1 -Part rust      # Rust tests only (fast, no game)
-#   pwsh -NoProfile -File tools/run_tests.ps1 -Part smoke     # proxy load/forward/hook chain (GPU, no game)
-#   pwsh -NoProfile -File tools/run_tests.ps1 -Part live      # live-game tests only
-#   pwsh -NoProfile -File tools/run_tests.ps1 -Part live -Areas showdepth,depthgate
-#   pwsh -NoProfile -File tools/run_tests.ps1 -Help       # show this help
+#   pwsh -NoProfile -File tools/build/run_tests.ps1                 # everything (default)
+#   pwsh -NoProfile -File tools/build/run_tests.ps1 -Part rust      # Rust tests only (fast, no game)
+#   pwsh -NoProfile -File tools/build/run_tests.ps1 -Part smoke     # proxy load/forward/hook chain (GPU, no game)
+#   pwsh -NoProfile -File tools/build/run_tests.ps1 -Part live      # live-game tests only
+#   pwsh -NoProfile -File tools/build/run_tests.ps1 -Part live -Areas showdepth,depthgate
+#   pwsh -NoProfile -File tools/build/run_tests.ps1 -Help       # show this help
 #
 # -Part rust runs `cargo test --release --target i686-pc-windows-msvc` (the pure logic:
 # state classification, depth-gate verdict, jitter pattern, shared-section ABI,
@@ -48,7 +48,7 @@ if ($Help) {
     exit 0
 }
 
-$root = Split-Path -Parent $PSScriptRoot          # tools/ -> repo root
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # tools/build/ -> repo root
 $py   = Join-Path $root "harness\.venv\Scripts\python.exe"
 $fail = $false
 
@@ -71,7 +71,7 @@ if ($Part -eq "all" -or $Part -eq "rust") {
         Pop-Location
     }
     Run-Part "rust (tools type-check)" {
-        # Workspace membership check: the tools/ probe bins and the shaderc
+        # Workspace membership check: the tools/probe_bins probe bins and the shaderc
         # lib/bin must type-check for the host. taaproxy is excluded because
         # its const ABI asserts pin the 32-bit layout (x64 host fails by design).
         Push-Location $root
@@ -107,9 +107,9 @@ if ($Part -eq "all" -or $Part -eq "smoke") {
             return
         }
 
-        # Built from tools/ via cargo so .cargo/config.toml applies the i686
-        # crt-static flags (same as the old rustc invocation).
-        Push-Location (Join-Path $root "tools")
+        # Built from tools/probe_bins via cargo so its .cargo/config.toml applies
+        # the i686 crt-static flags (same as the old rustc invocation).
+        Push-Location (Join-Path $root "tools\probe_bins")
         cargo build --release --target i686-pc-windows-msvc --bin smoketest
         Pop-Location
         if ($LASTEXITCODE -ne 0) {
