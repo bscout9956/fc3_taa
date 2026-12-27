@@ -152,6 +152,7 @@ SM_CYVIRTUALSCREEN = 79
 
 VK_ENTER = 0x0D
 SCAN_ENTER = 0x1C
+VK_SHIFT = 0x10
 
 # Virtual key -> OEM set-1 scancode, US layout. The game's DirectInput ring is fed from
 # the raw-input path, and a key sent with wScan=0 is a coin flip (a bare VK-only Esc did
@@ -404,6 +405,19 @@ def press_key(vk: int, scancode: int, hold_ms: int = 120) -> None:
     user32.SendInput(1, (_INPUT * 1)(ev(0)), ctypes.sizeof(_INPUT))
     time.sleep(hold_ms / 1000.0)
     user32.SendInput(1, (_INPUT * 1)(ev(KEY_UP)), ctypes.sizeof(_INPUT))
+
+
+def press_key_shift(vk: int, scancode: int, hold_ms: int = 120) -> None:
+    """Shift-modified press: Shift down first, target key down, hold, target up,
+    Shift up — all separate SendInput events, VK *and* scancode for each."""
+    def ev(flags, v, s):
+        return _INPUT(1, _INPUT._U(ki=_KEYBDINPUT(v, s, flags, 0, 0)))
+
+    user32.SendInput(1, (_INPUT * 1)(ev(0, VK_SHIFT, SCANS[VK_SHIFT])), ctypes.sizeof(_INPUT))
+    user32.SendInput(1, (_INPUT * 1)(ev(0, vk, scancode)), ctypes.sizeof(_INPUT))
+    time.sleep(hold_ms / 1000.0)
+    user32.SendInput(1, (_INPUT * 1)(ev(KEY_UP, vk, scancode)), ctypes.sizeof(_INPUT))
+    user32.SendInput(1, (_INPUT * 1)(ev(KEY_UP, VK_SHIFT, SCANS[VK_SHIFT])), ctypes.sizeof(_INPUT))
 
 
 def enter_press(hold_ms: int = 120) -> None:
@@ -851,6 +865,7 @@ def main() -> int:
     if cmd == "key":
         vk = int(sys.argv[3], 16)
         hold = int(opt("--hold", "120"))
+        shift = opt("--shift", "0") == "1"
         if vk not in SCANS:
             print(f"FAIL: vk 0x{vk:x} is not in SCANS — extend the table in fc3_ctl.py; "
                   "a VK-only SendInput (wScan=0) is a coin flip through the raw-input path "
@@ -859,8 +874,12 @@ def main() -> int:
         if not focus(pid):
             print("FAIL: focus")
             return EXIT_WINDOW
-        press_key(vk, SCANS[vk], hold)
-        print(f"sent vk 0x{vk:x} scan 0x{SCANS[vk]:x} held {hold}ms")
+        if shift:
+            press_key_shift(vk, SCANS[vk], hold)
+            print(f"sent vk 0x{vk:x} scan 0x{SCANS[vk]:x} +shift held {hold}ms")
+        else:
+            press_key(vk, SCANS[vk], hold)
+            print(f"sent vk 0x{vk:x} scan 0x{SCANS[vk]:x} held {hold}ms")
         return EXIT_OK
     if cmd == "click":
         x, y = int(sys.argv[3]), int(sys.argv[4])
