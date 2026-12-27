@@ -36,6 +36,11 @@ on its own: killing `UbisoftGameLauncher` / `UplayWebCore`, and launching throug
 `rungameid` route. `logs/proxy.log` only appears once the game reaches D3D11 init, so its
 absence proves nothing about the launcher state.
 
+**Automated clear (2026-12-27):** `tools/input/ubi_login.py` reads the `ubiconnect` credential,
+forces the dialog forward, fills the password field and clicks Log In. Procedure, usage and the
+traps it encodes (DPI `c_void_p(-4)`, the 40-byte `SendInput` `INPUT` struct, cursor capture)
+are in `docs/UBI_LOGIN.md`.
+
 ## What ships now
 
 - **One `d3d11.dll`**, native Windows D3D11/DXGI (DXVK removed 2026-12-09; the real
