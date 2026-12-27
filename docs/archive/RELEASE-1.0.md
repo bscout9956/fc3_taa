@@ -1,3 +1,5 @@
+> **Archived 2026-12-27.** Content folded into [RELEASE.md](../RELEASE.md); the readiness checklist is distilled there and the full text is kept here.
+
 # FC3 TAA 1.0 release plan
 
 The [top visual issues](TOP-ISSUES.md) list tracks the current gameplay reports and their capture evidence.

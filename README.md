@@ -77,7 +77,7 @@ Scene geometry can be reprojected through camera turns. The resolve runs after
 FC3 composites the world and before it draws the minimap and other HUD elements.
 Independently moving objects still lack per-object motion vectors; an opt-in estimator
 (`-MotionVec`, `FC3_TAA_MOTIONVEC=1`) exists but is inert outside scenes with moving
-geometry — see [docs/MOTION_VECTOR.md](docs/MOTION_VECTOR.md). See the
+geometry — see [docs/archive/MOTION_VECTOR.md](docs/archive/MOTION_VECTOR.md). See the
 [measurement record](docs/CURRENT-ISSUES.md#measurement-record) and
 `evidence/fc3_pre_ui_720/README.md`.
 
@@ -103,8 +103,8 @@ geometry — see [docs/MOTION_VECTOR.md](docs/MOTION_VECTOR.md). See the
 
 ## More detail
 
-- [Top visual issues](docs/TOP-ISSUES.md) — current priorities and comparison evidence.
-- [1.0 release plan](docs/RELEASE-1.0.md) — release checklist, validation, and remaining experiments.
+- [TAA plan](docs/TAA_PLAN.md) — direction, principles, trick ledger, milestones and work items.
+- [Release doc](docs/RELEASE.md) — 1.0 target, readiness checklist and player notes (changelog opens at 1.0.1).
 - `AGENTS.md` — development rules and notes on the mod's internals.
-- `docs/GHIDRA_FINDINGS.md`, `docs/CURRENT-ISSUES.md` — deeper
+- `docs/archive/GHIDRA_FINDINGS.md`, `docs/CURRENT-ISSUES.md` — deeper
   technical notes from the reverse-engineering work.

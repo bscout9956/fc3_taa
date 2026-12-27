@@ -1,7 +1,7 @@
 # CONTROL_HARNESS — living reference for `tools/ctl/fc3_ctl.py`
 
 The one entry point for launching-adjacent game work: state detection, menu navigation,
-and input injection for Far Cry 3 through the TAA proxy. `INPUT_INVENTORY.md` is the
+and input injection for Far Cry 3 through the TAA proxy. `archive/INPUT_INVENTORY.md` is the
 historical record of how the input methods were verified; this document is the current
 contract. Every claim below was re-verified live on 2026-12-26 (runs B–E, evidence in
 `evidence/ctl_overhaul/`) unless marked otherwise.
@@ -135,7 +135,7 @@ there (AGENTS.md hard rule).
   stream, so it is visible to whatever app owns the foreground. A refusal that survives
   the re-assert is a real failure (exit 3) — do not retry in a loop.
 - **SendInput only.** `PostMessage` and `keybd_event` do not reach the game's input
-  path (INPUT_INVENTORY.md). F10 (HUD toggle) is the cheapest live proof that injected
+  path (archive/INPUT_INVENTORY.md). F10 (HUD toggle) is the cheapest live proof that injected
   keyboard input arrives (verified 2026-12-26, `dbg_f10_hud.png`).
 - **DPI awareness** is set at module load (PER_MONITOR_AWARE_V2); all coordinates are
   physical pixels matching `mss`/`capture.ps1`. `geometry` prints the live mapping.
@@ -143,7 +143,7 @@ there (AGENTS.md hard rule).
 ## Pointer paths — verification status (2026-12-26)
 
 - `click()` (SetCursorPos + parked down/up): the historically verified click path
-  (INPUT_INVENTORY.md). Still the recommended way to click when you know coordinates.
+  (archive/INPUT_INVENTORY.md). Still the recommended way to click when you know coordinates.
 - `menu-*` (absolute-normalized SendInput move): **inert at the main menu; verified on
   the in-game world map (2026-12-26).** At the main menu, injected absolute moves moved
   the hardware cursor (`GetCursorPos` confirmed exact targets) but produced no menu
@@ -153,7 +153,7 @@ there (AGENTS.md hard rule).
   and confirm with captures. On the **in-game world map** all three `menu-*` paths are
   **verified** (`evidence/minimap/`): `menu-hover` yields a name tooltip after a ~2.5 s
   settle, `menu-wheel` zooms (+ in / − out / 0 re-centres on the player), and `menu-drag`
-  pans (drag right = pan west) — full procedure in `docs/MINIMAP_TRAVEL.md`.
+  pans (drag right = pan west) — full procedure in `docs/OPS.md`.
 
 ## Recipes
 

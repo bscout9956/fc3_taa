@@ -38,11 +38,11 @@
 `tools/ctl/fc3_ctl.py` is the one entry point for launching, inspecting and navigating the
 game. It supersedes the older per-purpose scripts (`input.ps1`, `hold_key.ps1`,
 `click_at.ps1`, `ui_click.py`, `get_in_game.py`, `menu_probe.py`, `menu_sweep.py`,
-`taa_toggle.py`, inventoried in `docs/INPUT_INVENTORY.md`) — don't use those. The living
+`taa_toggle.py`, inventoried in `docs/archive/INPUT_INVENTORY.md`) — don't use those. The living
 contract (commands, exit codes, state model, timing model, failure playbook) is
-`docs/CONTROL_HARNESS.md`; `docs/INPUT_INVENTORY.md` is the historical record. To get
+`docs/CONTROL_HARNESS.md`; `docs/archive/INPUT_INVENTORY.md` is the historical record. To get
 **outdoors** (sky/TAA/depth captures need it), a loaded save starts inside a hut — the
-visual exit loop is the `fc3-exit-loop` skill; the verified reference is `docs/EXIT_HUT.md`.
+visual exit loop is the `fc3-exit-loop` skill; the verified reference is `docs/OPS.md`.
 
 Canonical run, from a clean process:
 
@@ -126,7 +126,7 @@ cap (stop, no rotation), but passes through the same level filter — so
   `SetProcessDPIAware()`. Without this, coordinates are virtualized at non-100% scaling
   (e.g., 125% makes a 1600x900 client appear as 1280x720), causing click misses and
   coordinate mismatches with `mss` captures. `fc3_ctl.py` initializes DPI awareness at
-  module load; tools that import it inherit this. See `docs/DPI_AWARENESS_FIXES.md`.
+  module load; tools that import it inherit this. See `docs/OPS.md`.
 
 ### Reading game state
 
@@ -153,7 +153,7 @@ problem (unverified candidate: camera freeze while the proxy's frame counter adv
 `PublishedDepthSlot` → `read_published`) is the **only** depth authority. Stage 7
 (2026-12-14) retired the legacy tracker path and the `FC3_TAA_DEPTHSEL` switch with it;
 the deleted symbols and the full stage 0–7 history are in
-`docs/depth_architecture_review/STAGE7_REPORT.md` and `REDESIGN_SPEC.md` Rev. 4.3.
+`docs/archive/depth_architecture_review/STAGE7_REPORT.md` and `REDESIGN_SPEC.md` Rev. 4.3.
 `src/depth/reshade_depth.rs` (the ReShade port, BSD-3-Clause Patrick Mours) remains **observation
 only**: its `note_texture`/`note_dsv`/`on_bind`/`on_draw`/`on_viewport`/`on_clear`/
 `on_execute_command_list` hooks feed diagnostics (including the `track depth-stencil …`
@@ -179,7 +179,7 @@ Switch: `FC3_TAA_MOTIONVEC=1` (launcher `-MotionVec`, radius `-MvRad` / `FC3_TAA
 runtime `tools/input/cfg_set.py motionvec|mvrad`); cbuffer word `gMotionVec`; field
 diagnostic `SHOWDEPTH=6`. It early-outs on static geometry, so a static-scene A/B shows
 nothing by design — only scenes with independently moving geometry exercise it. Verdict,
-measurements and the re-run recipe: `docs/MOTION_VECTOR.md`.
+measurements and the re-run recipe: `docs/archive/MOTION_VECTOR.md`.
 
 ### Hard limits
 

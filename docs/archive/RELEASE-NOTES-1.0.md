@@ -1,3 +1,5 @@
+> **Archived 2026-12-27.** Player notes folded verbatim into [RELEASE.md](../RELEASE.md).
+
 # Far Cry 3 TAA 1.0 release notes
 
 Adaptive Motion Grid adds temporal anti-aliasing to Far Cry 3 in DirectX 11 mode. It smooths edges when the camera settles and uses a motion-aware resolve during turns. The game draws its HUD after the resolve, so the minimap and text stay sharp on the verified gameplay paths. The mod adapts to whatever resolution the game runs at; validation covered 1280x720 and 2560x1440, and no resolution-specific issues have been observed.

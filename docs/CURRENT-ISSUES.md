@@ -4,18 +4,19 @@ The living picture of the mod: what ships, what is still open, and which leads a
 Read this first, then `AGENTS.md` for the build/run/drive rules, then the evidence
 directories named below.
 
-The [top visual issues](TOP-ISSUES.md) list tracks current priorities and evidence.
-The [1.0 release plan](RELEASE-1.0.md) tracks the candidate checklist and what can ship later.
+Direction and priorities live in [TAA_PLAN.md](TAA_PLAN.md); the superseded [top visual issues](archive/TOP-ISSUES.md) list is archived there.
+The [release doc](RELEASE.md) tracks the 1.0 target, readiness checklist and player notes; its changelog opens at 1.0.1.
 
 **Revision history.** Earlier revisions carried a numbered session log (§1–§20) and a long
 chronological blockquote of dated updates. Both are superseded and recoverable from git
 (`git log -p -- docs/CURRENT-ISSUES.md`). Content that moved elsewhere: the camera buffer
 layout is documented in `src/camera.rs` (old §4); the Ghidra Q1–Q4 answers are in
-`GHIDRA_FINDINGS.md` §5 (old §7); input automation and game-state detection are in
-`INPUT_INVENTORY.md` (old §13). Older narrative docs are archived in git history
+`archive/GHIDRA_FINDINGS.md` §5 (old §7); input automation and game-state detection are in
+`archive/INPUT_INVENTORY.md` (old §13). Older narrative docs are archived in git history
 (the `research/docs/` archive was removed 2026-12-26);
-the two RE ground-truth references stay living: `GHIDRA_FINDINGS.md` (binary RE) and
-`INPUT_INVENTORY.md` (input). Trimmed 2026-12-19.
+the two RE ground-truth references are archived at `archive/GHIDRA_FINDINGS.md` (binary RE) and
+`archive/INPUT_INVENTORY.md` (input), with the facts current work still depends on distilled
+into `INTERNALS.md`. Trimmed 2026-12-19; consolidated into the six-doc live set 2026-12-27.
 
 **Scene location labels.** Corrected 2026-12-19 by the operator: the ceiling-fan trials
 (`evidence/fc3_amanaki_fan_720`, and the 2026-12-19 fan reload) are **Amanaki Town**, reached
@@ -39,7 +40,7 @@ absence proves nothing about the launcher state.
 **Automated clear (2026-12-27):** `tools/input/ubi_login.py` reads the `ubiconnect` credential,
 forces the dialog forward, fills the password field and clicks Log In. Procedure, usage and the
 traps it encodes (DPI `c_void_p(-4)`, the 40-byte `SendInput` `INPUT` struct, cursor capture)
-are in `docs/UBI_LOGIN.md`.
+are in `docs/OPS.md`.
 
 ## What ships now
 
@@ -156,7 +157,7 @@ eligible for temporal history. The offscreen draw-based sight mask removed visib
 trails from the circular shotgun sight and rectangular rifle glass in separate 1440p
 swaps. The prototype still uses a large HDR capture array and bypasses temporal
 smoothing under the current glass, so live integration remains open. See
-`MOTION_VECTOR.md` §10. The same class of problem —
+`archive/MOTION_VECTOR.md` §10. The same class of problem —
 depth-consistent color that has changed — is the main history-validation gap once the
 phase-repeat check fails: the moving path has no separate color confidence test.
 
@@ -266,7 +267,7 @@ live contract-S verdict reads *written depth field* (`distinct:16384` cap, contr
 `0/57600`, `origin=capture_full`). The stage-6 "uniform field" caveat recorded in `AGENTS.md`
 is stale for this build. Open: why sources rotate in some runs and stay stable in others —
 all candidates report `first=0 last=0`, i.e. binds are never recorded through the hook's view
-path. Details: `depth_architecture_review/STAGE7_REPORT.md` §7 runs 9–10.
+path. Details: `archive/depth_architecture_review/STAGE7_REPORT.md` §7 runs 9–10.
 
 2026-12-19 instance: outdoors in the Amanaki village the published depth slot reads `1.0`
 at every geometry pixel — `SHOWDEPTH=4` paints white, `=6` paints black (the `depth < 1.0`
@@ -274,7 +275,7 @@ guard fails) — while `logs/proxy.log` reports `resolve … depth=true` and two
 (`0x6d50f064`, `0x6d509624`) copy into the same slot (`dst=0x6df790e4`) every frame. With no
 usable depth the depth-checked motion path *and* the motion-vector stage are both blind
 there (`SearchMotion` skips every candidate as sky). Evidence: `evidence/fc3_mv_fan`,
-`docs/MOTION_VECTOR.md` §4.
+`docs/archive/MOTION_VECTOR.md` §4.
 
 ### 9. Game-side index-buffer crash under address-space pressure — NON-ISSUE for the mod (game-side; operator 2026-12-25)
 
@@ -333,7 +334,7 @@ matrices. The capture-only viewmodel prototype uses the traced transforms and bl
 palettes and improves history alignment on accepted opaque weapon and arm pixels.
 The circular reflex trail was removed by sight history rejection in a later same-frame
 test. The opaque vectors added no clear visual improvement over that result. See
-`docs/MOTION_VECTOR.md` §§7–10 for measurements, scope, and files.
+`docs/archive/MOTION_VECTOR.md` §§7–10 for measurements, scope, and files.
 
 ### 13. Trace-verbosity log budget suppresses the cfg/reset milestones (2026-12-25)
 
@@ -491,8 +492,8 @@ acceptance separately from the stationary camera gate. [Operator clip](../eviden
 **Additional operator reports:**
 
 - **Sky silhouette trails cleared in the operator's test.** The earlier foliage crop shows several displaced leaf outlines against bright sky. The operator also saw trails on the weapon. The Motion Grid sky tap had an inverted guarded condition, and the default override accepted geometry history. The correction shares the diagnostic depth check and accepts only older sky by default in the reprojected path. The operator launched the deployed build (`ABF9B04863EEFF56182CFEFA7135A661`) normally and reported a much cleaner sky with no visible smearing. This is an in-game visual report. A paired capture with tap-depth diagnostics remains available if the issue recurs. The stationary four-phase blend can still contribute before this guard runs. [Original sky silhouette crop](../evidence/fc3_phase_confidence_live/operator-sky-edge-smear.png)
-- **Reflex sight shows visible jitter.** The foreground mask returns current color where the depth identifies nearby geometry. The rectangular aperture can carry background depth, and the targeted sight mask is capture-only. Compare raw and resolved Rook phases over the housing and aperture separately to distinguish raw projection jitter from history moving across the glass. [Sight coverage and prior swap](MOTION_VECTOR.md#10-reflex-sight-coverage-and-history-rejection)
-- **Other NPCs leave pose trails.** The crop shows displaced face, arm and torso outlines. The location and toggle state are unrecorded. `-AutoNpcVectors` is opt-in and matches verified opaque shader layouts at 1440p. It still needs a controlled A/B on an unprofiled walker, checking matched draw IDs and depth rejection in the same capture. [NPC crop](../evidence/fc3_phase_confidence_live/operator-npc-smear.png) · [Automatic matching limits](MOTION_VECTOR.md#automatic-npc-matching)
+- **Reflex sight shows visible jitter.** The foreground mask returns current color where the depth identifies nearby geometry. The rectangular aperture can carry background depth, and the targeted sight mask is capture-only. Compare raw and resolved Rook phases over the housing and aperture separately to distinguish raw projection jitter from history moving across the glass. [Sight coverage and prior swap](archive/MOTION_VECTOR.md#10-reflex-sight-coverage-and-history-rejection)
+- **Other NPCs leave pose trails.** The crop shows displaced face, arm and torso outlines. The location and toggle state are unrecorded. `-AutoNpcVectors` is opt-in and matches verified opaque shader layouts at 1440p. It still needs a controlled A/B on an unprofiled walker, checking matched draw IDs and depth rejection in the same capture. [NPC crop](../evidence/fc3_phase_confidence_live/operator-npc-smear.png) · [Automatic matching limits](archive/MOTION_VECTOR.md#automatic-npc-matching)
 
 The operator also supplied a 2560×1440 screenshot taken in motion after the sky guard was enabled by default. The bright sky opening shows no obvious displaced foliage or weapon silhouettes in that frame. [In-motion screenshot](../evidence/fc3_phase_confidence_live/operator-sky-guard-motion.png)
 
@@ -500,6 +501,10 @@ The operator also supplied a 2560×1440 screenshot taken in motion after the sky
 - **Reflex lens artifact close-up.** The operator supplied a close crop of the rectangular aperture over textured ground. The still localizes the reported smear to the glass. Compare raw and resolved frames during a pan to separate the glass material's normal tint from temporal trails. [Lens crop](../evidence/fc3_phase_confidence_live/operator-reflex-lens-smear.png)
 
 **Terrain edge in motion, live 1440p:** recorded 32 same-frame pre-HUD raw and Motion Grid pairs from an outpost road crest against dark foliage, similar to the reported edge. The weapon mask and sky guard were enabled. The 12 frames where the pose changed used Motion Grid with the stationary average inactive. For each column, the analysis sampled both sides of the first depth break above the road and compared with road pixels 8–20 pixels below it. The 15,208 edge samples averaged **60.7% historical color weight** versus **74.1%** on the road interior. Only **2.0%** of edge samples took zero history, and none hit the foreground mask. Mean rejected weight was **1.07** of up to three taps at the edge, compared with **0.047** inside the road. The zoom shows an almost unchanged stepped silhouette despite meaningful history on both sides. The evidence points toward testing coverage reconstruction across a moving depth boundary. Global history weight would give the accepted taps more influence without supplying the missing cross-edge coverage. [Same-frame zoom](../evidence/fc3_motion_edge_1440/edge-zoom.png) · [Short clip](../evidence/fc3_motion_edge_1440/pan-ab.mp4) · [Per-frame measurements](../evidence/fc3_motion_edge_1440/measurements.json)
+
+**Motion edge coverage A/B, live 1440p, same-session bracketed (2026-12-27):** tested the never-run experimental `ResolveEdgeCoverage`/`VoteEdgeCoverage` path (bit 26, `FC3_TAA_MOTION_EDGE_COVERAGE`). Loaded SAVE 3, exited the Amanaki Outpost shop through the rust-red mesh door, and framed the road crest against the dark ridge matching the baseline terrain-edge composition. The weapon-probe recorder captured 32 same-frame pairs at 2560x1440 while `evidence/fc3_motion_cov_1440/burst.py` toggled the flag in the shared `Local\FC3TAA_Cfg` section between pan pulses: OFF pairs 0–9, ON pairs 10–15, OFF pairs 16–31 (boundaries recorded in `burst.json`). Results: history mask bit 2048 fires on **0%** of samples in both OFF windows and on 129k–162k pixels per frame in the ON window, **22.6% of the crest edge band** — the toggle and the gate behave as designed. The same-frame raw-vs-resolved delta at edge samples is **10.5** in the ON window versus **~3.0** in the OFF windows, while the interior delta stays flat (**3.7** vs **3.8**), so the blend is edge-specific with no global side effect. The silhouette step ratio (resolved/raw gradient across the depth break) is **0.925** in the ON window versus **0.952/0.954** in the OFF windows — a measurable but modest softening. No halos, ghosts or trails are visible in the resolved stills across the burst (`grid-ridge.png`), and the OFF-window fire overlay is empty. Verdict: the path works as designed and is a genuine candidate, but the still-frame softening is too small to call it the fix; the motion judgment belongs to the operator watching `pan-ab-ridge.mp4`. Operator review (same day): the effect is barely visible in the clip and zooms and is not accepted as a fix as-is; the path stays experimental and off by default. If revisited, widen the `same`/`other` history-vote gate or raise the blend weight only as a cheap probe — the blend weight is a vote ratio, not a measured coverage fraction, so a coverage estimate that synthesizes sub-pixel coverage (soft depth-interpolated or analytic gradient) is the likelier fix. Re-run the same bracketed protocol for any attempt.
+
+**Operator direction (2026-12-27): away from the motion-derivation route.** After the coverage A/B and an industry-comparison review, the operator judged the per-pixel motion-derivation effort (Motion Grid and its gates) failed for its goal: it bought ghosting control at the price of pan smoothness, left aliasing removal barely visible in motion, and turned every downstream issue (terrain edges, foliage, sky) into a gate-tuning exercise. The direction going forward is standard TAA practice: keep the jitter + reprojection + rejection + clamp skeleton, replace object-motion derivation with simpler camera-and-depth reprojection and tuned weights, add the standard crispness compensation (a post-resolve sharpen pass, which the mod lacks entirely), and use a standard spatial post-pass (FXAA/SMAA) if residual aliasing remains. Motion Grid stays in-tree behind its flag as a diagnostic path until a replacement is validated with the same bracketed protocol and the operator's eyes. [Measurements](../evidence/fc3_motion_cov_1440/measurements-ridge.json) · [Burst log](../evidence/fc3_motion_cov_1440/burst.json) · [ON/OFF zooms](../evidence/fc3_motion_cov_1440/zoom-on-ridge.png) · [Clip](../evidence/fc3_motion_cov_1440/pan-ab-ridge.mp4)
 
 ## Closed leads — do not redo
 
@@ -544,7 +549,7 @@ Each cost real effort and returned a negative.
 - **CPU-side camera recovery by buffer-content scanning**, and **searching for a full view
   matrix structurally** — the game never stores one; it stores `P*R` plus a position.
 - **Static xref tracing of the CB upload/fill path.** All D3D11 calls are COM vtable
-  invocations; verified dead end (`GHIDRA_FINDINGS.md` §4). The runtime proxy is the
+  invocations; verified dead end (`archive/GHIDRA_FINDINGS.md` §4). The runtime proxy is the
   instrument for those questions.
 - **Low-level input hooks for the HUD.** `WH_MOUSE_LL` suppression cannot both freeze the
   hardware pointer and feed ImGui a moving cursor; the first in-game run locked the desktop.
@@ -559,7 +564,7 @@ Each cost real effort and returned a negative.
   `diag_mode()` reporting no *diagnostic isolation shader*. This has already sent work down a
   wrong path once.
 - **Injected keyboard input does not move the camera.** Use `tools/ctl/fc3_ctl.py` (VK **and**
-  scancode, held, focus verified) — see `AGENTS.md` and `INPUT_INVENTORY.md`.
+  scancode, held, focus verified) — see `AGENTS.md` and `archive/INPUT_INVENTORY.md`.
 - **The eight-frame static history experiment.** Removed after review: its taps verified
   correctly against captured inputs, but no visible difference appeared.
 - **Stale `smoketest.exe`.** A pre-migration build once printed a PASS verifying nothing. All
