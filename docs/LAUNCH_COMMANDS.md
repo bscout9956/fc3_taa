@@ -122,8 +122,23 @@ launch parameter selects it. Full study: `docs/FCXCONSOLE.md`.
 
 ## Console command catalog
 
-Reachable in-game via the console, or headless at launch via `-execline` / `-exec`.
-Table located in `.rdata` (file offsets ~`0x1fdae54`-`0x1fdc8xx`); each entry carries a
+**Registration status (2026-12-27, important):** the table below is the
+**in-binary** command surface - strings and `Game:`/`System:` dispatcher
+entries present in the dev command table (`.rdata` ~`0x1fdae54`). Most of these
+are **NOT registered** in the retail SP console manager and therefore
+**no-op silently** in-game (the executor's lookup finds nothing; the
+"Unknown command" line is hidden). The two containers that ARE populated in
+retail SP, and the exact registered names, are documented in
+`docs/CONSOLE.md` ("Command registry & dispatch architecture"): 378 cvar
+elements (`gfx_*`/`dbg_*`/`dumpConsoleCommands`/`cheat_pause_step`/…) plus
+~42 `FUN_1163d890` commands (screenshot family, `cheat_godmode`,
+`gfx_disable_*`, `qc_*`, IGE, AI, `quit`). Names such as `stats`,
+`draw_method`, `set_debug_fov`, `set_health`, `teleport_to_current_objective`
+below are in the binary but unregistered in retail SP - treat them as
+dead unless a live walk says otherwise.
+
+Reachable in-game via the console, or headless at launch via `-execline` / `-exec`
+(where registered). Table located in `.rdata` (file offsets ~`0x1fdae54`-`0x1fdc8xx`); each entry carries a
 description, `Usage:` line, and a `Game:<Fn>(%%)` / `System:<Fn>(%%)` dispatcher string.
 
 Rendering / timing:
@@ -492,8 +507,13 @@ to virtual console-key service names like `Button1` for operating the console on
 - it is NOT the keyboard toggle. The DLL's `consoleKey`/`OPTIONS_CONTROLS` reference is the
 rebindable control-mapping plumbing; the shipped default PC binding is `` ` ``.
 
-**Retail gating caveats.** Console commands carry a `ConsoleDeveloperOnly` flag (some may be
-developer-gated in retail). `LogConsole`/`LogConsoleRetail` exist (retail console logging).
+**Retail gating caveats (corrected 2026-12-27).** Console commands carry a
+`ConsoleDeveloperOnly` flag, but it is consumed at **registration** time only:
+the executor `FUN_1163f760` has no execution-side developer gating (its only
+string references are `help` and `L"Unknown command: %s"` -
+`logs/ghidra_console_exec3.txt`). A command executes if it is dispatched and
+registered in the retail bin; dev-only commands simply never register.
+`LogConsole`/`LogConsoleRetail` exist (retail console logging).
 `console_dump_elements` writes `ConsoleElementsDump.txt`. `dumpConsoleCommands` enumerates
 all registered commands (useful to confirm what is actually available in retail).
 
@@ -512,10 +532,53 @@ surfaced in the controls menu. No launch parameter enables it: the full param ta
 ones (`-debugFramerateCameras`, `-runscriptindebug`) do not arm the console UI.
 `ConsoleDeveloperOnly` is a per-cvar/command attribute (in the `CNomadConfigObject` property
 table `UseInConsole/ConsoleHelp/.../ConsoleDeveloperOnly/ConsoleInt/...`), not a global gate.
-**Net: the interactive console is effectively unavailable in retail single-player; command
-injection is limited to `-execline`/`-exec` (which drain pre-world), so state-dependent
-commands (`stats`, `debug_set_player_sickness`) cannot be exercised interactively on retail
-without running the FCXConsole/editor mode - and no launch param selects that mode.**
+**Net (superseded 2026-12-27 - see resolution below):** the interactive console
+UI is unavailable in retail single-player; `-execline`/`-exec` drain pre-world,
+so state-dependent commands (`stats`, `debug_set_player_sickness`) could not be
+exercised interactively on retail without running the FCXConsole/editor mode.
+
+**Resolution (2026-12-27): the command manager IS runtime-callable in retail.**
+Ghidra passes 1-4 (`research/ghidra_console_exec.py` .. `ghidra_console_exec4.py`,
+`logs/ghidra_console_exec.txt` .. `_exec4.txt`) established the execution path:
+
+- `FCS_Server_ExecuteConsole(const wchar_t*)` is a **real PE export** (ord 455,
+  VA `0x10eeb400`, undecorated name): it copies the wide string into an engine
+  buffer and calls the console command manager's executor
+  `FUN_1163f760(manager, &cmd_obj)`. Same family: `FCS_Server_ConsoleAutoComplete`,
+  `FCS_Server_Create/DeleteConsoleObserver`, `FCE_Engine_IsConsoleOpen`
+  (reads `manager+0x89`).
+- The executor runs in retail, not just at startup: the startup queue drain
+  `FUN_10f9a4d0` loops queued lines through it (the proven `-execline` path),
+  and in-game callers exist - `FUN_11320530` executes `entity %llu hier` behind
+  an `"FCXSingle"` game-mode check, `FUN_11a7c1b0` executes `gfx_disableFog 1`
+  and friends. 59 E8 call sites total.
+- Manager global `DAT_12829ba8` (rva `0x2829ba8`); executor access is internally
+  locked (critical sections + reentrancy counter at `manager+0xc4`), so calling
+  it from the frame/Present thread matches the engine's own thread affinity.
+- The proxy console's `game <cmd...>` bridge (`src/game/console_bridge.rs`) was
+  **removed 2026-12-27**: live testing (pid 8876) showed dispatch returns cleanly
+  but produces no observable engine effect in retail SP - registered cvars
+  (`gfx_Wireframe`) and BST commands (`gfx_showfps`) change nothing, and
+  `screenshot` hangs from the Present thread. The console UI and the Lua
+  `DoConsoleCommand` stub remain gated exactly as above. The startup-queue
+  `-execline`/`-exec` path remains the only working engine-command mechanism.
+  See `docs/CONSOLE.md` for the full registry/dispatch architecture and verdict.
+- **Runtime caveat (2026-12-27):** dispatch from the Present thread is verified
+  for commands the engine answers immediately (unknown commands return), but
+  `game screenshot` **hangs the Present thread** (console echoes the command,
+  never returns a result; proxy log cadence stops; window freezes; process
+  alive and idle until killed - `evidence/console/03_frozen.png`). Frame-
+  synchronous engine commands evidently need the logic/main thread; the startup
+  drain is safe because it runs pre-Present.
+- **Registration status (2026-12-27, corrected by live walk + Ghidra passes 5-8):**
+  the retail SP registry is rich - **378 cvar elements** (`mgr+0x54`) plus
+  **~42 commands** (`mgr+0x3c` BST), not "screenshot family only".
+  `console_dump_elements` *is* registered (FUN_1163d890 catalog) yet wrote no
+  dump file via either the queue path or the bridge - registration does not
+  imply an observable effect. `stats`, `draw_method`, `set_debug_fov` are
+  genuinely unregistered (zero code references; silent no-op). The `game`
+  bridge was removed (dispatch safe but no observable effect); see
+  `docs/CONSOLE.md` for the full registry/dispatch architecture and verdict.
 
 **Archive tooling.** `tools/gibbed_dunia2/` (gitignored) vendored Gibbed.Dunia2 r179_b116
 (Unpack / Pack / ConvertBinaryObject + reference filelists). Extract one archive's files:

@@ -67,8 +67,12 @@ Three registration surfaces:
 3. **Config cvars.** `FUN_1004e290` / `FUN_11628900` read per-cvar metadata
    `UseInConsole`, `ConsoleHelp`, `ConsolePrefix`, `ConsoleGroup`,
    `ConsoleInt`, `ConsoleFloat`, `ConsoleDeveloperOnly` during registration -
-   i.e. the dev-only flag is consumed at registration time; execution-side
-   enforcement lives in the console command manager (not reached in retail).
+   i.e. the dev-only flag is consumed at registration time. **Correction
+   (2026-12-27, `logs/ghidra_console_exec3.txt`):** the executor
+   `FUN_1163f760` itself has **no execution-side developer gating** - its only
+   string references are `help` and `L"Unknown command: %s"`. A command
+   registered in retail executes if it is dispatched; dev-only commands simply
+   never get registered in the retail bin.
 
 **The Lua execution path is stubbed in retail.** The native registered as
 `DoConsoleCommand` is `FUN_106f6940`, three bytes: `33 c0 c3`
@@ -132,8 +136,23 @@ no console overlay appears (`evidence/fcxconsole/control_before_backtick.png`,
   `cheat_pause_step`, `dumpConsoleCommands`, ...) are therefore **not reachable
   in retail** through any launch parameter. They remain reachable in principle
   only through a mode with `ConsoleUiService` (editor toolchain) or through a
-  proxy-side enablement - the latter is an **open decision item**; nothing was
-  implemented without approval.
+  proxy-side enablement.
+- **Resolved (2026-12-26):** the proxy-side enablement was implemented as a
+  **proxy-only** ImGui console (backtick toggle, `src/console.rs`) that drives
+  the mod's own cfg knobs and proxy diagnostics.
+- **Resolved (2026-12-27):** Ghidra passes 1-8 established that the command
+  machinery is runtime-callable in retail despite the gated UI, and an engine
+  command bridge (`game <cmd...>` -> `FCS_Server_ExecuteConsole`,
+  `src/game/console_bridge.rs`, fail-closed) was implemented. Live testing
+  (pid 8876) then showed the bridge **dispatches safely but produces no
+  observable engine effect** in retail SP: registered cvars (`gfx_Wireframe`)
+  and BST commands (`gfx_showfps`) return cleanly yet change nothing, and
+  `screenshot` hangs from the Present thread. Only the startup-queue
+  `-execline`/`-exec` path (the screenshot family) has a proven side-effect.
+  The bridge was therefore **removed** (user decision, 2026-12-27). The console
+  UI and the Lua native remain gated/stubbed exactly as described above. See
+  `docs/CONSOLE.md` for the full registry/dispatch architecture and verdict,
+  and `docs/LAUNCH_COMMANDS.md` for the queue/executor record.
 
 ## 6. Reproduction notes
 
