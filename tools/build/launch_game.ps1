@@ -12,6 +12,7 @@
 #   -Measure                camera-decode measurement mode (env-armed, unattended)
 #   -Showdepth              show-depth mode for the run (enables resolve)
 #   -Hudtest                force the diagnostics HUD open at load
+#   -Console                FC3_TAA_CONSOLE=1 proxy console (backtick toggles it in game)
 #   -Crashlog               FC3_TAA_CRASHLOG=1 crash trace (pair with a -Diagnostic build)
 #   -Dump                   FC3_TAA_DUMP=1 in-process full dump on first hardware
 #                           exception (logs/crashdumps), WER-independent
@@ -75,6 +76,9 @@ param(
     # Force the diagnostics HUD open at load (FC3_TAA_HUDTEST): the F10 poll needs a
     # real keypress, so an unattended verification run has to open it via env.
     [string]$Hudtest = '0',
+    # Proxy console (FC3_TAA_CONSOLE=1): arms the backtick-toggled ImGui console.
+    # Off by default; the clean-slate below would otherwise wipe a shell-set value.
+    [switch]$Console,
     # Crash-investigation trace: FC3_TAA_CRASHLOG=1 writes hooked-method entry/exit,
     # DSV transitions, resolve begin/end and resource destruction (thread-id stamped)
     # to logs/crash.log. Pair with a build.ps1 -Diagnostic deploy.
@@ -274,6 +278,7 @@ if ($Measure -ne '0') {
     $env:FC3_TAA_CAM = '1'
     $env:FC3_TAA_JITTER = '1'
 }
+if ($Console) { $env:FC3_TAA_CONSOLE = '1' }
 
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks'"
 if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve enabled via env" }
@@ -282,6 +287,7 @@ if ($Diag -ne '0') { Write-Host "launch: DIAG=$Diag -> diagnostics logging armed
 if ($Validate -ne '0') { Write-Host "launch: VALIDATE=$Validate -> stage-6 async validation armed (resolve enabled)" }
 if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter armed via env" }
 if ($Dump -eq '1') { Write-Host "launch: DUMP=1 -> first-chance full dump armed via env" }
+if ($Console) { Write-Host "launch: CONSOLE=1 -> proxy console armed (toggle with backtick)" }
 Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
 Write-Host "launch: the log records the startup defaults and every later HUD change."
 

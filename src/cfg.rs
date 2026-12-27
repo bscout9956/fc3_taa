@@ -118,6 +118,9 @@ pub const B_FORCE_ACCEPT: u32 = 1 << 16;
 /// Ring-phase logging (§14 H2) on/off. Default ON; the HUD Logging tab toggles it.
 pub const B_RING_LOG: u32 = 1 << 25;
 pub const B_MOTION_EDGE_COVERAGE: u32 = 1 << 26;
+/// Proxy console on/off. Off by default; `FC3_TAA_CONSOLE=1` enables the
+/// backtick console (`docs/CONSOLE.md`). Startup-latched, not a console command.
+pub const B_CONSOLE: u32 = 1 << 27;
 /// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, persistent-map and
 /// UpdateSubresource probes, per-hook discovery lines. Gating it off removes the
 /// periodic full-map scans from the render thread without losing any functional
@@ -159,6 +162,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_ne0("FC3_TAA_VSAMPLE", false) { flags |= B_VSAMPLE; }
     if env_eq1("FC3_TAA_CRASHLOG") { flags |= B_CRASHLOG; }
     if env_eq1("FC3_TAA_DUMP") { flags |= B_DUMP; }
+    if env_eq1("FC3_TAA_CONSOLE") { flags |= B_CONSOLE; }
     if env_eq1("FC3_TAA_MOTION_CLARITY") { flags |= B_MOTION_CLARITY; }
     if env_eq1("FC3_TAA_STATIC_EDGE_TRIAL") { flags |= B_STATIC_EDGE_TRIAL; }
     if env_ne0("FC3_TAA_WEAPON_MASK_TRIAL", true) { flags |= B_WEAPON_MASK; }
@@ -426,6 +430,10 @@ pub fn dump() -> bool { flag(B_DUMP) }
 /// Crash-investigation trace on/off (`B_CRASHLOG`, diagnostic).
 #[must_use]
 pub fn crashlog() -> bool { flag(B_CRASHLOG) }
+
+/// Proxy console enabled (`B_CONSOLE`, startup-latched via `FC3_TAA_CONSOLE`).
+#[must_use]
+pub fn console_enabled() -> bool { flag(B_CONSOLE) }
 /// Stage-6 async validation on/off (`B_VALIDATE`): staging ring + EVENT
 /// queries + Present-time ingestion + contract I (§1.8, §1.3.1).
 #[must_use]
@@ -564,6 +572,32 @@ pub fn set_log_budget(v: u32) {
     set_word(OFF_LOGBUDGET, v);
     log::info!("cfg: logbudget = {v}");
     bump_counter_gen();
+}
+
+// Console-only setters (src/console.rs): the same shared-section writes the HUD
+// makes, kept in this module so every runtime knob change logs through one place.
+pub fn set_static_edge_trial(v: bool) {
+    set_flag(B_STATIC_EDGE_TRIAL, v);
+    log::info!("cfg: static_edge_trial = {v}");
+}
+pub fn set_motion_edge_coverage(v: bool) {
+    set_flag(B_MOTION_EDGE_COVERAGE, v);
+    log::info!("cfg: motion_edge_coverage = {v}");
+}
+pub fn set_motion_vector(v: bool) {
+    set_f32(OFF_MOTIONVEC, if v { 1.0 } else { 0.0 });
+    log::info!("cfg: motionvec = {v}");
+}
+pub fn set_motion_radius(v: f32) {
+    // Clamped where it enters the section, mirroring the reader's fallback: an
+    // out-of-range word reads back as DEFAULT_MVRAD, so storing one would be a lie.
+    let v = v.clamp(MIN_MVRAD, MAX_MVRAD);
+    set_f32(OFF_MVRAD, v);
+    log::info!("cfg: mvradius = {v}");
+}
+pub fn set_skygeom(v: f32) {
+    set_f32(OFF_SKYGEOM, v);
+    log::info!("cfg: skygeom = {v}");
 }
 
 fn flag(bit: u32) -> bool {

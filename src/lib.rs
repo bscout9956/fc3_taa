@@ -22,6 +22,7 @@ use std::sync::{Mutex, Once, OnceLock};
 // their pure logic. hud is pub(crate) because the key-poll thread drives it.
 pub mod camera;
 pub mod cfg;
+pub mod console;
 pub mod hud;
 
 // Grouped subsystems (see each group's mod.rs).

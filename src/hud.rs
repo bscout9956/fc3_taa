@@ -15,6 +15,10 @@
 //! swapchain change while visible tears down and rebuilds, because every D3D11 object
 //! the backends own belongs to the old chain.
 //!
+//! The proxy console (`console.rs`, backtick toggle) shares this session: the
+//! overlay stays up while *either* window is visible, both draw in the same
+//! frame, and teardown runs when the last one closes.
+//!
 //! Hidden is the common case and must stay free: `render_frame` returns before any COM
 //! call, so a closed HUD costs one atomic load per frame.
 
@@ -35,7 +39,7 @@ use dear_imgui_rs::render::{
     TextureUploadIdentity, TextureUploadRect,
 };
 
-use crate::{camera, cfg, game::gamepatch, resolve::taa, intercept::thunks};
+use crate::{camera, cfg, console, game::gamepatch, resolve::taa, intercept::thunks};
 
 // ---------------------------------------------------------------------------
 // Win32. Hand-declared rather than pulled from a crate: the project links no
@@ -155,6 +159,7 @@ static MSG_DROPPED: AtomicU64 = AtomicU64::new(0);
 /// whether the game's `PeekMessage` loop is consuming input before dispatch.
 static MSG_SEEN_MOUSE: AtomicU64 = AtomicU64::new(0);
 static MSG_SEEN_KEY: AtomicU64 = AtomicU64::new(0);
+static MSG_SEEN_CHAR: AtomicU64 = AtomicU64::new(0);
 static MSG_SEEN_SWALLOWED: AtomicU64 = AtomicU64::new(0);
 
 // ---------------------------------------------------------------------------
@@ -278,9 +283,8 @@ pub fn toggle() {
     let was_hidden = !HUD_VISIBLE.fetch_xor(true, Ordering::Relaxed);
     let ms = crate::now_ms();
     if was_hidden {
-        MSG_SEEN_MOUSE.store(0, Ordering::Relaxed);
-        MSG_SEEN_KEY.store(0, Ordering::Relaxed);
-        MSG_SEEN_SWALLOWED.store(0, Ordering::Relaxed);
+        // Reset the observation counters so the close log only sees this session.
+        take_input_counters();
         log::info!("taa: HUD opened ts_ms={ms}");
         return;
     }
@@ -289,12 +293,22 @@ pub fn toggle() {
     // reaches us — so if this count is near zero while the pointer was being moved, the
     // pump consumes input ahead of the subclass and swallowing at the WndProc cannot
     // block it.
-    let mouse = MSG_SEEN_MOUSE.swap(0, Ordering::Relaxed);
-    let key = MSG_SEEN_KEY.swap(0, Ordering::Relaxed);
-    let swallowed = MSG_SEEN_SWALLOWED.swap(0, Ordering::Relaxed);
+    let (mouse, key, chr, swallowed) = take_input_counters();
     log::info!(
-        "taa: HUD closed ts_ms={ms} msgs_while_open mouse={mouse} key={key} swallowed={swallowed}"
+        "taa: HUD closed ts_ms={ms} msgs_while_open mouse={mouse} key={key} char={chr} swallowed={swallowed}"
     );
+}
+
+/// Read and reset the WndProc observation counters. Shared by the HUD and
+/// console close logs: both sessions run under the same subclass, and the
+/// counts say whether the game's message pump delivers input to us at all.
+pub(crate) fn take_input_counters() -> (u64, u64, u64, u64) {
+    (
+        MSG_SEEN_MOUSE.swap(0, Ordering::Relaxed),
+        MSG_SEEN_KEY.swap(0, Ordering::Relaxed),
+        MSG_SEEN_CHAR.swap(0, Ordering::Relaxed),
+        MSG_SEEN_SWALLOWED.swap(0, Ordering::Relaxed),
+    )
 }
 
 /// Record the game window from a swapchain creation description; the swapchain desc is
@@ -313,9 +327,13 @@ pub unsafe fn note_hwnd(p_desc: *const c_void) {
 }
 
 /// Called from `thunk_present` after the TAA resolve and before the original Present.
+/// The session lives while either the HUD or the console is visible.
 pub unsafe fn render_frame(swapchain: *mut c_void) {
-    if !HUD_VISIBLE.load(Ordering::Relaxed) {
+    if !HUD_VISIBLE.load(Ordering::Relaxed) && !console::console_visible() {
         if SUBCLASS_ACTIVE.load(Ordering::Relaxed) {
+            // Session ending: drop the console's transient input so a half-typed
+            // command never leaks into the next session.
+            console::reset();
             teardown();
         }
         return;
@@ -330,11 +348,12 @@ pub unsafe fn render_frame(swapchain: *mut c_void) {
     if let Err(panic_payload) = result {
         if !PANIC_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
-                "taa: [hud] panic while drawing ({}); HUD disabled until F10 again",
+                "taa: [hud] panic while drawing ({}); HUD and console disabled until toggled again",
                 panic_text(&panic_payload)
             );
         }
         HUD_VISIBLE.store(false, Ordering::Relaxed);
+        console::CONSOLE_VISIBLE.store(false, Ordering::Relaxed);
         // Safe here: the unwinding frame already released the HUD borrow.
         teardown();
     }
@@ -365,6 +384,7 @@ unsafe fn render_frame_inner(swapchain: *mut c_void) {
             // Backend init failed. Stop retrying until the operator asks again;
             // a HUD that fails to initialise must not burn a frame per attempt.
             HUD_VISIBLE.store(false, Ordering::Relaxed);
+            console::CONSOLE_VISIBLE.store(false, Ordering::Relaxed);
             return;
         }
     }
@@ -457,8 +477,15 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
 
     {
         let ui = hud.ctx.frame();
-        draw_panel(ui);
-        draw_perf_window(ui);
+        // The session can be alive for the console alone now: the HUD windows
+        // draw only while the HUD itself is visible.
+        if HUD_VISIBLE.load(Ordering::Relaxed) {
+            draw_panel(ui);
+            draw_perf_window(ui);
+        }
+        if console::console_visible() {
+            console::draw(ui);
+        }
     }
 
     // Managed render: `pending` holds the only mutable borrow of the Context, so
@@ -1049,7 +1076,13 @@ unsafe extern "system" fn hud_wndproc(
         0x0200..=0x020E => {
             MSG_SEEN_MOUSE.fetch_add(1, Ordering::Relaxed);
         }
-        0x0100 | 0x0101 | 0x0102 | 0x0104 | 0x0105 | 0x0106 => {
+        // CHAR/DEADCHAR count as key messages too, so the two counters stay
+        // comparable (key = every key-family message, char = the text subset).
+        0x0105 | 0x0106 => {
+            MSG_SEEN_KEY.fetch_add(1, Ordering::Relaxed);
+            MSG_SEEN_CHAR.fetch_add(1, Ordering::Relaxed);
+        }
+        0x0100 | 0x0101 | 0x0102 | 0x0104 => {
             MSG_SEEN_KEY.fetch_add(1, Ordering::Relaxed);
         }
         _ => {}
@@ -1092,7 +1125,11 @@ fn imgui_takes(msg: u32) -> bool {
         // HUD back to the game — the camera kept turning with the HUD open (look is
         // driven by those deltas, not GetCursorPos). ImGui still gets the event:
         // hud_wndproc queues before it asks this.
-        0x0200..=0x020E => WANT_MOUSE.load(Ordering::Relaxed) || HUD_VISIBLE.load(Ordering::Relaxed),
+        0x0200..=0x020E => {
+            WANT_MOUSE.load(Ordering::Relaxed)
+                || HUD_VISIBLE.load(Ordering::Relaxed)
+                || console::console_visible()
+        }
         // WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP
         0x0100 | 0x0101 | 0x0102 | 0x0104 => WANT_KEYBOARD.load(Ordering::Relaxed),
         // WM_CHAR, WM_DEADCHAR
@@ -1112,6 +1149,11 @@ unsafe fn drain_messages() {
     let mut count = 0usize;
     if let Ok(mut q) = MSG_QUEUE.lock() {
         while let Some(m) = q.pop_front() {
+            // Up/Down become console history instead of ImGui caret movement
+            // (see console::intercept_history_key).
+            if console::intercept_history_key(m.msg, m.wp) {
+                continue;
+            }
             if io_ptr.is_null() {
                 win32::dear_imgui_backend_win32_wnd_proc_handler(hwnd, m.msg, m.wp, m.lp);
             } else {
@@ -2024,6 +2066,7 @@ fn startup_section(ui: &Ui) {
 
 const HUD_VK: i32 = 0x79; // VK_F10 — the HUD toggle, and nothing else
 const TOGGLE_VK: i32 = 0x78; // VK_F9
+const CONSOLE_VK: i32 = 0xC0; // VK_OEM_3 — backtick: FC3's own console key, inert in retail (docs/FCXCONSOLE.md)
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -2034,6 +2077,15 @@ extern "system" {
 extern "system" {
     fn GetAsyncKeyState(vk: i32) -> i16;
     fn MessageBeep(u_type: u32);
+    fn GetForegroundWindow() -> *mut c_void;
+}
+
+/// True when the game window owns the foreground. `GetAsyncKeyState` is global,
+/// so without this gate a backtick typed in another app (e.g. a chat code
+/// fence) would toggle the console while the game is out of focus.
+fn game_foreground() -> bool {
+    let hwnd = HUD_HWND.load(Ordering::Relaxed);
+    !hwnd.is_null() && unsafe { GetForegroundWindow() } == hwnd
 }
 
 #[allow(clippy::cast_sign_loss)]  // i16->u16 is a deliberate bit reinterpretation of the Win32 pressed bit (0x8000)
@@ -2044,6 +2096,7 @@ pub fn spawn_key_thread() {
 
         let mut was_down = false;
         let mut was_toggled = false;
+        let mut was_console = false;
         loop {
             // F10 opens and closes the HUD. The single proxy image owns Present,
             // and therefore the HUD, so one poller is enough.
@@ -2056,6 +2109,20 @@ pub fn spawn_key_thread() {
                 unsafe { MessageBeep(0) };
             }
             was_down = pressed;
+
+            // Backtick opens and closes the proxy console (console.rs). FC3's own
+            // console is gated off in retail, so the key is free for the mod; the
+            // game's keyboard reader is patched while the session is up, so the
+            // press cannot reach it either way.
+            let con = (unsafe { GetAsyncKeyState(CONSOLE_VK) } as u16 & 0x8000) != 0;
+            // Gate on the startup latch (FC3_TAA_CONSOLE=1) and on foreground: a
+            // backtick pressed while another app has focus (chat, editor) must not
+            // open/close the console, and the console is absent unless enabled.
+            if con && !was_console && game_foreground() && cfg::console_enabled() {
+                console::toggle();
+                unsafe { MessageBeep(0) };
+            }
+            was_console = con;
 
             // F9 toggles the resolve at runtime. Same polling as F10. The pause is
             // shared, so a press has to be counted once.
