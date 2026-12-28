@@ -73,6 +73,10 @@ const OFF_DEPTH_DEBUG_RANGE: usize = 84; // f32 bits
 const DEFAULT_DEPTH_DEBUG_RANGE: f32 = 24.0;
 pub const MIN_DEPTH_DEBUG_RANGE: f32 = 5.0;
 pub const MAX_DEPTH_DEBUG_RANGE: f32 = 200.0;
+/// Post-resolve sharpen amount (f32 bits), clamped to [0,1] wherever it enters
+/// the section. `FC3_TAA_SHARPEN_AMT` seeds it; the HUD and console tune it.
+const OFF_SHARPEN_AMT: usize = 88;
+const DEFAULT_SHARPEN: f32 = 0.25;
 const DEFAULT_MVRAD: f32 = 3.0;
 pub const MIN_MVRAD: f32 = 1.0;
 pub const MAX_MVRAD: f32 = 8.0;
@@ -121,13 +125,17 @@ pub const B_MOTION_EDGE_COVERAGE: u32 = 1 << 26;
 /// Proxy console on/off. Off by default; `FC3_TAA_CONSOLE=1` enables the
 /// backtick console (`docs/CONSOLE.md`). Startup-latched, not a console command.
 pub const B_CONSOLE: u32 = 1 << 27;
+/// Post-resolve sharpen pass (TAA_PLAN M1): a 3x3 unsharp over the resolved
+/// frame, drawn as its own fullscreen pass so the ping-pong history stays raw.
+/// Off by default until the M1 A/B verdict. `FC3_TAA_SHARPEN=1` seeds it.
+pub const B_SHARPEN: u32 = 1 << 28;
 /// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, persistent-map and
 /// UpdateSubresource probes, per-hook discovery lines. Gating it off removes the
 /// periodic full-map scans from the render thread without losing any functional
 /// path. Off by default; `FC3_TAA_DIAG=1` enables it, HUD Logging tab toggles it.
 pub const B_DIAG: u32 = 1 << 11;
 
-// Jitter pattern values (OFF_JPAT). Rook (default) is the historical 2x2 grid
+// Jitter pattern values (OFF_JPAT). Rook is the historical 2x2 grid
 // at +-0.25 px; Halton samples with a low-discrepancy (2,3) sequence.
 // `FC3_TAA_JPAT` seeds it; the HUD's TAA tab switches it at runtime.
 pub const JPAT_ROOK: u32 = 0;
@@ -169,6 +177,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_eq1("FC3_TAA_FORCE_ACCEPT") { flags |= B_FORCE_ACCEPT; }
     if env_ne0("FC3_TAA_RING_LOG", true) { flags |= B_RING_LOG; }
     if env_eq1("FC3_TAA_MOTION_EDGE_COVERAGE") { flags |= B_MOTION_EDGE_COVERAGE; }
+    if env_eq1("FC3_TAA_SHARPEN") { flags |= B_SHARPEN; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
@@ -185,10 +194,16 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     // rejected the real camera (TAA_AUDIT.md §5).
     w[OFF_DT / 4] = env_f32("FC3_TAA_DT").unwrap_or(0.2).to_bits();
     w[OFF_POSW / 4] = env_f32("FC3_TAA_POSW").unwrap_or(0.2).to_bits();
+    // Halton is the default since the 2026-12-27 M1 operator verdict: rook
+    // shimmers in motion under the rook repeat-cycle gate, halton removes
+    // motion aliasing better (residual aliased edges remain either way).
+    // Note taa.rs grid_eligible is rook-only, so halton runs outside the
+    // motion grid's repeat machinery — the configuration the operator tested.
     w[OFF_JPAT / 4] = std::env::var("FC3_TAA_JPAT")
         .ok()
         .and_then(|v| parse_jpat(&v))
-        .unwrap_or(JPAT_ROOK);
+        .unwrap_or(JPAT_HALTON);
+    w[OFF_SHARPEN_AMT / 4] = env_f32("FC3_TAA_SHARPEN_AMT").map_or(DEFAULT_SHARPEN, clamp_sharpen).to_bits();
     w[OFF_LOGBUDGET / 4] = env_u32("FC3_TAA_LOGBUDGET").unwrap_or(200_000);
     w[OFF_COUNTER_GEN / 4] = 0;
     w[OFF_DEPTH_DEBUG_RANGE / 4] = DEFAULT_DEPTH_DEBUG_RANGE.to_bits();
@@ -216,7 +231,7 @@ fn parse_u32(v: &str) -> Option<u32> {
     v.parse().ok()
 }
 
-/// Jitter pattern name or index. Empty means the default (rook).
+/// Jitter pattern name or index. Empty means the default (halton).
 fn parse_jpat(v: &str) -> Option<u32> {
     match v.trim().to_ascii_lowercase().as_str() {
         "" | "rook" | "0" => Some(JPAT_ROOK),
@@ -228,6 +243,12 @@ fn parse_jpat(v: &str) -> Option<u32> {
 /// History weight is clamped to [0,1] wherever it enters the section, so the
 /// resolve never blends outside that range.
 fn clamp_hw(v: f32) -> f32 {
+    v.clamp(0.0, 1.0)
+}
+
+/// Sharpen amount is clamped to [0,1] wherever it enters the section, so the
+/// sharpen pass never amplifies past full lift (1.0) or runs negative.
+fn clamp_sharpen(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
@@ -355,12 +376,13 @@ fn log_defaults_line() {
     if !flag(B_CAM) { parts.push("cam=0".into()); }
     if !flag(B_JITTER) { parts.push("jitter=0".into()); }
     if !flag(B_FXAA_OFF) { parts.push("fxaa=game".into()); }
-    if word(OFF_JPAT) != JPAT_ROOK { parts.push("jpat=halton".into()); }
+    if word(OFF_JPAT) != JPAT_HALTON { parts.push("jpat=rook".into()); }
     if flag(B_CYCLIC) { parts.push("cyclic=1".into()); }
     if flag(B_STATIC_EDGE_TRIAL) { parts.push("static_edge_trial=1".into()); }
     if flag(B_FORCE_ACCEPT) { parts.push("force_accept=1".into()); }
     if !flag(B_RING_LOG) { parts.push("ring_log=0".into()); }
     if motion_edge_coverage() { parts.push("motion_edge_coverage=1".into()); }
+    if flag(B_SHARPEN) { parts.push("sharpen=1".into()); }
     if !flag(B_WEAPON_MASK) { parts.push("weapon_mask=0".into()); }
     if flag(B_VALIDATE) { parts.push("validate=1".into()); }
     if flag(B_VSAMPLE) { parts.push("vsample=1".into()); }
@@ -377,6 +399,8 @@ fn log_defaults_line() {
     if dt != 0.2 { parts.push(format!("dt={dt}")); }
     let posw = rd_f32(OFF_POSW);
     if posw != 0.2 { parts.push(format!("posw={posw}")); }
+    let shamt = rd_f32(OFF_SHARPEN_AMT);
+    if shamt != DEFAULT_SHARPEN { parts.push(format!("sharpen_amt={shamt}")); }
     let lb = word(OFF_LOGBUDGET);
     if lb != 200_000 { parts.push(format!("logbudget={lb}")); }
     if parts.is_empty() {
@@ -464,6 +488,16 @@ pub fn jitter_pattern() -> u32 { word(OFF_JPAT) }
 pub fn jitter_pattern_name() -> &'static str {
     if jitter_pattern() == JPAT_HALTON { "halton" } else { "rook" }
 }
+/// Post-resolve sharpen pass on/off (`B_SHARPEN`).
+#[must_use]
+pub fn sharpen() -> bool { flag(B_SHARPEN) }
+/// Sharpen amount clamped to [0,1] wherever it enters the section
+/// (`OFF_SHARPEN_AMT`); an out-of-range word reads back as the default.
+#[must_use]
+pub fn sharpen_amount() -> f32 {
+    let v = rd_f32(OFF_SHARPEN_AMT);
+    if (0.0..=1.0).contains(&v) { v } else { DEFAULT_SHARPEN }
+}
 
 #[must_use]
 pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
@@ -540,6 +574,14 @@ pub fn set_jitter_pattern(v: u32) {
     let v = if v == JPAT_HALTON { JPAT_HALTON } else { JPAT_ROOK };
     set_word(OFF_JPAT, v);
     log::info!("cfg: jpat = {}", if v == JPAT_HALTON { "halton" } else { "rook" });
+}
+pub fn set_sharpen(v: bool) { set_flag(B_SHARPEN, v); log::info!("cfg: sharpen = {v}"); }
+pub fn set_sharpen_amount(v: f32) {
+    // Clamped where it enters the section, mirroring the reader's fallback: an
+    // out-of-range word reads back as DEFAULT_SHARPEN, so storing one would be a lie.
+    let v = clamp_sharpen(v);
+    set_f32(OFF_SHARPEN_AMT, v);
+    log::info!("cfg: sharpen_amt = {v}");
 }
 pub fn set_cyclic(v: bool) { set_flag(B_CYCLIC, v); log::info!("cfg: cyclic = {v}"); }
 pub fn set_fxaa_off(v: bool) { set_flag(B_FXAA_OFF, v); log::info!("cfg: fxaa_off = {v}"); }
@@ -743,6 +785,17 @@ mod tests {
         assert_eq!(clamp_hw(1.0), 1.0);
     }
 
+    #[allow(clippy::float_cmp)]  // test asserts bit-exact expected constants
+    #[test]
+    fn sharpen_amount_clamps_to_unit_interval() {
+        // FC3_TAA_SHARPEN_AMT uses this: 0 = no lift, 1 = full unsharp.
+        assert_eq!(clamp_sharpen(-0.5), 0.0);
+        assert_eq!(clamp_sharpen(1.5), 1.0);
+        assert_eq!(clamp_sharpen(0.25), 0.25);
+        assert_eq!(clamp_sharpen(0.0), 0.0);
+        assert_eq!(clamp_sharpen(1.0), 1.0);
+    }
+
     #[test]
     fn nohooks_requires_exactly_the_string_one() {
         // Same contract as parse_eq1: only "1" disables the hooks.
@@ -783,7 +836,8 @@ mod tests {
         // would make two toggles flip each other.
         let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE,
                     B_CRASHLOG, B_DUMP, B_FXAA_OFF, B_MOTION_CLARITY, B_STATIC_EDGE_TRIAL,
-                    B_WEAPON_MASK, B_FORCE_ACCEPT, B_RING_LOG];
+                    B_WEAPON_MASK, B_FORCE_ACCEPT, B_RING_LOG, B_MOTION_EDGE_COVERAGE,
+                    B_CONSOLE, B_SHARPEN];
         for (i, a) in bits.iter().enumerate() {
             for b in &bits[i + 1..] {
                 assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");

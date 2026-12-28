@@ -944,9 +944,9 @@ pub fn halton_px(k: u32) -> (f32, f32) {
     )
 }
 
-/// The jitter offset for frame `k` under the configured pattern (rook, the default,
-/// or Halton); anything else falls back to rook so an out-of-range word in the shared
-/// section cannot stall the sampler.
+/// The jitter offset for frame `k` under the configured pattern (Halton by
+/// default since 2026-12-27, or rook); anything else falls back to rook so an
+/// out-of-range word in the shared section cannot stall the sampler.
 #[must_use]
 pub fn jitter_px_sel(k: u32) -> (f32, f32) {
     if crate::cfg::jitter_pattern() == crate::cfg::JPAT_HALTON {

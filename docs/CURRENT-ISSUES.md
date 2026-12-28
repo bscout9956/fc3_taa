@@ -64,6 +64,14 @@ are in `docs/OPS.md`.
   HUD combo). The hook patches **each discard** of the 896-byte buffer, not once per frame —
   FC3 issues 108–109 `WRITE_DISCARD` uploads per frame to that resource, so an
   identity-keyed patch does not survive them. Jitter requires the resolve to be enabled.
+- **Post-resolve sharpen (M1, 2026-12-27):** a 3×3 unsharp mask over the resolved frame,
+  drawn as its own fullscreen pass (`src/shaders/taa_sharpen.hlsl`) so the ping-pong history
+  stays raw — sharpening inside the resolve PS would feed the sharpened output back into
+  accumulation. **Off by default** (`FC3_TAA_SHARPEN=1` arms it; HUD TAA tab, console
+  `sharpen`, or shared-section bit 28; amount word 88, default 0.25, clamped 0–1). Any
+  creation/bind failure falls back to the unsharpened blit. Default-on awaits the M1 A/B
+  verdict. The pass runs after the fan-clip capture, which relies on the resolve's own
+  SRV/CB/sampler bindings.
 - **Depth:** `depthsys.rs` is the sole authority (stage 7); `reshade_depth.rs` is
   observation only. Details and the validation switch in `AGENTS.md`.
 - **Defaults:** TAA, jitter and camera decode on (`FC3_TAA=0`, `FC3_TAA_JITTER=0`,
@@ -71,8 +79,9 @@ are in `docs/OPS.md`.
   foreground weapon mask on at 1.5 world units (`FC3_TAA_WEAPON_MASK_TRIAL=0` or the HUD's
   **Protect weapon and arms** disables it); sky accumulation rejects older geometry
   by default (`FC3_TAA_SKYGEOM=0`). Value `1` bypasses that guard for diagnosis.
-- **HUD (F10)** exposes the resolve, jitter pattern, history weight, depth threshold,
-  depth-debug range, motion clarity, weapon mask, Gameplay DoF and the Post FX overrides.
+- **HUD (F10)** exposes the resolve, jitter pattern, post-resolve sharpen (toggle + amount),
+  history weight, depth threshold, depth-debug range, motion clarity, weapon mask,
+  Gameplay DoF and the Post FX overrides.
   While TAA is Off the jitter and weapon-mask controls show DIM inactive notices (the
   weapon-mask release decision, 2026-12-25: keep the toggle, flag it inactive).
   F10 needs a real keypress — `GetAsyncKeyState` ignores injected keys, so unattended runs
@@ -609,6 +618,9 @@ Headline results; each row's evidence directory holds the captures, metrics and 
 | 12-25 | 720p outdoor pan re-verify (build EBC49EF6) | forced miss pair 48 recovered same-frame via fallback; HUD adjacent MAD 3-5e-5 over 21,399 px; resolved edge MAD 0.0 vs raw 4.2-6.9; settled phase swing raw 8.77 -> resolved 0.0; zero boundary warnings; depth Trusted all 64 pairs; startup missing-depth -> nodepth permutation recovered next present | `evidence/fc3_hud_depth_1225/pan720` |
 | 12-25 | 1440p DoF on re-verify | 12 pairs all `placement=pre-ui branch=motion-grid`; forced miss pair 04 `hud_fallback=true`; HUD adjacent MAD 0.007-0.016 (max 14) over 92,731 px, no spike across the miss; world MAD <0.7 | `evidence/fc3_hud_depth_1225/dof1440/on` |
 | 12-25 | 1440p DoF off (forced mode 1) | both boundaries stopped resolving 31 ms after the gate write; recovery suspended jitter + invalidated history as designed; no re-resolve in ~9 min; 12-19 captured the same config successfully - session-dependent, documented in section 7 | `evidence/fc3_hud_depth_1225/README.md` |
+| 12-27 | M1 sharpen + jitter-pattern A/B, bracketed stills 1440p | sharpen ON laplacian variance 9.8k–11.1k vs rook OFF 6.0k–7.6k at identical luma (~90) — the pass is live with no global side effect; rook vs halton stills near-identical at 2× zoom (halton 3.7k–6.2k, one scene-dynamics outlier); operator verdict: sharpen stays OFF by default | `evidence/fc3_m1_1440/run3`, `ab_*.png` |
+| 12-27 | M1 motion arm, rook-vs-halton pan clips 1440p | retrace bug root-caused: the sleep-until-slot pacing fired 11 forward / 6 return pulses per window (frame grabs shifted which slots landed on the pulse side) — not SendInput drops; deadline-scheduled legs now fire 12/12 both ways and all five windows share one facing (still means 71.1–71.4); side-by-side clip rook-left / halton-right for the motion verdict | `evidence/fc3_m1_1440/run6`, `pan_rook_vs_halton.mp4` |
+| 12-27 | M1 verdicts + stair-step edge A/B | operator: halton removes motion aliasing better, rook shimmers in motion → halton now default (clean build 81AFF256…, deployed, md5-differs OK); sharpen declared not needed → dormant, off by default. Stair-step silhouettes (wood-piece wall top, right of the gun) are identical in rook vs halton same-facing stills at 5× zoom (`step_zoom_wall.png`, `step_zoom_fence.png`) — unblended silhouette, not a pattern artifact. Split resolved by the operator's own 3-shot discriminator (`live1` halton-on / `live2` TAA-off / `live3` rook-on paused, HUD read at full res): TAA-off edge peak gradient 109 vs 81 (halton) / 92 (rook) — TAA *is* blending at this edge, rejection ruled out — but the stair-steps persist in all three (plateaus 7/8/11), so the residual is under-sampling/weak blend, rook leaving the most steps; history-weight sweep same day (`sweep1-7`, HUD-read, no pause): on the halton/fallback path weight 0.2→0.9 cuts fence-*top* peak gradient 103.6→84.1→44.7 but the step structure stays (plateaus 8, risers 24–31) — weight softens the edge, never erases the steps; on the rook/motion-grid path the top edge is identical across weights (96.4/95.8/96.1), weight inert there; sweep7's cyclic raw-frame ring softens mildly (80.5). (First sweep pass measured the plank seam under the top edge; corrected band is the top silhouette, `plateau_viz.py` traces it per shot.). All other params constant across the seven | `evidence/fc3_m1_1440/step_zoom_*.png` |
 
 ## Constraints
 

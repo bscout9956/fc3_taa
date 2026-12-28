@@ -244,6 +244,11 @@ static VS_DEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_v
 static PS_DEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_ps_depth.cso"));
 static VS_NODEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_vs_nodepth.cso"));
 static PS_NODEPTH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_ps_nodepth.cso"));
+// Post-resolve sharpen (TAA_PLAN M1): its own fullscreen pair. The
+// DEPTH_REJECTION variants are identical for a shader that never reads depth;
+// the _depth pair is embedded.
+static VS_SHARPEN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_sharpen_vs_depth.cso"));
+static PS_SHARPEN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_sharpen_ps_depth.cso"));
 
 // ---------------------------------------------------------------------------
 // POD structs: field-by-field mirrors of the SDK types, layout-checked below;
@@ -526,6 +531,21 @@ static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER_LINEAR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RS_CULL_NONE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static CB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+// Post-resolve sharpen (TAA_PLAN M1). SHARPEN_TEX is the pass's output: the
+// resolve writes the ping-pong slot, the sharpen pass reads that slot and
+// writes SHARPEN_TEX, and the blit to the back buffer presents it. The
+// history stays raw — sharpening inside the resolve PS would feed the
+// sharpened output back into accumulation. Created lazily, only while the
+// flag is on; dimensions tracked so a resize recreates the pair.
+static VS_SHARPEN_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static PS_SHARPEN_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static SHARPEN_TEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static SHARPEN_RTV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// 16-byte CB: x = amount, y = 1/width, z = 1/height (mirrors gSharp).
+static SHARPEN_CB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static SHARPEN_W: AtomicU32 = AtomicU32::new(0);
+static SHARPEN_H: AtomicU32 = AtomicU32::new(0);
 
 // Two history buffers ping-pong: HIST_TEX[i] is the render target on even frames
 // and the history source on odd ones (and vice versa).
@@ -1286,6 +1306,24 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
         return false;
     }
     PS_NODEPTH_OBJ.store(ps, Ordering::Relaxed);
+
+    // Sharpen pair (M1): best-effort. A null object makes sharpen_pass bail
+    // and the blit fall back to the unsharpened resolve, so a failure here
+    // must not sink the resolve itself.
+    let mut vs = std::ptr::null_mut();
+    let hr = fvs(dev, VS_SHARPEN.as_ptr(), VS_SHARPEN.len(), nulls.as_ptr(), &raw mut vs);
+    if hr != 0 || vs.is_null() {
+        log::warn!("taa: CreateVertexShader(sharpen) hr={} — sharpen disabled", hr_name(hr));
+    } else {
+        VS_SHARPEN_OBJ.store(vs, Ordering::Relaxed);
+    }
+    let mut ps = std::ptr::null_mut();
+    let hr = fps(dev, PS_SHARPEN.as_ptr(), PS_SHARPEN.len(), nulls.as_ptr(), &raw mut ps);
+    if hr != 0 || ps.is_null() {
+        log::warn!("taa: CreatePixelShader(sharpen) hr={} — sharpen disabled", hr_name(hr));
+    } else {
+        PS_SHARPEN_OBJ.store(ps, Ordering::Relaxed);
+    }
 
     true
 }
@@ -2921,6 +2959,194 @@ unsafe fn copy_resolve_out(ctx: *mut c_void, surface: *mut c_void, render_tex: *
     }
 }
 
+// ---------------------------------------------------------------------------
+// Post-resolve sharpen (TAA_PLAN M1).
+// ---------------------------------------------------------------------------
+
+/// Create (or recreate on size change) the sharpen output texture + RTV and the
+/// amount CB. Returns false on any failure — the caller falls back to the
+/// unsharpened blit, so nothing here may poison the resolve.
+unsafe fn ensure_sharpen(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
+    if SHARPEN_CB.load(Ordering::Relaxed).is_null() {
+        let fbuf: CreateBufferFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_BUFFER));
+        let bdesc = BufferDesc {
+            byte_width: 16,
+            usage: USAGE_DYNAMIC,
+            bind_flags: BIND_CONSTANT_BUFFER,
+            cpu_access_flags: CPU_ACCESS_WRITE,
+            misc_flags: 0,
+            structure_byte_stride: 0,
+        };
+        let mut cb = std::ptr::null_mut();
+        let hr = fbuf(dev, &raw const bdesc, std::ptr::null_mut(), &raw mut cb);
+        if hr != 0 || cb.is_null() {
+            log::warn!("taa: CreateBuffer(sharpen cb) hr={} — sharpen disabled", hr_name(hr));
+            return false;
+        }
+        SHARPEN_CB.store(cb, Ordering::Relaxed);
+    }
+
+    // The output is only ever a render target — nothing samples it back — so
+    // it gets BIND_RENDER_TARGET alone (the history pair needs both).
+    let cw = SHARPEN_W.load(Ordering::Relaxed);
+    let ch = SHARPEN_H.load(Ordering::Relaxed);
+    if SHARPEN_TEX.load(Ordering::Relaxed).is_null() || cw != w || ch != h {
+        release(SHARPEN_RTV.swap(std::ptr::null_mut(), Ordering::Relaxed));
+        release(SHARPEN_TEX.swap(std::ptr::null_mut(), Ordering::Relaxed));
+
+        let ftex: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
+        let desc = Tex2DDesc {
+            width: w,
+            height: h,
+            mip_levels: 1,
+            array_size: 1,
+            format: fmt,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: USAGE_DEFAULT,
+            bind_flags: BIND_RENDER_TARGET,
+            cpu_access_flags: 0,
+            misc_flags: 0,
+        };
+        let mut tex = std::ptr::null_mut();
+        let hr = ftex(dev, &raw const desc, std::ptr::null_mut(), &raw mut tex);
+        if hr != 0 || tex.is_null() {
+            log::warn!(
+                "taa: CreateTexture2D(sharpen {}x{} fmt={}) hr={} — sharpen disabled",
+                w, h, fmt, hr_name(hr)
+            );
+            SHARPEN_W.store(0, Ordering::Relaxed);
+            SHARPEN_H.store(0, Ordering::Relaxed);
+            return false;
+        }
+
+        let frtv: CreateRtvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_RTV));
+        let rdesc = RtvDesc {
+            format: FMT_UNKNOWN,
+            view_dimension: RTV_DIM_TEXTURE2D,
+            ..Default::default()
+        };
+        let mut rtv = std::ptr::null_mut();
+        let hr = frtv(dev, tex, &raw const rdesc, &raw mut rtv);
+        if hr != 0 || rtv.is_null() {
+            release(tex);
+            log::warn!("taa: CreateRenderTargetView(sharpen) hr={} — sharpen disabled", hr_name(hr));
+            SHARPEN_W.store(0, Ordering::Relaxed);
+            SHARPEN_H.store(0, Ordering::Relaxed);
+            return false;
+        }
+
+        SHARPEN_TEX.store(tex, Ordering::Relaxed);
+        SHARPEN_RTV.store(rtv, Ordering::Relaxed);
+        SHARPEN_W.store(w, Ordering::Relaxed);
+        SHARPEN_H.store(h, Ordering::Relaxed);
+    }
+    true
+}
+
+/// Write the current amount + inverse resolution into the sharpen CB.
+unsafe fn upload_sharpen_amount(ctx: *mut c_void, w: u32, h: u32) -> bool {
+    let cb = SHARPEN_CB.load(Ordering::Relaxed);
+    if cb.is_null() {
+        return false;
+    }
+    let v = vt(ctx);
+    let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
+    let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
+    let mut data: *mut c_void = std::ptr::null_mut();
+    let hr = f_map(ctx, cb, 0, MAP_WRITE_DISCARD, 0, std::ptr::addr_of_mut!(data).cast::<c_void>());
+    if hr != 0 || data.is_null() {
+        log::info!("taa: Map(sharpen cb) hr={}", hr_name(hr));
+        return false;
+    }
+    #[repr(C)]
+    struct SharpParams {
+        amount: f32,
+        inv_w: f32,
+        inv_h: f32,
+        pad: f32,
+    }
+    let p = SharpParams {
+        amount: crate::cfg::sharpen_amount(),
+        inv_w: 1.0 / w as f32,
+        inv_h: 1.0 / h as f32,
+        pad: 0.0,
+    };
+    // One element: copy_nonoverlapping's count is in elements of T, not bytes.
+    std::ptr::copy_nonoverlapping(&raw const p, data.cast::<SharpParams>(), 1);
+    f_unmap(ctx, cb, 0);
+    true
+}
+
+/// Post-resolve sharpen (TAA_PLAN M1): one fullscreen unsharp pass that reads
+/// the slot the resolve just wrote and produces the image to present, while
+/// the ping-pong history stays raw. Returns the texture to blit; None on any
+/// failure, and the caller blits the unsharpened resolve instead.
+///
+/// Ordering constraint: this must run AFTER the fan-clip capture. fan_clip's
+/// baseline redraw relies on the resolve's own SRV/CB/sampler bindings, which
+/// this pass overwrites (slot 0 SRV, CB slot 0, one sampler).
+unsafe fn sharpen_pass(
+    dev: *mut c_void,
+    ctx: *mut c_void,
+    r: &ResolveRes,
+    w: u32,
+    h: u32,
+    fmt: u32,
+    trace: bool,
+) -> Option<*mut c_void> {
+    let vs = VS_SHARPEN_OBJ.load(Ordering::Relaxed);
+    let ps = PS_SHARPEN_OBJ.load(Ordering::Relaxed);
+    // The just-resolved slot: its SRV was created alongside its RTV in
+    // ensure_history, and binding it after the resolve draw is a legal
+    // RTV->SRV transition within one context (the simultaneous-bind hazard
+    // the ping-pong exists for is per-draw, not per-frame).
+    let srv = HIST_SRV[r.idx].load(Ordering::Relaxed);
+    if vs.is_null() || ps.is_null() || srv.is_null() || !ensure_sharpen(dev, w, h, fmt) {
+        return None;
+    }
+    let rtv = SHARPEN_RTV.load(Ordering::Relaxed);
+    let cb = SHARPEN_CB.load(Ordering::Relaxed);
+    let tex = SHARPEN_TEX.load(Ordering::Relaxed);
+    if rtv.is_null() || cb.is_null() || tex.is_null() {
+        return None;
+    }
+    if !upload_sharpen_amount(ctx, w, h) {
+        return None;
+    }
+
+    // Same OM state as the resolve: one RT, blend off, depth off. Viewport,
+    // scissor and triangle topology are still the resolve's (nothing between
+    // the two draws changes them).
+    set_resolve_om_state(ctx, rtv);
+
+    let v = vt(ctx);
+    let f_set_srv: PsSrvSetFn = std::mem::transmute(*v.add(CTX_PS_SRV));
+    let srvs = [srv];
+    f_set_srv(ctx, 0, 1, srvs.as_ptr());
+
+    let f_set_samp: PsSamplersFn = std::mem::transmute(*v.add(CTX_PS_SAMPLERS));
+    let samp = SAMPLER.load(Ordering::Relaxed);
+    let samplers = [samp];
+    f_set_samp(ctx, 0, 1, samplers.as_ptr());
+
+    let f_set_pscb: PsCbFn = std::mem::transmute(*v.add(CTX_PS_CB));
+    let cbs = [cb];
+    f_set_pscb(ctx, 0, 1, cbs.as_ptr());
+
+    let f_set_vs: SetShaderFn = std::mem::transmute(*v.add(CTX_VS_SHADER));
+    let f_set_ps: SetShaderFn = std::mem::transmute(*v.add(CTX_PS_SHADER));
+    let nulls: [*mut c_void; 1] = [std::ptr::null_mut()];
+    f_set_vs(ctx, vs, nulls.as_ptr(), 0);
+    f_set_ps(ctx, ps, nulls.as_ptr(), 0);
+
+    draw_resolve(ctx, trace);
+    if trace {
+        log::debug!("taa: [trace] sharpen draw returned");
+    }
+    Some(tex)
+}
+
 /// Camera self-check (caller gates on n < 3 || (n + 1) % 300 == 0): reports the
 /// decode's own numbers in-game — vp*pos must come out as (0, 0, m23, 0), and
 /// decodes/rejects say whether the Unmap hook sees the buffer at all. Without it
@@ -3184,7 +3410,9 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     }
     draw_resolve(ctx, trace);
 
-    copy_resolve_out(ctx, surface, r.render_tex, trace);
+    // The fan-clip capture runs before the sharpen pass: its baseline redraw
+    // relies on the resolve's own SRV/CB/sampler bindings, which sharpen_pass
+    // overwrites. It crops r.render_tex, so the blit order below is free.
     if pre_ui && !object_shader.is_null() && (desc.width, desc.height) == (2560, 1440)
         && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.inv_res[3] > 0.0)
     {
@@ -3196,6 +3424,16 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
         }
         _ => None,
     };
+    // Post-resolve sharpen (TAA_PLAN M1): a separate fullscreen pass keeps the
+    // ping-pong history raw; the blit presents the sharpened image. Any failure
+    // falls back to the unsharpened resolve output.
+    let out_tex = if crate::cfg::sharpen() {
+        sharpen_pass(dev, ctx, &r, desc.width, desc.height, desc.format, trace)
+            .unwrap_or(r.render_tex)
+    } else {
+        r.render_tex
+    };
+    copy_resolve_out(ctx, surface, out_tex, trace);
     // Cyclic ring: store this frame's RAW pixels (the mirror, not the resolved output
     // copy_resolve_out just wrote over `surface`) for the next three resolves, then
     // advance the counter — after the draw, so the ring still held k-1..k-3 while
@@ -3265,7 +3503,7 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     // settings that matter.
     if n == 0 {
         log::info!(
-            "taa: [summary] depth_src={} resolve=FULL jitter={} jpat={} cyclic={} hw={} dt={} posw={} showdepth={}",
+            "taa: [summary] depth_src={} resolve=FULL jitter={} jpat={} cyclic={} hw={} dt={} posw={} showdepth={} sharpen={} sharpen_amt={}",
             // The selector's policy (§2.1 DEPTH_MODE REPLACED row): whether the
             // publication boundary actually holds a published slot.
             match crate::depth::depthsys::policy() {
@@ -3278,7 +3516,9 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
             crate::cfg::history_weight(),
             crate::cfg::depth_threshold(),
             crate::cfg::pos_w_tol(),
-            crate::cfg::showdepth()
+            crate::cfg::showdepth(),
+            crate::cfg::sharpen(),
+            crate::cfg::sharpen_amount()
         );
     }
     if n < 5 || (n + 1).is_multiple_of(300) {

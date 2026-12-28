@@ -405,6 +405,7 @@ fn execute(s: &mut ConsoleState, raw: &str) {
         "staticedge" => { toggle_cmd(s, &args, cfg::static_edge_trial, cfg::set_static_edge_trial, "staticedge"); }
         "motionedge" => { toggle_cmd(s, &args, cfg::motion_edge_coverage, cfg::set_motion_edge_coverage, "motionedge"); }
         "jpat" => cmd_jpat(s, &args),
+        "sharpen" => cmd_sharpen(s, &args),
         "showdepth" => cmd_value_f32(s, &args, cfg::set_showdepth, "showdepth <0-5>", |v| (0.0..=5.0).contains(&v)),
         "skygeom" => cmd_value_f32(s, &args, cfg::set_skygeom, "skygeom <float>", |_| true),
         "hw" => cmd_value_f32(s, &args, cfg::set_history_weight, "hw <0-1>", |v| (0.0..=1.0).contains(&v)),
@@ -494,6 +495,46 @@ fn cmd_jpat(s: &mut ConsoleState, args: &[&str]) {
             ok(s, "jpat = rook");
         }
         _ => err(s, "usage: jpat <halton|rook>"),
+    }
+}
+
+/// `sharpen` shows the state; `sharpen <0|1>` toggles; `sharpen <0|1> <amount>`
+/// also sets the unsharp strength (0-1, clamped by the setter).
+fn cmd_sharpen(s: &mut ConsoleState, args: &[&str]) {
+    match args {
+        [] => ok(s, format!("sharpen = {} (amt = {})", cfg::sharpen(), cfg::sharpen_amount())),
+        [v] => match *v {
+            "0" => {
+                cfg::set_sharpen(false);
+                ok(s, "sharpen = off");
+            }
+            "1" => {
+                cfg::set_sharpen(true);
+                ok(s, "sharpen = on");
+            }
+            _ => err(s, "usage: sharpen [0|1] [amount]"),
+        },
+        [v, a] => {
+            let Ok(amt) = a.parse::<f32>() else {
+                err(s, format!("usage: sharpen [0|1] [amount] (expected a number, got {a:?})"));
+                return;
+            };
+            if !(0.0..=1.0).contains(&amt) {
+                err(s, format!("usage: sharpen [0|1] [amount] (amount {amt} outside 0-1)"));
+                return;
+            }
+            match *v {
+                "0" => cfg::set_sharpen(false),
+                "1" => cfg::set_sharpen(true),
+                _ => {
+                    err(s, "usage: sharpen [0|1] [amount]");
+                    return;
+                }
+            }
+            cfg::set_sharpen_amount(amt);
+            ok(s, format!("sharpen = {} (amt = {})", cfg::sharpen(), cfg::sharpen_amount()));
+        }
+        _ => err(s, "usage: sharpen [0|1] [amount]"),
     }
 }
 
@@ -718,6 +759,7 @@ const COMMANDS: &[Cmd] = &[
     Cmd { name: "vsample", usage: "vsample [0|1]", desc: "contract R sample validation" },
     Cmd { name: "jitter", usage: "jitter [0|1]", desc: "projection jitter" },
     Cmd { name: "jpat", usage: "jpat <halton|rook>", desc: "jitter pattern" },
+    Cmd { name: "sharpen", usage: "sharpen [0|1] [amount]", desc: "post-resolve sharpen (off by default)" },
     Cmd { name: "cam", usage: "cam [0|1]", desc: "camera decode watch" },
     Cmd { name: "diag", usage: "diag [0|1]", desc: "diagnostics markers" },
     Cmd { name: "fxaa", usage: "fxaa [0|1]", desc: "FXAA on/off (game override)" },

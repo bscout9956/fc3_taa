@@ -20,9 +20,10 @@ use std::path::{Path, PathBuf};
 mod shaderc;
 
 // (hlsl source, output stem) — mirrors what taa.rs include_bytes! expects.
-const SOURCES: [(&str, &str); 2] = [
+const SOURCES: [(&str, &str); 3] = [
     ("taa_resolve.hlsl", "taa"),
     ("viewmodel_vectors.hlsl", "viewmodel_vectors"),
+    ("taa_sharpen.hlsl", "taa_sharpen"),
 ];
 const PROBES: [(&str, &str, &str); 4] = [
     ("taa_depth_probe.hlsl", "taa_probe", ""),

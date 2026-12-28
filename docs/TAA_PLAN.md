@@ -51,23 +51,42 @@ Adoption rule: a source is adopted only after a probe verdict with saved evidenc
 | Motion Grid object-motion derivation (`FC3_TAA_MOTIONVEC`, search radius 7×7) | Trick | Buys ghost control on independently moving geometry; costs a 49-tap search, a gate-tuning surface, and — measured — leaves pan aliasing barely improved. Validation blocked by outdoor depth (§3). | Off by default; diagnostic only |
 | Edge coverage blend (bit 26, `FC3_TAA_MOTION_EDGE_COVERAGE`) | Trick / experimental | Blend weight is a history-vote ratio, not measured coverage; measured ~3% silhouette-step reduction; operator: barely visible. | Off; parked |
 | Parsed per-object motion (S1–S4) | Standard *if verified* | None if the source is real engine data; risk is misparsed data, hence probe-first rule | Hunt (M2–M3) |
-| Post-resolve sharpen | Standard | Slightly re-exposes high-frequency noise; that is the point | To add (M1) |
-| FXAA/SMAA spatial pass | Standard | Spatial softening; does nothing for temporal aliasing | Decision point (M4) |
+| Post-resolve sharpen | Standard | Slightly re-exposes high-frequency noise; that is the point | Landed 2026-12-27 (M1); **dormant** — operator verdict 2026-12-27: not needed (image already sharp; remaining aliasing is an edge-blend problem sharpen cannot fix); stays off by default |
+| FXAA/SMAA spatial pass | Standard | Spatial softening; does nothing for temporal aliasing. 2026-12-27 finding strengthens the case: the residual silhouette stair-steps are spatial in nature (under-sampled raster edge), so a spatial pass is the class-matched lever for them | **Decided 2026-12-27: no new pass implemented.** The engine's own FXAA is the spatial lever; mod default keeps it disabled (`B_FXAA_OFF` on by default), existing HUD toggle re-enables it. Operator can trade blur for softening in-game if wanted |
+| Resolve-path split by jitter pattern | Structural | Rook arms the motion-grid repeat path; halton runs the fallback resolve (HUD warns "Motion Grid requires Rook jitter"). History weight is inert on the grid path at converged static edges but cuts fallback edge contrast 57% across 0.2→0.9 (sweep1-7) | Recorded 2026-12-27; informs M4 |
 
 ## 6. Work items (carried from the archived TOP-ISSUES, re-scoped)
 
 1. **Reflex sight jitter/smear.** Compare housing vs glass across Rook phases and during pans. Sight path is capture-only (225 MiB paired HDR at 1440p); a live implementation needs a compact mask. Check interaction with the new sharpen pass.
 2. **NPC ghosting.** §4 expansion. Operator's highest-confidence item: the information is in the game, it just has to be parsed.
 3. **Foliage shimmer.** S4 probe first. Stationary shimmer is a rejection/gate question; motion shimmer is a vector question; do not conflate them.
-4. **Terrain edge stepping.** Re-scoped: skeleton + sharpen + halton A/B first. Coverage redesign parked. Operator pan verdict decides whether anything further is warranted.
+4. **Terrain edge stepping.** Re-scoped: skeleton + sharpen + halton A/B first. Coverage redesign parked. Operator pan verdict decides whether anything further is warranted. *(2026-12-27: all three preconditions done — sharpen dormant, halton default, pan verdict = halton. Residual steps measured as under-sampling of the silhouette raster edge: history weight softens contrast on the fallback path (103.6→44.7 peak) without erasing the step structure, and is inert on the motion-grid path; pattern change does not erase them either. Only remaining levers: the parked coverage redesign or an M4 spatial pass. Trace metric in `evidence/fc3_m1_1440/plateau_viz.py`.)*
 
 ## 7. Milestones
 
 - **M0 (done, this session):** archive TOP-ISSUES, land this plan, record operator direction and verdicts in CURRENT-ISSUES.
-- **M1:** sharpen toggle + rook-vs-halton aliasing A/B, one session, bracketed protocol.
+- **M1 (done):** sharpen toggle and jitter-pattern validation. Halton is the default and sharpen stays off. Residual silhouette stepping remains tracked separately.
+  *(Code landed 2026-12-27: `taa_sharpen.hlsl` separate pass, `B_SHARPEN` bit 28, amount word
+  88 default 0.25, HUD/console/`cfg_set.py` knobs; clean build 1434A023…, md5-differs OK;
+  90 unit tests pass. Operator decisions recorded: separate pass, off until verdict, amount
+  0.25, ridge-road scene. Session run 2026-12-27: town-hut exit → fast travel to Amanaki
+  Outpost → ridge-yard framing; bracketed stills in `evidence/fc3_m1_1440/run3` (zero-pan —
+  multi-pulse pans don't retrace, see the CURRENT-ISSUES row), sharpen ON measures
+  lap-variance 9.8k–11.1k vs rook OFF 6.0k–7.6k at identical luma; rook-vs-halton stills
+  near-identical at 2× zoom; zooms `ab_*.png`. Operator verdict 2026-12-27: sharpen stays
+  OFF by default. Motion arm run the same day (`run6`, retrace fixed — deadline-scheduled
+  pulse legs): side-by-side clip `pan_rook_vs_halton.mp4`, rook left / halton right.
+  Operator live verdict then closed it: halton removes motion aliasing better, rook
+  shimmers in motion, so **halton is the default** (code switched, clean build
+  81AFF256… deployed, md5-differs OK); sharpen declared not needed outright (image
+  already sharp; residual aliasing is an edge-blend problem sharpen cannot fix) and is
+  dormant. Residual aliased edges remain under halton: stair-step silhouettes on the
+  wood-piece wall are identical in rook and halton same-facing stills at 5×
+  (`step_zoom_wall.png`, `step_zoom_fence.png`) — not a pattern artifact; the silhouette
+  is simply not being blended (history rejection or under-sampling), open.)*
 - **M2:** motion-source probes S1–S4, no behavior change; ledger verdicts with evidence.
 - **M3:** adopt verified sources; simplify reprojection to camera + depth + parsed object motion; re-validate the skeleton against ghosting regressions (NPC, sky, foliage captures).
-- **M4:** operator pan verdict; spatial-AA decision; re-rank the issue list.
+- **M4:** operator pan verdict; spatial-AA decision; re-rank the issue list. *(Pan verdict done 2026-12-27: halton. Spatial-AA decision done 2026-12-27: no new pass — engine FXAA off by default via the existing toggle (§5 ledger). M4 remainder: re-rank the issue list.)*
 
 ## 8. Hard limits (unchanged)
 

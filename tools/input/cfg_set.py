@@ -8,9 +8,9 @@ no useful error.
 
 Layout (src/cfg.rs): MAGIC=0, FLAGS_A=4 (u32 bitfield),
 SHOWDEPTH=12 (f32 bits), HW=20, DT=24, POSW=28 (f32 bits), JPAT=32 (u32:
-0=rook, 1=halton), LOGBUDGET=56, COUNTER_GEN=80.
+0=rook, 1=halton), SHARPEN_AMT=88 (f32 bits), LOGBUDGET=56, COUNTER_GEN=80.
 FLAGS_A bits: B_TAA=1, B_CAM=256, B_JITTER=1024, B_CYCLIC=131072,
-B_CRASHLOG=1048576.
+B_CRASHLOG=1048576, B_SHARPEN=268435456.
 
 Usage:
   cfg_set.py show
@@ -18,6 +18,7 @@ Usage:
   cfg_set.py clrbits <hex-or-dec>     # clear these bits from FLAGS_A
   cfg_set.py showdepth <n>            # SHOWDEPTH mode as a float
   cfg_set.py jpat <rook|halton|0|1>   # jitter pattern
+  cfg_set.py sharpen <0|1> [amount]   # post-resolve sharpen (0 = off, default)
   cfg_set.py skygeom <0|1>            # accept sky-onto-geometry taps (1 = on, default)
   cfg_set.py motionvec <0|1>          # motion-vector stage (0 = off, default)
   cfg_set.py mvrad <px>               # motion-vector search radius (default 3)
@@ -35,6 +36,8 @@ OFF_JPAT = 32
 OFF_SKYGEOM = 36
 OFF_MOTIONVEC = 40
 OFF_MVRAD = 44
+OFF_SHARPEN_AMT = 88
+B_SHARPEN = 1 << 28
 MAGIC = 0x46434366
 
 
@@ -70,10 +73,13 @@ def main() -> int:
         motionvec = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + OFF_MOTIONVEC))[0]
         mvrad = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + OFF_MVRAD))[0]
         jpat = words[OFF_JPAT // 4]
+        sharpen_amt = struct.unpack_from("<f", (ctypes.c_char * 4).from_address(p + OFF_SHARPEN_AMT))[0]
         print(f"FLAGS_A={flags:#06x} SHOWDEPTH={showdepth} HW={hw} DT={dt} POSW={posw} "
               f"JPAT={'halton' if jpat == 1 else 'rook'} LOGBUDGET={words[56 // 4]} "
-              f"SKYGEOM={skygeom} MOTIONVEC={motionvec} MVRAD={mvrad}")
-        names = {1: "TAA", 256: "CAM", 1024: "JITTER", 131072: "CYCLIC", 1048576: "CRASHLOG"}
+              f"SKYGEOM={skygeom} MOTIONVEC={motionvec} MVRAD={mvrad} "
+              f"SHARPEN={bool(flags & B_SHARPEN)} SHARPEN_AMT={sharpen_amt}")
+        names = {1: "TAA", 256: "CAM", 1024: "JITTER", 131072: "CYCLIC", 1048576: "CRASHLOG",
+                 B_SHARPEN: "SHARPEN"}
         on = [n for b, n in names.items() if flags & b]
         print("set:", ", ".join(on) if on else "(none)")
         return 0
@@ -115,6 +121,23 @@ def main() -> int:
             return 1
         words[OFF_JPAT // 4] = val
         print(f"JPAT={'halton' if val else 'rook'}")
+        return 0
+    if cmd == "sharpen":
+        arg = sys.argv[2].strip().lower()
+        val = {"0": 0, "1": 1}.get(arg)
+        if val is None:
+            print(f"unknown sharpen {arg!r} - use 0|1")
+            return 1
+        if val:
+            words[OFF_FLAGS_A // 4] |= B_SHARPEN
+        else:
+            words[OFF_FLAGS_A // 4] &= ~B_SHARPEN
+        out = f"SHARPEN={'on' if val else 'off'}"
+        if len(sys.argv) > 3:
+            amt = max(0.0, min(1.0, float(sys.argv[3])))
+            ctypes.memmove(p + OFF_SHARPEN_AMT, struct.pack("<f", amt), 4)
+            out += f" SHARPEN_AMT={amt}"
+        print(out)
         return 0
     print(__doc__)
     return 1

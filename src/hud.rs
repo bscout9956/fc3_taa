@@ -1882,6 +1882,21 @@ fn taa_section(ui: &Ui) {
     });
     tip(ui, "Sub-pixel sample pattern: the rook 2x2 grid, or a Halton(2,3) sequence spanning one pixel. Switching mid-run costs one frame of offset mismatch while the patcher and the resolve catch up.");
 
+    section(ui, "Post-resolve sharpen");
+    let mut sharpen = cfg::sharpen();
+    if ui.checkbox("Sharpen (unsharp after resolve)", &mut sharpen) {
+        cfg::set_sharpen(sharpen);
+    }
+    tip(ui, "3x3 unsharp pass on the resolved frame; the ping-pong history stays raw. Off by default until the M1 A/B verdict.");
+
+    let mut sharp_amt = cfg::sharpen_amount();
+    row(ui, "Sharpen amount", || {
+        if ui.slider_f32("##sharpen_amount", &mut sharp_amt, 0.0, 1.0) {
+            cfg::set_sharpen_amount(sharp_amt);
+        }
+    });
+    tip(ui, "Unsharp strength: 0 = no lift, 1 = full. 0.25 is the light default; higher values re-expose TAA noise, which is the point of the pass.");
+
     let mut cyclic = cfg::cyclic();
     if ui.checkbox("Cyclic raw-frame ring", &mut cyclic) {
         cfg::set_cyclic(cyclic);
