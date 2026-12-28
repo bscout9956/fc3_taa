@@ -1975,11 +1975,30 @@ fn output_section(ui: &Ui) {
         });
     }
 
+    section(ui, "Motion vectors");
+    let mut motion = cfg::motion_debug() as usize;
+    row(ui, "Motion debug view", || {
+        if ui.combo_simple_string("##motion_debug", &mut motion, &["Off", "Vectors", "Source", "History"]) {
+            cfg::set_motion_debug(motion as u32);
+            if motion != 0 {
+                cfg::set_showdepth(0.0);
+                with_ui(|s| s.showdepth = 0);
+            }
+        }
+    });
+    match motion {
+        1 => ui.text_wrapped("Hue shows direction toward the previous sample. Brightness reaches full at 8 pixels. Gray is zero motion; dark means no vector."),
+        2 => ui.text_wrapped("Blue: camera | Green: foliage | Orange: tracked objects (fan/NPC) | Cyan: estimate | Purple: weapon probe | Gray: fixed grid, jitter, or mask"),
+        3 => ui.text_wrapped("Green: history used | Red: current frame only | Amber: protected foreground | Purple: weapon probe only | Dark: unavailable"),
+        _ => {}
+    }
+
     section(ui, "Depth debug");
     let mut sd = with_ui(|s| s.showdepth);
     row(ui, "SHOWDEPTH", || {
         if ui.combo_simple_string("##showdepth", &mut sd, &SHOWDEPTH_MODES) {
             cfg::set_showdepth(sd as f32);
+            if sd != 0 { cfg::set_motion_debug(0); }
         }
     });
     with_ui(|s| s.showdepth = sd);

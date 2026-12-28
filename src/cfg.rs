@@ -76,6 +76,7 @@ pub const MAX_DEPTH_DEBUG_RANGE: f32 = 200.0;
 /// Post-resolve sharpen amount (f32 bits), clamped to [0,1] wherever it enters
 /// the section. `FC3_TAA_SHARPEN_AMT` seeds it; the HUD and console tune it.
 const OFF_SHARPEN_AMT: usize = 88;
+const OFF_MOTION_DEBUG: usize = 92;
 const DEFAULT_SHARPEN: f32 = 0.25;
 const DEFAULT_MVRAD: f32 = 3.0;
 pub const MIN_MVRAD: f32 = 1.0;
@@ -194,6 +195,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
     w[OFF_SHOWDEPTH / 4] = env_f32("FC3_TAA_SHOWDEPTH").unwrap_or(0.0).to_bits();
+    w[OFF_MOTION_DEBUG / 4] = 0;
     w[OFF_SKYGEOM / 4] = env_f32("FC3_TAA_SKYGEOM").unwrap_or(0.0).to_bits();
     // Motion vectors default OFF: per-pixel search cost unknown until measured
     // (docs/MOTION_VECTOR.md).
@@ -521,6 +523,8 @@ pub fn sharpen_amount() -> f32 {
 
 #[must_use]
 pub fn showdepth() -> f32 { rd_f32(OFF_SHOWDEPTH) }
+pub fn motion_debug() -> u32 { word(OFF_MOTION_DEBUG).min(3) }
+pub fn set_motion_debug(mode: u32) { set_word(OFF_MOTION_DEBUG, mode.min(3)); }
 #[must_use]
 pub fn skygeom() -> f32 { rd_f32(OFF_SKYGEOM) }
 /// Motion-vector stage on/off (`OFF_MOTIONVEC`).

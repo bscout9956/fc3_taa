@@ -830,18 +830,58 @@ float3 ResolveEdgeCoverage(float2 stableUv, int2 pixel, float4 world, float dept
     return lerp(resolved, SdrToLinear(otherColor), float(other) / float(1 + same + other));
 }
 
-float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, out uint historyMask)
+#endif
+
+// The second render target is bound only for the HUD's motion inspection.
+#define MV_CAMERA 1u
+#define MV_FOLIAGE 2u
+#define MV_OBJECT 3u
+#define MV_ESTIMATE 4u
+#define MV_VIEWMODEL 5u
+#define MV_FIXED 6u
+#define MV_JITTER 7u
+#define MV_MASKED 8u
+
+struct MotionDebug
 {
+    float2 previousOffsetPx;
+    uint source;
+    bool valid;
+    bool accepted;
+};
+
+MotionDebug MotionSample(float2 offset, uint source, bool valid, bool accepted)
+{
+    MotionDebug motion;
+    motion.previousOffsetPx = offset;
+    motion.source = source;
+    motion.valid = valid && all(isfinite(offset));
+    motion.accepted = accepted;
+    return motion;
+}
+
+float2 ClipToUv(float4 clip)
+{
+    return clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+}
+
+#if DEPTH_REJECTION == 1
+float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, out uint historyMask,
+                         out MotionDebug motion)
+{
+    motion = MotionSample(0.0, MV_CAMERA, false, false);
     weights = 0.0;
     historyMask = 0;
     int2 pixel = int2(i.pos.xy);
     if (SightAt(pixel, 0))
     {
+        motion.source = MV_MASKED;
         historyMask = 512u;
         return cur;
     }
     if (IsMaskedForeground(depth))
     {
+        motion.source = MV_MASKED;
         historyMask = 16;
         return cur;
     }
@@ -852,6 +892,7 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         float accepted;
         uint reason;
         float4 resolved = ResolveObject(pixel, cur, object, accepted, reason);
+        motion = MotionSample(object.xy / gInvRes.xy, MV_OBJECT, object.w > 0.0, accepted > 0.0);
         weights.x = accepted;
         historyMask = accepted > 0.0 ? 1u : 0u;
         return resolved;
@@ -889,7 +930,10 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
             if (staticConfidence > 0.0)
                 staticColor = (SdrToLinear(cur.rgb) + SdrToLinear(a) + SdrToLinear(b) + SdrToLinear(c)) * .25;
             if (staticConfidence >= 1.0)
+            {
+                motion = MotionSample(0.0, MV_FIXED, false, true);
                 return BlendStaticHistory(staticColor, staticColor, 1.0, cur.a, weights, historyMask);
+            }
         }
     }
     float3 curLin = SdrToLinear(cur.rgb);
@@ -904,6 +948,15 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
         SkyTap(gRing2, gDepthRing2, gViewProjM2[2], i.uv, 3, skySum, skyWeight, historyMask);
         weights.x = skyWeight - 1.0;
         historyMask |= skyWeight > 1.0 ? 1u : 0u;
+        if (gDiag.z > 0.5)
+        {
+            float2 jitter = gJitterCur.xy * gInvRes.xy * 2.0;
+            float3 ray = float3((i.uv.x * 2.0 - 1.0 - jitter.x) / gProjCur.x,
+                                (1.0 - i.uv.y * 2.0 - jitter.y) / gProjCur.y, -1.0);
+            float4 clip = mul(gViewProjM2[0], mul(gInvViewCur, float4(normalize(ray), 0.0)));
+            motion = MotionSample((ClipToUv(clip) - i.uv) / gInvRes.xy, MV_CAMERA,
+                                  clip.w > 1e-5 && all(isfinite(clip)), skyWeight > 1.0 || staticConfidence > 0.0);
+        }
         return BlendStaticHistory(skySum / skyWeight, staticColor, staticConfidence, cur.a, weights, historyMask);
     }
     float2 screenJitter = float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
@@ -930,6 +983,14 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
     AddMotionHistory(gRing2, gDepthRing2, gViewProjM2[2], gMotionStatic.z > 0.5, 3, pixel, world, curLin, motionPx, 3.0, sum, weight, rejected, historyMask);
     historyMask |= weight > lastWeight ? 4 : 0;
     weights = float2(weight - 1.0, rejected);
+    if (gDiag.z > 0.5)
+    {
+        bool estimated = any(motionPx != 0.0);
+        float4 clip = mul(gViewProjM2[0], world);
+        float2 offset = gMotionStatic.x > 0.5 ? 0.0 : (ClipToUv(clip) - i.uv) / gInvRes.xy;
+        motion = MotionSample(offset + motionPx, estimated ? MV_ESTIMATE : MV_CAMERA,
+                              clip.w > 1e-5 && all(isfinite(clip)), weight > 1.0 || staticConfidence > 0.0);
+    }
     float3 motionColor = sum / weight;
     if (gDiag.y > 0.5 && gMotionStatic.w <= 0.5 && any(gMotionStatic.xyz < 0.5) && weight > 1.0)
     {
@@ -940,8 +1001,9 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
 }
 #endif
 
-float4 MainPS(VSOut i) : SV_Target
+float4 ResolvePixel(VSOut i, out MotionDebug motion)
 {
+    motion = MotionSample(0.0, 0u, false, false);
     const float2 uv = i.uv;
     float4 cur = gCurTex.Sample(gPointClamp, uv);
 
@@ -1070,13 +1132,14 @@ float4 MainPS(VSOut i) : SV_Target
     {
         float2 weights;
         uint historyMask;
-        return ResolveMotionGrid(i, cur, depth, weights, historyMask);
+        return ResolveMotionGrid(i, cur, depth, weights, historyMask, motion);
     }
 #endif
 
     // The four jitter phases are samples of one fixed texel footprint.
     if (gCyclic.y > 0.5)
     {
+        motion = MotionSample(0.0, MV_FIXED, false, true);
         int3 texel = int3(int2(i.pos.xy), 0);
         float4 current = gCurTex.Load(texel);
         float3 sum = SdrToLinear(current.rgb)
@@ -1135,6 +1198,7 @@ float4 MainPS(VSOut i) : SV_Target
                 wsum += 1.0;
             }
         }
+        motion = MotionSample((ClipToUv(clip0) - uv) / gInvRes.xy, MV_CAMERA, clip0.w > 1e-5, wsum > 1.0);
         return float4(acc / wsum, cur.a);
     }
 
@@ -1167,6 +1231,8 @@ float4 MainPS(VSOut i) : SV_Target
 #else
     bool reject = false;
 #endif
+    motion = MotionSample((prevUv - uv) / gInvRes.xy, gResolve.w > 0.5 ? MV_CAMERA : MV_JITTER,
+                          !reject, !reject && gResolve.x > 0.0);
 
 #if defined(FOLIAGE_VECTORS) && DEPTH_REJECTION == 1
     float3 foliageHistory = 0.0;
@@ -1178,12 +1244,16 @@ float4 MainPS(VSOut i) : SV_Target
         {
             useFoliageHistory = FoliageHistory(foliage.xy, foliage.w, foliageHistory);
             reject = !useFoliageHistory;
+            motion = MotionSample((foliage.xy - uv) / gInvRes.xy, MV_FOLIAGE,
+                                  foliage.w > 0.0, useFoliageHistory && gResolve.x > 0.0);
         }
         else if (!reject)
         {
             // The foliage moved away. Its resolved color cannot follow the
             // static scene or sky now visible at that history coordinate.
             reject = PriorFoliageAt(prevUv);
+            if (reject)
+                motion = MotionSample(0.0, MV_FOLIAGE, false, false);
         }
     }
 #endif
@@ -1224,4 +1294,53 @@ float4 MainPS(VSOut i) : SV_Target
     }
 
     return float4(rgb, cur.a);
+}
+
+Texture2D<float4> gDebugViewmodel : register(t18);
+
+struct ResolveOutput
+{
+    float4 color : SV_Target0;
+    float4 debug : SV_Target1;
+};
+
+ResolveOutput MainPS(VSOut input)
+{
+    ResolveOutput output;
+    MotionDebug motion;
+    output.color = ResolvePixel(input, motion);
+    output.debug = 0.0;
+    if (gDiag.z < 0.5) return output;
+
+    float4 viewmodel = gDebugViewmodel.Load(int3(int2(input.pos.xy), 0));
+    if (viewmodel.w != 0.0)
+        motion = MotionSample(viewmodel.xy / gInvRes.xy, MV_VIEWMODEL, viewmodel.w > 0.0, false);
+
+    float3 color = 0.08;
+    if (gDiag.z > 2.5)
+    {
+        // Probe vectors are display-only; their absence from history is distinct from rejection.
+        if (motion.source == MV_VIEWMODEL) color = float3(0.84, 0.35, 1.0);
+        else if (motion.source == MV_MASKED) color = float3(1.0, 0.7, 0.11);
+        else if (motion.source != 0u) color = motion.accepted ? float3(0.13, 0.79, 0.45) : float3(0.95, 0.25, 0.20);
+    }
+    else if (gDiag.z > 1.5)
+    {
+        if (motion.source == MV_CAMERA) color = float3(0.19, 0.52, 1.0);
+        if (motion.source == MV_FOLIAGE) color = float3(0.22, 0.84, 0.40);
+        if (motion.source == MV_OBJECT) color = float3(1.0, 0.56, 0.15);
+        if (motion.source == MV_ESTIMATE) color = float3(0.13, 0.84, 0.88);
+        if (motion.source == MV_VIEWMODEL) color = float3(0.84, 0.35, 1.0);
+        if (motion.source == MV_FIXED || motion.source == MV_JITTER || motion.source == MV_MASKED)
+            color = float3(0.55, 0.55, 0.55);
+    }
+    else if (motion.valid)
+    {
+        float2 v = motion.previousOffsetPx;
+        float angle = atan2(v.y, v.x) * (1.0 / 6.2831853);
+        float3 hue = saturate(abs(frac(angle + float3(0.0, 0.66667, 0.33333)) * 6.0 - 3.0) - 1.0);
+        color = lerp(float3(0.18, 0.18, 0.18), hue, saturate(length(v) / 8.0));
+    }
+    output.debug = float4(color, 1.0);
+    return output;
 }

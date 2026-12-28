@@ -17,6 +17,7 @@ Usage:
   cfg_set.py setbits <hex-or-dec>     # OR these bits into FLAGS_A
   cfg_set.py clrbits <hex-or-dec>     # clear these bits from FLAGS_A
   cfg_set.py showdepth <n>            # SHOWDEPTH mode as a float
+  cfg_set.py motiondebug <off|vectors|source|history>
   cfg_set.py jpat <rook|halton|0|1>   # jitter pattern
   cfg_set.py sharpen <0|1> [amount]   # post-resolve sharpen (0 = off, default)
   cfg_set.py skygeom <0|1>            # accept sky-onto-geometry taps (1 = on, default)
@@ -38,6 +39,8 @@ OFF_SKYGEOM = 36
 OFF_MOTIONVEC = 40
 OFF_MVRAD = 44
 OFF_SHARPEN_AMT = 88
+OFF_MOTION_DEBUG = 92
+MOTION_DEBUG_MODES = ("off", "vectors", "source", "history")
 B_SHARPEN = 1 << 28
 B_FOLIAGE_VECTORS = 1 << 29
 MAGIC = 0x46434366
@@ -95,6 +98,16 @@ def main() -> int:
         bits = int(sys.argv[2], 0)
         words[OFF_FLAGS_A // 4] &= ~bits
         print(f"FLAGS_A={words[OFF_FLAGS_A // 4]:#06x}")
+        return 0
+    if cmd == "motiondebug":
+        mode = sys.argv[2].lower() if len(sys.argv) == 3 else ""
+        if mode not in MOTION_DEBUG_MODES:
+            print("usage: cfg_set.py motiondebug <off|vectors|source|history>")
+            return 1
+        words[OFF_MOTION_DEBUG // 4] = MOTION_DEBUG_MODES.index(mode)
+        if mode != "off":
+            words[OFF_SHOWDEPTH // 4] = 0
+        print(f"motion debug: {mode}")
         return 0
     if cmd == "showdepth":
         val = float(sys.argv[2])

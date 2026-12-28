@@ -206,11 +206,11 @@ unsafe fn make_state(dev: *mut c_void, ctx: *mut c_void) -> Option<ReplayState> 
     let live = crate::vectors::object_vector_rules::live();
     let count = if live { 4 } else { 1 };
     let mut targets = Vec::with_capacity(count);
-    let desc = Tex2DDesc { bind_flags: DESC.bind_flags | if live { BIND_SHADER_RESOURCE } else { 0 }, ..DESC };
+    let desc = Tex2DDesc { bind_flags: DESC.bind_flags | BIND_SHADER_RESOURCE, ..DESC };
     for _ in 0..count {
         let texture = make_texture(dev, &desc)?;
         let rtv = make_view(dev, DEV_CREATE_RTV, texture.0)?;
-        let srv = if live { make_view(dev, DEV_CREATE_SRV, texture.0)? } else { OwnedRef(std::ptr::null_mut()) };
+        let srv = make_view(dev, DEV_CREATE_SRV, texture.0)?;
         targets.push(Target { texture, rtv, srv, present: None });
     }
     let depth_desc = Tex2DDesc { format: 40, bind_flags: BIND_DEPTH_STENCIL, ..DESC };
@@ -560,6 +560,16 @@ pub(crate) unsafe fn bind_world(ctx: *mut c_void, present: u32) -> bool {
     let set: PsSrvSetFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SRV));
     set(ctx, 14, 4, srvs.as_ptr());
     true
+}
+
+pub(crate) unsafe fn debug_viewmodel(ctx: *mut c_void, present: u32, size: (u32, u32)) -> OwnedRef {
+    let slot = STATE.lock().unwrap();
+    let srv = slot.as_ref()
+        .filter(|s| s.ctx.0 == ctx && s.targets.len() == 1 && size == (WIDTH, HEIGHT))
+        .map(|s| &s.targets[0])
+        .filter(|target| target.present == Some(present))
+        .map_or(std::ptr::null_mut(), |target| target.srv.0);
+    OwnedRef(addref(srv))
 }
 
 #[cfg(test)]

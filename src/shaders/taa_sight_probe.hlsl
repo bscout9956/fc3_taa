@@ -7,7 +7,8 @@ float4 MainPS(VSOut input) : SV_Target
     float2 weights;
     uint historyMask;
     float4 current = gCurTex.Load(int3(int2(input.pos.xy), 0));
-    float4 resolved = ResolveMotionGrid(input, current, depth, weights, historyMask);
+    MotionDebug motion;
+    float4 resolved = ResolveMotionGrid(input, current, depth, weights, historyMask, motion);
     return float4(resolved.rgb, float(historyMask & (512u | 1024u)));
 #else
     return float4(0, 0, 0, 0);

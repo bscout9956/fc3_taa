@@ -25,7 +25,7 @@
 #   -WeaponProbe            capture pre-HUD Motion Grid color and tap decisions at 2560x1440
 #   -HudDofProbe            compare pre-HUD and presented Motion Grid frames in DoF on/off subfolders
 #   -MotionVecProbe         capture the 1440p weapon probe in motion-vector on/off subfolders
-#   -ViewmodelProbe         capture native viewmodel vectors alongside the masked pre-HUD resolve
+#   -ViewmodelProbe         show native viewmodel vectors in Motion Debug at 1440p
 #   -FanProbe               capture Amanaki fan vectors at 2560x1440 with the weapon mask on
 #   -FanResolve             enable fan vectors in the live 2560x1440 Motion Grid resolve
 #   -ObjectVectorRules path enable live rigid and skinned world vectors from a traced draw profile
@@ -189,10 +189,12 @@ if ($MotionVecProbe -and ($ResolveComparison -eq '' -or $HudDofProbe)) {
     throw '-MotionVecProbe requires -ResolveComparison and cannot be combined with -HudDofProbe'
 }
 if ($ViewmodelProbe) {
-    if ($ResolveComparison -eq '' -or $NoWeaponMask -or $MotionVecProbe -or $HudDofProbe -or $RoofTrace) {
-        throw '-ViewmodelProbe requires -ResolveComparison with the weapon mask on and no other draw probe'
+    if ($NoWeaponMask -or $MotionVecProbe -or $HudDofProbe -or $RoofTrace) {
+        throw '-ViewmodelProbe requires the weapon mask and cannot run with another draw probe'
     }
-    $WeaponProbe = $true
+    if ($ResolveComparison -ne '') {
+        $WeaponProbe = $true
+    }
     $WeaponMaskTrial = $true
     $env:FC3_TAA_VIEWMODEL_PROBE = '1'
 }
@@ -234,7 +236,7 @@ if ($ObjectClip -ne '') {
     $env:FC3_TAA_LOG = 'info'
 }
 if ($SightProbe) {
-    if (-not $ViewmodelProbe) { throw '-SightProbe requires -ViewmodelProbe' }
+    if (-not $ViewmodelProbe -or $ResolveComparison -eq '') { throw '-SightProbe requires -ViewmodelProbe and -ResolveComparison' }
     $env:FC3_TAA_SIGHT_PROBE = '1'
 }
 if ($ResolveComparison -ne '') {

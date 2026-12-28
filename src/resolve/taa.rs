@@ -547,6 +547,7 @@ static SHARPEN_RTV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SHARPEN_CB: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SHARPEN_W: AtomicU32 = AtomicU32::new(0);
 static SHARPEN_H: AtomicU32 = AtomicU32::new(0);
+static SHARPEN_FMT: AtomicU32 = AtomicU32::new(0);
 
 // Two history buffers ping-pong: HIST_TEX[i] is the render target on even frames
 // and the history source on odd ones (and vice versa).
@@ -1987,7 +1988,7 @@ struct SavedState {
     gs: *mut c_void,
     hs: *mut c_void,
     ds_shader: *mut c_void,
-    ps_srvs: [*mut c_void; 18],
+    ps_srvs: [*mut c_void; 19],
     ps_samplers: [*mut c_void; 16],
     ps_cbs: [*mut c_void; CB_SLOTS as usize],
     vs_cbs: [*mut c_void; CB_SLOTS as usize],
@@ -2279,6 +2280,9 @@ unsafe fn upload_params(
     // mode 5 has to be tested first there.
     // Parsed as a number rather than a bool because three modes now share the slot.
     p.resolve[2] = crate::cfg::showdepth();
+    if p.resolve[2] == 0.0 {
+        p.diag[2] = crate::cfg::motion_debug() as f32;
+    }
     p.sky[0] = crate::cfg::skygeom();
     // Motion-vector stage. The search only runs inside the Motion Grid geometry
     // path, so the flag is inert on the EMA and fixed-grid modes.
@@ -2517,14 +2521,17 @@ unsafe fn log_resource_identity(r: &ResolveRes) {
 /// `ctx` must be a valid, live context and `render_rtv` a live RTV for the
 /// history slot the resolve draws into.
 pub(crate) unsafe fn set_resolve_om_state(ctx: *mut c_void, render_rtv: *mut c_void) {
+    set_resolve_targets(ctx, &[render_rtv]);
+}
+
+unsafe fn set_resolve_targets(ctx: *mut c_void, targets: &[*mut c_void]) {
     // Suppress the capture observer for this OM-state change only: binding the
     // proxy RT with a NULL depth-stencil unbinds the game's (post-clear) DSV,
     // which would re-capture cleared depth over the valid slot.
     let _om_guard = ResolveOmGuard::new();
     let v = vt(ctx);
     let f_set_rt: OmRtFn = std::mem::transmute(*v.add(CTX_OM_RT));
-    let one_rt: [*mut c_void; 1] = [render_rtv];
-    f_set_rt(ctx, 1, one_rt.as_ptr(), std::ptr::null_mut());
+    f_set_rt(ctx, targets.len() as u32, targets.as_ptr(), std::ptr::null_mut());
 
     // Blend off: the resolve writes whole pixels, it does not composite.
     let f_blend: OmBlendFn = std::mem::transmute(*v.add(CTX_OM_BLEND));
@@ -2998,7 +3005,8 @@ unsafe fn ensure_sharpen(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
     // it gets BIND_RENDER_TARGET alone (the history pair needs both).
     let cw = SHARPEN_W.load(Ordering::Relaxed);
     let ch = SHARPEN_H.load(Ordering::Relaxed);
-    if SHARPEN_TEX.load(Ordering::Relaxed).is_null() || cw != w || ch != h {
+    if SHARPEN_TEX.load(Ordering::Relaxed).is_null() || cw != w || ch != h
+        || SHARPEN_FMT.load(Ordering::Relaxed) != fmt {
         release(SHARPEN_RTV.swap(std::ptr::null_mut(), Ordering::Relaxed));
         release(SHARPEN_TEX.swap(std::ptr::null_mut(), Ordering::Relaxed));
 
@@ -3047,6 +3055,7 @@ unsafe fn ensure_sharpen(dev: *mut c_void, w: u32, h: u32, fmt: u32) -> bool {
         SHARPEN_TEX.store(tex, Ordering::Relaxed);
         SHARPEN_RTV.store(rtv, Ordering::Relaxed);
         SHARPEN_W.store(w, Ordering::Relaxed);
+        SHARPEN_FMT.store(fmt, Ordering::Relaxed);
         SHARPEN_H.store(h, Ordering::Relaxed);
     }
     true
@@ -3393,7 +3402,17 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     }
     let v = vt(ctx);
 
-    set_resolve_om_state(ctx, r.render_rtv);
+    let motion_debug = crate::cfg::motion_debug() != 0 && crate::cfg::showdepth() == 0.0
+        && ensure_sharpen(dev, desc.width, desc.height, desc.format);
+    if motion_debug {
+        let debug_rtv = SHARPEN_RTV.load(Ordering::Relaxed);
+        set_resolve_targets(ctx, &[r.render_rtv, debug_rtv]);
+        let viewmodel = crate::vectors::viewmodel_vectors::debug_viewmodel(ctx, present, (desc.width, desc.height));
+        let bind: PsSrvSetFn = std::mem::transmute(*v.add(CTX_PS_SRV));
+        bind(ctx, 18, 1, &viewmodel.0);
+    } else {
+        set_resolve_om_state(ctx, r.render_rtv);
+    }
 
     bind_resolve_srvs(ctx, &r, use_depth, n_srvs, published,
                       grid_eligible || (cyclic && use_depth), motion_source.is_some());
@@ -3447,7 +3466,9 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     // Post-resolve sharpen (TAA_PLAN M1): a separate fullscreen pass keeps the
     // ping-pong history raw; the blit presents the sharpened image. Any failure
     // falls back to the unsharpened resolve output.
-    let out_tex = if crate::cfg::sharpen() {
+    let out_tex = if motion_debug {
+        SHARPEN_TEX.load(Ordering::Relaxed)
+    } else if crate::cfg::sharpen() {
         sharpen_pass(dev, ctx, &r, desc.width, desc.height, desc.format, trace)
             .unwrap_or(r.render_tex)
     } else {
