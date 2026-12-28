@@ -1,6 +1,6 @@
 # Engineering behavior rules
 
-- **Prefer verification over speculation.** If a compiler, test, or small experiment can answer a question, use it before investigating further.
+- **Prefer verification over speculation.** Verification means *executing* something — a compiler, test, experiment, or screenshot — that yields an observable result. If that can answer a question, use it before investigating further.
 - **Use the smallest possible search.** Start with public documentation, exports, and targeted symbol searches. Never recursively grep an entire dependency tree without a specific reason.
 - **Pay attention to the separation of concerns and the single responsibility principle.** This keeps code easier to edit, manage and reason about. It's a core tenant of software engineering. This also applies to documentation.
 - **Stop when the problem is solved.** Do not continue investigating alternative explanations after a fix has been verified.
