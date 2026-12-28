@@ -331,7 +331,8 @@ pub(crate) unsafe fn before_om(
         return;
     };
     if old_depth || target.0 != back
-        || crate::game::gamestate::poll() != Some(crate::game::gamestate::STATE_IN_GAME) {
+        || (crate::game::gamestate::poll() != Some(crate::game::gamestate::STATE_IN_GAME)
+            && !crate::cfg::bench_resolve()) {
         return;
     }
     let skip_after = SKIP_PRIMARY_AFTER.load(Ordering::Relaxed);
@@ -425,7 +426,8 @@ pub(crate) unsafe fn before_ps_constants(ctx: *mut c_void, slot: u32) {
         let previous = CLAIMED_PRESENT.load(Ordering::Relaxed);
         if previous != present
             && hud_fallback_bind(slot, pixel_shader(ctx), depth, on_back)
-            && crate::game::gamestate::poll() == Some(crate::game::gamestate::STATE_IN_GAME)
+            && (crate::game::gamestate::poll() == Some(crate::game::gamestate::STATE_IN_GAME)
+                || crate::cfg::bench_resolve())
         {
             resolve_before_hud(previous, present, true);
         }

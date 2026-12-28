@@ -34,6 +34,9 @@ Usage
                                                  #   <target>: main-menu | in-game | ready | unknown
   fc3_ctl.py enter   <pid> [--wait S]            # readiness gate -> bounded press loop -> confirm
   fc3_ctl.py key     <pid> <hex-vk> [--hold MS]  # one held key press (VK must be in SCANS)
+  fc3_ctl.py type    <pid> <text> [--hold MS] [--gap S]
+                                                 # type a string (every char via SCANS, VK+scan;
+                                                 #   case rides on WM_CHAR — for the proxy console)
   fc3_ctl.py click   <pid> <x> <y>               # parked SendInput click (client-relative)
   fc3_ctl.py menu-click <pid> <x> <y>            # absolute SendInput menu click
   fc3_ctl.py menu-drag <pid> <x> <y> <to-x> <to-y> # pan the campaign map
@@ -880,6 +883,30 @@ def main() -> int:
         else:
             press_key(vk, SCANS[vk], hold)
             print(f"sent vk 0x{vk:x} scan 0x{SCANS[vk]:x} held {hold}ms")
+        return EXIT_OK
+    if cmd == "type":
+        text = sys.argv[3]
+        hold = int(opt("--hold", "80"))
+        gap = float(opt("--gap", "0.08"))
+        # Every char must resolve to a VK in SCANS. Letters map to the uppercase
+        # VK (the VK is case-insensitive); case rides on the WM_CHAR the system
+        # generates from the key state, which is what ImGui's text input reads.
+        vks = []
+        for ch in text:
+            vk = ord(ch.upper())
+            if vk not in SCANS:
+                print(f"FAIL: char {ch!r} (vk 0x{vk:x}) is not in SCANS — extend the "
+                      "table in fc3_ctl.py; a VK-only SendInput (wScan=0) is a coin "
+                      "flip through the raw-input path (INPUT_INVENTORY.md)")
+                return EXIT_USAGE
+            vks.append(vk)
+        if not focus(pid):
+            print("FAIL: focus")
+            return EXIT_WINDOW
+        for vk in vks:
+            press_key(vk, SCANS[vk], hold)
+            time.sleep(gap)
+        print(f"type: sent {len(vks)} key(s) {text!r} (hold {hold}ms, gap {gap}s)")
         return EXIT_OK
     if cmd == "click":
         x, y = int(sys.argv[3]), int(sys.argv[4])

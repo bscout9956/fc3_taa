@@ -43,7 +43,7 @@ pub(crate) fn record_pixel_shader(shader: usize, code: &[u8]) {
 
 pub(crate) unsafe fn install_vertex_capture(device: *mut c_void) {
     if !device.is_null() && (directory().is_some_and(|dir| dir.join("trace-vertex").is_file())
-        || crate::vectors::viewmodel_vectors::enabled() || crate::vectors::palm_vectors::available()) {
+        || crate::vectors::viewmodel_vectors::enabled() || crate::vectors::foliage_vectors::available()) {
         crate::intercept::hooks::hook_slot(
             "roof CreateVertexShader",
             device,
@@ -71,7 +71,7 @@ unsafe extern "system" fn create_vertex(
     {
         let code = std::slice::from_raw_parts(code, size);
         crate::vectors::viewmodel_vectors::record_shader(*shader as usize, code);
-        crate::vectors::palm_vectors::record_shader(*shader as usize, code);
+        crate::vectors::foliage_vectors::record_shader(*shader as usize, code);
         crate::probes::sight_probe::record_vertex_shader(*shader as usize, code);
         if directory().is_some_and(|dir| dir.join("trace-vertex").is_file()) {
             let mut saved = VERTEX_SHADERS.get_or_init(Mutex::default).lock().unwrap();
@@ -128,13 +128,13 @@ unsafe extern "system" fn indexed_instanced(ctx: *mut c_void, count: u32, instan
     let draw: unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32) = std::mem::transmute(original);
     let range = Some((start, base));
     let instances_info = Some((instances, first_instance));
-    let args = super::palm_replay::DrawArgs { count, instances, start, base, first: first_instance };
+    let args = super::foliage_replay::DrawArgs { count, instances, start, base, first: first_instance };
     let raster = INLINE_DRAW.load(Ordering::Acquire);
-    if !raster.is_null() && crate::vectors::palm_vectors::draw(ctx, draw, args, std::mem::transmute(raster)) {
+    if !raster.is_null() && crate::vectors::foliage_vectors::draw(ctx, draw, args, std::mem::transmute(raster)) {
         return;
     }
     render_event_inner(ctx, "native-indexed-instanced-before", count as usize, range, instances_info);
-    replay_palm(ctx, draw, args);
+    replay_foliage(ctx, draw, args);
     draw(ctx, count, instances, start, base, first_instance);
     render_event_inner(ctx, "native-indexed-instanced-after", count as usize, range, instances_info);
 }
@@ -228,30 +228,30 @@ struct Trace {
     inputs: Vec<DrawInputs>,
     geometry: Option<GeometryTrace>,
     instance_trace: Option<InstanceTrace>,
-    palm_enabled: bool,
-    palm_event: Option<usize>,
-    palm: Option<super::palm_replay::Replay>,
+    foliage_enabled: bool,
+    foliage_event: Option<usize>,
+    foliage: Option<super::foliage_replay::Replay>,
 }
 
-unsafe fn replay_palm(ctx: *mut c_void, draw: super::palm_replay::Draw, args: super::palm_replay::DrawArgs) {
+unsafe fn replay_foliage(ctx: *mut c_void, draw: super::foliage_replay::Draw, args: super::foliage_replay::DrawArgs) {
     if !ACTIVE.load(Ordering::Relaxed) { return; }
     let mut guard = TRACE.lock().unwrap();
     let Some(trace) = guard.as_mut().filter(|trace| trace.context.0 == ctx) else { return; };
-    let Some(event) = trace.palm_event.take() else { return; };
+    let Some(event) = trace.foliage_event.take() else { return; };
     let mut constants = [std::ptr::null_mut(); 2];
     let get: VsCbFn = std::mem::transmute(*vt(ctx).add(CTX_VS_GET_CB));
     get(ctx, 1, 2, constants.as_mut_ptr());
     let _references = constants.map(OwnedRef);
-    if trace.palm.is_none() {
+    if trace.foliage.is_none() {
         let Some(inputs) = trace.inputs.last().filter(|input| input.event == event) else { return; };
         let Some(saved) = VERTEX_SHADERS.get() else { return; };
         let code = saved.lock().unwrap().get(&inputs.shader).cloned();
         if let Some(code) = code {
-            trace.palm = super::palm_replay::Replay::new(trace.device.0, &code, args, &constants);
+            trace.foliage = super::foliage_replay::Replay::new(trace.device.0, &code, args, &constants);
         }
     }
-    if let Some(palm) = trace.palm.as_mut() {
-        palm.draw(ctx, draw, args, &constants, trace.frame, event);
+    if let Some(foliage) = trace.foliage.as_mut() {
+        foliage.draw(ctx, draw, args, &constants, trace.frame, event);
     }
 }
 
@@ -747,8 +747,8 @@ unsafe fn render_event_inner(ctx: *mut c_void, kind: &str, detail: usize, indexe
     );
     if capture_inputs && !dsv.0.is_null() {
         vertex_inputs(trace, index, shader.0, &buffers);
-        if trace.palm_enabled && instances.is_some() && vertex_filter == Some(true) {
-            trace.palm_event = Some(index);
+        if trace.foliage_enabled && instances.is_some() && vertex_filter == Some(true) {
+            trace.foliage_event = Some(index);
         }
     }
     let pass = trace.geometry.as_mut().filter(|_| kind.ends_with("-before"))
@@ -777,7 +777,7 @@ unsafe fn render_event_inner(ctx: *mut c_void, kind: &str, detail: usize, indexe
 }
 
 pub(crate) unsafe fn on_present(swapchain: *mut c_void) {
-    if crate::vectors::palm_vectors::available() && INLINE_INDEXED_INSTANCED.load(Ordering::Acquire).is_null() {
+    if crate::vectors::foliage_vectors::available() && INLINE_INDEXED_INSTANCED.load(Ordering::Acquire).is_null() {
         let (_, ctx) = device_and_context(swapchain);
         if !ctx.is_null() {
             install_draw(ctx, 13, "Draw", draw as *mut c_void, &INLINE_DRAW);
@@ -844,8 +844,8 @@ pub(crate) unsafe fn on_present(swapchain: *mut c_void) {
         for inputs in trace.inputs.drain(..) {
             save_inputs(dir, trace.context.0, &sample, inputs);
         }
-        if let Some(palm) = trace.palm.as_mut() {
-            palm.save(trace.context.0, dir, &sample);
+        if let Some(foliage) = trace.foliage.as_mut() {
+            foliage.save(trace.context.0, dir, &sample);
         }
         trace.depth_images = 0;
         trace.events.clear();
@@ -948,9 +948,9 @@ pub(crate) unsafe fn on_present(swapchain: *mut c_void) {
             discover: dir.join("trace-discover").is_file(),
         }),
         instance_trace,
-        palm_enabled: dir.join("trace-palm-replay").is_file(),
-        palm_event: None,
-        palm: None,
+        foliage_enabled: dir.join("trace-foliage-replay").is_file(),
+        foliage_event: None,
+        foliage: None,
     });
     ACTIVE.store(true, Ordering::Relaxed);
 }

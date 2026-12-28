@@ -1,4 +1,4 @@
-//! Opt-in geometry motion for the traced instanced palm draw.
+//! Opt-in geometry motion for wind-animated foliage draws.
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -7,19 +7,31 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::d3d::{CreateShaderFn, GetOmBlendFn, GetOmDsFn, GetShaderFn, GetVbFn, GetViewportsFn, OmBlendFn, OmDsFn, PsSrvSetFn, SetShaderFn, Viewport, VsCbFn};
 use crate::depth::depthsys::PublishedDepth;
-use crate::probes::palm_replay::{Draw, DrawArgs, Replay};
+use crate::probes::foliage_replay::{Draw, DrawArgs, Replay};
 use crate::probes::roof_trace::{describe_texture, resource};
 use crate::resolve::taa::*;
 
-const SIZE: (u32, u32) = (2560, 1440);
-const PALM_VS: u64 = 0xf9ec6c69d3d2362d;
+/// Wind-animated foliage shader registry: engine DXBC bytecode hashes of the
+/// vertex shaders whose wind deformation this replay can reproduce. The native
+/// bytecode captured at CreateShader time is replayed verbatim with the game's
+/// own constant buffers, so the wind/projection profile lives in each shader.
+/// Family 0: the engine's `Grass` variant, which bends packed vertex wind
+/// weights by `_WindSimParamsX/Y` from vertex cb2 and projects through cb1.
+const WIND_FAMILIES: &[u64] = &[
+    0xf9ec6c69d3d2362d, // family 0: the `Grass` variant traced for the palm (S4/M3).
+    0xa3a8cc928de5298e, // family 1: beach grass-patch candidate (23-65 instances in the 2026-12-28 census); live test pending.
+];
+fn wind_family(hash: u64) -> bool { WIND_FAMILIES.contains(&hash) }
 fn matches_draw(args: DrawArgs) -> bool {
-    // The wider view batches three palms. The close-up replay draws one.
-    args.count == 1068 && (1..=3).contains(&args.instances)
+    // Any indexed instanced triangle list bound to a registered wind shader can
+    // contribute; batch sizes vary per mesh and LOD, so only the structural
+    // constraints remain. The stream replay redraws the exact same args, and
+    // Replay::create caps the vertex count (large batches fall back to native).
+    args.count > 0 && args.count % 3 == 0
         && args.start == 0 && args.base == 0 && args.first == 0
 }
-const VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/palm_vectors_vs_depth.cso"));
-const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/palm_vectors_ps_depth.cso"));
+const VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/foliage_vectors_vs_depth.cso"));
+const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/foliage_vectors_ps_depth.cso"));
 static AVAILABLE: OnceLock<bool> = OnceLock::new();
 static SHADERS: Mutex<Option<HashMap<usize, Vec<u8>>>> = Mutex::new(None);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -41,7 +53,7 @@ pub(crate) fn log_capture_status(present: u32, fresh_depth: bool, params: Option
         (s.targets[(present & 1) as usize].present, s.targets[(present.wrapping_sub(1) & 1) as usize].present,
          s.valid_prior_pose, s.previous_depth.present, s.history_bound)
     });
-    log::info!("[palm vectors] present={present} batches={args:#x} draws={draws} duplicates={duplicates} replayed={replayed} mesh_changes={changes} depth={fresh_depth} weight={:?} current={current:?} previous={previous:?} prior_pose={prior_pose} prior_depth={prior_depth:?} bound={bound}",
+    log::info!("[foliage vectors] present={present} batches={args:#x} draws={draws} duplicates={duplicates} replayed={replayed} mesh_changes={changes} depth={fresh_depth} weight={:?} current={current:?} previous={previous:?} prior_pose={prior_pose} prior_depth={prior_depth:?} bound={bound}",
         params.map(|p| p.resolve[0]));
 }
 
@@ -57,11 +69,13 @@ pub(crate) fn invalidate_history(ctx: *mut c_void) {
 }
 
 pub(crate) fn available() -> bool {
-    *AVAILABLE.get_or_init(|| std::env::var("FC3_TAA_PALM_VECTORS").as_deref() == Ok("1"))
+    // FC3_TAA_FOLIAGE_VECTORS is canonical; FC3_TAA_PALM_VECTORS stays as a legacy alias.
+    *AVAILABLE.get_or_init(|| std::env::var("FC3_TAA_FOLIAGE_VECTORS").as_deref() == Ok("1")
+        || std::env::var("FC3_TAA_PALM_VECTORS").as_deref() == Ok("1"))
 }
 
 pub(crate) fn enabled() -> bool {
-    available() && crate::cfg::palm_vectors() && crate::cfg::taa_enabled()
+    available() && crate::cfg::foliage_vectors() && crate::cfg::taa_enabled()
         && !crate::cfg::cyclic() && crate::cfg::showdepth() == 0.0
         && crate::cfg::jitter_pattern() == crate::cfg::JPAT_HALTON && crate::camera::jitter_enabled()
         && !crate::camera::taa_paused()
@@ -73,7 +87,7 @@ pub(crate) fn record_shader(shader: usize, code: &[u8]) {
     let mut cache = SHADERS.lock().unwrap();
     let shaders = cache.get_or_insert_with(HashMap::new);
     shaders.remove(&shader);
-    if hash == PALM_VS { shaders.insert(shader, code.to_vec()); }
+    if wind_family(hash) { shaders.insert(shader, code.to_vec()); }
 }
 
 struct Target {
@@ -92,6 +106,9 @@ struct DepthHistory {
 struct State {
     context: SyncPtr,
     device: OwnedRef,
+    /// The backbuffer size the mask and depth targets were created at; a
+    /// resolution switch rebuilds the whole state.
+    size: (u32, u32),
     vs: OwnedRef,
     ps: OwnedRef,
     layout: OwnedRef,
@@ -131,9 +148,9 @@ struct DepthState {
     read_mask: u8, stencil_write: u8, padding: [u8; 2], front: [u32; 4], back: [u32; 4],
 }
 
-unsafe fn create_texture(dev: *mut c_void, format: u32, bind_flags: u32) -> Option<OwnedRef> {
+unsafe fn create_texture(dev: *mut c_void, format: u32, bind_flags: u32, size: (u32, u32)) -> Option<OwnedRef> {
     let create: CreateTexture2DFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_TEXTURE2D));
-    let desc = Tex2DDesc {width: SIZE.0, height: SIZE.1, mip_levels: 1, array_size: 1,
+    let desc = Tex2DDesc {width: size.0, height: size.1, mip_levels: 1, array_size: 1,
         format, sample_count: 1, bind_flags, ..Default::default()};
     let mut texture = null_mut();
     (create(dev, &raw const desc, null_mut(), &raw mut texture) >= 0 && !texture.is_null()).then(|| OwnedRef(texture))
@@ -146,9 +163,9 @@ unsafe fn make_view(dev: *mut c_void, texture: &OwnedRef, format: u32) -> Option
     (create(dev, texture.0, &raw const desc, &raw mut srv) >= 0 && !srv.is_null()).then(|| OwnedRef(srv))
 }
 
-unsafe fn make_target(dev: *mut c_void) -> Option<Target> {
+unsafe fn make_target(dev: *mut c_void, size: (u32, u32)) -> Option<Target> {
     let format = crate::probes::depth_probe::FORMAT; // RGBA32F preserves UV and device depth.
-    let texture = create_texture(dev, format, BIND_RENDER_TARGET | BIND_SHADER_RESOURCE)?;
+    let texture = create_texture(dev, format, BIND_RENDER_TARGET | BIND_SHADER_RESOURCE, size)?;
     let srv = make_view(dev, &texture, format)?;
     let create: CreateRtvFn = std::mem::transmute(*vt(dev).add(DEV_CREATE_RTV));
     let mut rtv = null_mut();
@@ -163,7 +180,7 @@ unsafe fn shader(dev: *mut c_void, slot: usize, code: &[u8]) -> Option<OwnedRef>
 }
 
 impl State {
-    unsafe fn new(ctx: *mut c_void, device: OwnedRef) -> Option<Self> {
+    unsafe fn new(ctx: *mut c_void, device: OwnedRef, size: (u32, u32)) -> Option<Self> {
         let dev = device.0;
         let vs = shader(dev, DEV_CREATE_VS, VS)?;
         let ps = shader(dev, DEV_CREATE_PS, PS)?;
@@ -181,10 +198,10 @@ impl State {
         let mut depth_equal = null_mut();
         if create_depth(dev, &raw const equal, &raw mut depth_equal) < 0 || depth_equal.is_null() { return None; }
         let depth_equal = OwnedRef(depth_equal);
-        let texture = create_texture(dev, FMT_R24G8_TYPELESS, BIND_SHADER_RESOURCE)?;
+        let texture = create_texture(dev, FMT_R24G8_TYPELESS, BIND_SHADER_RESOURCE, size)?;
         let srv = make_view(dev, &texture, FMT_R24_UNORM_X8_TYPELESS)?;
-        Some(Self { context: SyncPtr(ctx), device, vs, ps, layout, depth_equal,
-            targets: [make_target(dev)?, make_target(dev)?], previous_depth: DepthHistory {texture, srv, present: None},
+        Some(Self { context: SyncPtr(ctx), device, size, vs, ps, layout, depth_equal,
+            targets: [make_target(dev, size)?, make_target(dev, size)?], previous_depth: DepthHistory {texture, srv, present: None},
             identity: None, replay: None, seen: None, valid_prior_pose: false, logged: false, history_bound: false })
     }
 }
@@ -201,7 +218,7 @@ pub(crate) type DrawVertices = unsafe extern "system" fn(*mut c_void, u32, u32);
 /// Returns true only after performing the original draw. The native trampoline
 /// avoids reentering the diagnostic and main render hooks during GPU replay.
 pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster: DrawVertices) -> bool {
-    if args.count != 1068 || !enabled() { return false; }
+    if !enabled() { return false; }
     let Some(present) = crate::resolve::ui_boundary::pending_present(ctx) else { return false; };
     let vs = stage_shader(ctx, CTX_VS_GET_SHADER);
     if !SHADERS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(&(vs.0 as usize))) { return false; }
@@ -211,33 +228,38 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
     let get_viewport: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
     let (mut count, mut viewport) = (1, Viewport::default());
     get_viewport(ctx, &raw mut count, &raw mut viewport);
-    if count != 1 || viewport.x != 0.0 || viewport.y != 0.0 || viewport.width != SIZE.0 as f32
-        || viewport.height != SIZE.1 as f32 || viewport.min_depth != 0.0 || viewport.max_depth != 1.0 { return false; }
+    let size = (viewport.width as u32, viewport.height as u32);
+    if count != 1 || viewport.x != 0.0 || viewport.y != 0.0 || size.0 == 0 || size.1 == 0
+        || viewport.min_depth != 0.0 || viewport.max_depth != 1.0 { return false; }
     type GetRt = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void);
     let get_rt: GetRt = std::mem::transmute(*v.add(CTX_OM_GET_RT));
     let (mut rtvs, mut dsv) = ([null_mut(); 8], null_mut());
     get_rt(ctx, 8, rtvs.as_mut_ptr(), &raw mut dsv);
     let (_rt_refs, _ds_ref) = (rtvs.map(OwnedRef), OwnedRef(dsv));
     if dsv.is_null() || !rtvs[..4].iter().zip([90, 90, 90, 60]).all(|(&rt, fmt)| {
-        describe_texture(resource(rt).0).is_some_and(|d| (d.width, d.height, d.format, d.sample_count) == (SIZE.0, SIZE.1, fmt, 1))
+        describe_texture(resource(rt).0).is_some_and(|d| (d.width, d.height, d.format, d.sample_count) == (size.0, size.1, fmt, 1))
     }) { return false; }
     DRAWS.fetch_add(1, Ordering::Relaxed);
 
     let mut slot = STATE.lock().unwrap();
-    if slot.as_ref().is_none_or(|s| s.context.0 != ctx) {
+    if slot.as_ref().is_none_or(|s| s.context.0 != ctx || s.size != size) {
         let get_device: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(*v.add(3));
         let mut dev = null_mut();
         get_device(ctx, &raw mut dev);
         if dev.is_null() { return false; }
-        *slot = State::new(ctx, OwnedRef(dev));
+        *slot = State::new(ctx, OwnedRef(dev), size);
     }
     let Some(s) = slot.as_mut() else { return false; };
     let target = &mut s.targets[(present & 1) as usize];
     if s.seen == Some(present) {
         DUPLICATES.fetch_add(1, Ordering::Relaxed);
-        // This verified profile expects exactly one such world draw per frame.
-        target.present = None;
-        s.replay = None;
+        // v1 vectors one wind-family draw per frame. Additional draws of the
+        // same family (grass patches, LOD variants) are rejected and counted so
+        // discovery can see the real draw structure before accumulation lands.
+        // The winning draw's target/replay MUST survive here: scenes with many
+        // same-family draws per frame (jungle grass, ~15-19 draws/frame) would
+        // otherwise erase the only vectorized draw before resolve, so the
+        // history never binds (bound=false, prior_depth=None).
         return false;
     }
     s.seen = Some(present);
@@ -318,12 +340,12 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
     true
 }
 
-pub(crate) unsafe fn depth_source(published: Option<PublishedDepth>) -> Option<OwnedRef> {
+pub(crate) unsafe fn depth_source(published: Option<PublishedDepth>, expected: (u32, u32)) -> Option<OwnedRef> {
     let depth = published?;
-    if (depth.width, depth.height) != SIZE || depth.frame != resolves_now() { return None; }
+    if (depth.width, depth.height) != expected || depth.frame != resolves_now() { return None; }
     let texture = resource(depth.srv.0);
     describe_texture(texture.0).filter(|d| (d.width, d.height, d.format, d.sample_count, d.mip_levels, d.array_size)
-        == (SIZE.0, SIZE.1, FMT_R24G8_TYPELESS, 1, 1, 1))?;
+        == (expected.0, expected.1, FMT_R24G8_TYPELESS, 1, 1, 1))?;
     Some(texture)
 }
 
@@ -346,7 +368,7 @@ pub(crate) unsafe fn bind(ctx: *mut c_void, present: u32) -> bool {
     if !s.logged && s.history_bound {
         s.logged = true;
         let instances = s.identity.as_ref().map_or(0, |mesh| mesh.args.instances);
-        log::info!("[palm vectors] Halton history bound from consecutive palm draws at present={present} instances={instances}");
+        log::info!("[foliage vectors] Halton history bound from consecutive foliage draws at present={present} instances={instances}");
     }
     // Keep the current pose for rejection if a previous map is valid but the
     // current draw lost its previous clip. The resolve checks previous ownership.

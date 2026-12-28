@@ -1,4 +1,4 @@
-//! Capture the native palm vertex shader's clip positions through stream output.
+//! Capture native wind-foliage vertex shader clip positions through stream output.
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::null_mut;
@@ -79,7 +79,7 @@ impl Replay {
         // No stream is sent to the rasterizer, so the game's targets stay intact.
         let hr = create(device, code.as_ptr(), code.len(), &raw const entry, 1, &16u32, 1, u32::MAX, null_mut(), &raw mut shader);
         if hr < 0 || shader.is_null() {
-            log::warn!("palm replay: stream shader creation failed {hr:#x}");
+            log::warn!("foliage replay: stream shader creation failed {hr:#x}");
             return None;
         }
         let shader = OwnedRef(shader);

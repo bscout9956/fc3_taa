@@ -522,7 +522,7 @@ static READY: AtomicU32 = AtomicU32::new(0);
 static VS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_OBJECT_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static PS_PALM_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static PS_FOLIAGE_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static VS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -1281,12 +1281,12 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
         return false;
     }
     PS_DEPTH_OBJ.store(ps, Ordering::Relaxed);
-    if crate::vectors::palm_vectors::available() {
-        let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_palm_resolve_ps_depth.cso"));
-        let mut palm = std::ptr::null_mut();
-        let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut palm);
-        if hr >= 0 && !palm.is_null() { PS_PALM_VECTORS.store(palm, Ordering::Relaxed); }
-        else { log::warn!("[palm vectors] resolve shader unavailable: {}", hr_name(hr)); }
+    if crate::vectors::foliage_vectors::available() {
+        let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_foliage_resolve_ps_depth.cso"));
+        let mut foliage = std::ptr::null_mut();
+        let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut foliage);
+        if hr >= 0 && !foliage.is_null() { PS_FOLIAGE_VECTORS.store(foliage, Ordering::Relaxed); }
+        else { log::warn!("[foliage vectors] resolve shader unavailable: {}", hr_name(hr)); }
     }
     if crate::vectors::object_vector_rules::live() {
         let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_object_vectors_ps_depth.cso"));
@@ -3366,12 +3366,12 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
 
     let history_weight = history_weight();
     let comparison = crate::probes::static_capture::comparison_start(present);
-    let palm_shader = PS_PALM_VECTORS.load(Ordering::Relaxed);
-    let palm_depth = if pre_ui && !palm_shader.is_null() && !cyclic && !grid_eligible
-        && (desc.width, desc.height) == (2560, 1440) && crate::vectors::palm_vectors::enabled() {
-        crate::vectors::palm_vectors::depth_source(published)
+    let foliage_shader = PS_FOLIAGE_VECTORS.load(Ordering::Relaxed);
+    let foliage_depth = if pre_ui && !foliage_shader.is_null() && !cyclic && !grid_eligible
+        && crate::vectors::foliage_vectors::enabled() {
+        crate::vectors::foliage_vectors::depth_source(published, (desc.width, desc.height))
     } else { None };
-    let mut captured_params = (comparison.is_some() || crate::vectors::object_vector_rules::live() || palm_depth.is_some())
+    let mut captured_params = (comparison.is_some() || crate::vectors::object_vector_rules::live() || foliage_depth.is_some())
         .then(|| TaaParams::new(desc.width, desc.height));
     let saved = save_state(ctx, n < 3);
     if crate::cfg::diag() && n.is_multiple_of(120) {
@@ -3402,13 +3402,13 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
         && crate::cfg::weapon_mask()
         && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.resolve[2] == 0.0)
         && (desc.width, desc.height) == (2560, 1440) && crate::vectors::viewmodel_vectors::bind_world(ctx, present);
-    let palm_valid = palm_depth.is_some() && captured_params.as_ref().is_some_and(|p| p.resolve[3] > 0.5);
-    let palm_bound = palm_valid && captured_params.as_ref().is_some_and(|p| p.resolve[0] > 0.0)
-        && crate::vectors::palm_vectors::bind(ctx, present);
-    if pre_ui && !palm_shader.is_null() && crate::vectors::palm_vectors::enabled() {
-        crate::vectors::palm_vectors::log_capture_status(present, palm_depth.is_some(), captured_params.as_ref());
+    let foliage_valid = foliage_depth.is_some() && captured_params.as_ref().is_some_and(|p| p.resolve[3] > 0.5);
+    let foliage_bound = foliage_valid && captured_params.as_ref().is_some_and(|p| p.resolve[0] > 0.0)
+        && crate::vectors::foliage_vectors::bind(ctx, present);
+    if pre_ui && !foliage_shader.is_null() && crate::vectors::foliage_vectors::enabled() {
+        crate::vectors::foliage_vectors::log_capture_status(present, foliage_depth.is_some(), captured_params.as_ref());
     }
-    let active_ps = if objects_bound { object_shader } else if palm_bound { palm_shader } else { ps };
+    let active_ps = if objects_bound { object_shader } else if foliage_bound { foliage_shader } else { ps };
     bind_resolve_shaders(ctx, vs, active_ps, &saved);
 
     if n < 3 {
@@ -3432,10 +3432,10 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     // The fan-clip capture runs before the sharpen pass: its baseline redraw
     // relies on the resolve's own SRV/CB/sampler bindings, which sharpen_pass
     // overwrites. It crops r.render_tex, so the blit order below is free.
-    if palm_valid || (pre_ui && !object_shader.is_null() && (desc.width, desc.height) == (2560, 1440)
+    if foliage_valid || (pre_ui && !object_shader.is_null() && (desc.width, desc.height) == (2560, 1440)
         && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.inv_res[3] > 0.0))
     {
-        let vector_history = objects_bound || (palm_bound && crate::vectors::palm_vectors::history_bound());
+        let vector_history = objects_bound || (foliage_bound && crate::vectors::foliage_vectors::history_bound());
         crate::vectors::fan_clip::capture(dev, ctx, &r, &desc, ps, present, vector_history);
     }
     let probe = match (comparison.as_ref(), captured_params.as_ref()) {
@@ -3483,10 +3483,10 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     }
 
     restore_state(ctx, &saved);
-    if let Some(depth) = palm_depth.as_ref().filter(|_| palm_valid) {
-        crate::vectors::palm_vectors::save_depth(ctx, present, depth);
-    } else if pre_ui && !palm_shader.is_null() {
-        crate::vectors::palm_vectors::invalidate_history(ctx);
+    if let Some(depth) = foliage_depth.as_ref().filter(|_| foliage_valid) {
+        crate::vectors::foliage_vectors::save_depth(ctx, present, depth);
+    } else if pre_ui && !foliage_shader.is_null() {
+        crate::vectors::foliage_vectors::invalidate_history(ctx);
     }
     if let (Some(comparison), Some(params)) = (comparison, captured_params) {
         if pre_ui {

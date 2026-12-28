@@ -24,14 +24,14 @@ const SOURCES: [(&str, &str); 4] = [
     ("taa_resolve.hlsl", "taa"),
     ("viewmodel_vectors.hlsl", "viewmodel_vectors"),
     ("taa_sharpen.hlsl", "taa_sharpen"),
-    ("palm_vectors.hlsl", "palm_vectors"),
+    ("foliage_vectors.hlsl", "foliage_vectors"),
 ];
 const PROBES: [(&str, &str, &str); 5] = [
     ("taa_depth_probe.hlsl", "taa_probe", ""),
     ("taa_sight_probe.hlsl", "taa_sight", "#define SIGHT_PROBE 1\n"),
     ("taa_object_vectors.hlsl", "taa_object_vectors", "#define OBJECT_VECTORS 1\n"),
     ("taa_object_vectors.hlsl", "taa_object_diagnostic", "#define OBJECT_VECTORS 1\n#define OBJECT_DIAGNOSTIC 1\n"),
-    ("taa_palm_resolve.hlsl", "taa_palm_resolve", "#define PALM_VECTORS 1\n"),
+    ("taa_foliage_resolve.hlsl", "taa_foliage_resolve", "#define FOLIAGE_VECTORS 1\n"),
 ];
 
 fn outputs_for(stem: &str) -> Vec<String> {

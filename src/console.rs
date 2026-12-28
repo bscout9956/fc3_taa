@@ -406,7 +406,8 @@ fn execute(s: &mut ConsoleState, raw: &str) {
         "motionedge" => { toggle_cmd(s, &args, cfg::motion_edge_coverage, cfg::set_motion_edge_coverage, "motionedge"); }
         "jpat" => cmd_jpat(s, &args),
         "sharpen" => cmd_sharpen(s, &args),
-        "palmvec" => { toggle_cmd(s, &args, cfg::palm_vectors, cfg::set_palm_vectors, "palmvec"); }
+        // palmvec is the legacy alias of the wind-foliage replay toggle.
+        "foliagevec" | "palmvec" => { toggle_cmd(s, &args, cfg::foliage_vectors, cfg::set_foliage_vectors, "foliagevec"); }
         "showdepth" => cmd_value_f32(s, &args, cfg::set_showdepth, "showdepth <0-5>", |v| (0.0..=5.0).contains(&v)),
         "skygeom" => cmd_value_f32(s, &args, cfg::set_skygeom, "skygeom <float>", |_| true),
         "hw" => cmd_value_f32(s, &args, cfg::set_history_weight, "hw <0-1>", |v| (0.0..=1.0).contains(&v)),
@@ -708,8 +709,8 @@ fn cmd_dump(s: &mut ConsoleState) {
         s,
         DIM,
         format!(
-            "cfg: palmvec = {} | motionvec = {} | mvradius = {} | skygeom = {} | showdepth = {} | hw = {} | dt = {} | posw = {} | depthrange = {}",
-            cfg::palm_vectors(),
+            "cfg: foliagevec = {} | motionvec = {} | mvradius = {} | skygeom = {} | showdepth = {} | hw = {} | dt = {} | posw = {} | depthrange = {}",
+            cfg::foliage_vectors(),
             cfg::motion_vector(),
             cfg::motion_radius(),
             cfg::skygeom(),
@@ -762,7 +763,7 @@ const COMMANDS: &[Cmd] = &[
     Cmd { name: "jitter", usage: "jitter [0|1]", desc: "projection jitter" },
     Cmd { name: "jpat", usage: "jpat <halton|rook>", desc: "jitter pattern" },
     Cmd { name: "sharpen", usage: "sharpen [0|1] [amount]", desc: "post-resolve sharpen (off by default)" },
-    Cmd { name: "palmvec", usage: "palmvec [0|1]", desc: "palm-wind vector replay (opt-in)" },
+    Cmd { name: "foliagevec", usage: "foliagevec [0|1]", desc: "wind-foliage vector replay (opt-in; legacy alias palmvec)" },
     Cmd { name: "cam", usage: "cam [0|1]", desc: "camera decode watch" },
     Cmd { name: "diag", usage: "diag [0|1]", desc: "diagnostics markers" },
     Cmd { name: "fxaa", usage: "fxaa [0|1]", desc: "FXAA on/off (game override)" },
