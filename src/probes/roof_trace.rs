@@ -43,7 +43,7 @@ pub(crate) fn record_pixel_shader(shader: usize, code: &[u8]) {
 
 pub(crate) unsafe fn install_vertex_capture(device: *mut c_void) {
     if !device.is_null() && (directory().is_some_and(|dir| dir.join("trace-vertex").is_file())
-        || crate::vectors::viewmodel_vectors::enabled()) {
+        || crate::vectors::viewmodel_vectors::enabled() || crate::vectors::palm_vectors::available()) {
         crate::intercept::hooks::hook_slot(
             "roof CreateVertexShader",
             device,
@@ -71,6 +71,7 @@ unsafe extern "system" fn create_vertex(
     {
         let code = std::slice::from_raw_parts(code, size);
         crate::vectors::viewmodel_vectors::record_shader(*shader as usize, code);
+        crate::vectors::palm_vectors::record_shader(*shader as usize, code);
         crate::probes::sight_probe::record_vertex_shader(*shader as usize, code);
         if directory().is_some_and(|dir| dir.join("trace-vertex").is_file()) {
             let mut saved = VERTEX_SHADERS.get_or_init(Mutex::default).lock().unwrap();
@@ -127,8 +128,13 @@ unsafe extern "system" fn indexed_instanced(ctx: *mut c_void, count: u32, instan
     let draw: unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32) = std::mem::transmute(original);
     let range = Some((start, base));
     let instances_info = Some((instances, first_instance));
+    let args = super::palm_replay::DrawArgs { count, instances, start, base, first: first_instance };
+    let raster = INLINE_DRAW.load(Ordering::Acquire);
+    if !raster.is_null() && crate::vectors::palm_vectors::draw(ctx, draw, args, std::mem::transmute(raster)) {
+        return;
+    }
     render_event_inner(ctx, "native-indexed-instanced-before", count as usize, range, instances_info);
-    replay_palm(ctx, draw, super::palm_replay::DrawArgs { count, instances, start, base, first: first_instance });
+    replay_palm(ctx, draw, args);
     draw(ctx, count, instances, start, base, first_instance);
     render_event_inner(ctx, "native-indexed-instanced-after", count as usize, range, instances_info);
 }
@@ -771,6 +777,15 @@ unsafe fn render_event_inner(ctx: *mut c_void, kind: &str, detail: usize, indexe
 }
 
 pub(crate) unsafe fn on_present(swapchain: *mut c_void) {
+    if crate::vectors::palm_vectors::available() && INLINE_INDEXED_INSTANCED.load(Ordering::Acquire).is_null() {
+        let (_, ctx) = device_and_context(swapchain);
+        if !ctx.is_null() {
+            install_draw(ctx, 13, "Draw", draw as *mut c_void, &INLINE_DRAW);
+            if !INLINE_DRAW.load(Ordering::Acquire).is_null() {
+                install_draw(ctx, 20, "DrawIndexedInstanced", indexed_instanced as *mut c_void, &INLINE_INDEXED_INSTANCED);
+            }
+        }
+    }
     let Some(dir) = directory() else {
         return;
     };

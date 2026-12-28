@@ -30,6 +30,7 @@
 #   -FanResolve             enable fan vectors in the live 2560x1440 Motion Grid resolve
 #   -ObjectVectorRules path enable live rigid and skinned world vectors from a traced draw profile
 #   -AutoNpcVectors        match compatible NPC materials and mesh ranges automatically
+#   -PalmVectors           enable depth-checked motion for the traced palm with Halton at 1440p
 #   -ObjectClip path        save paired 1440p pre-HUD crops when a start marker is written (-FanClip alias)
 #   -SightProbe             add the experimental reflex-sight resolve to -ViewmodelProbe
 #   -NoWeaponMask           disable Motion Grid's default 1.5-unit foreground mask
@@ -105,6 +106,7 @@ param(
     [switch]$FanResolve,
     [string]$ObjectVectorRules = '',
     [switch]$AutoNpcVectors,
+    [switch]$PalmVectors,
     [Alias('FanClip')][string]$ObjectClip = '',
     [switch]$SightProbe,
     [switch]$WeaponMaskTrial,
@@ -196,8 +198,8 @@ if ($FanProbe) {
     $WeaponMaskTrial = $true
     $env:FC3_TAA_FAN_PROBE = '1'
 }
-if ($ObjectClip -ne '' -and -not $FanResolve -and $ObjectVectorRules -eq '' -and -not $AutoNpcVectors) {
-    throw '-ObjectClip requires -FanResolve, -ObjectVectorRules, or -AutoNpcVectors'
+if ($ObjectClip -ne '' -and -not $FanResolve -and $ObjectVectorRules -eq '' -and -not $AutoNpcVectors -and -not $PalmVectors) {
+    throw '-ObjectClip requires -FanResolve, -ObjectVectorRules, -AutoNpcVectors, or -PalmVectors'
 }
 if ($FanResolve -and $ObjectVectorRules -ne '') { throw 'Choose either -FanResolve or -ObjectVectorRules' }
 if ($AutoNpcVectors -and ($FanResolve -or $ObjectVectorRules -ne '')) {
@@ -219,10 +221,10 @@ if ($FanResolve -or $ObjectVectorRules -ne '' -or $AutoNpcVectors) {
         }
         $env:FC3_TAA_OBJECT_RULES = (Resolve-Path -LiteralPath $ObjectVectorRules).ProviderPath
     }
-    if ($ObjectClip -ne '') {
-        $env:FC3_TAA_OBJECT_CLIP = [IO.Path]::GetFullPath($ObjectClip)
-        $env:FC3_TAA_LOG = 'info'
-    }
+}
+if ($ObjectClip -ne '') {
+    $env:FC3_TAA_OBJECT_CLIP = [IO.Path]::GetFullPath($ObjectClip)
+    $env:FC3_TAA_LOG = 'info'
 }
 if ($SightProbe) {
     if (-not $ViewmodelProbe) { throw '-SightProbe requires -ViewmodelProbe' }
@@ -234,7 +236,7 @@ if ($ResolveComparison -ne '') {
 }
 if ($DepthProbe) { $env:FC3_TAA_DEPTH_PROBE = '1' }
 if ($FixedGrid) { $env:FC3_TAA_FIXED_GRID = '1' }
-if ($WeaponProbe -or $HudDofProbe -or $MotionVecProbe -or $MotionGrid -or $MotionClarity) {
+if ($WeaponProbe -or $HudDofProbe -or $MotionVecProbe -or $MotionGrid -or $MotionClarity -or $PalmVectors) {
     $env:FC3_TAA_MOTION_GRID = '1'
 } elseif ($Shipping -or $FixedGrid -or $CyclicRaw -or $StaticCapture -ne '' -or $ResolveComparison -ne '') {
     $env:FC3_TAA_MOTION_GRID = '0'
@@ -242,6 +244,7 @@ if ($WeaponProbe -or $HudDofProbe -or $MotionVecProbe -or $MotionGrid -or $Motio
     $env:FC3_TAA_MOTION_GRID = '1'
 }
 if ($MotionClarity) { $env:FC3_TAA_MOTION_CLARITY = '1' }
+if ($PalmVectors) { $env:FC3_TAA_PALM_VECTORS = '1' }
 if ($StaticEdgeTrial) { $env:FC3_TAA_STATIC_EDGE_TRIAL = '1' }
 if ($MotionEdgeCoverage) { $env:FC3_TAA_MOTION_EDGE_COVERAGE = '1' }
 if ($MotionComparison) { $env:FC3_TAA_MOTION_COMPARISON = '1' }

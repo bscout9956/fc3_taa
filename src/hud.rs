@@ -1909,6 +1909,20 @@ fn taa_section(ui: &Ui) {
     }
     tip(ui, "§14 diagnostic: with the static path armed, every pixel takes the four-tap average even if the per-pixel phase-repeat colour check fails. Use to test edge tap rejection.");
 
+    if crate::vectors::palm_vectors::available() {
+        section(ui, "Palm wind vectors");
+        let mut palm = cfg::palm_vectors();
+        if ui.checkbox("Enable palm wind vectors", &mut palm) { cfg::set_palm_vectors(palm); }
+        tip(ui, "Uses the traced palm draw for depth-checked history with Halton jitter at 2560×1440.");
+        if palm && !crate::vectors::palm_vectors::enabled() {
+            ui.text_colored(WARN, "Requires active Halton jitter and normal resolve output.");
+        } else if palm && crate::vectors::palm_vectors::history_bound() {
+            ui.text_colored(OK, "Palm history active");
+        } else if palm {
+            ui.text_colored(DIM, "Waiting for a matching palm draw and fresh depth.");
+        }
+    }
+
     section(ui, "FXAA override");
     let mut fxaa_off = cfg::fxaa_off();
     if ui.checkbox("FXAA off (force engine's AA-disabled state)", &mut fxaa_off) {

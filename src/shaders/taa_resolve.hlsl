@@ -122,6 +122,68 @@ Texture2D gPreviousPhase1 : register(t10);
 Texture2D gPreviousPhase2 : register(t11);
 Texture2D gPreviousPhase3 : register(t12);
 
+#if defined(PALM_VECTORS)
+Texture2D<float4> gPalmNow : register(t14);
+Texture2D<float4> gPalmBefore : register(t15);
+Texture2D<float> gPalmPreviousDepth : register(t16);
+
+bool PalmVisible(float palmDepth, float sceneDepth)
+{
+    return palmDepth > 0.0 && palmDepth < 1.0 && sceneDepth > 0.0 && sceneDepth < 1.0
+        && abs(palmDepth - sceneDepth) <= 0.00002;
+}
+
+// Validate freshly projected coordinates against previous resolved-frame
+// ownership and depth, per bilinear tap, before sampling temporal color.
+bool PalmHistory(float2 uv, float expectedDepth, out float3 history)
+{
+    history = 0.0;
+    if (!(expectedDepth > 0.0 && expectedDepth < 1.0) || any(uv < 0.0) || any(uv >= 1.0) || !all(isfinite(uv)))
+        return false;
+    int2 size = int2(round(1.0 / gInvRes.xy));
+    float2 p = uv * size - 0.5;
+    int2 base = int2(floor(p));
+    float2 f = frac(p);
+    float weight = 0.0;
+    [unroll]
+    for (int y = 0; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = 0; x <= 1; ++x)
+        {
+            int2 tap = base + int2(x, y);
+            if (any(tap < 0) || any(tap >= size)) continue;
+            float sceneDepth = gPalmPreviousDepth.Load(int3(tap, 0));
+            float palmDepth = gPalmBefore.Load(int3(tap, 0)).z;
+            if (!PalmVisible(palmDepth, sceneDepth) || abs(expectedDepth - sceneDepth) > 0.00008) continue;
+            float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
+            history += w * gHistTex.Load(int3(tap, 0)).rgb;
+            weight += w;
+        }
+    }
+    history /= max(weight, 1e-6);
+    return weight >= 0.5;
+}
+
+bool PriorPalmAt(float2 uv)
+{
+    if (!all(isfinite(uv)) || any(uv < 0.0) || any(uv >= 1.0)) return false;
+    int2 size = int2(round(1.0 / gInvRes.xy));
+    int2 base = int2(floor(uv * size - 0.5));
+    [unroll]
+    for (int y = 0; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = 0; x <= 1; ++x)
+        {
+            int2 tap = clamp(base + int2(x, y), int2(0, 0), size - 1);
+            if (PalmVisible(gPalmBefore.Load(int3(tap, 0)).z, gPalmPreviousDepth.Load(int3(tap, 0)))) return true;
+        }
+    }
+    return false;
+}
+#endif
+
 #if defined(SIGHT_PROBE)
 Texture2DArray<float4> gSightContribution : register(t13);
 #endif
@@ -1106,6 +1168,26 @@ float4 MainPS(VSOut i) : SV_Target
     bool reject = false;
 #endif
 
+#if defined(PALM_VECTORS) && DEPTH_REJECTION == 1
+    float3 palmHistory = 0.0;
+    bool usePalmHistory = false;
+    if (gResolve.w > 0.5)
+    {
+        float4 palm = gPalmNow.Load(int3(int2(i.pos.xy), 0));
+        if (PalmVisible(palm.z, depth))
+        {
+            usePalmHistory = PalmHistory(palm.xy, palm.w, palmHistory);
+            reject = !usePalmHistory;
+        }
+        else if (!reject)
+        {
+            // The palm moved away. Its resolved color cannot follow the
+            // static scene or sky now visible at that history coordinate.
+            reject = PriorPalmAt(prevUv);
+        }
+    }
+#endif
+
     float3 rgb;
     if (reject)
     {
@@ -1115,7 +1197,10 @@ float4 MainPS(VSOut i) : SV_Target
     }
     else
     {
-        float4 hist = gHistTex.Sample(gLinearClamp, prevUv);
+        float3 hist = gHistTex.Sample(gLinearClamp, prevUv).rgb;
+#if defined(PALM_VECTORS) && DEPTH_REJECTION == 1
+        if (usePalmHistory) hist = palmHistory;
+#endif
 
         // 3x3 axis-aligned bounding box of the current frame's neighbourhood. Clamping
         // the reprojected history into it removes ghosting: a stale color can never
@@ -1134,7 +1219,7 @@ float4 MainPS(VSOut i) : SV_Target
             }
         }
 
-        float3 clampedHist = clamp(hist.rgb, mn, mx);
+        float3 clampedHist = clamp(hist, mn, mx);
         rgb = lerp(cur.rgb, clampedHist, gResolve.x);
     }
 

@@ -129,6 +129,9 @@ pub const B_CONSOLE: u32 = 1 << 27;
 /// frame, drawn as its own fullscreen pass so the ping-pong history stays raw.
 /// Off by default until the M1 A/B verdict. `FC3_TAA_SHARPEN=1` seeds it.
 pub const B_SHARPEN: u32 = 1 << 28;
+/// Opt-in palm-wind vector replay and Halton-fallback history injection.
+/// Off by default; `FC3_TAA_PALM_VECTORS=1` seeds it.
+pub const B_PALM_VECTORS: u32 = 1 << 29;
 /// Diagnostics on/off: the Map/Unmap lifecycle (`ml:`) lines, persistent-map and
 /// UpdateSubresource probes, per-hook discovery lines. Gating it off removes the
 /// periodic full-map scans from the render thread without losing any functional
@@ -178,6 +181,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_ne0("FC3_TAA_RING_LOG", true) { flags |= B_RING_LOG; }
     if env_eq1("FC3_TAA_MOTION_EDGE_COVERAGE") { flags |= B_MOTION_EDGE_COVERAGE; }
     if env_eq1("FC3_TAA_SHARPEN") { flags |= B_SHARPEN; }
+    if env_eq1("FC3_TAA_PALM_VECTORS") { flags |= B_PALM_VECTORS; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
     w[OFF_FLAGS_A / 4] = flags;
@@ -383,6 +387,7 @@ fn log_defaults_line() {
     if !flag(B_RING_LOG) { parts.push("ring_log=0".into()); }
     if motion_edge_coverage() { parts.push("motion_edge_coverage=1".into()); }
     if flag(B_SHARPEN) { parts.push("sharpen=1".into()); }
+    if flag(B_PALM_VECTORS) { parts.push("palmvec=1".into()); }
     if !flag(B_WEAPON_MASK) { parts.push("weapon_mask=0".into()); }
     if flag(B_VALIDATE) { parts.push("validate=1".into()); }
     if flag(B_VSAMPLE) { parts.push("vsample=1".into()); }
@@ -491,6 +496,9 @@ pub fn jitter_pattern_name() -> &'static str {
 /// Post-resolve sharpen pass on/off (`B_SHARPEN`).
 #[must_use]
 pub fn sharpen() -> bool { flag(B_SHARPEN) }
+/// Palm-wind vector replay on/off (`B_PALM_VECTORS`).
+#[must_use]
+pub fn palm_vectors() -> bool { flag(B_PALM_VECTORS) }
 /// Sharpen amount clamped to [0,1] wherever it enters the section
 /// (`OFF_SHARPEN_AMT`); an out-of-range word reads back as the default.
 #[must_use]
@@ -576,6 +584,7 @@ pub fn set_jitter_pattern(v: u32) {
     log::info!("cfg: jpat = {}", if v == JPAT_HALTON { "halton" } else { "rook" });
 }
 pub fn set_sharpen(v: bool) { set_flag(B_SHARPEN, v); log::info!("cfg: sharpen = {v}"); }
+pub fn set_palm_vectors(v: bool) { set_flag(B_PALM_VECTORS, v); log::info!("cfg: palmvec = {v}"); }
 pub fn set_sharpen_amount(v: f32) {
     // Clamped where it enters the section, mirroring the reader's fallback: an
     // out-of-range word reads back as DEFAULT_SHARPEN, so storing one would be a lie.
@@ -837,7 +846,7 @@ mod tests {
         let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE,
                     B_CRASHLOG, B_DUMP, B_FXAA_OFF, B_MOTION_CLARITY, B_STATIC_EDGE_TRIAL,
                     B_WEAPON_MASK, B_FORCE_ACCEPT, B_RING_LOG, B_MOTION_EDGE_COVERAGE,
-                    B_CONSOLE, B_SHARPEN];
+                    B_CONSOLE, B_SHARPEN, B_PALM_VECTORS];
         for (i, a) in bits.iter().enumerate() {
             for b in &bits[i + 1..] {
                 assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");
