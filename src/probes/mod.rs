@@ -2,6 +2,7 @@
 //! static pose capture.
 
 pub(crate) mod depth_probe;
+mod palm_replay;
 pub(crate) mod roof_trace;
 pub(crate) mod sight_probe;
 pub(crate) mod static_capture;

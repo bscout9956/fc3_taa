@@ -24,23 +24,23 @@ Missing or weak, in order of cheapness:
 
 Goal: supply motion vectors for geometry that moves independently of the camera — NPCs, vehicles, wind-blown foliage, props — **from data the game computes**, instead of deriving per-pixel motion. `docs/MOTION_VECTOR.md` §2 is the scoping fact: depth-checked reprojection is already exact for static geometry, so the *only* error a motion vector can fix is independent object motion. Everything below is a candidate source for that error class.
 
-Existing machinery to reuse: per-draw vertex-code + constant-buffer capture (`trace-geometry` / `trace-vertex` probes), draw identification by shader/material hash (`src/vectors/object_vector_rules.rs`), the validated fan path (§11) and NPC path (§8–10), and the out-of-process memory-read precedent (`tools/ctl/fc3_state.py`).
+Existing machinery to reuse includes per-draw vertex code and constant-buffer capture (`trace-geometry` / `trace-vertex`), draw identification by shader and material hash (`src/vectors/object_vector_rules.rs`), and the out-of-process state reader (`tools/ctl/fc3_state.py`). The [fan replay](archive/MOTION_VECTOR.md#11-amanaki-spinning-fan-draw) and [automatic NPC matching](archive/MOTION_VECTOR.md#automatic-npc-matching) provide reference captures.
 
 | # | Source | What it would give | Probe before adoption |
 | --- | --- | --- | --- |
 | S1 | Per-entity world transforms from game memory (entity list / state objects) | Per-frame position + orientation of NPCs/vehicles → screen-space velocity for their draws | Stream per-frame entity positions at 1440p; project to screen velocity; compare against observed NPC smear edges in a walker capture |
 | S2 | Per-draw world matrix / constant buffer at hook-visible draws | Per-object velocity for every matched layout, not just NPC hashes | Capture world matrix per matched draw ID across frames; verify velocity matches observed draw displacement (fan path as control) |
-| S3 | NPC vertex-shader object offsets (existing: SKIN, SKIN_VARIANT use them; CLOTH does not) | Direct per-object offset for matched NPC layouts | Extend hash rules to CLOTH and remaining unprofiled layouts; verify each against a walker capture |
+| S3 | NPC vertex-shader pose inputs | World transform and bone palette, plus fractional position on SKIN and SKIN_VARIANT | CLOTH is already matched and uses its world transform and bone palette. Check missing draws on an unprofiled walker and identify their position inputs. |
 | S4 | Foliage wind/sway: VS constant buffers (time/amplitude) or bone matrices | Leaf motion without per-pixel search | Capture candidate constant buffers over time during a sway; if a reconstructable function exists, evaluate leaf motion; otherwise record S4 unreachable and leave foliage on rejection-only |
 | S5 | Engine velocity render target | Would make all of this unnecessary | **Closed.** Census found no named velocity RT (`docs/MOTION_VECTOR.md` §1); unnamed resources not ruled out but no hook-visible lead. Do not re-test OM ordering or chaining (closed lead). |
 
 Adoption rule: a source is adopted only after a probe verdict with saved evidence; unreachable sources go in the ledger (§5) so nobody re-derives them.
 
-**Prerequisite blocker:** outdoor scenes currently read depth `1.0` everywhere, which disables both depth rejection and any outdoor object-motion measurement (`docs/MOTION_VECTOR.md` §5, issue 8). Fixing outdoor depth capture is a precondition for validating S1–S4 outdoors; indoor scenes lack moving geometry. Plan any outdoor validation session against this.
+**Depth status (corrected 2026-12-27):** the "outdoor depth reads `1.0` everywhere" blocker is **not current**. It was a single 2026-12-19 instance (Amanaki village); issue 8 was CLOSED 2026-12-25 by operator decision ("not observed to recur… stable with `-Validate 1`"), and the 2026-12-27 ridge session recorded real depth values outdoors (`fc3_motion_cov_1440` analyses filter `depth < 1` on the Motion Grid depth probe and find depth breaks at the road crest). The original claim traced to `docs/archive/MOTION_VECTOR.md` §5, which predates the closure. The 12-19 instance shows the symptom can recur, so M2/M3 outdoor sessions should confirm the published depth slot holds non-1.0 values at startup rather than assume it — but no fix is a precondition. Indoor scenes still lack moving geometry.
 
 ## 4. NPC smearing expansion (operator request: "that work was clever, expand it")
 
-- Extend layout coverage: CLOTH variant and unprofiled walkers (S3), then per-entity transforms (S1) and per-draw matrices (S2) as the general mechanism behind the hash rules.
+- Check layout coverage on an unprofiled walker (S3), then investigate per-entity transforms (S1) and per-draw matrices (S2) for more general coverage.
 - Validate on unprofiled walkers with the bracketed protocol, checking matched draw IDs and depth rejects in the same capture (the contract `docs/CURRENT-ISSUES.md` already asks for).
 - Keep `-AutoNpcVectors` opt-in until a validated source replaces the hash rules; the hash rules stay as the fallback identity mechanism.
 
@@ -84,9 +84,24 @@ Adoption rule: a source is adopted only after a probe verdict with saved evidenc
   wood-piece wall are identical in rook and halton same-facing stills at 5×
   (`step_zoom_wall.png`, `step_zoom_fence.png`) — not a pattern artifact; the silhouette
   is simply not being blended (history rejection or under-sampling), open.)*
-- **M2:** motion-source probes S1–S4, no behavior change; ledger verdicts with evidence.
+- **M2 (in progress):** motion-source probes S1–S4. Keep runtime behavior unchanged while establishing which sources are usable.
 - **M3:** adopt verified sources; simplify reprojection to camera + depth + parsed object motion; re-validate the skeleton against ghosting regressions (NPC, sky, foliage captures).
 - **M4:** operator pan verdict; spatial-AA decision; re-rank the issue list. *(Pan verdict done 2026-12-27: halton. Spatial-AA decision done 2026-12-27: no new pass — engine FXAA off by default via the existing toggle (§5 ledger). M4 remainder: re-rank the issue list.)*
+
+### M2 probe results
+
+| Source | Evidence and status |
+| --- | --- |
+| S1 · Entity transforms | Open. Entity identity and linkage to draws need a separate probe. |
+| S2 · Draw transforms | The saved CLOTH shader reads the draw's world matrix and indexed bone palette before projection. This confirms access for that NPC layout. General instance matching remains open. [Amanaki vertex trace](../evidence/fc3_rakyat_1440/gray-full-trace/phase-0-event-2368-vs.asm#L151) |
+| S3 · NPC layout coverage | The automatic matcher already accepts two opaque CLOTH material signatures. The Gaztown log records three CLOTH draw IDs. Bytecode from the Amanaki trace matches the CLOTH hash and marks fractional position unused. Remaining work is to identify missed draws on an unprofiled walker. [Gaztown match log](../evidence/fc3_gaztown_auto/matched-draws.log) |
+| S4 · Foliage wind | The 840-index `Leaf` draw ignores the bound `cb2` wind vectors. Its leaf deformation constants stayed fixed, and jitter predicted the short-run silhouette shift within 0.04 px. Over a longer 1440p run (48 samples across 10.97 s), all three whole instance buffers changed, but the elements read by the selected draw stayed byte-identical for both instances. The residual screen shift after projection jitter reached 1.11 px. Those instance records cannot explain it. The cause of that residual remains open. Grass uses `cb2` and remains a separate candidate. [Long-run measurements](../evidence/fc3_m2_foliage_1440/branch-instance-analysis.json) · [Coverage](../evidence/fc3_m2_foliage_1440/branch-instance-coverage.png) · [Launch diagnosis](../evidence/fc3_m2_foliage_1440/instance-launch-status.md) |
+
+The captured sources can be investigated independently of the resolve. Their existing live replay was validated with Motion Grid. With Adaptive Motion Grid dropped from the release direction, feeding verified vectors to the Halton resolved-history path belongs to M3.
+
+**S4 broad-leaf palm follow-up.** The operator chose a swaying palm leaf against the sky. At 1440p, a before/after world draw isolated the leaf and identified the 1,068-index instanced shader `f9ec6c69d3d2362d`. The engine's `Grass` shader variant directly uses `_WindSimParamsX` and `_WindSimParamsY` from vertex `cb2`. It combines them with packed vertex wind weights and a height-dependent factor, applies the resulting XY bend, then projects through `cb1[4..7]`. The 24 samples across 5.37 s contained 24 distinct pairs of wind vectors and each sample isolated visible palm coverage. [Position instructions](../evidence/fc3_m2_foliage_1440/broad-leaf/draw-1014-vs.asm#L152) · [Wind capture](../evidence/fc3_m2_foliage_1440/broad-leaf/wind-capture.json) · [Isolated palm sway](../evidence/fc3_m2_foliage_1440/broad-leaf/isolated-palm-sway.gif)
+
+**S4 palm replay.** The opt-in `trace-palm-replay` probe streams native clip positions without rasterizing its extra draws. It replays previous `cb2` wind inputs with the current camera to isolate wind, then with the previous camera to validate full reprojection. Across 47 consecutive 1440p pairs, the 95th-percentile screen-space vertex endpoint error was 0 px in every pair. Reprojecting the prior G-buffer draw mask cut mismatches from 5,052 to 1,735 across comparable in-crop pixels. The debug view isolates wind direction and magnifies its arrows fourfold. M3 owns integration with resolved history. [Vector debug view](../evidence/fc3_m2_foliage_1440/broad-leaf/palm-vector-debug.png) · [Replay measurements](../evidence/fc3_m2_foliage_1440/broad-leaf/palm-vector-replay.json)
 
 ## 8. Hard limits (unchanged)
 
