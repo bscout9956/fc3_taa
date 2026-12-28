@@ -417,7 +417,61 @@ fn execute(s: &mut ConsoleState, raw: &str) {
         "logbudget" => cmd_logbudget(s, &args),
         "motionvec" => cmd_motionvec(s, &args),
         "postfx" => cmd_postfx(s, &args),
+        // Runtime player teleport (session-only diagnostic; see teleport.rs).
+        "tpdump" => cmd_tpdump(s),
+        "tpglobals" => cmd_tpglobals(s),
+        "tp" => cmd_tp(s, &args),
         other => err(s, format!("unknown command: {other:?} — type 'help'")),
+    }
+}
+
+/// Read-only: resolve the player object and dump its raw memory layout, to
+/// confirm the 3D position offsets before any write (the Lua entity layout and
+/// the FCE object layout disagree on `+0x2c`; see
+/// `research/TELEPORT_FEASIBILITY.md` §Q1).
+fn cmd_tpdump(s: &mut ConsoleState) {
+    match unsafe { crate::game::teleport::dump_player() } {
+        Ok(text) => ok(s, text),
+        Err(e) => err(s, format!("tpdump: {e}")),
+    }
+}
+
+/// Read-only: globals-window / export / prologue state of the engine module
+/// (see `teleport::globals`). Diagnoses the null ObjectManager singleton.
+fn cmd_tpglobals(s: &mut ConsoleState) {
+    ok(s, unsafe { crate::game::teleport::globals() });
+}
+
+/// `tp <x> <y> <z>` — move the player via `FCE_Object_SetPos`. In-game gated
+/// and session-only: a position write is not persisted, and the world must
+/// never be saved afterwards (saves are read-only). Fail-closed on the engine
+/// prologue; every deref is `region_readable`-guarded.
+fn cmd_tp(s: &mut ConsoleState, args: &[&str]) {
+    if args.len() < 3 {
+        err(s, "usage: tp <x> <y> <z>");
+        return;
+    }
+    if gamestate::poll() != Some(gamestate::STATE_IN_GAME) {
+        err(s, "tp: not in-game — load a world first");
+        return;
+    }
+    let mut vals = [0f32; 3];
+    for (slot, a) in vals.iter_mut().zip(args.iter()) {
+        match a.parse::<f32>() {
+            Ok(v) if v.is_finite() && (-10000.0..=10000.0).contains(&v) => *slot = v,
+            _ => {
+                err(s, format!("tp: bad coordinate {a:?} — usage: tp <x> <y> <z>"));
+                return;
+            }
+        }
+    }
+    match unsafe { crate::game::teleport::set_pos(vals[0], vals[1], vals[2]) } {
+        Ok((before, after)) => ok(s, format!(
+            "tp: target ({:.1},{:.1},{:.1}) | before ({:.1},{:.1},{:.1}) | after ({:.1},{:.1},{:.1}) phys_id={}",
+            vals[0], vals[1], vals[2],
+            before.x, before.y, before.z,
+            after.x, after.y, after.z, after.physics_id)),
+        Err(e) => err(s, format!("tp: {e}")),
     }
 }
 
