@@ -39,9 +39,10 @@ Follow the [install guide](../README.md#installing) for the Large Address Aware 
 
 ### In-game controls
 
-- **F10** opens the settings. Adaptive Motion Grid with Rook jitter is the default.
+- **Home** opens the settings. Adaptive Motion Grid with Rook jitter is the default.
 - **Prefer motion clarity** prioritizes clarity during movement and reduces the extra smoothing on settled edges. Select **Off** to turn TAA off; this also stops projection jitter.
-- **Protect weapon and arms** is enabled by default. Native motion blur starts off. The **Post FX** tab can restore the game's motion blur setting and control Gameplay and Cinematic Depth of Field independently.
+- **Protect weapon and arms** is enabled by default. Native motion blur starts off. **Post FX** can restore the game's motion blur setting and control gameplay and cinematic depth of field independently.
+- **Diagnostics** contains the motion and depth views. **Performance** controls the frame-time window. **Advanced** contains history tuning, camera, cursor, logging, and startup settings.
 
 ### Known limitations
 

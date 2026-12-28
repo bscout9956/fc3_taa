@@ -162,7 +162,7 @@ VK_SHIFT = 0x10
 # not register; the same Esc with scan 0x01 did). Send both. `key` refuses any VK not
 # listed here — extend this table instead of degrading to a VK-only send.
 SCANS = {
-    0x79: 0x44,  # F10 (proxy HUD)
+    0x79: 0x44,  # F10
     0x0D: 0x1C,  # Enter
     0x1B: 0x01,  # Esc
     0x20: 0x39,  # Space
@@ -171,7 +171,7 @@ SCANS = {
     0x11: 0x1D,  # Ctrl
     0x08: 0x0E,  # Backspace
     0x2E: 0x53,  # Del
-    0x24: 0x47,  # Home
+    0x24: 0x47,  # Home (proxy HUD)
     0x23: 0x4F,  # End
     0x21: 0x49,  # PgUp
     0x22: 0x51,  # PgDn
@@ -403,6 +403,8 @@ def press_key(vk: int, scancode: int, hold_ms: int = 120) -> None:
     between them — the game's DirectInput ring wants the pair buffered, and the
     proxy's 20 ms GetAsyncKeyState poll only sees held presses (hold_key.ps1)."""
     def ev(flags):
+        if vk == 0x24:
+            flags |= 0x0001  # KEYEVENTF_EXTENDEDKEY for the navigation-cluster Home
         return _INPUT(1, _INPUT._U(ki=_KEYBDINPUT(vk, scancode, flags, 0, 0)))
 
     user32.SendInput(1, (_INPUT * 1)(ev(0)), ctypes.sizeof(_INPUT))

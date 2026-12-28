@@ -310,7 +310,7 @@ pub(crate) fn init(first_call: &str) {
             crate::game::gamepatch::sync_fxaa();
             crate::game::gamepatch::apply_post_fx_defaults();
         }
-        // F10 (HUD) and F9 (resolve pause) key polling live in hud.rs.
+        // Home (HUD) and F9 (resolve pause) key polling live in hud.rs.
         hud::spawn_key_thread();
     });
 }

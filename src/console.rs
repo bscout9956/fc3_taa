@@ -1,5 +1,5 @@
 //! The FC3 TAA proxy console: a Dear `ImGui` overlay toggled with the backtick
-//! key, drawn inside the same Present-thread frame session as the F10 HUD
+//! key, drawn inside the same Present-thread frame session as the Home HUD
 //! (see `hud.rs` — one `ImGui` context, one draw pass, both windows).
 //!
 //! This is a **proxy-side** console: commands drive the mod's own knobs (the
@@ -378,7 +378,7 @@ fn execute(s: &mut ConsoleState, raw: &str) {
         "dump" => cmd_dump(s),
         "hud" => {
             hud::toggle();
-            ok(s, "HUD toggled (F10)");
+            ok(s, "HUD toggled (Home)");
         }
         "pause" => {
             let paused = taa::toggle_runtime();
@@ -700,7 +700,7 @@ fn cmd_help(s: &mut ConsoleState, args: &[&str]) {
     for c in COMMANDS {
         out(s, TEXT, format!("  {:<14} {}", c.name, c.desc));
     }
-    note(s, "backtick closes the console | F10 toggles the HUD | F9 toggles resolve pause");
+    note(s, "backtick closes the console | Home toggles the HUD | F9 toggles resolve pause");
     note(s, "startup-only (env, not console): FC3_TAA_CRASHLOG, FC3_TAA_DUMP, FC3_TAA_HUDTEST, FC3_TAA_NOHOOKS");
 }
 
@@ -803,7 +803,7 @@ const COMMANDS: &[Cmd] = &[
     Cmd { name: "help", usage: "help [command]", desc: "list commands, or usage for one" },
     Cmd { name: "clear", usage: "clear", desc: "clear the output" },
     Cmd { name: "dump", usage: "dump", desc: "print proxy + engine state summary" },
-    Cmd { name: "hud", usage: "hud", desc: "toggle the F10 diagnostics HUD" },
+    Cmd { name: "hud", usage: "hud", desc: "toggle the Home diagnostics HUD" },
     Cmd { name: "pause", usage: "pause", desc: "toggle resolve pause (same as F9)" },
     Cmd { name: "taa", usage: "taa [0|1]", desc: "temporal resolve on/off (clears history)" },
     Cmd { name: "cyclic", usage: "cyclic [0|1]", desc: "cyclic phase pattern" },

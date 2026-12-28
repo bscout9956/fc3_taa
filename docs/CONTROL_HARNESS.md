@@ -135,7 +135,7 @@ there (AGENTS.md hard rule).
   stream, so it is visible to whatever app owns the foreground. A refusal that survives
   the re-assert is a real failure (exit 3) — do not retry in a loop.
 - **SendInput only.** `PostMessage` and `keybd_event` do not reach the game's input
-  path (archive/INPUT_INVENTORY.md). F10 (HUD toggle) is the cheapest live proof that injected
+  path (archive/INPUT_INVENTORY.md). Home (HUD toggle) is the cheapest live proof that injected
   keyboard input arrives (verified 2026-12-26, `dbg_f10_hud.png`).
 - **DPI awareness** is set at module load (PER_MONITOR_AWARE_V2); all coordinates are
   physical pixels matching `mss`/`capture.ps1`. `geometry` prints the live mapping.

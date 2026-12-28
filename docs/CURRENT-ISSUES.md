@@ -67,7 +67,7 @@ are in `docs/OPS.md`.
 - **Post-resolve sharpen (M1, 2026-12-27):** a 3×3 unsharp mask over the resolved frame,
   drawn as its own fullscreen pass (`src/shaders/taa_sharpen.hlsl`) so the ping-pong history
   stays raw — sharpening inside the resolve PS would feed the sharpened output back into
-  accumulation. **Off by default** (`FC3_TAA_SHARPEN=1` arms it; HUD TAA tab, console
+  accumulation. **Off by default** (`FC3_TAA_SHARPEN=1` arms it; HUD Anti-aliasing page, console
   `sharpen`, or shared-section bit 28; amount word 88, default 0.25, clamped 0–1). Any
   creation/bind failure falls back to the unsharpened blit. Default-on awaits the M1 A/B
   verdict. The pass runs after the fan-clip capture, which relies on the resolve's own
@@ -79,14 +79,13 @@ are in `docs/OPS.md`.
   foreground weapon mask on at 1.5 world units (`FC3_TAA_WEAPON_MASK_TRIAL=0` or the HUD's
   **Protect weapon and arms** disables it); sky accumulation rejects older geometry
   by default (`FC3_TAA_SKYGEOM=0`). Value `1` bypasses that guard for diagnosis.
-- **HUD (F10)** exposes the resolve, jitter pattern, post-resolve sharpen (toggle + amount),
+- **HUD (Home)** exposes the resolve, jitter pattern, post-resolve sharpen (toggle + amount),
   history weight, depth threshold, depth-debug range, motion clarity, weapon mask,
   Gameplay DoF and the Post FX overrides.
   While TAA is Off the jitter and weapon-mask controls show DIM inactive notices (the
   weapon-mask release decision, 2026-12-25: keep the toggle, flag it inactive).
-  F10 needs a real keypress — `GetAsyncKeyState` ignores injected keys, so unattended runs
-  use `launch_game.ps1 -Hudtest 1` or the shared-section knobs.
-- **Post FX overrides** (F10 → Post FX) patch motion blur, gameplay DoF and cinematic DoF
+  Unattended runs can open it at launch with `launch_game.ps1 -Hudtest 1`.
+- **Post FX overrides** (Home → Post FX) patch motion blur, gameplay DoF and cinematic DoF
   live. Motion blur starts Off; **Game preset** restores the native render gate. The gates
   read `+0x37c` (motion blur) and `+0x370`/`+0x374` (DoF, selected by the cinematic flag);
   the proxy checks each original instruction sequence before changing the one-byte branch.
@@ -415,7 +414,7 @@ per-pixel phase-repeat colour check is bypassed so every pixel takes the four-ta
 (H1 discriminator). `motion_grid.rs` also logs `[mg] ring present=… static=… force_accept=…
 shots=…` once per second with each window shot's jitter phase (H2), gated by `B_RING_LOG`
 (bit 25, default on). Both are HUD-toggleable: "Force accept (bypass phase-repeat check)" in
-the Jitter and Motion Grid tab and "Ring phase logging ([mg] ring)" in the Logging tab. Run
+Advanced > Resolve tuning and "Ring phase logging ([mg] ring)" in Advanced > Logging. Run
 `burst_force_accept.py` to A/B bit16 off/on with the camera still.
 
 **Operator confirmation (2026-12-25, by eye + `[mg]` log):** with force-accept ON and the

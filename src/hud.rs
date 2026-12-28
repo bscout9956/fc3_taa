@@ -1,6 +1,6 @@
 //! Dear `ImGui` control HUD, rendered over the resolved back buffer inside `thunk_present`
 //! — the single proxy image owns Present and the TAA resolve, so that is the only place
-//! the HUD can draw and the F10 hotkey is polled.
+//! the HUD can draw and the Home hotkey is polled.
 //!
 //! Threading: everything Dear `ImGui` owns lives on the Present thread, in a
 //! `thread_local`. The game's window procedure is *not* known to run there, so the
@@ -19,8 +19,7 @@
 //! overlay stays up while *either* window is visible, both draw in the same
 //! frame, and teardown runs when the last one closes.
 //!
-//! Hidden is the common case and must stay free: `render_frame` returns before any COM
-//! call, so a closed HUD costs one atomic load per frame.
+//! A closed HUD records frame intervals and returns before any COM calls.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -28,12 +27,16 @@ use std::mem::ManuallyDrop;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use dear_imgui_rs::sys as sys;
 use dear_imgui_rs::sys::backend_shim::{dx11, win32};
 use dear_imgui_rs::internal::RawWrapper;
 use dear_imgui_rs::texture::get_format_bytes_per_pixel;
-use dear_imgui_rs::{BackendFlags, Condition, Context, StyleColor, TextureFormat, TextureId, Ui};
+use dear_imgui_rs::{
+    BackendFlags, ChildFlags, Condition, Context, FontSource, StyleColor, TextureFormat, TextureId, TreeNodeFlags,
+    Ui, WindowFlags,
+};
 use dear_imgui_rs::render::{
     SnapshotTextureId, SynchronousRendererConsumer, TextureFeedback, TextureOp, TextureRequest,
     TextureUploadIdentity, TextureUploadRect,
@@ -263,13 +266,10 @@ thread_local! {
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// F10 handler, called from the key thread: flips the flag and logs; the actual build
+/// Home handler, called from the key thread: flips the flag and logs; the actual build
 /// and teardown happen on the Present thread, the only thread that may touch `ImGui`
 /// or the window procedure.
-/// TEMPORARY verification hook — delete before shipping. F10 needs a real keypress
-/// (`GetAsyncKeyState` ignores injected keys), so the render path cannot be exercised
-/// from a script; `FC3_TAA_HUDTEST` opens the HUD at load, the only way to learn
-/// whether the ImGui/DX11 sequence survives the native chain.
+/// `FC3_TAA_HUDTEST` opens the HUD at load for unattended captures.
 pub fn test_force_open() {
     if crate::cfg::hudtest() {
         HUD_VISIBLE.store(true, Ordering::Relaxed);
@@ -329,6 +329,7 @@ pub unsafe fn note_hwnd(p_desc: *const c_void) {
 /// Called from `thunk_present` after the TAA resolve and before the original Present.
 /// The session lives while either the HUD or the console is visible.
 pub unsafe fn render_frame(swapchain: *mut c_void) {
+    FRAME_TIMES.with(|times| times.borrow_mut().record(swapchain, Instant::now()));
     if !HUD_VISIBLE.load(Ordering::Relaxed) && !console::console_visible() {
         if BACKENDS_ACTIVE.load(Ordering::Relaxed) || SUBCLASS_ACTIVE.load(Ordering::Relaxed) {
             // Session ending: drop the console's transient input so a half-typed
@@ -445,18 +446,6 @@ unsafe fn frame(hud: &mut Hud, swapchain: *mut c_void) {
     };
     hud.last_ms = now;
     hud.frames += 1;
-
-    // Frame-time sample for the graph: this frame's present-to-present period.
-    UI_STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.ft_ring.len() != FT_RING_LEN {
-            s.ft_ring = vec![0.0; FT_RING_LEN];
-            s.ft_idx = 0;
-        }
-        let idx = s.ft_idx;
-        s.ft_ring[idx] = dt * 1000.0;
-        s.ft_idx = (idx + 1) % FT_RING_LEN;
-    });
 
     {
         let io = hud.ctx.io_mut();
@@ -909,16 +898,46 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     // diagnostics HUD has no business leaving window-layout files beside the install.
     let _ = ctx.set_ini_filename(None::<&str>);
 
-    // One coherence pass over the chrome: soft corners on windows, frames, grabs
-    // and tabs, and a touch more vertical breathing room between rows.
+    ctx.font_atlas().add_font(&[FontSource::default_vector_with_size(15.0)]);
     {
         let st = ctx.style_mut();
-        st.set_window_rounding(6.0);
+        st.set_font_size_base(15.0);
+        st.set_window_padding([14.0, 12.0]);
+        st.set_window_rounding(9.0);
         st.set_window_border_size(1.0);
-        st.set_frame_rounding(4.0);
+        st.set_child_rounding(7.0);
+        st.set_frame_rounding(5.0);
+        st.set_frame_padding([8.0, 5.0]);
         st.set_grab_rounding(3.0);
-        st.set_tab_rounding(4.0);
-        st.set_item_spacing([8.0, 6.0]);
+        st.set_scrollbar_size(9.0);
+        st.set_item_spacing([10.0, 7.0]);
+        for (role, color) in [
+            (StyleColor::Text, TEXT),
+            (StyleColor::TextDisabled, DIM),
+            (StyleColor::WindowBg, [0.047, 0.062, 0.081, 0.98]),
+            (StyleColor::ChildBg, PANEL),
+            (StyleColor::PopupBg, [0.085, 0.111, 0.139, 1.0]),
+            (StyleColor::Border, [0.15, 0.19, 0.23, 1.0]),
+            (StyleColor::Separator, [0.15, 0.19, 0.23, 1.0]),
+            (StyleColor::FrameBg, [0.115, 0.148, 0.18, 1.0]),
+            (StyleColor::FrameBgHovered, [0.15, 0.22, 0.25, 1.0]),
+            (StyleColor::FrameBgActive, [0.15, 0.28, 0.29, 1.0]),
+            (StyleColor::TitleBg, [0.065, 0.083, 0.106, 1.0]),
+            (StyleColor::TitleBgActive, [0.079, 0.106, 0.129, 1.0]),
+            (StyleColor::CheckMark, ACCENT),
+            (StyleColor::SliderGrab, ACCENT),
+            (StyleColor::SliderGrabActive, OK),
+            (StyleColor::Button, [0.12, 0.17, 0.21, 1.0]),
+            (StyleColor::ButtonHovered, [0.15, 0.27, 0.28, 1.0]),
+            (StyleColor::ButtonActive, [0.18, 0.35, 0.34, 1.0]),
+            (StyleColor::Header, [0.12, 0.26, 0.26, 1.0]),
+            (StyleColor::HeaderHovered, [0.13, 0.21, 0.25, 1.0]),
+            (StyleColor::HeaderActive, [0.16, 0.33, 0.33, 1.0]),
+            (StyleColor::ResizeGrip, [0.14, 0.22, 0.26, 1.0]),
+            (StyleColor::ResizeGripHovered, ACCENT),
+        ] {
+            st.set_color(role, color);
+        }
     }
 
     // Managed-texture mode, in the order the vendored crate's mode tests use: the
@@ -1460,17 +1479,40 @@ struct UiState {
     log_budget: i32,
     posw: f32,
     cursor_scale: f32,
-    /// Frame-time ring (ms), one sample per HUD frame. `ft_idx` is the next write
-    /// slot, so the oldest sample sits at `ft_idx` — the plot's `values_offset`.
-    ft_ring: Vec<f32>,
-    ft_idx: usize,
     /// The separate frame-time window's open state (its close button writes it
     /// back; the Stats tab checkbox mirrors it).
     perf_win: bool,
+    page: HudPage,
 }
 
 /// Samples kept in the frame-time ring — ~4 s of history at 60 fps.
 const FT_RING_LEN: usize = 240;
+
+#[derive(Default)]
+struct FrameTimes {
+    swapchain: usize,
+    last: Option<Instant>,
+    samples: VecDeque<f32>,
+}
+
+impl FrameTimes {
+    fn record(&mut self, swapchain: *mut c_void, now: Instant) {
+        if self.swapchain != swapchain as usize {
+            self.swapchain = swapchain as usize;
+            self.samples.clear();
+            self.last = None;
+        }
+        let Some(previous) = self.last.replace(now) else { return; };
+        if self.samples.len() == FT_RING_LEN {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(now.duration_since(previous).as_secs_f32() * 1000.0);
+    }
+}
+
+thread_local! {
+    static FRAME_TIMES: RefCell<FrameTimes> = RefCell::new(FrameTimes::default());
+}
 
 thread_local! {
     // Written out rather than `UiState::default()`: a `const` block cannot call a
@@ -1482,9 +1524,8 @@ thread_local! {
             log_budget: 0,
             posw: 0.0,
             cursor_scale: 1.0,
-            ft_ring: Vec::new(),
-            ft_idx: 0,
             perf_win: true,
+            page: HudPage::AntiAliasing,
         })
     };
 }
@@ -1511,19 +1552,23 @@ fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
 // ---------------------------------------------------------------------------
 
 /// The control column starts here; labels live to its left.
-const LABEL_COL: f32 = 170.0;
+const LABEL_COL: f32 = 193.0;
 
 const OK: [f32; 4] = [0.35, 0.85, 0.5, 1.0];
 const WARN: [f32; 4] = [1.0, 0.75, 0.3, 1.0];
 const BAD: [f32; 4] = [1.0, 0.45, 0.4, 1.0];
-const DIM: [f32; 4] = [0.62, 0.62, 0.62, 1.0];
-const TEXT: [f32; 4] = [0.85, 0.85, 0.85, 1.0];
-const ACCENT: [f32; 4] = [0.45, 0.7, 1.0, 1.0];
+const DIM: [f32; 4] = [0.60, 0.67, 0.73, 1.0];
+const TEXT: [f32; 4] = [0.91, 0.94, 0.96, 1.0];
+const ACCENT: [f32; 4] = [0.46, 0.86, 0.78, 1.0];
+const PANEL: [f32; 4] = [0.068, 0.089, 0.111, 1.0];
+const CARD: [f32; 4] = [0.090, 0.117, 0.142, 1.0];
 
 /// Label in the left column, control in the right one.
 fn row<R>(ui: &Ui, label: &str, control: impl FnOnce() -> R) -> R {
+    ui.align_text_to_frame_padding();
     ui.text(label);
     ui.same_line_with_pos(LABEL_COL);
+    ui.set_next_item_width(-1.0);
     control()
 }
 
@@ -1536,6 +1581,7 @@ fn stat(ui: &Ui, key: &str, value: impl AsRef<str>, color: [f32; 4]) {
 
 /// Group header with the accent colour and a rule under it.
 fn section(ui: &Ui, title: &str) {
+    ui.spacing();
     ui.text_colored(ACCENT, title);
     ui.separator();
 }
@@ -1560,70 +1606,102 @@ fn grouped<T: std::fmt::Display>(n: T) -> String {
     out
 }
 
-/// The readouts that matter at a glance, visible on every tab.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum HudPage {
+    #[default]
+    AntiAliasing,
+    PostFx,
+    Diagnostics,
+    Performance,
+    Advanced,
+}
+
+impl HudPage {
+    const ALL: [Self; 5] = [Self::AntiAliasing, Self::PostFx, Self::Diagnostics, Self::Performance, Self::Advanced];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::AntiAliasing => "Anti-aliasing",
+            Self::PostFx => "Post FX",
+            Self::Diagnostics => "Diagnostics",
+            Self::Performance => "Performance",
+            Self::Advanced => "Advanced",
+        }
+    }
+}
+
+/// Compact render status that stays visible while navigating or scrolling.
 fn status_strip(ui: &Ui) {
     let (bw, bh) = taa::back_size();
-    let stale = taa::camera_stale();
-    ui.text_colored(DIM, "resolve");
-    ui.same_line_with_pos(52.0);
-    ui.text(format!("#{}", taa::resolve_count()));
-    ui.same_line_with_pos(110.0);
-    ui.text_colored(DIM, "depth");
-    ui.same_line_with_pos(150.0);
-    ui.text_colored(OK, taa::depth_mode_name());
-    ui.same_line_with_pos(210.0);
-    ui.text_colored(DIM, "back");
-    ui.same_line_with_pos(244.0);
-    ui.text(format!("{}x{}", bw, bh));
-    ui.same_line_with_pos(320.0);
-    ui.text_colored(
-        if stale { WARN } else { OK },
-        if stale { "camera stale" } else { "camera ok" },
-    );
-    ui.same_line_with_pos(384.0);
-    ui.text_colored(DIM, "jpat");
-    ui.same_line_with_pos(418.0);
-    ui.text(cfg::jitter_pattern_name());
+    let (resolve, color) = if !cfg::taa_enabled() {
+        ("Off", DIM)
+    } else if taa::runtime_paused() {
+        ("Paused", WARN)
+    } else if taa::history_valid() {
+        ("Active", OK)
+    } else {
+        ("Building history", WARN)
+    };
+    let depth_live = taa::depth_mode_name() == "published";
+    let width = (ui.content_region_avail_width() - 20.0) / 3.0;
+    let _card = ui.push_style_color(StyleColor::ChildBg, CARD);
+    for (index, (label, value, accent)) in [
+        ("TAA", resolve.to_owned(), color),
+        ("Render size", if bw == 0 || bh == 0 { "Waiting".into() } else { format!("{bw} x {bh}") }, TEXT),
+        ("Depth", if depth_live { "Published".into() } else { "Unavailable".into() },
+         if depth_live { TEXT } else { WARN }),
+    ].into_iter().enumerate() {
+        if index > 0 { ui.same_line(); }
+        ui.child_window(label).size([width, 66.0])
+            .child_flags(ChildFlags::ALWAYS_USE_WINDOW_PADDING)
+            .flags(WindowFlags::NO_SCROLLBAR)
+            .build(ui, || {
+                ui.with_font_and_size(None, 12.0, || ui.text_colored(DIM, label));
+                ui.text_colored(accent, value);
+            });
+    }
 }
 
 fn draw_panel(ui: &Ui) {
-    ui.window("FC3 TAA")
-        .size([470.0, 430.0], Condition::FirstUseEver)
+    let [width, height] = ui.io().display_size();
+    let max_width = (width - 42.0).max(490.0);
+    let max_height = (height - 42.0).max(370.0);
+    ui.window("Far Cry 3 TAA")
+        .size([660.0f32.min(max_width), 550.0f32.min(max_height)], Condition::FirstUseEver)
+        .position([22.0, 24.0], Condition::FirstUseEver)
+        .size_constraints([490.0, 370.0], [max_width, max_height])
+        .flags(WindowFlags::NO_SCROLLBAR)
         .build(|| {
             status_strip(ui);
+            let page_height = (ui.content_region_avail_height() - 34.0).max(130.0);
+            let mut page = with_ui(|state| state.page);
+            ui.child_window("navigation").size([138.0, page_height])
+                .child_flags(ChildFlags::ALWAYS_USE_WINDOW_PADDING)
+                .flags(WindowFlags::NO_SCROLLBAR)
+                .build(ui, || {
+                    for item in HudPage::ALL {
+                        let _accent = (item == page).then(|| ui.push_style_color(StyleColor::Text, ACCENT));
+                        if ui.selectable_config(item.name()).selected(item == page).size([0.0, 29.0]).build() {
+                            page = item;
+                        }
+                    }
+                });
+            with_ui(|state| state.page = page);
+            ui.same_line();
+            ui.child_window(page.name()).size([0.0, page_height])
+                .child_flags(ChildFlags::ALWAYS_USE_WINDOW_PADDING)
+                .build(ui, || {
+                    ui.with_font_and_size(None, 23.0, || ui.text(page.name()));
+                    match page {
+                        HudPage::AntiAliasing => taa_section(ui),
+                        HudPage::PostFx => post_fx_section(ui),
+                        HudPage::Diagnostics => diagnostics_section(ui),
+                        HudPage::Performance => stats_section(ui),
+                        HudPage::Advanced => advanced_section(ui),
+                    }
+                });
             ui.separator();
-            // A selected tab must read as selected at a glance: brighter fill than
-            // hover, which stays near the window background.
-            let _selected = ui.push_style_color(StyleColor::TabSelected, [0.16, 0.32, 0.55, 1.0]);
-            let _hovered = ui.push_style_color(StyleColor::TabHovered, [0.1, 0.12, 0.16, 1.0]);
-            // The tab tokens are RAII: Drop calls igEndTabItem / igEndTabBar, so each
-            // one must stay bound for the whole body of its tab.
-            if let Some(_bar) = ui.tab_bar("hud_tabs") {
-                if let Some(_tab) = ui.tab_item("TAA") {
-                    taa_section(ui);
-                }
-                if let Some(_tab) = ui.tab_item("Post FX") {
-                    post_fx_section(ui);
-                }
-                if let Some(_tab) = ui.tab_item("Stats") {
-                    stats_section(ui);
-                }
-                if let Some(_tab) = ui.tab_item("Output") {
-                    output_section(ui);
-                }
-                if let Some(_tab) = ui.tab_item("Logging") {
-                    logging_section(ui);
-                }
-                if let Some(_tab) = ui.tab_item("Startup") {
-                    startup_section(ui);
-                }
-            }
-            ui.separator();
-            ui.dummy([0.0, 4.0]);
-            ui.text_colored(
-                DIM,
-                "F10 closes | F9 pauses | input returns to the game.",
-            );
+            ui.text_colored(DIM, "Home  Close settings    /    F9  Pause TAA");
         });
 }
 
@@ -1635,51 +1713,53 @@ fn draw_perf_window(ui: &Ui) {
     if !open {
         return;
     }
-    let (ring, idx) = UI_STATE.with(|s| {
-        let s = s.borrow();
-        (s.ft_ring.clone(), s.ft_idx)
-    });
+    let samples: Vec<_> = FRAME_TIMES.with(|times| times.borrow().samples.iter().copied().collect());
     ui.window("Frame time")
         .opened(&mut open)
-        .size([430.0, 150.0], Condition::FirstUseEver)
-        .position([1440.0, 30.0], Condition::FirstUseEver)
+        .size([465.0, 204.0], Condition::FirstUseEver)
+        .position([(ui.io().display_size()[0] - 489.0).max(12.0), 24.0], Condition::FirstUseEver)
         .build(|| {
-            if ring.is_empty() {
-                ui.text("waiting for frames...");
+            let Some(&last) = samples.last() else {
+                ui.text("Waiting for presents");
                 return;
+            };
+            const BUDGET: f32 = 1000.0 / 60.0;
+            let mut sorted = samples.clone();
+            sorted.sort_unstable_by(f32::total_cmp);
+            let p95 = sorted[(sorted.len() * 95).div_ceil(100) - 1];
+            let peak = sorted[sorted.len() - 1];
+            let avg = samples.iter().sum::<f32>() / samples.len() as f32;
+            ui.text_colored(if last > BUDGET { WARN } else { OK }, format!("{last:.2} ms now"));
+            ui.same_line();
+            ui.text_colored(TEXT, format!("{:.0} fps avg", 1000.0 / avg.max(0.001)));
+
+            let [x, y] = ui.cursor_screen_pos();
+            let width = ui.content_region_avail_width().max(80.0);
+            let height = 91.0;
+            let left = x + 65.0;
+            let right = x + width - 4.0;
+            let ceiling = ((p95 / BUDGET).ceil() + 1.0).clamp(2.0, 8.0) * BUDGET;
+            let graph_y = |ms: f32| y + height - ms.min(ceiling) / ceiling * height;
+            let graph_x = |i: usize| right - (samples.len() - i - 1) as f32
+                * (right - left) / (FT_RING_LEN - 1) as f32;
+            let draw = ui.get_window_draw_list();
+            draw.add_rect([x, y], [x + width, y + height], [0.07, 0.08, 0.10, 1.0]).filled(true).build();
+            draw.add_text([x + 4.0, y + 2.0], DIM, format!("{ceiling:.0} ms"));
+            draw.add_line([left, graph_y(BUDGET)], [right, graph_y(BUDGET)], WARN).build();
+            draw.add_text([x + 4.0, graph_y(BUDGET) - 5.0], WARN, "16.67 ms");
+            for (i, pair) in samples.windows(2).enumerate() {
+                let color = if pair[1] > BUDGET { WARN } else { OK };
+                draw.add_line([graph_x(i), graph_y(pair[0])], [graph_x(i + 1), graph_y(pair[1])], color).build();
             }
-            // Oldest sample first: `ft_idx` is the next write slot.
-            let last = ring[(idx + ring.len() - 1) % ring.len()];
-            // A fixed 0..40 ms window keeps the trace's height comparable frame to
-            // frame; an auto-scaled axis makes every change look dramatic.
-            ui.plot_lines_config("frame ms", &ring)
-                .values_offset(idx)
-                .scale_min(0.0)
-                .scale_max(40.0)
-                .graph_size([398.0, 70.0])
-                .overlay_text(format!("{last:.2} ms"))
-                .build();
-            // Unwritten ring slots are 0.0 (samples are >= 1 ms), so they are
-            // excluded from the average/max rather than dragging them down.
-            let (mut sum, mut max, mut n) = (0.0f32, 0.0f32, 0usize);
-            for &v in &ring {
-                if v > 0.0 {
-                    sum += v;
-                    max = max.max(v);
-                    n += 1;
-                }
+            drop(draw);
+            ui.dummy([width, height]);
+            let mouse = ui.mouse_pos();
+            if ui.is_item_hovered() && mouse[0] >= graph_x(0) {
+                let fraction = (mouse[0] - graph_x(0)) / (right - graph_x(0)).max(1.0);
+                let index = (fraction.clamp(0.0, 1.0) * (samples.len() - 1) as f32).round() as usize;
+                ui.tooltip_text(format!("{:.2} ms | {} frames ago", samples[index], samples.len() - index - 1));
             }
-            if n > 0 {
-                let avg = sum / n as f32;
-                ui.text_colored(
-                    TEXT,
-                    // "~" not "≈": the default font has no U+2248 and renders a '?'.
-                    format!("avg {avg:.2} ms   max {max:.2} ms   ~ {:.1} fps", 1000.0 / avg),
-                );
-                if avg > 16.7 {
-                    ui.text_colored(WARN, "above the 60 fps budget (16.67 ms)");
-                }
-            }
+            ui.text_colored(DIM, format!("Avg {avg:.2}   P95 {p95:.2}   Peak {peak:.2} ms   |   {} frames", samples.len()));
         });
     with_ui(|s| s.perf_win = open);
 }
@@ -1693,7 +1773,16 @@ fn stats_section(ui: &Ui) {
     let stale = taa::camera_stale();
     let valid = taa::history_valid();
 
-    section(ui, "Resolve");
+    let mut perf_win = with_ui(|s| s.perf_win);
+    if ui.checkbox("Show frame-time graph", &mut perf_win) {
+        with_ui(|s| s.perf_win = perf_win);
+    }
+    section(ui, "Frame stages");
+    stat(ui, "TAA", format!("{} us", thunks::stage_taa_us()), TEXT);
+    stat(ui, "Settings overlay", format!("{} us", thunks::stage_hud_us()), TEXT);
+    stat(ui, "Present", format!("{} us", thunks::stage_present_us()), TEXT);
+
+    section(ui, "Resolve counters");
     stat(ui, "Resolve count", format!("#{}", taa::resolve_count()), TEXT);
     stat(ui, "Depth source", taa::depth_mode_name(), OK);
     stat(ui, "Back buffer", format!("{}x{}", bw, bh), TEXT);
@@ -1734,57 +1823,44 @@ fn stats_section(ui: &Ui) {
         );
     }
 
-    ui.text_colored(
-        DIM,
-        format!(
-            "stage us: taa={} hud={} present={}",
-            thunks::stage_taa_us(),
-            thunks::stage_hud_us(),
-            thunks::stage_present_us()
-        ),
-    );
-    ui.separator();
-    let mut perf_win = with_ui(|s| s.perf_win);
-    if ui.checkbox("Frame-time window", &mut perf_win) {
-        with_ui(|s| s.perf_win = perf_win);
-    }
-    ui.text_colored(
-        DIM,
-        "Movable and resizable; the X closes it, this checkbox reopens.",
-    );
 }
 
 // ---------------------------------------------------------------------------
 // TAA
 // ---------------------------------------------------------------------------
 
-const JPAT_MODES: [&str; 2] = ["rook 2x2 (+-0.25 px)", "halton (2,3)"];
+const JPAT_MODES: [&str; 2] = ["Rook 2 x 2", "Halton (2,3)"];
 
 fn post_fx_section(ui: &Ui) {
-    const EFFECTS: [&str; 4] = ["Motion blur", "Gameplay depth of field", "Cinematic depth of field", "FXAA"];
+    const EFFECTS: [(&str, &str); 4] = [
+        ("Motion blur", "The game's own motion blur effect."),
+        ("Gameplay DoF", "Depth of field during gameplay."),
+        ("Cinematic DoF", "Depth of field during cutscenes."),
+        ("FXAA", "The game's built-in post-process anti-aliasing."),
+    ];
     const CHOICES: [&str; 3] = ["Game preset", "Off", "On"];
-    ui.text_wrapped("Live overrides for this session.");
-    for (i, label) in EFFECTS.into_iter().enumerate() {
-        ui.text(label);
-        ui.same_line_with_pos(200.0);
+    section(ui, "Game effects");
+    for (i, (label, help)) in EFFECTS.into_iter().enumerate() {
         let mode = if i == 3 { Some(crate::game::gamepatch::fxaa_mode()) } else { crate::game::gamepatch::post_fx_mode(i) };
-        let Some(mut selected) = mode else {
-            ui.text_colored(WARN, "Unsupported game build");
-            continue;
-        };
-        ui.set_next_item_width(ui.content_region_avail_width());
-        if ui.combo_simple_string(format!("##{label}"), &mut selected, &CHOICES) {
-            if i == 3 {
-                crate::game::gamepatch::set_fxaa_mode(selected);
-            } else {
-                unsafe { crate::game::gamepatch::set_post_fx_mode(i, selected) };
+        row(ui, label, || {
+            let Some(mut selected) = mode else {
+                ui.text_colored(WARN, "Unavailable");
+                return;
+            };
+            if ui.combo_simple_string(format!("##{label}"), &mut selected, &CHOICES) {
+                if i == 3 {
+                    crate::game::gamepatch::set_fxaa_mode(selected);
+                } else {
+                    unsafe { crate::game::gamepatch::set_post_fx_mode(i, selected) };
+                }
             }
-        }
+        });
+        tip(ui, help);
     }
 }
 
 fn taa_section(ui: &Ui) {
-    section(ui, "Resolve");
+    section(ui, "Resolve preset");
     if crate::resolve::motion_grid::requested() {
         const MODES: [(&str, &str); 3] = [
             ("Adaptive", "Smooth settled edges and adapt history during motion."),
@@ -1798,7 +1874,9 @@ fn taa_section(ui: &Ui) {
         } else {
             Some(usize::from(cfg::motion_clarity()))
         };
+        let inline_presets = ui.content_region_avail_width() >= 416.0;
         for (index, (label, description)) in MODES.into_iter().enumerate() {
+            if index > 0 && inline_presets { ui.same_line(); }
             if ui.radio_button(label, current == Some(index)) && current != Some(index) {
                 if index != 2 {
                     if cfg::cyclic() {
@@ -1814,7 +1892,8 @@ fn taa_section(ui: &Ui) {
         if current.is_none() {
             ui.text_colored(WARN, "Cyclic raw-frame override is active.");
         } else if cfg::taa_enabled() && (!cfg::jitter() || cfg::jitter_pattern() != cfg::JPAT_ROOK) {
-            ui.text_colored(WARN, "Motion Grid requires Rook jitter. Using the fallback resolve.");
+            let _color = ui.push_style_color(StyleColor::Text, WARN);
+            ui.text_wrapped("Using the standard resolve. Motion Grid requires Rook jitter.");
         }
     } else {
         let mut enabled = cfg::taa_enabled();
@@ -1828,29 +1907,12 @@ fn taa_section(ui: &Ui) {
     // Read from the resolve, not from cfg: the pause is runtime state the F9 poll also
     // writes, and the checkbox has to show whatever it is now.
     let mut paused = taa::runtime_paused();
-    if ui.checkbox("Paused (also F9)", &mut paused) {
+    if ui.checkbox("Pause TAA", &mut paused) {
         let _ = taa::toggle_runtime();
     }
-    tip(ui, "Freeze the resolve. The last resolved frame stays on screen.");
+    tip(ui, "F9 also pauses or resumes the resolve.");
 
-    section(ui, "Legacy resolve and fallback");
-    let mut hw = cfg::history_weight();
-    row(ui, "History weight", || {
-        if ui.slider_f32("##history_weight", &mut hw, 0.0, 1.0) {
-            cfg::set_history_weight(hw);
-        }
-    });
-    tip(ui, "Blend of the previous resolved frame in the legacy resolve and fallback. Motion Grid and Cyclic Raw use a fixed frame ring.");
-
-    let mut dt = cfg::depth_threshold();
-    row(ui, "Depth-reject threshold", || {
-        if ui.slider_f32("##depth_threshold", &mut dt, 0.0, 1.0) {
-            cfg::set_depth_threshold(dt);
-        }
-    });
-    tip(ui, "Legacy depth rejection. Motion Grid uses its own per-sample depth check.");
-
-    section(ui, "Jitter and Motion Grid");
+    section(ui, "Sampling");
     if cfg::taa_enabled() {
         let mut jitter = cfg::jitter();
         if ui.checkbox("Jitter", &mut jitter) {
@@ -1883,32 +1945,20 @@ fn taa_section(ui: &Ui) {
     });
     tip(ui, "Sub-pixel sample pattern: the rook 2x2 grid, or a Halton(2,3) sequence spanning one pixel. Switching mid-run costs one frame of offset mismatch while the patcher and the resolve catch up.");
 
-    section(ui, "Post-resolve sharpen");
+    section(ui, "Image detail");
     let mut sharpen = cfg::sharpen();
-    if ui.checkbox("Sharpen (unsharp after resolve)", &mut sharpen) {
+    if ui.checkbox("Sharpen resolved image", &mut sharpen) {
         cfg::set_sharpen(sharpen);
     }
-    tip(ui, "3x3 unsharp pass on the resolved frame; the ping-pong history stays raw. Off by default until the M1 A/B verdict.");
-
-    let mut sharp_amt = cfg::sharpen_amount();
-    row(ui, "Sharpen amount", || {
-        if ui.slider_f32("##sharpen_amount", &mut sharp_amt, 0.0, 1.0) {
-            cfg::set_sharpen_amount(sharp_amt);
-        }
-    });
-    tip(ui, "Unsharp strength: 0 = no lift, 1 = full. 0.25 is the light default; higher values re-expose TAA noise, which is the point of the pass.");
-
-    let mut cyclic = cfg::cyclic();
-    if ui.checkbox("Cyclic raw-frame ring", &mut cyclic) {
-        cfg::set_cyclic(cyclic);
+    if sharpen {
+        let mut amount = cfg::sharpen_amount();
+        row(ui, "Sharpen amount", || {
+            if ui.slider_f32("##sharpen_amount", &mut amount, 0.0, 1.0) {
+                cfg::set_sharpen_amount(amount);
+            }
+        });
+        tip(ui, "Higher values can make temporal noise more visible.");
     }
-    tip(ui, "Keep a ring of raw frames for the cyclic capture tool. The box average covers one 4-frame rook cycle; with the halton pattern it averages a partial cycle.");
-
-    let mut fa = cfg::force_accept();
-    if ui.checkbox("Force accept (bypass phase-repeat check)", &mut fa) {
-        cfg::set_force_accept(fa);
-    }
-    tip(ui, "§14 diagnostic: with the static path armed, every pixel takes the four-tap average even if the per-pixel phase-repeat colour check fails. Use to test edge tap rejection.");
 
     if crate::vectors::foliage_vectors::available() {
         section(ui, "Foliage wind vectors");
@@ -1924,14 +1974,57 @@ fn taa_section(ui: &Ui) {
         }
     }
 
-    section(ui, "FXAA override");
-    let mut fxaa_off = cfg::fxaa_off();
-    if ui.checkbox("FXAA off (force engine's AA-disabled state)", &mut fxaa_off) {
-        crate::game::gamepatch::set_fxaa_mode(usize::from(fxaa_off));
-    }
-    tip(ui, "On (default): the game's FXAA pass runs disabled, whatever the PostFX preset says — it would compete with the TAA resolve. Off: FXAA follows the game's own PostFX setting.");
+}
 
-    section(ui, "Camera decode");
+fn advanced_section(ui: &Ui) {
+    let flags = TreeNodeFlags::empty();
+    if ui.collapsing_header("Resolve tuning", TreeNodeFlags::DEFAULT_OPEN) {
+        resolve_tuning(ui);
+    }
+    if ui.collapsing_header("Camera decode", flags) {
+        camera_controls(ui);
+    }
+    if ui.collapsing_header("Cursor", flags) {
+        cursor_controls(ui);
+    }
+    if ui.collapsing_header("Logging", flags) {
+        logging_section(ui);
+    }
+    if ui.collapsing_header("Startup options", flags) {
+        startup_section(ui);
+    }
+}
+
+fn resolve_tuning(ui: &Ui) {
+    let mut hw = cfg::history_weight();
+    row(ui, "History weight", || {
+        if ui.slider_f32("##history_weight", &mut hw, 0.0, 1.0) {
+            cfg::set_history_weight(hw);
+        }
+    });
+    tip(ui, "Previous-frame blend in the standard resolve. Motion Grid and Cyclic Raw use a frame ring.");
+
+    let mut dt = cfg::depth_threshold();
+    row(ui, "Depth-reject threshold", || {
+        if ui.slider_f32("##depth_threshold", &mut dt, 0.0, 1.0) {
+            cfg::set_depth_threshold(dt);
+        }
+    });
+    tip(ui, "Applies to the standard resolve. Motion Grid checks each history sample separately.");
+
+    let mut cyclic = cfg::cyclic();
+    if ui.checkbox("Cyclic raw-frame ring", &mut cyclic) {
+        cfg::set_cyclic(cyclic);
+    }
+    tip(ui, "Average a ring of raw frames for comparison.");
+    let mut force = cfg::force_accept();
+    if ui.checkbox("Force accept phase history", &mut force) {
+        cfg::set_force_accept(force);
+    }
+    tip(ui, "Bypass the phase-repeat history check when Motion Grid's static path is active.");
+}
+
+fn camera_controls(ui: &Ui) {
     let mut cam = cfg::cam_watch();
     if ui.checkbox("Decode camera uploads", &mut cam) {
         cfg::set_cam_watch(cam);
@@ -1949,21 +2042,15 @@ fn taa_section(ui: &Ui) {
 }
 
 // ---------------------------------------------------------------------------
-// Output: cursor and the depth-debug views
+// Display diagnostics and cursor settings.
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::cast_precision_loss)]  // showdepth is a small bounded config float
-fn output_section(ui: &Ui) {
-    section(ui, "Cursor");
+fn cursor_controls(ui: &Ui) {
     let mut soft = SOFT_CURSOR.load(Ordering::Relaxed);
     if ui.checkbox("Software cursor", &mut soft) {
         SOFT_CURSOR.store(soft, Ordering::Relaxed);
     }
     tip(ui, "Draw ImGui's own cursor instead of letting the game hide it.");
-    ui.text_colored(
-        DIM,
-        "The game hides the OS cursor; this draws ImGui's own."
-    );
     if soft {
         // ImGui multiplies this by the viewport DPI scale, so the right number depends
         // on the desktop's scaling and on the resolution — dial it rather than fix it.
@@ -1975,6 +2062,10 @@ fn output_section(ui: &Ui) {
         });
     }
 
+}
+
+#[allow(clippy::cast_precision_loss)]  // showdepth is a small bounded config float
+fn diagnostics_section(ui: &Ui) {
     section(ui, "Motion vectors");
     let mut motion = cfg::motion_debug() as usize;
     row(ui, "Motion debug view", || {
@@ -1993,9 +2084,9 @@ fn output_section(ui: &Ui) {
         _ => {}
     }
 
-    section(ui, "Depth debug");
+    section(ui, "Depth and rejection");
     let mut sd = with_ui(|s| s.showdepth);
-    row(ui, "SHOWDEPTH", || {
+    row(ui, "Depth view", || {
         if ui.combo_simple_string("##showdepth", &mut sd, &SHOWDEPTH_MODES) {
             cfg::set_showdepth(sd as f32);
             if sd != 0 { cfg::set_motion_debug(0); }
@@ -2108,12 +2199,12 @@ fn startup_section(ui: &Ui) {
 }
 
 // ---------------------------------------------------------------------------
-// The key-poll thread: F10 toggles the HUD, F9 pauses the resolve. Both are
+// The key-poll thread: Home toggles the HUD, F9 pauses the resolve. Both are
 // edge-triggered off `GetAsyncKeyState` — the same raw-input path the game uses, so
 // an injected keypress registers here too.
 // ---------------------------------------------------------------------------
 
-const HUD_VK: i32 = 0x79; // VK_F10 — the HUD toggle, and nothing else
+const HUD_VK: i32 = 0x24; // VK_HOME
 const TOGGLE_VK: i32 = 0x78; // VK_F9
 const CONSOLE_VK: i32 = 0xC0; // VK_OEM_3 — backtick: FC3's own console key, inert in retail (docs/FCXCONSOLE.md)
 
@@ -2125,7 +2216,6 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn GetAsyncKeyState(vk: i32) -> i16;
-    fn MessageBeep(u_type: u32);
     fn GetForegroundWindow() -> *mut c_void;
 }
 
@@ -2147,15 +2237,11 @@ pub fn spawn_key_thread() {
         let mut was_toggled = false;
         let mut was_console = false;
         loop {
-            // F10 opens and closes the HUD. The single proxy image owns Present,
+            // Home opens and closes the HUD. The single proxy image owns Present,
             // and therefore the HUD, so one poller is enough.
             let pressed = (unsafe { GetAsyncKeyState(HUD_VK) } as u16 & 0x8000) != 0;
-            if pressed && !was_down {
+            if pressed && !was_down && game_foreground() {
                 toggle();
-                // Audible confirmation (MB_OK = 0): the operator cannot read the log,
-                // so the beep is what tells them the poll thread is alive and the press
-                // registered.
-                unsafe { MessageBeep(0) };
             }
             was_down = pressed;
 
@@ -2169,16 +2255,14 @@ pub fn spawn_key_thread() {
             // open/close the console, and the console is absent unless enabled.
             if con && !was_console && game_foreground() && cfg::console_enabled() {
                 console::toggle();
-                unsafe { MessageBeep(0) };
             }
             was_console = con;
 
-            // F9 toggles the resolve at runtime. Same polling as F10. The pause is
+            // F9 toggles the resolve at runtime. Same polling as Home. The pause is
             // shared, so a press has to be counted once.
             let tog = (unsafe { GetAsyncKeyState(TOGGLE_VK) } as u16 & 0x8000) != 0;
             if tog && !was_toggled {
-                let paused = taa::toggle_runtime();
-                unsafe { MessageBeep(if paused { 0x1001 } else { 0x1000 }) };
+                taa::toggle_runtime();
             }
             was_toggled = tog;
 

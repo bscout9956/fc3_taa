@@ -1,6 +1,6 @@
 # Launch FC3 (DX11 exe) through the TAA proxy.
 #
-# All diagnostics are HUD controls now: open the HUD in game with F10 and every
+# All diagnostics are HUD controls now: open the HUD in game with Home and every
 # one is a live widget written to the shared settings section both proxy images
 # read. Only what genuinely cannot be changed at runtime stays here:
 #
@@ -71,14 +71,11 @@ param(
     # naming Map must not also skip Unmap).
     [string]$SkipHooks = '',
     # Decode-measurement mode: arm the camera decode probe (plus resolve/jitter) via
-    # env so an unattended, scripted run captures the reject/decode log. The F10 HUD
-    # ignores injected keypresses, so env is the only reproducible path for a
-    # harness-driven run.
+    # env so an unattended, scripted run captures the reject/decode log.
     [string]$Measure = '0',
     # Show-depth mode for the run (writes FC3_TAA_SHOWDEPTH and enables resolve).
     [string]$Showdepth = '0',
-    # Force the diagnostics HUD open at load (FC3_TAA_HUDTEST): the F10 poll needs a
-    # real keypress, so an unattended verification run has to open it via env.
+    # Force the diagnostics HUD open at load (FC3_TAA_HUDTEST).
     [string]$Hudtest = '0',
     # Proxy console (FC3_TAA_CONSOLE=1): arms the backtick-toggled ImGui console.
     # Off by default; the clean-slate below would otherwise wipe a shell-set value.
@@ -301,7 +298,7 @@ if ($Validate -ne '0') { Write-Host "launch: VALIDATE=$Validate -> stage-6 async
 if ($Measure -ne '0') { Write-Host "launch: MEASURE=1 -> resolve+cam-decode+jitter armed via env" }
 if ($Dump -eq '1') { Write-Host "launch: DUMP=1 -> first-chance full dump armed via env" }
 if ($Console) { Write-Host "launch: CONSOLE=1 -> proxy console armed (toggle with backtick)" }
-Write-Host "launch: all other diagnostics are HUD controls -- press F10 in game."
+Write-Host "launch: all other diagnostics are HUD controls -- press Home in game."
 Write-Host "launch: the log records the startup defaults and every later HUD change."
 
 if ($GameArgs -ne '') {

@@ -741,9 +741,7 @@ pub fn skip_hooks_list() -> String {
     startup().skip_hooks.join(",")
 }
 
-/// `FC3_TAA_HUDTEST`: open the HUD at load. F10 needs a real keypress
-/// (`GetAsyncKeyState` ignores injected keys), so this is the only scripted way
-/// to exercise the HUD.
+/// `FC3_TAA_HUDTEST`: open the HUD at load for unattended captures.
 #[must_use]
 pub fn hudtest() -> bool {
     startup().hudtest
