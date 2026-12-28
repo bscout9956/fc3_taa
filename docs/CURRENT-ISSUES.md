@@ -562,11 +562,26 @@ Each cost real effort and returned a negative.
   instrument for those questions.
 - **Low-level input hooks for the HUD.** `WH_MOUSE_LL` suppression cannot both freeze the
   hardware pointer and feed ImGui a moving cursor; the first in-game run locked the desktop.
-  Removed outright. The shipped mechanism is a code patch in `gamepatch.rs`: the keyboard
-  reader (`FUN_1160e140`, file RVA `0x160e140`) and the mouse reader's buffered
-  `GetDeviceData` call (`FUN_116094c0`, driver vtable at RVA `0x1f60c18`) are each replaced
-  with `ret 4` while the HUD is open and restored on teardown. In-game look is **polled**, not
-  message-driven — swallowing every `WM_MOUSEMOVE` left the camera turning.
+  Removed outright. In `gamepatch.rs`, the mouse reader (`FUN_116094c0`) still uses
+  `ret 4` while the overlay is open. The keyboard reader (`FUN_1160e140`, file RVA
+  `0x160e140`) instead uses a guarded vtable hook (slot RVA `0x1f60b74`) as of 2026-12-28.
+  In-game look is **polled**, not message-driven — swallowing every `WM_MOUSEMOVE`
+  left the camera turning.
+- **Console keystrokes replayed after close (2026-12-28).** Static diagnosis: the old
+  `ret 4` keyboard patch prevented FC3 from consuming buffered DirectInput events,
+  so restoring the reader could replay typed commands as gameplay presses. The new
+  hook drains the device queue on FC3's input thread while either overlay window is
+  open and discards one final poll after closing, then forwards normally. The console
+  also swallows keyboard-family window messages regardless of ImGui focus. Slot RVA
+  and original target checked against the installed DX11 PE. **Runtime-verified
+  (2026-12-28):** clean build md5 `C31A0F3BF1D49858E8482891A20ED82D` (differs from the
+  prior `57E9B5ED…`); launched with `-Console -FoliageVectors`, entered the world, and
+  typed two `c`-bearing console commands (`foliagevec 0`, `foliagevec 1`, plus arbitrary
+  `wasd cxz`). The `proxy.log` camera pose stayed rock-static at `(1461.7,1301.8,136.2)`
+  throughout (no crouch, no move = no leaked presses), while the console input box took
+  every keystroke (toggles logged `cfg: foliagevec = true/false`; arbitrary text reached
+  the field as `unknown command`). Evidence: `evidence/fc3_console_fix/`. Mouse capture
+  behavior is unchanged.
 - **The missing HUD cursor.** FC3 hides the hardware cursor and draws its own; an overlay
   cannot un-hide it. Fixed by drawing the pointer (`io.MouseDrawCursor`, scale 1.5).
 - **`mode=off` in the `taa: resolve` line does not mean TAA is disabled** — it is

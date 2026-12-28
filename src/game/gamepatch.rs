@@ -8,18 +8,17 @@
 //! `GetCursorPos` or swallowing `WM_MOUSEMOVE` froze the menu pointer but not the
 //! camera — the in-game look is polled, not messaged.
 //!
-//! Both readers are `__thiscall` with one stack argument, a single `ret 4`, and
-//! the same three-byte prologue `55 8B EC`, so each patch is `C2 04 00` (`ret 4`)
-//! over three bytes; a bare `ret` would leak four bytes per call and crash the
-//! game minutes later. Reversible by construction: originals are saved before the
-//! write and restored on teardown.
+//! The keyboard reader is intercepted through its vtable: while captured, drain
+//! its DirectInput queue without dispatching gameplay actions. A final drain on
+//! the first poll after close prevents the console's last keystrokes leaking.
+//! The mouse reader retains its three-byte `ret 4` patch (one stack argument).
 //!
-//! Known risk: the write is not atomic with respect to the game thread (window is
-//! microseconds). Stubbing the mouse update also skips its first-call action-name
-//! registration, the same trade the keyboard patch makes.
+//! Known risk: the mouse code write is not atomic with respect to the game thread (window is
+//! microseconds). Suppressing the readers also skips their first-call action-name
+//! registration.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------
@@ -42,13 +41,21 @@ extern "system" {
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 const PAGE_READWRITE: u32 = 0x04;
 
-/// `ret 4` — matches both readers' own single return.
+/// `ret 4` — matches the mouse reader's own return.
 const RET4: [u8; 3] = [0xC2, 0x04, 0x00];
 
 /// File RVAs. Ghidra addresses carry the 0x10000000 image base, so the file RVA
 /// is the Ghidra address minus that base; using the Ghidra address directly
 /// would fault on the first write.
 const KB_FUNC_RVA: usize = 0x0160_e140;
+// Keyboard vtable slot +7, read from the DX11 PE: 0x11F60B74 -> 0x1160E140.
+const KB_SLOT_RVA: usize = 0x01F6_0B74;
+// FUN_1160e140 reads IDirectInputDevice8* at this+0x2e28, GetDeviceData at vtable+0x28.
+const KB_DEVICE_OFFSET: usize = 0x2e28;
+const GET_DEVICE_DATA_SLOT: usize = 10;
+const KB_IDLE: u8 = 0;
+const KB_CAPTURE: u8 = 1;
+const KB_FINAL_DRAIN: u8 = 2;
 const MOUSE_FUNC_RVA: usize = 0x0160_94c0;
 const PATCH_LEN: usize = RET4.len();
 
@@ -64,8 +71,8 @@ const AA_CONDITION_OFFSET: usize = 8;
 const AA_FORCE_OFF: u8 = 0x92;
 const AA_FORCE_ON: u8 = 0x93; // setae after an unsigned comparison against zero
 
-static KB_PATCHED: AtomicBool = AtomicBool::new(false);
-static KB_SAVED: AtomicU32 = AtomicU32::new(0);
+static KB_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static KB_MODE: AtomicU8 = AtomicU8::new(KB_IDLE);
 static MOUSE_PATCHED: AtomicBool = AtomicBool::new(false);
 static MOUSE_SAVED: AtomicU32 = AtomicU32::new(0);
 static AA_PATCHED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0x97);
@@ -147,46 +154,81 @@ fn log_once(msg: impl AsRef<str>) {
     }
 }
 
-/// Neutralise the keyboard reader. Called when the HUD opens; safe to call repeatedly.
+type KeyboardReader = unsafe extern "thiscall" fn(*mut c_void, u32);
+type GetDeviceData = unsafe extern "system" fn(*mut c_void, u32, *mut c_void, *mut u32, u32) -> i32;
+
+/// Discard buffered keyboard events, rather than leaving them queued for the
+/// original reader to dispatch. NULL data + INFINITE count + flags=0 consumes
+/// the entire DirectInput buffer (unlike DIGDD_PEEK).
+unsafe fn drain_keyboard(this: *mut c_void) {
+    let device = unsafe { *this.cast::<u8>().add(KB_DEVICE_OFFSET).cast::<*mut c_void>() };
+    if device.is_null() {
+        return;
+    }
+    let vtable = unsafe { *device.cast::<*const usize>() };
+    let get_data: GetDeviceData = unsafe { std::mem::transmute(*vtable.add(GET_DEVICE_DATA_SLOT)) };
+    let mut count = u32::MAX;
+    // If the device is lost/unacquired, leave reacquisition to the original
+    // reader when normal input resumes.
+    unsafe { get_data(device, 20, std::ptr::null_mut(), &raw mut count, 0) };
+}
+
+/// Runs on FC3's own input-poll thread, so the queue is never flushed from the
+/// Present thread concurrently with the engine's original reader.
+unsafe extern "thiscall" fn keyboard_reader(this: *mut c_void, arg: u32) {
+    match KB_MODE.load(Ordering::Acquire) {
+        KB_IDLE => {
+            let original: KeyboardReader = unsafe { std::mem::transmute(KB_ORIGINAL.load(Ordering::Acquire)) };
+            unsafe { original(this, arg) };
+        }
+        mode => {
+            // Do not overwrite a newly opened overlay's capture state.
+            unsafe { drain_keyboard(this) };
+            if mode == KB_FINAL_DRAIN {
+                let _ = KB_MODE.compare_exchange(KB_FINAL_DRAIN, KB_IDLE, Ordering::AcqRel, Ordering::Acquire);
+            }
+        }
+    }
+}
+
+/// Capture the keyboard on overlay open. Install the guarded vtable hook once;
+/// keeping it installed avoids a race restoring the slot before the final drain.
 pub unsafe fn apply() -> bool {
-    if KB_PATCHED.load(Ordering::Relaxed) {
+    if KB_ORIGINAL.load(Ordering::Acquire) != 0 {
+        KB_MODE.store(KB_CAPTURE, Ordering::Release);
         return true;
     }
     let Some(base) = module_base() else {
         log_once("FC3_d3d11.dll not found; keyboard patch not applied");
         return false;
     };
-    if let Some(saved) = unsafe { write_code(base, KB_FUNC_RVA, &RET4) } {
-        KB_SAVED.store(pack(saved), Ordering::Relaxed);
-        KB_PATCHED.store(true, Ordering::Relaxed);
-        log::info!(
-            "taa: [patch] keyboard reader neutralised at {:p} (was {:02X} {:02X} {:02X}, now ret 4)",
-            (base + KB_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-        );
-        true
-    } else {
-        log_once("VirtualProtect failed on keyboard reader");
-        false
+    let slot = (base + KB_SLOT_RVA) as *mut usize;
+    let expected = base + KB_FUNC_RVA;
+    if unsafe { *slot } != expected {
+        log_once("keyboard reader vtable slot mismatch; keyboard hook not installed");
+        return false;
     }
+    let mut old = 0u32;
+    if unsafe { VirtualProtect(slot.cast(), std::mem::size_of::<usize>(), PAGE_READWRITE, &raw mut old) } == 0 {
+        log_once("VirtualProtect failed on keyboard reader vtable slot");
+        return false;
+    }
+    KB_ORIGINAL.store(expected, Ordering::Release);
+    KB_MODE.store(KB_CAPTURE, Ordering::Release);
+    // The slot is pointer-aligned. Publish the hook only after its original
+    // target and capture state are ready for the input thread.
+    unsafe {
+        AtomicUsize::from_ptr(slot).store(keyboard_reader as *const c_void as usize, Ordering::Release);
+        VirtualProtect(slot.cast(), std::mem::size_of::<usize>(), old, &raw mut old);
+    }
+    log::info!("taa: [patch] keyboard reader capture hook installed at {slot:p}");
+    true
 }
 
-/// Put the keyboard reader's original bytes back. Called when the HUD closes.
+/// End capture on overlay close, but discard pending events on the next input
+/// poll before forwarding subsequent polls to the original reader.
 pub unsafe fn revert() {
-    if !KB_PATCHED.load(Ordering::Relaxed) {
-        return;
-    }
-    KB_PATCHED.store(false, Ordering::Relaxed);
-    let Some(base) = module_base() else {
-        log_once("FC3_d3d11.dll not found; keyboard patch left in place");
-        return;
-    };
-    let saved = unpack(KB_SAVED.load(Ordering::Relaxed));
-    if unsafe { restore_code(base, KB_FUNC_RVA, &saved) } {
-        log::info!(
-            "taa: [patch] keyboard reader restored at {:p} ({:02X} {:02X} {:02X})",
-            (base + KB_FUNC_RVA) as *const c_void, saved[0], saved[1], saved[2]
-        );
-    }
+    let _ = KB_MODE.compare_exchange(KB_CAPTURE, KB_FINAL_DRAIN, Ordering::AcqRel, Ordering::Acquire);
 }
 
 /// Neutralise the mouse reader — the in-game look producer. Same patch shape as the

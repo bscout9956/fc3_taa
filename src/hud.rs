@@ -330,7 +330,7 @@ pub unsafe fn note_hwnd(p_desc: *const c_void) {
 /// The session lives while either the HUD or the console is visible.
 pub unsafe fn render_frame(swapchain: *mut c_void) {
     if !HUD_VISIBLE.load(Ordering::Relaxed) && !console::console_visible() {
-        if SUBCLASS_ACTIVE.load(Ordering::Relaxed) {
+        if BACKENDS_ACTIVE.load(Ordering::Relaxed) || SUBCLASS_ACTIVE.load(Ordering::Relaxed) {
             // Session ending: drop the console's transient input so a half-typed
             // command never leaks into the next session.
             console::reset();
@@ -974,8 +974,8 @@ unsafe fn build(hwnd: *mut c_void, swapchain: *mut c_void) -> Option<Box<Hud>> {
     }
 
     install_wndproc(hwnd);
-    // Stop the game reading the keyboard while the HUD is up: patches FC3's own code
-    // rather than the message layer (§9i: input is polled below it). Returns false
+    // Drain gameplay keyboard input while the overlay is up: FC3 polls below
+    // the message layer (§9i). Returns false
     // when the module is not present (the smoke test's case).
     gamepatch::apply();
     gamepatch::apply_mouse_reader();
@@ -1040,8 +1040,8 @@ fn teardown() {
 
     // Dropped last, so the Context is destroyed only after both backends are gone.
     drop(hud);
-    // Undo the code patch before the window procedure goes back, so FC3 is reading the
-    // keyboard again by the time the game regains control.
+    // End input capture; the keyboard hook discards any remaining buffered events
+    // on the next game poll before resuming normal input.
     unsafe {
         gamepatch::revert();
         gamepatch::revert_mouse_reader();
@@ -1063,9 +1063,8 @@ fn teardown() {
 /// thread-local, so calling it here would race the Present thread's frame — messages
 /// are queued and fed on the Present thread.
 ///
-/// Best effort on keyboard: FC3 reads keys through `DirectInput`, which polls the device
-/// rather than the window queue, so a swallowed `WM_KEYDOWN` may not stop the game also
-/// seeing the press. Mouse capture is the reliable half.
+/// The window-message swallow complements the keyboard reader hook: FC3 also polls
+/// `DirectInput` below the window queue, where swallowing WM_KEYDOWN cannot help.
 unsafe extern "system" fn hud_wndproc(
     hwnd: *mut c_void,
     msg: u32,
@@ -1130,10 +1129,12 @@ fn imgui_takes(msg: u32) -> bool {
                 || HUD_VISIBLE.load(Ordering::Relaxed)
                 || console::console_visible()
         }
+        // The console owns keyboard input even before ImGui publishes its capture
+        // flags (or if its input field temporarily loses focus).
         // WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP
-        0x0100 | 0x0101 | 0x0102 | 0x0104 => WANT_KEYBOARD.load(Ordering::Relaxed),
-        // WM_CHAR, WM_DEADCHAR
-        0x0105 | 0x0106 => WANT_KEYBOARD.load(Ordering::Relaxed) || WANT_TEXT.load(Ordering::Relaxed),
+        0x0100 | 0x0101 | 0x0104 | 0x0105 => console::console_visible() || WANT_KEYBOARD.load(Ordering::Relaxed),
+        // WM_CHAR, WM_DEADCHAR, WM_SYSCHAR, WM_SYSDEADCHAR, WM_UNICHAR
+        0x0102 | 0x0103 | 0x0106 | 0x0107 | 0x0109 => console::console_visible() || WANT_KEYBOARD.load(Ordering::Relaxed) || WANT_TEXT.load(Ordering::Relaxed),
         _ => false,
     }
 }
