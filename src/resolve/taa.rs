@@ -470,11 +470,9 @@ type DrawFn = unsafe extern "system" fn(*mut c_void, u32, u32);
 /// The resolve is one oversized fullscreen triangle: (-1,-1) (3,-1) (-1,3).
 const RESOLVE_VERT_COUNT: u32 = 3;
 // ID3D11DeviceContext::Map — six parameters; stdcall means the callee pops the
-// stack, so an extra argument desynchronises esp on return. The last argument
-// is a D3D11_MAPPED_SUBRESOURCE* typed as void* so one alias serves the write
-// path (pData only) and the readback path (needs RowPitch).
+// stack, so an extra argument desynchronises esp on return.
 pub(crate) type MapFn = unsafe extern "system" fn(
-    *mut c_void, *mut c_void, u32, u32, u32, *mut c_void,
+    *mut c_void, *mut c_void, u32, u32, u32, *mut MappedSubresource,
 ) -> HRESULT;
 pub(crate) type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 // Stage 6 (§1.8): CreateQuery(This, pQueryDesc, ppQuery) /
@@ -1864,7 +1862,7 @@ unsafe fn readback_reason_hist(
         0,
         MAP_READ,
         0,
-        (&raw mut msr).cast::<c_void>(),
+        &raw mut msr,
     );
     if hr != 0 || msr.data.is_null() {
         log::info!("taa: [hist] frame={frame} Map(READ) hr={} — no histogram", hr_name(hr));
@@ -2240,17 +2238,21 @@ unsafe fn upload_params(
     }
     let f_map: MapFn = std::mem::transmute(*vt(ctx).add(CTX_MAP));
     let f_unmap: UnmapFn = std::mem::transmute(*vt(ctx).add(CTX_UNMAP));
-    let mut data: *mut c_void = std::ptr::null_mut();
+    let mut mapped = MappedSubresource { data: std::ptr::null_mut(), row_pitch: 0, depth_pitch: 0 };
     let hr = f_map(
         ctx,
         cb,
         0,
         MAP_WRITE_DISCARD,
         0,
-        std::ptr::addr_of_mut!(data).cast::<c_void>(),
+        &raw mut mapped,
     );
-    if hr != 0 || data.is_null() {
+    if hr != 0 {
         log::info!("taa: Map(cb) hr={}", hr_name(hr));
+        return false;
+    }
+    if mapped.data.is_null() {
+        f_unmap(ctx, cb, 0);
         return false;
     }
     let mut p = TaaParams::new(w, h);
@@ -2369,7 +2371,7 @@ unsafe fn upload_params(
         p.jitter_cur[2] = if n.is_multiple_of(PULSE_PERIOD) { 1.0 } else { 0.0 };
     }
     // One element: copy_nonoverlapping's count is in elements of T, not bytes.
-    std::ptr::copy_nonoverlapping(&raw const p, data.cast::<TaaParams>(), 1);
+    std::ptr::copy_nonoverlapping(&raw const p, mapped.data.cast::<TaaParams>(), 1);
     if let Some(capture) = capture {
         *capture = p;
     }
@@ -3070,10 +3072,14 @@ unsafe fn upload_sharpen_amount(ctx: *mut c_void, w: u32, h: u32) -> bool {
     let v = vt(ctx);
     let f_map: MapFn = std::mem::transmute(*v.add(CTX_MAP));
     let f_unmap: UnmapFn = std::mem::transmute(*v.add(CTX_UNMAP));
-    let mut data: *mut c_void = std::ptr::null_mut();
-    let hr = f_map(ctx, cb, 0, MAP_WRITE_DISCARD, 0, std::ptr::addr_of_mut!(data).cast::<c_void>());
-    if hr != 0 || data.is_null() {
+    let mut mapped = MappedSubresource { data: std::ptr::null_mut(), row_pitch: 0, depth_pitch: 0 };
+    let hr = f_map(ctx, cb, 0, MAP_WRITE_DISCARD, 0, &raw mut mapped);
+    if hr != 0 {
         log::info!("taa: Map(sharpen cb) hr={}", hr_name(hr));
+        return false;
+    }
+    if mapped.data.is_null() {
+        f_unmap(ctx, cb, 0);
         return false;
     }
     #[repr(C)]
@@ -3090,7 +3096,7 @@ unsafe fn upload_sharpen_amount(ctx: *mut c_void, w: u32, h: u32) -> bool {
         pad: 0.0,
     };
     // One element: copy_nonoverlapping's count is in elements of T, not bytes.
-    std::ptr::copy_nonoverlapping(&raw const p, data.cast::<SharpParams>(), 1);
+    std::ptr::copy_nonoverlapping(&raw const p, mapped.data.cast::<SharpParams>(), 1);
     f_unmap(ctx, cb, 0);
     true
 }

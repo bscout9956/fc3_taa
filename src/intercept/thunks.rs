@@ -91,7 +91,6 @@ fn seen_vp(key: ([u32; 24], u32)) -> bool {
 // PSSetConstantBuffers, OMSetRenderTargets(+UAV), RSSetViewports and
 // UpdateSubresource return void. Declaring them HRESULT misstates the COM ABI
 // (no stack drift, but wrong).
-type MapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut *mut c_void) -> HRESULT;
 type UnmapFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u32);
 type OmSetRtFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void);
 type OmSetRtUavFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *mut c_void, u32, u32, *const *mut c_void, *const u32);
@@ -150,17 +149,17 @@ pub(crate) unsafe extern "system" fn thunk_map(
     sub_resource: u32,
     map_type: u32,
     map_flags: u32,
-    pp_data: *mut *mut c_void,
+    mapped: *mut taa::MappedSubresource,
 ) -> HRESULT {
     clt!("enter Map this={:p} res={:p} sub={sub_resource} type={map_type} flags={map_flags}",
         this, p_resource);
-    let f: MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
-    let hr = f(this, p_resource, sub_resource, map_type, map_flags, pp_data);
+    let f: taa::MapFn = std::mem::transmute(ORIG_MAP.load(Ordering::Relaxed));
+    let hr = f(this, p_resource, sub_resource, map_type, map_flags, mapped);
     clt!("exit Map hr={hr:#x}");
     // The camera watch needs the mapped pointer; the record attributes the
     // Unmap-time decode. Record on every successful map.
-    if hr == 0 && !pp_data.is_null() {
-        let data = *(pp_data);
+    if hr == 0 && !mapped.is_null() {
+        let data = (*mapped).data;
         // Cap-and-clear per the RES_MAP_CAP policy (lib.rs): persistently mapped
         // buffers grow with streaming churn without the cap (one rust_oom abort).
         let mut g = map_info().lock().unwrap();

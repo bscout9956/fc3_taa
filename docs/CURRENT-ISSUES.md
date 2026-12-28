@@ -72,6 +72,16 @@ are in `docs/OPS.md`.
   creation/bind failure falls back to the unsharpened blit. Default-on awaits the M1 A/B
   verdict. The pass runs after the fan-clip capture, which relies on the resolve's own
   SRV/CB/sampler bindings.
+  **Crash fix (2026-12-28).** The proxy log ended immediately after Sharpen was enabled,
+  and Windows recorded Application Error 1000 in the system `d3d11.dll` with exception
+  `0xc0000005`. Both constant-buffer uploads now pass the full
+  `D3D11_MAPPED_SUBRESOURCE` to `Map`. The shared hook and call signature enforce that
+  type for uploads and readbacks. The clean 1440p Motion Grid + Rook build survived
+  repeated Sharpen toggles, changes from 0.25 to 1.0, and a camera turn. It advanced
+  360 published camera frames in a 12-second sample with Sharpen on and logged no new
+  FC3 Application Error. [Crash event](../evidence/fc3_sharpen_crash/application-error.txt) ·
+  [Comparison](../evidence/fc3_sharpen_crash/comparison.png) ·
+  [Live verification](../evidence/fc3_sharpen_crash/validation.txt)
 - **Depth:** `depthsys.rs` is the sole authority (stage 7); `reshade_depth.rs` is
   observation only. Details and the validation switch in `AGENTS.md`.
 - **Defaults:** TAA, jitter and camera decode on (`FC3_TAA=0`, `FC3_TAA_JITTER=0`,

@@ -141,7 +141,7 @@ impl Replay {
         let unmap: UnmapFn = std::mem::transmute(*vt(ctx).add(CTX_UNMAP));
         for (stage, name) in stages.iter().zip(["current", "prior-wind", "prior-frame"]).take(if consecutive { 3 } else { 1 }) {
             let mut mapped: MappedSubresource = std::mem::zeroed();
-            if map(ctx, stage.0, 0, MAP_READ, 0, (&raw mut mapped).cast()) < 0 { continue; }
+            if map(ctx, stage.0, 0, MAP_READ, 0, &raw mut mapped) < 0 { continue; }
             if !mapped.data.is_null() {
                 let data = std::slice::from_raw_parts(mapped.data.cast::<u8>(), self.bytes);
                 let _ = std::fs::write(dir.join(format!("{sample}-event-{event:04}-clip-{name}.bin")), data);

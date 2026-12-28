@@ -448,7 +448,7 @@ unsafe fn save_inputs(dir: &std::path::Path, ctx: *mut c_void, sample: &str, inp
             0,
             MAP_READ,
             0,
-            (&raw mut mapped).cast(),
+            &raw mut mapped,
         ) < 0
         {
             continue;

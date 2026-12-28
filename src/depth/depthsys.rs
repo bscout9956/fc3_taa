@@ -2466,7 +2466,7 @@ unsafe fn map_read(ctx: *mut c_void, tex: usize, size: (u32, u32)) -> Option<Map
     let v = vt(ctx);
     let mut msr = MappedSubresource { data: std::ptr::null_mut(), row_pitch: 0, depth_pitch: 0 };
     let f_map: MapFn = std::mem::transmute(*v.add(crate::resolve::taa::CTX_MAP));
-    let hr = f_map(ctx, tex as *mut c_void, 0, MAP_READ, 0, (&raw mut msr).cast::<c_void>());
+    let hr = f_map(ctx, tex as *mut c_void, 0, MAP_READ, 0, &raw mut msr);
     if hr != 0 || msr.data.is_null() {
         let k = VMAP_FAIL_LOGGED.fetch_add(1, Ordering::Relaxed);
         if k < 8 {

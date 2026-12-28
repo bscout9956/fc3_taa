@@ -163,7 +163,7 @@ pub(crate) unsafe fn read_staging(
         row_pitch: 0,
         depth_pitch: 0,
     };
-    let hr = map(ctx, stage, 0, MAP_READ, 0, (&raw mut mapped).cast());
+    let hr = map(ctx, stage, 0, MAP_READ, 0, &raw mut mapped);
     if hr < 0 {
         return Err(format!("staging Map failed: {}", hr_name(hr)));
     }
