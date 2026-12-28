@@ -40,6 +40,11 @@ static DUPLICATES: AtomicU32 = AtomicU32::new(0);
 static REPLAYED: AtomicU32 = AtomicU32::new(0);
 static MATCHED_ARGS: AtomicU32 = AtomicU32::new(0);
 static MESH_CHANGES: AtomicU32 = AtomicU32::new(0);
+static BUDGET_SKIPS: AtomicU32 = AtomicU32::new(0);
+const MAX_REPLAYS: usize = 96;
+const MAX_DRAWS_PER_PRESENT: u32 = 32;
+const MAX_VERTICES_PER_PRESENT: u32 = 262_144;
+const REPLAY_RETENTION: u32 = 120;
 
 pub(crate) fn log_capture_status(present: u32, fresh_depth: bool, params: Option<&TaaParams>) {
     if !present.is_multiple_of(120) { return; }
@@ -48,12 +53,13 @@ pub(crate) fn log_capture_status(present: u32, fresh_depth: bool, params: Option
     let duplicates = DUPLICATES.swap(0, Ordering::Relaxed);
     let replayed = REPLAYED.swap(0, Ordering::Relaxed);
     let changes = MESH_CHANGES.swap(0, Ordering::Relaxed);
+    let budget_skips = BUDGET_SKIPS.swap(0, Ordering::Relaxed);
     let state = STATE.lock().unwrap();
     let (current, previous, prior_pose, prior_depth, bound) = state.as_ref().map_or((None, None, false, None, false), |s| {
         (s.targets[(present & 1) as usize].present, s.targets[(present.wrapping_sub(1) & 1) as usize].present,
          s.valid_prior_pose, s.previous_depth.present, s.history_bound)
     });
-    log::info!("[foliage vectors] present={present} batches={args:#x} draws={draws} duplicates={duplicates} replayed={replayed} mesh_changes={changes} depth={fresh_depth} weight={:?} current={current:?} previous={previous:?} prior_pose={prior_pose} prior_depth={prior_depth:?} bound={bound}",
+    log::info!("[foliage vectors] present={present} batches={args:#x} draws={draws} duplicates={duplicates} replayed={replayed} mesh_changes={changes} budget_skips={budget_skips} depth={fresh_depth} weight={:?} current={current:?} previous={previous:?} prior_pose={prior_pose} prior_depth={prior_depth:?} bound={bound}",
         params.map(|p| p.resolve[0]));
 }
 
@@ -115,16 +121,19 @@ struct State {
     depth_equal: OwnedRef,
     targets: [Target; 2],
     previous_depth: DepthHistory,
-    identity: Option<Mesh>,
-    replay: Option<Replay>,
+    replays: HashMap<Mesh, MeshReplay>,
     seen: Option<u32>,
+    frame_dsv: OwnedRef,
+    frame_draws: u32,
+    frame_vertices: u32,
     valid_prior_pose: bool,
     logged: bool,
     history_bound: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct Mesh {
+    shader: usize,
     args: DrawArgs,
     geometry_buffer: usize,
     geometry_stride: u32,
@@ -132,6 +141,15 @@ struct Mesh {
     index: usize,
     index_format: u32,
     index_offset: u32,
+}
+
+struct MeshReplay {
+    _shader: OwnedRef,
+    _geometry: OwnedRef,
+    _index: OwnedRef,
+    replay: Replay,
+    last_draw: Option<u32>,
+    last_duplicate: Option<u32>,
 }
 
 // Only the matching immediate context uses these GPU objects under STATE.
@@ -202,7 +220,8 @@ impl State {
         let srv = make_view(dev, &texture, FMT_R24_UNORM_X8_TYPELESS)?;
         Some(Self { context: SyncPtr(ctx), device, size, vs, ps, layout, depth_equal,
             targets: [make_target(dev, size)?, make_target(dev, size)?], previous_depth: DepthHistory {texture, srv, present: None},
-            identity: None, replay: None, seen: None, valid_prior_pose: false, logged: false, history_bound: false })
+            replays: HashMap::new(), seen: None, frame_dsv: OwnedRef(null_mut()), frame_draws: 0, frame_vertices: 0,
+            valid_prior_pose: false, logged: false, history_bound: false })
     }
 }
 
@@ -250,20 +269,16 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
         *slot = State::new(ctx, OwnedRef(dev), size);
     }
     let Some(s) = slot.as_mut() else { return false; };
-    let target = &mut s.targets[(present & 1) as usize];
-    if s.seen == Some(present) {
-        DUPLICATES.fetch_add(1, Ordering::Relaxed);
-        // v1 vectors one wind-family draw per frame. Additional draws of the
-        // same family (grass patches, LOD variants) are rejected and counted so
-        // discovery can see the real draw structure before accumulation lands.
-        // The winning draw's target/replay MUST survive here: scenes with many
-        // same-family draws per frame (jungle grass, ~15-19 draws/frame) would
-        // otherwise erase the only vectorized draw before resolve, so the
-        // history never binds (bound=false, prior_depth=None).
-        return false;
+    if s.seen != Some(present) {
+        s.seen = Some(present);
+        s.frame_dsv = OwnedRef(addref(dsv));
+        s.frame_draws = 0;
+        s.frame_vertices = 0;
+        s.valid_prior_pose = false;
+        s.replays.retain(|_, entry| entry.last_draw.is_some_and(|last| present.wrapping_sub(last) <= REPLAY_RETENTION));
     }
-    s.seen = Some(present);
-    target.present = None;
+    if s.frame_dsv.0 != dsv { return false; }
+    let Some(vertices) = args.count.checked_mul(args.instances) else { return false; };
     let get_vb: GetVbFn = std::mem::transmute(*v.add(CTX_IA_GET_VB));
     let (mut buffers, mut strides, mut offsets) = ([null_mut(); 4], [0; 4], [0; 4]);
     get_vb(ctx, 0, 4, buffers.as_mut_ptr(), strides.as_mut_ptr(), offsets.as_mut_ptr());
@@ -275,23 +290,48 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
     // FC3 streams the instance inputs through transient buffers. Previous wind
     // and camera are evaluated on the current static world instances, then
     // previous coverage and depth verify that each reprojected pixel existed.
-    let mesh = Mesh { args, geometry_buffer: buffers[0] as usize, geometry_stride: strides[0], geometry_offset: offsets[0],
+    let mesh = Mesh { shader: vs.0 as usize, args, geometry_buffer: buffers[0] as usize, geometry_stride: strides[0], geometry_offset: offsets[0],
         index: index as usize, index_format, index_offset };
-    if s.identity.as_ref() != Some(&mesh) {
-        MESH_CHANGES.fetch_add(1, Ordering::Relaxed);
-        s.replay = None;
-        s.identity = Some(mesh);
+    if let Some(entry) = s.replays.get_mut(&mesh).filter(|entry| entry.last_draw == Some(present)) {
+        // A repeated geometry range may be a different batch using the same
+        // mesh. Leave it native and suppress ambiguous history next present.
+        entry.last_duplicate = Some(present);
+        DUPLICATES.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    if s.frame_draws >= MAX_DRAWS_PER_PRESENT || vertices > MAX_VERTICES_PER_PRESENT - s.frame_vertices {
+        BUDGET_SKIPS.fetch_add(1, Ordering::Relaxed);
+        return false;
     }
     let get_cb: VsCbFn = std::mem::transmute(*v.add(CTX_VS_GET_CB));
     let mut constants = [null_mut(); 2];
     get_cb(ctx, 1, 2, constants.as_mut_ptr());
     let _constant_refs = constants.map(OwnedRef);
-    if s.replay.is_none() {
+    if !s.replays.contains_key(&mesh) {
+        if s.replays.len() == MAX_REPLAYS {
+            BUDGET_SKIPS.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
         let cache = SHADERS.lock().unwrap();
         let Some(code) = cache.as_ref().and_then(|m| m.get(&(vs.0 as usize))) else { return false; };
-        s.replay = Replay::create(s.device.0, code, args, &constants, false);
+        let Some(replay) = Replay::create(s.device.0, code, args, &constants, false) else { return false; };
+        s.replays.insert(mesh.clone(), MeshReplay {
+            _shader: OwnedRef(addref(vs.0)), _geometry: OwnedRef(addref(buffers[0])), _index: OwnedRef(addref(index)),
+            replay, last_draw: None, last_duplicate: None,
+        });
+        MESH_CHANGES.fetch_add(1, Ordering::Relaxed);
     }
-    let Some((clips, consecutive)) = s.replay.as_mut().and_then(|replay| replay.draw(ctx, native, args, &constants, present, 0)) else { return false; };
+    let entry = s.replays.get_mut(&mesh).unwrap();
+    let Some((mut clips, consecutive)) = entry.replay.draw(ctx, native, args, &constants, present, 0) else { return false; };
+    entry.last_draw = Some(present);
+    let prior_pose = consecutive && entry.last_duplicate != Some(present.wrapping_sub(1));
+    if !prior_pose {
+        // The raster shader sees zero for the unbound previous clip and emits
+        // coverage with an invalid UV until this mesh has consecutive history.
+        clips[1] = null_mut();
+    }
+    s.frame_draws += 1;
+    s.frame_vertices += vertices;
     native(ctx, args.count, args.instances, args.start, args.base, args.first);
     let get_il: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) = std::mem::transmute(*v.add(CTX_IA_GET_IL));
     let mut il = null_mut();
@@ -315,7 +355,10 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
     let clear: unsafe extern "system" fn(*mut c_void, *mut c_void, *const f32) = std::mem::transmute(*v.add(50));
 
     let was_drawing = super::viewmodel_vectors::DRAWING.swap(true, Ordering::Relaxed);
-    clear(ctx, target.rtv.0, [-1.0; 4].as_ptr());
+    let target = &mut s.targets[(present & 1) as usize];
+    if target.present != Some(present) {
+        clear(ctx, target.rtv.0, [-1.0; 4].as_ptr());
+    }
     // Equal depth with writes disabled isolates pixels the native draw covered,
     // including the alpha-tested gaps, without modifying the game's depth.
     set_rt(ctx, 1, &target.rtv.0, dsv);
@@ -336,7 +379,7 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
     super::viewmodel_vectors::DRAWING.store(was_drawing, Ordering::Relaxed);
     target.present = Some(present);
     REPLAYED.fetch_add(1, Ordering::Relaxed);
-    s.valid_prior_pose = consecutive;
+    s.valid_prior_pose |= prior_pose;
     true
 }
 
@@ -361,14 +404,13 @@ pub(crate) unsafe fn bind(ctx: *mut c_void, present: u32) -> bool {
     let before = previous.present == Some(old_present);
     if !now && !before { return false; }
     let views = [if now { current.srv.0 } else { null_mut() },
-        if before && (!now || s.valid_prior_pose) { previous.srv.0 } else { null_mut() }, s.previous_depth.srv.0];
+        if before { previous.srv.0 } else { null_mut() }, s.previous_depth.srv.0];
     let bind: PsSrvSetFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SRV));
     bind(ctx, 14, 3, views.as_ptr());
     s.history_bound = now && before && s.valid_prior_pose;
     if !s.logged && s.history_bound {
         s.logged = true;
-        let instances = s.identity.as_ref().map_or(0, |mesh| mesh.args.instances);
-        log::info!("[foliage vectors] Halton history bound from consecutive foliage draws at present={present} instances={instances}");
+        log::info!("[foliage vectors] Halton history bound from consecutive foliage draws at present={present} draws={}", s.frame_draws);
     }
     // Keep the current pose for rejection if a previous map is valid but the
     // current draw lost its previous clip. The resolve checks previous ownership.

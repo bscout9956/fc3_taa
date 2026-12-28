@@ -8,7 +8,7 @@ use crate::resolve::taa::*;
 
 pub(crate) type Draw = unsafe extern "system" fn(*mut c_void, u32, u32, u32, i32, u32);
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) struct DrawArgs {
     pub count: u32,
     pub instances: u32,
