@@ -4,6 +4,13 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+# BUILD TARGET: x86_64 only. The .cargo/config.toml beside this package pins it
+# for builds run from this directory; from the repo root (default i686 for the
+# shipped proxy) pass --target x86_64-pc-windows-msvc explicitly. Rationale:
+# src/lib.rs "WHY A 64-BIT HOST" (x86 stdcall arity risk; DXBC is arch-neutral).
+# build.rs #[path]-includes the lib, and build scripts always compile for the
+# host, so the shipped bytecode path is unaffected either way.
+
 [lints]
 workspace = true
 

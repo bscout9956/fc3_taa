@@ -1,0 +1,17 @@
+# The game is 32-bit: every shipped artifact (taamod.dll deployed as d3d11.dll,
+# the probe binaries) must be i686-pc-windows-msvc. Making it the cargo default
+# means bare `cargo build`/`check`/`clippy`/`test` cannot silently produce a
+# 64-bit binary the game would refuse to load, and root-level checks finally
+# pass taamod's const ABI asserts (x64 host fails by design).
+#
+# This does not replace tools/build/build.ps1: the script still enforces the
+# clean build, single-d3d11.dll deploy, stale dxgi.dll removal and
+# md5-differs verification, and keeps its explicit --target (explicit flags
+# override this config).
+#
+# Exception: the offline shader compiler (tools/shaderc) must stay x86_64 —
+# its .cargo/config.toml overrides this default when built from that
+# directory, and run_tests.ps1 passes --target x86_64-pc-windows-msvc
+# explicitly. Rationale: tools/shaderc/src/lib.rs "WHY A 64-BIT HOST".
+[build]
+target = "i686-pc-windows-msvc"

@@ -1,0 +1,10 @@
+# Cargo config applies per cwd: this overrides the repo-root i686 default for
+# builds run from tools/shaderc/. The shader compiler harness must stay x86_64:
+# on x86 the __stdcall arity of the D3DCompile/D3DWriteBlobToFile exports is a
+# stack-corruption risk, while x64 has a single ABI where a mismatch is merely
+# harmless (src/lib.rs "WHY A 64-BIT HOST"). DXBC bytecode is architecture-
+# neutral, so blobs compiled here load unchanged in the 32-bit game. From the
+# repo root, pass --target x86_64-pc-windows-msvc explicitly (run_tests.ps1
+# does); the build.rs #[path] include always compiles for the host anyway.
+[build]
+target = "x86_64-pc-windows-msvc"

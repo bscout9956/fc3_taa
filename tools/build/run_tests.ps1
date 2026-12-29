@@ -10,7 +10,9 @@
 # -Part rust runs `cargo test --release --target i686-pc-windows-msvc` (the pure logic:
 # state classification, depth-gate verdict, jitter pattern, shared-section ABI,
 # SHOWDEPTH label<->shader consistency). It needs no game and no GPU. It also
-# type-checks the tools workspace packages (`cargo check -p fc3-tools -p fc3-shaderc`).
+# type-checks the tools workspace packages: probe bins for i686 (the repo-root
+# .cargo/config.toml default) and fc3-shaderc explicitly for x86_64 (its harness
+# ABI invariant — see below).
 # Artifacts live in the repo-root target/ (workspace root).
 #
 # -Part smoke rebuilds the proxy (i686 release), deploys it as the single d3d11.dll
@@ -71,11 +73,15 @@ if ($Part -eq "all" -or $Part -eq "rust") {
         Pop-Location
     }
     Run-Part "rust (tools type-check)" {
-        # Workspace membership check: the tools/probe_bins probe bins and the shaderc
-        # lib/bin must type-check for the host. The taamod package is excluded because
-        # its const ABI asserts pin the 32-bit layout (x64 host fails by design).
+        # Workspace membership check, split by target: the probe bins type-check for
+        # their shipping target i686 (the repo-root .cargo/config.toml default), and
+        # fc3-shaderc type-checks for x86_64 explicitly — the root default must not
+        # apply to it (x86 stdcall arity risk; see tools/shaderc/src/lib.rs
+        # "WHY A 64-BIT HOST"). taamod stays excluded here: its const ABI asserts pin
+        # the 32-bit layout, and `cargo test` above already covers it for i686.
         Push-Location $root
-        cargo check -p fc3-tools -p fc3-shaderc
+        cargo check -p fc3-tools
+        cargo check -p fc3-shaderc --target x86_64-pc-windows-msvc
         Pop-Location
     }
 }
