@@ -3376,6 +3376,9 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     // back buffer must be sampled first.
     let f_copy_in: CopyResourceFn = std::mem::transmute(*vt(ctx).add(CTX_COPY_RESOURCE));
     f_copy_in(ctx, r.src_tex, surface);
+    if pre_ui {
+        crate::probes::roof_trace::scene_color(ctx, r.src_tex);
+    }
     let n = RESOLVES.load(Ordering::Relaxed);
 
     log_resource_identity(&r);

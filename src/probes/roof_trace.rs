@@ -75,7 +75,7 @@ unsafe extern "system" fn create_vertex(
         crate::probes::sight_probe::record_vertex_shader(*shader as usize, code);
         if directory().is_some_and(|dir| dir.join("trace-vertex").is_file()) {
             let mut saved = VERTEX_SHADERS.get_or_init(Mutex::default).lock().unwrap();
-            if saved.len() < 4096 {
+            if saved.len() < 4096 || saved.contains_key(&(*shader as usize)) {
                 saved.insert(*shader as usize, code.to_vec());
             }
         }
@@ -130,10 +130,16 @@ unsafe extern "system" fn indexed_instanced(ctx: *mut c_void, count: u32, instan
     let instances_info = Some((instances, first_instance));
     let args = super::foliage_replay::DrawArgs { count, instances, start, base, first: first_instance };
     let raster = INLINE_DRAW.load(Ordering::Acquire);
+    let trace = ACTIVE.load(Ordering::Relaxed);
+    if trace {
+        render_event_inner(ctx, "native-indexed-instanced-before", count as usize, range, instances_info);
+    }
     if !raster.is_null() && crate::vectors::foliage_vectors::draw(ctx, draw, args, std::mem::transmute(raster)) {
+        if trace {
+            render_event_inner(ctx, "native-indexed-instanced-vectors-after", count as usize, range, instances_info);
+        }
         return;
     }
-    render_event_inner(ctx, "native-indexed-instanced-before", count as usize, range, instances_info);
     replay_foliage(ctx, draw, args);
     draw(ctx, count, instances, start, base, first_instance);
     render_event_inner(ctx, "native-indexed-instanced-after", count as usize, range, instances_info);
@@ -229,8 +235,23 @@ struct Trace {
     geometry: Option<GeometryTrace>,
     instance_trace: Option<InstanceTrace>,
     foliage_enabled: bool,
+    leaf_split: bool,
+    scene_color_enabled: bool,
     foliage_event: Option<usize>,
     foliage: Option<super::foliage_replay::Replay>,
+}
+
+const SCENE_COLOR_EVENT: usize = usize::MAX;
+
+/// Capture the same pre-HUD scene crop as the recorded geometry draw.
+pub(crate) unsafe fn scene_color(ctx: *mut c_void, texture: *mut c_void) {
+    if !ACTIVE.load(Ordering::Relaxed) { return; }
+    let mut trace = TRACE.lock().unwrap();
+    if let Some(trace) = trace.as_mut().filter(|t| t.context.0 == ctx && t.scene_color_enabled) {
+        if !trace.images.iter().any(|capture| capture.event == SCENE_COLOR_EVENT) {
+            snapshot(trace, texture, SCENE_COLOR_EVENT, false);
+        }
+    }
 }
 
 unsafe fn replay_foliage(ctx: *mut c_void, draw: super::foliage_replay::Draw, args: super::foliage_replay::DrawArgs) {
@@ -247,7 +268,7 @@ unsafe fn replay_foliage(ctx: *mut c_void, draw: super::foliage_replay::Draw, ar
         let Some(saved) = VERTEX_SHADERS.get() else { return; };
         let code = saved.lock().unwrap().get(&inputs.shader).cloned();
         if let Some(code) = code {
-            trace.foliage = super::foliage_replay::Replay::new(trace.device.0, &code, args, &constants);
+            trace.foliage = super::foliage_replay::Replay::new(trace.device.0, ctx, &code, args, &constants, trace.leaf_split);
         }
     }
     if let Some(foliage) = trace.foliage.as_mut() {
@@ -646,6 +667,10 @@ pub(crate) unsafe fn render_event(ctx: *mut c_void, kind: &str, detail: usize) {
     render_event_inner(ctx, kind, detail, None, None);
 }
 
+pub(crate) fn sampling() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
 unsafe fn render_event_inner(ctx: *mut c_void, kind: &str, detail: usize, indexed_range: Option<(u32, i32)>, instances: Option<(u32, u32)>) {
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
@@ -833,10 +858,11 @@ pub(crate) unsafe fn on_present(swapchain: *mut c_void) {
             {
                 let kind = if capture.depth { "depth" } else { "color" };
                 let _ = std::fs::write(
-                    dir.join(format!(
-                         "{sample}-event-{:04}-{kind}-{}.bin",
-                        capture.event, capture.desc.format
-                    )),
+                    dir.join(if capture.event == SCENE_COLOR_EVENT {
+                        format!("{sample}-scene-{}.bin", capture.desc.format)
+                    } else {
+                        format!("{sample}-event-{:04}-{kind}-{}.bin", capture.event, capture.desc.format)
+                    }),
                     bytes,
                 );
             }
@@ -917,6 +943,8 @@ pub(crate) unsafe fn on_present(swapchain: *mut c_void) {
     if geometry || dir.join("trace-native").is_file() {
         trace_native_draws(ctx);
     }
+    let leaf_split = vertex_hashes.len() == 1 && vertex_hashes.contains(&0x14045b49774336b0)
+        && dir.join("trace-leaf-split").is_file();
     *guard = Some(Trace {
         context: SyncPtr(ctx),
         device: SyncPtr(device),
@@ -949,6 +977,8 @@ pub(crate) unsafe fn on_present(swapchain: *mut c_void) {
         }),
         instance_trace,
         foliage_enabled: dir.join("trace-foliage-replay").is_file(),
+        leaf_split,
+        scene_color_enabled: dir.join("trace-scene-color").is_file(),
         foliage_event: None,
         foliage: None,
     });
