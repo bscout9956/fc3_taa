@@ -14,6 +14,7 @@
 - **Always build clean; never trust a binary's age.** A stale artifact invalidates every conclusion drawn from it. Before a diagnostic run, force a fresh build (`cargo clean` or touch the changed sources) and confirm the deployed file's md5 differs from the previous one. The proxy ships as a **single `d3d11.dll`** — if a stale `dxgi.dll` proxy copy is ever left in the game dir it shadows the real system DXGI and splits the hook chain, so delete it (the merged build detours the real dxgi.dll's `CreateDXGIFactory*` exports in-process; `tools/build/run_tests.ps1` removes stale copies in `tools/smoketest/`).
 - **Close the game when not actively testing it.** Far Cry 3 and the Strata model that runs this agent share the same GPU; a running game competes for GPU resources and slows the agent down. Close the game after a measurement run (`taskkill /IM farcry3_d3d11.exe /F`) and relaunch only for the next test, not before.
 - **Be mindful of instrumentation.** When adding instrumentation, make sure that the user is aware of it. If possible, attach enable/disable to the HUD. Ask the user if this instrumentation should be removed after the session or not.
+- **Ask before installing.** You must ask for the user's permission before installing anything on their computer.
 
 ## Unexpected Behavior and Diagnosis
 
