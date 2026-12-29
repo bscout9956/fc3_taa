@@ -2284,6 +2284,7 @@ unsafe fn upload_params(
     p.resolve[2] = crate::cfg::showdepth();
     if p.resolve[2] == 0.0 {
         p.diag[2] = crate::cfg::motion_debug() as f32;
+        p.diag[3] = if p.diag[2] == 3.0 && crate::vectors::fan_clip::motion_history_armed() { 1.0 } else { 0.0 };
     }
     p.sky[0] = crate::cfg::skygeom();
     // Motion-vector stage. The search only runs inside the Motion Grid geometry
@@ -3461,7 +3462,9 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
         && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.inv_res[3] > 0.0))
     {
         let vector_history = objects_bound || (foliage_bound && crate::vectors::foliage_vectors::history_bound());
-        crate::vectors::fan_clip::capture(dev, ctx, &r, &desc, ps, present, vector_history);
+        let history_debug = (motion_debug && crate::cfg::motion_debug() == 3)
+            .then(|| SHARPEN_TEX.load(Ordering::Relaxed));
+        crate::vectors::fan_clip::capture(dev, ctx, &r, &desc, ps, present, vector_history, history_debug);
     }
     let probe = match (comparison.as_ref(), captured_params.as_ref()) {
         (Some(comparison), Some(params)) if comparison.depth_probe_enabled(pre_ui, params.cyclic[2] > 0.5) => {

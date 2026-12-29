@@ -848,6 +848,7 @@ struct MotionDebug
     uint source;
     bool valid;
     bool accepted;
+    bool currentFoliage;
 };
 
 MotionDebug MotionSample(float2 offset, uint source, bool valid, bool accepted)
@@ -857,6 +858,7 @@ MotionDebug MotionSample(float2 offset, uint source, bool valid, bool accepted)
     motion.source = source;
     motion.valid = valid && all(isfinite(offset));
     motion.accepted = accepted;
+    motion.currentFoliage = false;
     return motion;
 }
 
@@ -1246,6 +1248,7 @@ float4 ResolvePixel(VSOut i, out MotionDebug motion)
             reject = !useFoliageHistory;
             motion = MotionSample((foliage.xy - uv) / gInvRes.xy, MV_FOLIAGE,
                                   foliage.w > 0.0, useFoliageHistory && gResolve.x > 0.0);
+            motion.currentFoliage = true;
         }
         else if (!reject)
         {
@@ -1341,6 +1344,11 @@ ResolveOutput MainPS(VSOut input)
         float3 hue = saturate(abs(frac(angle + float3(0.0, 0.66667, 0.33333)) * 6.0 - 3.0) - 1.0);
         color = lerp(float3(0.18, 0.18, 0.18), hue, saturate(length(v) / 8.0));
     }
-    output.debug = float4(color, 1.0);
+    // Capture-only labels in the History view's alpha. Sky and terrain exposed
+    // by prior foliage are excluded even when the history guard rejects them.
+    float alpha = 1.0;
+    if (gDiag.w > 0.5 && motion.currentFoliage)
+        alpha = (motion.accepted ? 2.0 : 1.0) / 255.0;
+    output.debug = float4(color, alpha);
     return output;
 }

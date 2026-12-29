@@ -11,6 +11,7 @@ use std::time::Instant;
 
 const LIMIT: u32 = 180;
 static DIRECTORY: OnceLock<Option<PathBuf>> = OnceLock::new();
+static MOTION_HISTORY: OnceLock<bool> = OnceLock::new();
 static CAPTURE: Mutex<Option<Clip>> = Mutex::new(None);
 static FINISHED: AtomicBool = AtomicBool::new(false);
 
@@ -24,6 +25,7 @@ struct Clip {
     live: BufWriter<File>,
     raw: BufWriter<File>,
     diagnostic: Option<Diagnostic>,
+    motion_history: Option<BufWriter<File>>,
     times: BufWriter<File>,
     start: Instant,
     count: u32,
@@ -38,6 +40,15 @@ struct Diagnostic {
 }
 
 unsafe impl Send for Clip {}
+
+fn directory() -> Option<&'static Path> {
+    DIRECTORY.get_or_init(|| std::env::var_os("FC3_TAA_OBJECT_CLIP")
+        .or_else(|| std::env::var_os("FC3_TAA_FAN_CLIP")).map(PathBuf::from)).as_deref()
+}
+
+pub(crate) fn motion_history_armed() -> bool {
+    *MOTION_HISTORY.get_or_init(|| directory().is_some_and(|dir| dir.join("motion-history").is_file()))
+}
 
 impl Clip {
     unsafe fn open(dev: *mut c_void, desc: &Tex2DDesc, dir: &Path) -> Result<Self, String> {
@@ -75,7 +86,8 @@ impl Clip {
         };
         Ok(Self { _baseline: baseline, rtv, staging, crop_desc, region: [*left, *top, 0, *right, *bottom, 1],
             normal: output("normal.bgra")?, live: output("fan.bgra")?, raw: output("raw.bgra")?,
-            diagnostic, times: output("timing.csv")?, start: Instant::now(), count: 0, previous_present: None })
+            diagnostic, motion_history: motion_history_armed().then(|| output("foliage-history.u8")).transpose()?,
+            times: output("timing.csv")?, start: Instant::now(), count: 0, previous_present: None })
     }
 
     unsafe fn crop(&self, ctx: *mut c_void, source: *mut c_void) -> Result<Vec<u8>, String> {
@@ -88,12 +100,22 @@ impl Clip {
     }
 
     unsafe fn append(&mut self, ctx: *mut c_void, r: &ResolveRes, normal_ps: *mut c_void, present: u32,
-                     objects_bound: bool) -> Result<(), String> {
+                     objects_bound: bool, motion_history_tex: Option<*mut c_void>) -> Result<(), String> {
         if self.previous_present.is_some_and(|prev| present != prev.wrapping_add(1)) {
             return Err("pre-HUD capture missed a present".into());
         }
         let elapsed = self.start.elapsed().as_secs_f64();
         set_resolve_om_state(ctx, self.rtv.0);
+        if self.motion_history.is_some() {
+            let texture = motion_history_tex.ok_or("Motion Debug History view stopped during capture")?;
+            let bytes: Vec<_> = self.crop(ctx, texture)?.chunks_exact(4).map(|pixel| {
+                match pixel[3] {
+                    1 | 2 => pixel[3],
+                    _ => 0,
+                }
+            }).collect();
+            self.motion_history.as_mut().unwrap().write_all(&bytes).map_err(|e| e.to_string())?;
+        }
         let set: SetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SHADER));
         set(ctx, normal_ps, std::ptr::null(), 0);
         draw_resolve(ctx, false);
@@ -127,26 +149,30 @@ impl Clip {
         if let Some(diagnostic) = self.diagnostic.as_mut() {
             diagnostic.output.flush()?;
         }
+        if let Some(history) = self.motion_history.as_mut() {
+            history.flush()?;
+        }
         self.times.flush()
     }
 }
 
 pub(crate) unsafe fn capture(dev: *mut c_void, ctx: *mut c_void, r: &ResolveRes, desc: &Tex2DDesc,
-                             normal_ps: *mut c_void, present: u32, objects_bound: bool) {
+                             normal_ps: *mut c_void, present: u32, objects_bound: bool,
+                             motion_history_tex: Option<*mut c_void>) {
     if FINISHED.load(Ordering::Relaxed) { return; }
-    let Some(dir) = DIRECTORY.get_or_init(|| std::env::var_os("FC3_TAA_OBJECT_CLIP")
-        .or_else(|| std::env::var_os("FC3_TAA_FAN_CLIP")).map(PathBuf::from)) else { return };
+    let Some(dir) = directory() else { return };
     let mut slot = CAPTURE.lock().unwrap();
     let result = (|| -> Result<bool, String> {
         if slot.is_none() {
-            if !dir.join("start").is_file() || (!objects_bound && !dir.join("object-diagnostic").is_file()) {
+            if !dir.join("start").is_file() || (!objects_bound && !dir.join("object-diagnostic").is_file())
+                || (motion_history_armed() && motion_history_tex.is_none()) {
                 return Ok(false);
             }
             *slot = Some(Clip::open(dev, desc, dir)?);
             log::info!("[object vectors] started paired live capture present={present}, weapon mask on");
         }
         let clip = slot.as_mut().unwrap();
-        clip.append(ctx, r, normal_ps, present, objects_bound)?;
+        clip.append(ctx, r, normal_ps, present, objects_bound, motion_history_tex)?;
         if clip.count < LIMIT { return Ok(false); }
         clip.finish().map_err(|e| e.to_string())?;
         fs::write(dir.join("done"), format!("{} consecutive pre-HUD pairs\n", clip.count)).map_err(|e| e.to_string())?;
