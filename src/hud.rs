@@ -2066,6 +2066,25 @@ fn cursor_controls(ui: &Ui) {
 
 #[allow(clippy::cast_precision_loss)]  // showdepth is a small bounded config float
 fn diagnostics_section(ui: &Ui) {
+    section(ui, "Camera view");
+    if let Some(cam) = camera::hud_snapshot() {
+        stat(ui, "Camera XYZ", format!("{:.2}, {:.2}, {:.2}", cam.pos[0], cam.pos[1], cam.pos[2]), TEXT);
+        // FC3's world is Z-up. Derive angles from the rendered world-to-view
+        // basis; these are view angles, not the player's look-controller values.
+        let horizontal = cam.r[2][0].hypot(cam.r[2][1]);
+        if horizontal > 1.0e-4 {
+            let yaw = cam.r[2][0].atan2(-cam.r[2][1]).to_degrees();
+            let pitch = (-cam.r[2][2]).atan2(horizontal).to_degrees();
+            let roll = cam.r[0][2].atan2(cam.r[1][2]).to_degrees();
+            stat(ui, "Yaw / pitch / roll", format!("{yaw:.1} / {pitch:.1} / {roll:.1} deg"), TEXT);
+        } else {
+            stat(ui, "Yaw / pitch / roll", "Undefined at vertical view", WARN);
+        }
+        ui.text_colored(DIM, "Last decoded view; XYZ is camera position.");
+    } else {
+        stat(ui, "Camera", "Waiting for a decoded view", DIM);
+    }
+
     section(ui, "Motion vectors");
     let mut motion = cfg::motion_debug() as usize;
     row(ui, "Motion debug view", || {

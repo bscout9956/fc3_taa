@@ -26,6 +26,7 @@ struct Clip {
     raw: BufWriter<File>,
     diagnostic: Option<Diagnostic>,
     motion_history: Option<BufWriter<File>>,
+    edge_history: Option<BufWriter<File>>,
     times: BufWriter<File>,
     start: Instant,
     count: u32,
@@ -48,6 +49,27 @@ fn directory() -> Option<&'static Path> {
 
 pub(crate) fn motion_history_armed() -> bool {
     *MOTION_HISTORY.get_or_init(|| directory().is_some_and(|dir| dir.join("motion-history").is_file()))
+}
+
+pub(crate) fn raw_resolve_armed() -> bool {
+    static ARMED: OnceLock<bool> = OnceLock::new();
+    *ARMED.get_or_init(|| directory().is_some_and(|dir| dir.join("raw-resolve").is_file()))
+}
+
+pub(crate) fn edge_history_armed() -> bool {
+    static ARMED: OnceLock<bool> = OnceLock::new();
+    *ARMED.get_or_init(|| raw_resolve_armed()
+        && directory().is_some_and(|dir| dir.join("edge-history").is_file()))
+}
+
+pub(crate) fn stable_current_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| raw_resolve_armed()
+        && directory().is_some_and(|dir| dir.join("stable-current-probe").is_file()))
+}
+
+pub(crate) fn stable_current_enabled() -> bool {
+    stable_current_available() && directory().is_some_and(|dir| dir.join("stable-current").is_file())
 }
 
 impl Clip {
@@ -87,6 +109,7 @@ impl Clip {
         Ok(Self { _baseline: baseline, rtv, staging, crop_desc, region: [*left, *top, 0, *right, *bottom, 1],
             normal: output("normal.bgra")?, live: output("fan.bgra")?, raw: output("raw.bgra")?,
             diagnostic, motion_history: motion_history_armed().then(|| output("foliage-history.u8")).transpose()?,
+            edge_history: edge_history_armed().then(|| output("edge-history.bgra")).transpose()?,
             times: output("timing.csv")?, start: Instant::now(), count: 0, previous_present: None })
     }
 
@@ -115,6 +138,11 @@ impl Clip {
                 }
             }).collect();
             self.motion_history.as_mut().unwrap().write_all(&bytes).map_err(|e| e.to_string())?;
+        }
+        if self.edge_history.is_some() {
+            let texture = motion_history_tex.ok_or("Edge history target unavailable")?;
+            let bytes = self.crop(ctx, texture)?;
+            self.edge_history.as_mut().unwrap().write_all(&bytes).map_err(|e| e.to_string())?;
         }
         let set: SetShaderFn = std::mem::transmute(*vt(ctx).add(CTX_PS_SHADER));
         set(ctx, normal_ps, std::ptr::null(), 0);
@@ -152,6 +180,9 @@ impl Clip {
         if let Some(history) = self.motion_history.as_mut() {
             history.flush()?;
         }
+        if let Some(history) = self.edge_history.as_mut() {
+            history.flush()?;
+        }
         self.times.flush()
     }
 }
@@ -170,8 +201,9 @@ pub(crate) unsafe fn capture(dev: *mut c_void, ctx: *mut c_void, r: &ResolveRes,
     let mut slot = CAPTURE.lock().unwrap();
     let result = (|| -> Result<bool, String> {
         if slot.is_none() {
-            if !dir.join("start").is_file() || (!objects_bound && !dir.join("object-diagnostic").is_file())
-                || (motion_history_armed() && motion_history_tex.is_none()) {
+            if !dir.join("start").is_file()
+                || (!objects_bound && !raw_resolve_armed() && !dir.join("object-diagnostic").is_file())
+                || ((motion_history_armed() || edge_history_armed()) && motion_history_tex.is_none()) {
                 return Ok(false);
             }
             *slot = Some(Clip::open(dev, desc, dir)?);

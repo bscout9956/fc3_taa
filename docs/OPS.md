@@ -32,6 +32,12 @@ proxy facts), `TAA_PLAN.md` (direction), `CURRENT-ISSUES.md` (evidence log).
 
 ## 2. Input and state
 
+The HUD's Diagnostics pane includes the last decoded camera XYZ and derived
+yaw, pitch, and roll in degrees. XYZ is the camera position, not the player's
+ground position. The readout uses the rendered Z-up camera basis and may be
+stale when no new camera is decoded; it is not a teleport command. This HUD
+addition has not yet been visually verified in game.
+
 The full contract is `CONTROL_HARNESS.md`. Operating rules:
 
 - `tools/ctl/fc3_ctl.py` is the single entry point (`status` / `enter` / `look` / `key` /

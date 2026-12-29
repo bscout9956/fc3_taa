@@ -27,12 +27,13 @@ const SOURCES: [(&str, &str); 5] = [
     ("foliage_vectors.hlsl", "foliage_vectors"),
     ("leaf_input_probe.hlsl", "leaf_input_probe"),
 ];
-const PROBES: [(&str, &str, &str); 5] = [
+const PROBES: [(&str, &str, &str); 6] = [
     ("taa_depth_probe.hlsl", "taa_probe", ""),
     ("taa_sight_probe.hlsl", "taa_sight", "#define SIGHT_PROBE 1\n"),
     ("taa_object_vectors.hlsl", "taa_object_vectors", "#define OBJECT_VECTORS 1\n"),
     ("taa_object_vectors.hlsl", "taa_object_diagnostic", "#define OBJECT_VECTORS 1\n#define OBJECT_DIAGNOSTIC 1\n"),
     ("taa_foliage_resolve.hlsl", "taa_foliage_resolve", "#define FOLIAGE_VECTORS 1\n"),
+    ("taa_foliage_resolve.hlsl", "taa_stable_current", "#define STABLE_CURRENT 1\n"),
 ];
 
 fn outputs_for(stem: &str) -> Vec<String> {

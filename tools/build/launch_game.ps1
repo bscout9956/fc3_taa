@@ -32,6 +32,7 @@
 #   -ObjectVectorRules path enable live rigid and skinned world vectors from a traced draw profile
 #   -AutoNpcVectors        match compatible NPC materials and mesh ranges automatically
 #   -FoliageVectors       enable depth-checked motion for traced wind-foliage draws with Halton at 1440p
+#   -TreeVectors          add the opt-in Leaf prototype to the other foliage families
 #   -TreeVectorsOnly      test the opt-in Leaf prototype without the grass families
 #   -BenchResolve         FC3_TAA_BENCH_RESOLVE=1: lift the STATE_IN_GAME gate on the
 #                           pre-ui resolve triggers so a -spawnpos benchmark run
@@ -84,6 +85,8 @@ param(
     [switch]$Console,
     # Experimental rendered-camera roll probe, degrees (empty disables it).
     [string]$RollProbe = '',
+    # Temporary diagnostic: record stacks for decoded camera uploads.
+    [switch]$RollTrace,
     # Crash-investigation trace: FC3_TAA_CRASHLOG=1 writes hooked-method entry/exit,
     # DSV transitions, resolve begin/end and resource destruction (thread-id stamped)
     # to logs/crash.log. Pair with a build.ps1 -Diagnostic deploy.
@@ -111,6 +114,7 @@ param(
     [string]$ObjectVectorRules = '',
     [switch]$AutoNpcVectors,
     [Alias('PalmVectors')][switch]$FoliageVectors,
+    [switch]$TreeVectors,
     [switch]$TreeVectorsOnly,
     # Benchmark-mode resolve bypass (FC3_TAA_BENCH_RESOLVE=1): benchmark launches
     # never register STATE_IN_GAME, which gates the pre-ui resolve triggers; this
@@ -180,6 +184,9 @@ Get-ChildItem Env: | Where-Object { $_.Name -like 'FC3_TAA_*' } | ForEach-Object
 if ($TreeVectorsOnly) {
     $FoliageVectors = $true
     $env:FC3_TAA_TREE_VECTORS = 'only'
+} elseif ($TreeVectors) {
+    $FoliageVectors = $true
+    $env:FC3_TAA_TREE_VECTORS = '1'
 }
 
 if ($NoHooks -ne '0') { $env:FC3_TAA_NOHOOKS = $NoHooks }
@@ -214,8 +221,8 @@ if ($FanProbe) {
     $WeaponMaskTrial = $true
     $env:FC3_TAA_FAN_PROBE = '1'
 }
-if ($ObjectClip -ne '' -and -not $FanResolve -and $ObjectVectorRules -eq '' -and -not $AutoNpcVectors -and -not $FoliageVectors) {
-    throw '-ObjectClip requires -FanResolve, -ObjectVectorRules, -AutoNpcVectors, or -FoliageVectors'
+if ($ObjectClip -ne '' -and -not $FanResolve -and $ObjectVectorRules -eq '' -and -not $AutoNpcVectors -and -not $FoliageVectors -and -not (Test-Path -LiteralPath (Join-Path $ObjectClip 'raw-resolve') -PathType Leaf)) {
+    throw '-ObjectClip requires a vector mode or a raw-resolve marker in the capture directory'
 }
 if ($FanResolve -and $ObjectVectorRules -ne '') { throw 'Choose either -FanResolve or -ObjectVectorRules' }
 if ($AutoNpcVectors -and ($FanResolve -or $ObjectVectorRules -ne '')) {
@@ -300,6 +307,7 @@ if ($Measure -ne '0') {
 }
 if ($Console) { $env:FC3_TAA_CONSOLE = '1' }
 if ($RollProbe -ne '') { $env:FC3_TAA_TP_ROLL = $RollProbe }
+if ($RollTrace) { $env:FC3_TAA_TP_TRACE = '1'; $env:FC3_TAA_LOG = 'info' }
 
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks'"
 if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve enabled via env" }

@@ -42,6 +42,11 @@ extern "system" {
     ) -> *mut c_void;
 }
 
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
+}
+
 const PAGE_READWRITE: u32 = 0x04;
 const FILE_MAP_READ: u32 = 0x0004;
 const FILE_MAP_WRITE: u32 = 0x0002;
@@ -275,6 +280,7 @@ fn dot3(a: &[f32; 3], b: &[f32; 3]) -> f32 {
 struct PrevFrame {
     vp: M4,
     frame: u32,
+    jitter_px: [f32; 2],
 }
 
 static CAM_PREV: Mutex<Option<PrevFrame>> = Mutex::new(None);
@@ -362,6 +368,12 @@ unsafe fn subscribe() -> Option<Camera> {
         }
     }
     None
+}
+
+/// The last decoded camera, if a coherent snapshot is available.
+pub(crate) fn hud_snapshot() -> Option<Camera> {
+    // `subscribe` reads only the proxy's shared camera section.
+    unsafe { subscribe() }
 }
 
 /// Why a candidate buffer did or did not decode, with the leading floats that decided
@@ -675,7 +687,7 @@ fn decode(f: &[f32]) -> Result<Camera, &'static str> {
 ///
 /// # Safety
 /// `ptr` must point to a writable mapping of at least `len` bytes.
-pub(crate) unsafe fn probe_view_roll(ptr: usize, len: usize, map_kind: u32) {
+pub(crate) unsafe fn probe_view_roll(res: usize, ptr: usize, len: usize, map_kind: u32) {
     static ROLL: OnceLock<Option<f32>> = OnceLock::new();
     let angle = *ROLL.get_or_init(|| {
         std::env::var("FC3_TAA_TP_ROLL")
@@ -696,6 +708,19 @@ pub(crate) unsafe fn probe_view_roll(ptr: usize, len: usize, map_kind: u32) {
         *value = read_f32(p, i * 4);
     }
     let Ok(cam) = decode(&f) else { return };
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("FC3_TAA_TP_TRACE").is_some())
+        && crate::game::gamestate::poll() == Some(crate::game::gamestate::STATE_IN_GAME)
+    {
+        static SEEN: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+        if SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new())).lock()
+            .is_ok_and(|mut seen| seen.len() < 12 && seen.insert(res))
+        {
+            let mut frames = [ptr::null_mut(); 16];
+            let count = RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), ptr::null_mut());
+            log::info!("tp: camera upload res={res:#x} stack={:?}", &frames[..count as usize]);
+        }
+    }
     let (s, c) = angle.sin_cos();
     for j in 0..3 {
         let right = cam.r[0][j];
@@ -781,6 +806,7 @@ pub struct PresentMatrices {
     /// remove it from the NDC recovered from depth. gJitterPrev stays zero: the previous
     /// frame's offset is already baked into `vp_prev`.
     pub jitter_cur: [f32; 4],
+    pub prior_raster_jitter: [f32; 2],
     /// The frame index `inv_view_cur` and `vp_prev` were built from. If they are equal,
     /// or prev lags cur by more than one, the frames being reprojected against each other
     /// are not adjacent. `u32::MAX` means "none yet".
@@ -824,12 +850,12 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     let cam = unsafe { subscribe() }?;
     // Matrix and frame index are read under one lock, so they cannot describe different
     // frames. A poisoned lock drops the history rather than inventing one.
-    let (prev, prev_k) = match CAM_PREV.lock() {
+    let (prev, prev_k, prior_raster_jitter) = match CAM_PREV.lock() {
         Ok(g) => match *g {
-            Some(p) => (Some(p.vp), p.frame),
-            None => (None, u32::MAX),
+            Some(p) => (Some(p.vp), p.frame, p.jitter_px),
+            None => (None, u32::MAX, [0.0; 2]),
         },
-        Err(_) => (None, u32::MAX),
+        Err(_) => (None, u32::MAX, [0.0; 2]),
     };
     // The frame index is read here, before advancing: d3d11 patched this frame's buffer
     // with the same index, so both sides agree on which offset was rendered.
@@ -839,13 +865,13 @@ pub fn take_for_present() -> Option<PresentMatrices> {
     // permanently ruins a Jit=0 run as a reference for a Jit=1 run.
     let jit = if jitter_enabled() { unsafe { jitter_ndc(k) } } else { None };
     let cur = build_vp(&cam, jit);
+    let (px, py) = if jitter_enabled() { jitter_px_sel(k) } else { (0.0, 0.0) };
     if let Ok(mut g) = CAM_PREV.lock() {
-        *g = Some(PrevFrame { vp: cur, frame: k });
+        *g = Some(PrevFrame { vp: cur, frame: k, jitter_px: [px, py] });
     }
     // Advance only once the frame has been consumed, so a present that finds no camera
     // does not skip an index the patcher is still using.
     unsafe { advance_frame() };
-    let (px, py) = if jitter_enabled() { jitter_px_sel(k) } else { (0.0, 0.0) };
     let inv = inv_view(&cam);
 
     // inv(V) * V must be the identity. Composed here rather than assumed: a sign or
@@ -904,6 +930,7 @@ pub fn take_for_present() -> Option<PresentMatrices> {
         vp_prev: prev.unwrap_or(cur),
         proj_cur: [cam.m00, cam.m11, cam.m22, cam.m23],
         jitter_cur: [px, py, 0.0, 0.0],
+        prior_raster_jitter,
         cam_frame: k,
         prev_frame: prev_k,
         stale,

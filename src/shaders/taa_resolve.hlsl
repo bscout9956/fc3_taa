@@ -1003,11 +1003,56 @@ float4 ResolveMotionGrid(VSOut i, float4 cur, float depth, out float2 weights, o
 }
 #endif
 
-float4 ResolvePixel(VSOut i, out MotionDebug motion)
+#if defined(STABLE_CURRENT)
+float4 CatmullWeights(float t)
+{
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return float4(-0.5*t + t2 - 0.5*t3, 1.0 - 2.5*t2 + 1.5*t3,
+                  0.5*t + 2.0*t2 - 1.5*t3, -0.5*t2 + 0.5*t3);
+}
+
+float3 ReconstructCurrent(float2 uv)
+{
+    float2 pos = uv / gInvRes.xy - 0.5;
+    int2 cell = int2(floor(pos));
+    int2 last = int2(round(1.0 / gInvRes.xy)) - 1;
+    float4 wx = CatmullWeights(frac(pos.x));
+    float4 wy = CatmullWeights(frac(pos.y));
+    float3 color = 0.0;
+    float3 lo = 1e6;
+    float3 hi = -1e6;
+    [unroll]
+    for (int y = 0; y < 4; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 4; ++x)
+        {
+            float3 tap = gCurTex.Load(int3(clamp(cell + int2(x - 1, y - 1), int2(0, 0), last), 0)).rgb;
+            color += tap * wx[x] * wy[y];
+            if (x >= 1 && x <= 2 && y >= 1 && y <= 2)
+            {
+                lo = min(lo, tap);
+                hi = max(hi, tap);
+            }
+        }
+    }
+    return clamp(color, lo, hi);
+}
+#endif
+
+float4 ResolvePixel(VSOut i, out MotionDebug motion, out float4 edgeTrace)
 {
     motion = MotionSample(0.0, 0u, false, false);
-    const float2 uv = i.uv;
+    edgeTrace = float4(1.0, 0.0, 0.0, 0.0);
+    float2 uv = i.uv;
+#if defined(STABLE_CURRENT)
+    uv += float2(gJitterCur.x, -gJitterCur.y) * gInvRes.xy;
+#endif
     float4 cur = gCurTex.Sample(gPointClamp, uv);
+#if defined(STABLE_CURRENT)
+    cur.rgb = ReconstructCurrent(uv);
+#endif
 
 #if DEPTH_REJECTION == 1
     float depth = gDepthTex.Sample(gPointClamp, uv).r;
@@ -1209,8 +1254,8 @@ float4 ResolvePixel(VSOut i, out MotionDebug motion)
     // rendered. A failed reprojection takes the current frame verbatim rather than
     // reading a clamped border texel as history.
     float2 prevUv = uv;
+    uint reason = 9u; // Jitter-only fallback without depth reprojection.
 #if DEPTH_REJECTION == 1
-    uint reason = R_ACCEPT;
     if (gResolve.w > 0.5)
     {
         reason = ClassifyReason(uv, depth, prevUv);
@@ -1262,6 +1307,8 @@ float4 ResolvePixel(VSOut i, out MotionDebug motion)
 #endif
 
     float3 rgb;
+    if (gDiag.w > 1.5)
+        edgeTrace = float4(float(reason) / 255.0, reject ? 0.0 : gResolve.x, depth >= 1.0 ? 1.0 : 0.0, 0.0);
     if (reject)
     {
         // New surface behind an old one, or no valid reprojection: take the current
@@ -1270,6 +1317,11 @@ float4 ResolvePixel(VSOut i, out MotionDebug motion)
     }
     else
     {
+#if defined(STABLE_CURRENT)
+        // The classifier uses raster coordinates; resolved history lives on
+        // the stable output grid, so convert the color lookup after classifying.
+        prevUv -= float2(gJitterPrev.z, -gJitterPrev.w) * gInvRes.xy;
+#endif
         float3 hist = gHistTex.Sample(gLinearClamp, prevUv).rgb;
 #if defined(FOLIAGE_VECTORS) && DEPTH_REJECTION == 1
         if (useFoliageHistory) hist = foliageHistory;
@@ -1293,6 +1345,11 @@ float4 ResolvePixel(VSOut i, out MotionDebug motion)
         }
 
         float3 clampedHist = clamp(hist, mn, mx);
+        if (gDiag.w > 1.5)
+        {
+            float3 delta = abs(clampedHist - hist);
+            edgeTrace.a = max(delta.r, max(delta.g, delta.b));
+        }
         rgb = lerp(cur.rgb, clampedHist, gResolve.x);
     }
 
@@ -1311,7 +1368,13 @@ ResolveOutput MainPS(VSOut input)
 {
     ResolveOutput output;
     MotionDebug motion;
-    output.color = ResolvePixel(input, motion);
+    float4 edgeTrace;
+    output.color = ResolvePixel(input, motion, edgeTrace);
+    if (gDiag.w > 1.5)
+    {
+        output.debug = edgeTrace;
+        return output;
+    }
     output.debug = 0.0;
     if (gDiag.z < 0.5) return output;
 

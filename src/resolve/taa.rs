@@ -521,6 +521,8 @@ static VS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_OBJECT_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_FOLIAGE_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static PS_STABLE_CURRENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static STABLE_CURRENT_LOGGED: AtomicBool = AtomicBool::new(false);
 static VS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -1280,6 +1282,16 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
         return false;
     }
     PS_DEPTH_OBJ.store(ps, Ordering::Relaxed);
+    if crate::vectors::fan_clip::stable_current_available() {
+        let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_stable_current_ps_depth.cso"));
+        let mut shader = std::ptr::null_mut();
+        let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut shader);
+        if hr >= 0 && !shader.is_null() {
+            PS_STABLE_CURRENT.store(shader, Ordering::Relaxed);
+        } else {
+            log::warn!("stable current resolve unavailable: {}", hr_name(hr));
+        }
+    }
     if crate::vectors::foliage_vectors::available() {
         let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_foliage_resolve_ps_depth.cso"));
         let mut foliage = std::ptr::null_mut();
@@ -2284,7 +2296,13 @@ unsafe fn upload_params(
     p.resolve[2] = crate::cfg::showdepth();
     if p.resolve[2] == 0.0 {
         p.diag[2] = crate::cfg::motion_debug() as f32;
-        p.diag[3] = if p.diag[2] == 3.0 && crate::vectors::fan_clip::motion_history_armed() { 1.0 } else { 0.0 };
+        p.diag[3] = if p.diag[2] == 0.0 && crate::vectors::fan_clip::edge_history_armed() {
+            2.0
+        } else if p.diag[2] == 3.0 && crate::vectors::fan_clip::motion_history_armed() {
+            1.0
+        } else {
+            0.0
+        };
     }
     p.sky[0] = crate::cfg::skygeom();
     // Motion-vector stage. The search only runs inside the Motion Grid geometry
@@ -2310,6 +2328,7 @@ unsafe fn upload_params(
         }
         p.proj_cur = m.proj_cur;
         p.jitter_cur = m.jitter_cur;
+        p.jitter_prev[2..4].copy_from_slice(&m.prior_raster_jitter);
         // Cyclic accumulation: upload the ring's view-projections (frames k-1..k-3) and the
         // enable flag. VP_HIST was just pushed, so [0..3] describes k-1..k-3.
         // The shader has no per-slot validity input, so the enable flag stays off
@@ -3390,7 +3409,8 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
         && crate::vectors::foliage_vectors::enabled() {
         crate::vectors::foliage_vectors::depth_source(published, (desc.width, desc.height))
     } else { None };
-    let mut captured_params = (comparison.is_some() || crate::vectors::object_vector_rules::live() || foliage_depth.is_some())
+    let mut captured_params = (comparison.is_some() || crate::vectors::object_vector_rules::live()
+        || foliage_depth.is_some() || crate::vectors::fan_clip::stable_current_enabled())
         .then(|| TaaParams::new(desc.width, desc.height));
     let saved = save_state(ctx, n < 3);
     if crate::cfg::diag() && n.is_multiple_of(120) {
@@ -3414,7 +3434,10 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
 
     let motion_debug = crate::cfg::motion_debug() != 0 && crate::cfg::showdepth() == 0.0
         && ensure_sharpen(dev, desc.width, desc.height, desc.format);
-    if motion_debug {
+    let edge_debug = pre_ui && crate::cfg::motion_debug() == 0
+        && crate::vectors::fan_clip::edge_history_armed()
+        && ensure_sharpen(dev, desc.width, desc.height, desc.format);
+    if motion_debug || edge_debug {
         let debug_rtv = SHARPEN_RTV.load(Ordering::Relaxed);
         set_resolve_targets(ctx, &[r.render_rtv, debug_rtv]);
         let viewmodel = crate::vectors::viewmodel_vectors::debug_viewmodel(ctx, present, (desc.width, desc.height));
@@ -3437,7 +3460,23 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     if pre_ui && !foliage_shader.is_null() && crate::vectors::foliage_vectors::enabled() {
         crate::vectors::foliage_vectors::log_capture_status(present, foliage_depth.is_some(), captured_params.as_ref());
     }
-    let active_ps = if objects_bound { object_shader } else if foliage_bound { foliage_shader } else { ps };
+    let stable_shader = PS_STABLE_CURRENT.load(Ordering::Relaxed);
+    let stable_wanted = crate::vectors::fan_clip::stable_current_enabled();
+    let stable_current = pre_ui && use_depth && !stable_shader.is_null()
+        && crate::cfg::jitter_pattern() == crate::cfg::JPAT_HALTON
+        && captured_params.as_ref().is_some_and(|p| p.resolve[2] == 0.0 && p.resolve[3] > 0.5
+            && p.cyclic[0] < 0.5 && p.cyclic[2] < 0.5)
+        && stable_wanted;
+    if stable_wanted && !STABLE_CURRENT_LOGGED.swap(true, Ordering::Relaxed) {
+        log::info!(
+            "taa: [stable current] active={} pre_ui={} use_depth={} shader={} jpat={} params={:?}",
+            stable_current, pre_ui, use_depth, !stable_shader.is_null(),
+            crate::cfg::jitter_pattern_name(),
+            captured_params.as_ref().map(|p| (p.resolve[2], p.resolve[3], p.cyclic[0], p.cyclic[2]))
+        );
+    }
+    let active_ps = if objects_bound { object_shader } else if foliage_bound { foliage_shader }
+        else if stable_current { stable_shader } else { ps };
     bind_resolve_shaders(ctx, vs, active_ps, &saved);
 
     if n < 3 {
@@ -3461,11 +3500,12 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
     // The fan-clip capture runs before the sharpen pass: its baseline redraw
     // relies on the resolve's own SRV/CB/sampler bindings, which sharpen_pass
     // overwrites. It crops r.render_tex, so the blit order below is free.
-    if foliage_valid || (pre_ui && !object_shader.is_null() && (desc.width, desc.height) == (2560, 1440)
+    if (pre_ui && crate::vectors::fan_clip::raw_resolve_armed())
+        || foliage_valid || (pre_ui && !object_shader.is_null() && (desc.width, desc.height) == (2560, 1440)
         && captured_params.as_ref().is_some_and(|params| params.cyclic[2] > 0.5 && params.inv_res[3] > 0.0))
     {
         let vector_history = objects_bound || (foliage_bound && crate::vectors::foliage_vectors::history_bound());
-        let history_debug = (motion_debug && crate::cfg::motion_debug() == 3)
+        let history_debug = (edge_debug || (motion_debug && crate::cfg::motion_debug() == 3))
             .then(|| SHARPEN_TEX.load(Ordering::Relaxed));
         crate::vectors::fan_clip::capture(dev, ctx, &r, &desc, ps, present, vector_history, history_debug);
     }

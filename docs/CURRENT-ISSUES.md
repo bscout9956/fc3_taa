@@ -157,7 +157,10 @@ Y flip for this code's phase convention. For static jittered grids the mapping i
 history grid has previous phase zero by definition. Each history image should stay paired
 with the phase, coordinate system, viewport and camera of its render, and reset on invalid
 provenance, interruptions, viewport/size changes or camera cuts. Current-depth-at-previous-UV
-and camera-only reprojection can also misregister history.
+and camera-only reprojection can also misregister history. Reconfirmed 2026-12-29 during
+stable-current work: `gJitterPrev.xy` is still never populated (`jitter_prev[2..4]` only,
+`src/resolve/taa.rs:2331`) and the fallback still uses the unflipped `gJitterCur.xy`; the
+depth/camera/stable paths do not execute this branch.
 
 ### 4. Stale color at valid depth; the foreground mask has limits
 
@@ -523,6 +526,28 @@ The operator also supplied a 2560×1440 screenshot taken in motion after the sky
 **Motion edge coverage A/B, live 1440p, same-session bracketed (2026-12-27):** tested the never-run experimental `ResolveEdgeCoverage`/`VoteEdgeCoverage` path (bit 26, `FC3_TAA_MOTION_EDGE_COVERAGE`). Loaded SAVE 3, exited the Amanaki Outpost shop through the rust-red mesh door, and framed the road crest against the dark ridge matching the baseline terrain-edge composition. The weapon-probe recorder captured 32 same-frame pairs at 2560x1440 while `evidence/fc3_motion_cov_1440/burst.py` toggled the flag in the shared `Local\FC3TAA_Cfg` section between pan pulses: OFF pairs 0–9, ON pairs 10–15, OFF pairs 16–31 (boundaries recorded in `burst.json`). Results: history mask bit 2048 fires on **0%** of samples in both OFF windows and on 129k–162k pixels per frame in the ON window, **22.6% of the crest edge band** — the toggle and the gate behave as designed. The same-frame raw-vs-resolved delta at edge samples is **10.5** in the ON window versus **~3.0** in the OFF windows, while the interior delta stays flat (**3.7** vs **3.8**), so the blend is edge-specific with no global side effect. The silhouette step ratio (resolved/raw gradient across the depth break) is **0.925** in the ON window versus **0.952/0.954** in the OFF windows — a measurable but modest softening. No halos, ghosts or trails are visible in the resolved stills across the burst (`grid-ridge.png`), and the OFF-window fire overlay is empty. Verdict: the path works as designed and is a genuine candidate, but the still-frame softening is too small to call it the fix; the motion judgment belongs to the operator watching `pan-ab-ridge.mp4`. Operator review (same day): the effect is barely visible in the clip and zooms and is not accepted as a fix as-is; the path stays experimental and off by default. If revisited, widen the `same`/`other` history-vote gate or raise the blend weight only as a cheap probe — the blend weight is a vote ratio, not a measured coverage fraction, so a coverage estimate that synthesizes sub-pixel coverage (soft depth-interpolated or analytic gradient) is the likelier fix. Re-run the same bracketed protocol for any attempt.
 
 **Operator direction (2026-12-27): away from the motion-derivation route.** After the coverage A/B and an industry-comparison review, the operator judged the per-pixel motion-derivation effort (Motion Grid and its gates) failed for its goal: it bought ghosting control at the price of pan smoothness, left aliasing removal barely visible in motion, and turned every downstream issue (terrain edges, foliage, sky) into a gate-tuning exercise. The direction going forward is standard TAA practice: keep the jitter + reprojection + rejection + clamp skeleton, replace object-motion derivation with simpler camera-and-depth reprojection and tuned weights, add the standard crispness compensation (a post-resolve sharpen pass, which the mod lacks entirely), and use a standard spatial post-pass (FXAA/SMAA) if residual aliasing remains. Motion Grid stays in-tree behind its flag as a diagnostic path until a replacement is validated with the same bracketed protocol and the operator's eyes. [Measurements](../evidence/fc3_motion_cov_1440/measurements-ridge.json) · [Burst log](../evidence/fc3_motion_cov_1440/burst.json) · [ON/OFF zooms](../evidence/fc3_motion_cov_1440/zoom-on-ridge.png) · [Clip](../evidence/fc3_motion_cov_1440/pan-ab-ridge.mp4)
+
+### 15. Stable-current resolve is experimental and leaves residual jitter sources (2026-12-29)
+
+The `STABLE_CURRENT` resolve permutation (enabled only when the capture directory has
+`stable-current-probe` at launch and `stable-current` at runtime) removed the stationary
+Halton cable shake at 1440p: 0.066 px resolved edge span versus 1.084 px for the normal
+redraw and 1.012 px raw (jitter off 0 px). See
+[evidence/fc3_stable_current_1440/README.md](../evidence/fc3_stable_current_1440/README.md).
+Before any default promotion:
+
+- Two stable-path inputs still follow the jittered phase: depth is a single point sample at
+  the jittered `uv` (`src/shaders/taa_resolve.hlsl:1058`), and the 3x3 history clamp samples
+  raw `gCurTex` at jittered `uv` (`src/shaders/taa_resolve.hlsl:1341`). Either may explain
+  the remaining 0.066 px span; not isolated.
+- `stable_current_enabled()` stats the marker file on every Present (twice per Present after
+  the 2026-12-29 gating fix). Replace with a cached/atomic flag before a shipping path.
+- The shader is compiled only when `stable-current-probe` exists at launch and silently
+  falls back otherwise; add a startup log for the missing-probe case.
+- Cost of the 16-tap Catmull-Rom reconstruction plus 9-tap clamp has not been measured.
+- Validation covers a stationary camera and a rigid edge only; moving-camera reprojection
+  and non-Halton patterns are untested. The no-depth fallback contract gap is tracked
+  separately in section 3.
 
 ## Closed leads — do not redo
 
