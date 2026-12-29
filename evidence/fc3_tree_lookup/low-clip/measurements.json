@@ -1,0 +1,11 @@
+{
+  "frames": 180,
+  "changed_frames": 180,
+  "peak_frame_index": 100,
+  "mean_changed_fraction": 0.13568402777777777,
+  "raw_error_normal": 20.520235688512425,
+  "raw_error_tree": 0.5113392575342699,
+  "normal_sha256": "81e8201d26c0fd9dddc6cbe6f87c9504d5f47b62c8c47dd7ce5a731d67fd45ac",
+  "fan_sha256": "86bfe3f33876f64fc3efae695b8cd66fce0f83832817a99955a0b60e7f9334bf",
+  "raw_sha256": "8b2cddfe530a8c21fc197e7621570fcd8ee4e428d7b944a5ebc91c028b0d12f3"
+}
