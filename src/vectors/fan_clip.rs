@@ -159,8 +159,14 @@ impl Clip {
 pub(crate) unsafe fn capture(dev: *mut c_void, ctx: *mut c_void, r: &ResolveRes, desc: &Tex2DDesc,
                              normal_ps: *mut c_void, present: u32, objects_bound: bool,
                              motion_history_tex: Option<*mut c_void>) {
-    if FINISHED.load(Ordering::Relaxed) { return; }
     let Some(dir) = directory() else { return };
+    if FINISHED.load(Ordering::Relaxed) {
+        if !dir.join("start").is_file() || dir.join("done").is_file()
+            || dir.join("error").is_file() || fs::remove_file(dir.join("clip-rearm")).is_err() {
+            return;
+        }
+        FINISHED.store(false, Ordering::Relaxed);
+    }
     let mut slot = CAPTURE.lock().unwrap();
     let result = (|| -> Result<bool, String> {
         if slot.is_none() {
