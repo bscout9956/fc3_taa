@@ -118,6 +118,17 @@ A loaded save drops the player inside a hut; sky/TAA/depth captures need outdoor
 exit is a **rust-red wooden door with a small mesh window**; no waypoint or minimap mark
 marks it. The step-by-step loop also lives in the `fc3-exit-loop` skill.
 
+**Status (2026-12-29): runtime teleport is in development — the exit loop remains the
+outdoors method.** Direct writes to the player's physics/transform position vector are
+verified to move the player and the published camera
+(`evidence/fc3_teleport/before-physics-write.png`, `after-physics-write.png`,
+`ten-metre-write.png`); yaw/pitch follow from view-object fields (+0x58c/+0x584). Camera
+roll is a rendering-stage probe only (`-RollProbe <deg>`, `research/ROLL_PROBE.md`) and
+shows a culling mismatch. No verified teleport command exists: the legacy `tp <x> <y> <z>`
+uses the editor path verified dead in retail and now rejects extra arguments. Research
+record: `research/TELEPORT_FEASIBILITY.md`. Do not treat teleport as superseding this
+section until a command exists and is visually validated.
+
 1. `enter <pid>`, then capture until the hut interior is visible (`in-game` ≠ loaded).
 2. Coarse sweep left (`look <pid> -2000 0`), capture, repeat — usually 1–3 steps; the
    spawn facing varies between runs.
@@ -138,7 +149,8 @@ not required (~200 px off still interacted). Measurements: `archive/EXIT_HUT.md`
 ### 4.2 Fast travel (world map)
 
 Teleports to any **unlocked** destination but always arrives **indoors** — the exit loop
-above is how you get back outdoors. Coordinates are client pixels; capture pixels equal
+above is how you get back outdoors (runtime teleport is in development — see the §4.1
+status note; not yet a replacement). Coordinates are client pixels; capture pixels equal
 click coords.
 
 1. `key <pid> 0x4D` (M) opens the map centred on the player; `key <pid> 0x1B` (Esc) closes.

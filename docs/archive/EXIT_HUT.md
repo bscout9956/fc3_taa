@@ -1,5 +1,9 @@
 # EXIT_HUT — living reference: getting Far Cry 3 outdoors
 
+> **Status note (2026-12-29):** runtime teleport is in development and may supersede this
+> procedure once a verified command exists; until then this remains the working method
+> (see `docs/OPS.md` §4.1).
+
 Why this matters: sky / TAA / depth / rendering captures need an **outdoor** scene. A loaded
 save drops the player **inside a hut**. The exit is a **red door** — there is no waypoint, no
 state readout, and the minimap does not mark it. The only reliable route is visual: look around

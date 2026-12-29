@@ -1,5 +1,9 @@
 # MINIMAP_TRAVEL — living reference: world-map fast travel
 
+> **Status note (2026-12-29):** runtime teleport is in development and may supersede this
+> procedure once a verified command exists; until then this remains the working method
+> (see `docs/OPS.md` §4.1).
+
 Why this matters: the world map's fast travel teleports the player to any **unlocked**
 destination — how you reach a specific area (e.g. Amanaki Town) without walking there. It
 **complements** the visual exit loop (`docs/EXIT_HUT.md`): fast travel drops you **indoors**
