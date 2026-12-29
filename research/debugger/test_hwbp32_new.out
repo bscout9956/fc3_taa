@@ -1,0 +1,43 @@
+child 17800 addr 51e100
+attach pid=17800 watch=0x51e100
+threads=[11476, 31256, 13548, 8560, 30924]
+verify thread=11476 dr0=0x51e100 dr7=0xd0401
+verify thread=31256 dr0=0x51e100 dr7=0xd0401
+verify thread=13548 dr0=0x51e100 dr7=0xd0401
+verify thread=8560 dr0=0x51e100 dr7=0xd0401
+verify thread=30924 dr0=0x51e100 dr7=0xd0401
+event code=3 pid=17800 tid=11476
+continue=1 error=18
+event code=6 pid=17800 tid=11476
+continue=1 error=18
+event code=2 pid=17800 tid=31256
+continue=1 error=18
+event code=2 pid=17800 tid=13548
+continue=1 error=18
+event code=2 pid=17800 tid=8560
+continue=1 error=18
+event code=6 pid=17800 tid=11476
+continue=1 error=18
+event code=6 pid=17800 tid=11476
+continue=1 error=18
+event code=6 pid=17800 tid=11476
+continue=1 error=18
+event code=6 pid=17800 tid=11476
+continue=1 error=18
+event code=2 pid=17800 tid=30924
+continue=1 error=18
+event code=1 pid=17800 tid=30924
+exception=0x80000003 thread=30924 address=0x775da6d0
+event code=4 pid=17800 tid=30924
+continue=1 error=18
+event code=1 pid=17800 tid=11476
+exception=0x80000004 thread=11476 address=0x501096
+thread=11476 eip=0x501096 esp=0x61f7e4 eax=0x1 ecx=0x77551f83 edx=0x0 ebx=0x1 dr0=0x51e100 dr7=0xd0001
+context 30..60: [0, 0, 0, 0, 0, 43, 83, 43, 43, 5341648, 6420460, 1, 0, 2002067331, 1, 6420568, 5247126, 35, 514, 6420452, 43, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+verify thread=11476 dr0=0x0 dr7=0x0
+verify thread=31256 dr0=0x0 dr7=0x400
+verify thread=13548 dr0=0x0 dr7=0x400
+verify thread=8560 dr0=0x0 dr7=0x400
+detach=1
+
+

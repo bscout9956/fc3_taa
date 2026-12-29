@@ -1,0 +1,748 @@
+attach pid=12068 watch=0x2301003c
+threads=[13816, 23936, 22724, 31096, 25580, 22936, 8420, 13812, 2228, 21336, 13424, 23620, 30964, 10080, 3480, 11832, 26460, 15892, 3372, 5192, 25812, 27568, 19740, 18952, 20776, 15760, 10040, 25728, 14212, 19156, 17556, 13924, 29680, 31312, 14064, 15216, 27220, 20112, 27224, 30312, 18992, 9268, 8812, 25280, 31448, 17828, 26588, 30164, 18236, 21648, 5020, 9360, 17376, 23220, 24064, 15180, 13456, 10688, 22392, 20612, 1956, 29176, 9424, 18752, 29848, 17856, 30404, 24308, 2952, 2200, 5624, 12508, 12300, 392, 23024, 13960, 18216, 29956, 25148, 25176, 24948, 6760, 27468, 23448, 16300, 18328, 24668, 9316, 22616, 7872, 24052, 31276, 368, 25932, 29488, 28836, 14788, 27280, 16424, 20912, 7072, 17504, 30848, 27784, 14112, 28244, 3992, 19288, 22984, 15736, 26636]
+verify thread=13816 dr0=0x2301003c dr7=0xd0401
+verify thread=23936 dr0=0x2301003c dr7=0xd0401
+verify thread=22724 dr0=0x2301003c dr7=0xd0401
+verify thread=31096 dr0=0x2301003c dr7=0xd0401
+verify thread=25580 dr0=0x2301003c dr7=0xd0401
+verify thread=22936 dr0=0x2301003c dr7=0xd0401
+verify thread=8420 dr0=0x2301003c dr7=0xd0401
+verify thread=13812 dr0=0x2301003c dr7=0xd0401
+verify thread=2228 dr0=0x2301003c dr7=0xd0401
+verify thread=21336 dr0=0x2301003c dr7=0xd0401
+verify thread=13424 dr0=0x2301003c dr7=0xd0401
+verify thread=23620 dr0=0x2301003c dr7=0xd0401
+verify thread=30964 dr0=0x2301003c dr7=0xd0401
+verify thread=10080 dr0=0x2301003c dr7=0xd0401
+verify thread=3480 dr0=0x2301003c dr7=0xd0401
+verify thread=11832 dr0=0x2301003c dr7=0xd0401
+verify thread=26460 dr0=0x2301003c dr7=0xd0401
+verify thread=15892 dr0=0x2301003c dr7=0xd0401
+verify thread=3372 dr0=0x2301003c dr7=0xd0401
+verify thread=5192 dr0=0x2301003c dr7=0xd0401
+verify thread=25812 dr0=0x2301003c dr7=0xd0401
+verify thread=27568 dr0=0x2301003c dr7=0xd0401
+verify thread=19740 dr0=0x2301003c dr7=0xd0401
+verify thread=18952 dr0=0x2301003c dr7=0xd0401
+verify thread=20776 dr0=0x2301003c dr7=0xd0401
+verify thread=15760 dr0=0x2301003c dr7=0xd0401
+verify thread=10040 dr0=0x2301003c dr7=0xd0401
+verify thread=25728 dr0=0x2301003c dr7=0xd0401
+verify thread=14212 dr0=0x2301003c dr7=0xd0401
+verify thread=19156 dr0=0x2301003c dr7=0xd0401
+verify thread=17556 dr0=0x2301003c dr7=0xd0401
+verify thread=13924 dr0=0x2301003c dr7=0xd0401
+verify thread=29680 dr0=0x2301003c dr7=0xd0401
+verify thread=31312 dr0=0x2301003c dr7=0xd0401
+verify thread=14064 dr0=0x2301003c dr7=0xd0401
+verify thread=15216 dr0=0x2301003c dr7=0xd0401
+verify thread=27220 dr0=0x2301003c dr7=0xd0401
+verify thread=20112 dr0=0x2301003c dr7=0xd0401
+verify thread=27224 dr0=0x2301003c dr7=0xd0401
+verify thread=30312 dr0=0x2301003c dr7=0xd0401
+verify thread=18992 dr0=0x2301003c dr7=0xd0401
+verify thread=9268 dr0=0x2301003c dr7=0xd0401
+verify thread=8812 dr0=0x2301003c dr7=0xd0401
+verify thread=25280 dr0=0x2301003c dr7=0xd0401
+verify thread=31448 dr0=0x2301003c dr7=0xd0401
+verify thread=17828 dr0=0x2301003c dr7=0xd0401
+verify thread=26588 dr0=0x2301003c dr7=0xd0401
+verify thread=30164 dr0=0x2301003c dr7=0xd0401
+verify thread=18236 dr0=0x2301003c dr7=0xd0401
+verify thread=21648 dr0=0x2301003c dr7=0xd0401
+verify thread=5020 dr0=0x2301003c dr7=0xd0401
+verify thread=9360 dr0=0x2301003c dr7=0xd0401
+verify thread=17376 dr0=0x2301003c dr7=0xd0401
+verify thread=23220 dr0=0x2301003c dr7=0xd0401
+verify thread=24064 dr0=0x2301003c dr7=0xd0401
+verify thread=15180 dr0=0x2301003c dr7=0xd0401
+verify thread=13456 dr0=0x2301003c dr7=0xd0401
+verify thread=10688 dr0=0x2301003c dr7=0xd0401
+verify thread=22392 dr0=0x2301003c dr7=0xd0401
+verify thread=20612 dr0=0x2301003c dr7=0xd0401
+verify thread=1956 dr0=0x2301003c dr7=0xd0401
+verify thread=29176 dr0=0x2301003c dr7=0xd0401
+verify thread=9424 dr0=0x2301003c dr7=0xd0401
+verify thread=18752 dr0=0x2301003c dr7=0xd0401
+verify thread=29848 dr0=0x2301003c dr7=0xd0401
+verify thread=17856 dr0=0x2301003c dr7=0xd0401
+verify thread=30404 dr0=0x2301003c dr7=0xd0401
+verify thread=24308 dr0=0x2301003c dr7=0xd0401
+verify thread=2952 dr0=0x2301003c dr7=0xd0401
+verify thread=2200 dr0=0x2301003c dr7=0xd0401
+verify thread=5624 dr0=0x2301003c dr7=0xd0401
+verify thread=12508 dr0=0x2301003c dr7=0xd0401
+verify thread=12300 dr0=0x2301003c dr7=0xd0401
+verify thread=392 dr0=0x2301003c dr7=0xd0401
+verify thread=23024 dr0=0x2301003c dr7=0xd0401
+verify thread=13960 dr0=0x2301003c dr7=0xd0401
+verify thread=18216 dr0=0x2301003c dr7=0xd0401
+verify thread=29956 dr0=0x2301003c dr7=0xd0401
+verify thread=25148 dr0=0x2301003c dr7=0xd0401
+verify thread=25176 dr0=0x2301003c dr7=0xd0401
+verify thread=24948 dr0=0x2301003c dr7=0xd0401
+verify thread=6760 dr0=0x2301003c dr7=0xd0401
+verify thread=27468 dr0=0x2301003c dr7=0xd0401
+verify thread=23448 dr0=0x2301003c dr7=0xd0401
+verify thread=16300 dr0=0x2301003c dr7=0xd0401
+verify thread=18328 dr0=0x2301003c dr7=0xd0401
+verify thread=24668 dr0=0x2301003c dr7=0xd0401
+verify thread=9316 dr0=0x2301003c dr7=0xd0401
+verify thread=22616 dr0=0x2301003c dr7=0xd0401
+verify thread=7872 dr0=0x2301003c dr7=0xd0401
+verify thread=24052 dr0=0x2301003c dr7=0xd0401
+verify thread=31276 dr0=0x2301003c dr7=0xd0401
+verify thread=368 dr0=0x2301003c dr7=0xd0401
+verify thread=25932 dr0=0x2301003c dr7=0xd0401
+verify thread=29488 dr0=0x2301003c dr7=0xd0401
+verify thread=28836 dr0=0x2301003c dr7=0xd0401
+verify thread=14788 dr0=0x2301003c dr7=0xd0401
+verify thread=27280 dr0=0x2301003c dr7=0xd0401
+verify thread=16424 dr0=0x2301003c dr7=0xd0401
+verify thread=20912 dr0=0x2301003c dr7=0xd0401
+verify thread=7072 dr0=0x2301003c dr7=0xd0401
+verify thread=17504 dr0=0x2301003c dr7=0xd0401
+verify thread=30848 dr0=0x2301003c dr7=0xd0401
+verify thread=27784 dr0=0x2301003c dr7=0xd0401
+verify thread=14112 dr0=0x2301003c dr7=0xd0401
+verify thread=28244 dr0=0x2301003c dr7=0xd0401
+verify thread=3992 dr0=0x2301003c dr7=0xd0401
+verify thread=19288 dr0=0x2301003c dr7=0xd0401
+verify thread=22984 dr0=0x2301003c dr7=0xd0401
+verify thread=15736 dr0=0x2301003c dr7=0xd0401
+verify thread=26636 dr0=0x2301003c dr7=0xd0401
+event code=3 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=2 pid=12068 tid=23936
+continue=1 error=18
+event code=2 pid=12068 tid=22724
+continue=1 error=18
+event code=2 pid=12068 tid=31096
+continue=1 error=18
+event code=2 pid=12068 tid=25580
+continue=1 error=18
+event code=2 pid=12068 tid=22936
+continue=1 error=18
+event code=2 pid=12068 tid=8420
+continue=1 error=18
+event code=2 pid=12068 tid=13812
+continue=1 error=18
+event code=2 pid=12068 tid=2228
+continue=1 error=18
+event code=2 pid=12068 tid=21336
+continue=1 error=18
+event code=2 pid=12068 tid=13424
+continue=1 error=18
+event code=2 pid=12068 tid=23620
+continue=1 error=18
+event code=2 pid=12068 tid=30964
+continue=1 error=18
+event code=2 pid=12068 tid=10080
+continue=1 error=18
+event code=2 pid=12068 tid=3480
+continue=1 error=18
+event code=2 pid=12068 tid=11832
+continue=1 error=18
+event code=2 pid=12068 tid=26460
+continue=1 error=18
+event code=2 pid=12068 tid=15892
+continue=1 error=18
+event code=2 pid=12068 tid=3372
+continue=1 error=18
+event code=2 pid=12068 tid=5192
+continue=1 error=18
+event code=2 pid=12068 tid=25812
+continue=1 error=18
+event code=2 pid=12068 tid=27568
+continue=1 error=18
+event code=2 pid=12068 tid=19740
+continue=1 error=18
+event code=2 pid=12068 tid=18952
+continue=1 error=18
+event code=2 pid=12068 tid=20776
+continue=1 error=18
+event code=2 pid=12068 tid=15760
+continue=1 error=18
+event code=2 pid=12068 tid=10040
+continue=1 error=18
+event code=2 pid=12068 tid=25728
+continue=1 error=18
+event code=2 pid=12068 tid=14212
+continue=1 error=18
+event code=2 pid=12068 tid=19156
+continue=1 error=18
+event code=2 pid=12068 tid=17556
+continue=1 error=18
+event code=2 pid=12068 tid=13924
+continue=1 error=18
+event code=2 pid=12068 tid=29680
+continue=1 error=18
+event code=2 pid=12068 tid=31312
+continue=1 error=18
+event code=2 pid=12068 tid=14064
+continue=1 error=18
+event code=2 pid=12068 tid=15216
+continue=1 error=18
+event code=2 pid=12068 tid=27220
+continue=1 error=18
+event code=2 pid=12068 tid=20112
+continue=1 error=18
+event code=2 pid=12068 tid=27224
+continue=1 error=18
+event code=2 pid=12068 tid=30312
+continue=1 error=18
+event code=2 pid=12068 tid=18992
+continue=1 error=18
+event code=2 pid=12068 tid=9268
+continue=1 error=18
+event code=2 pid=12068 tid=8812
+continue=1 error=18
+event code=2 pid=12068 tid=25280
+continue=1 error=18
+event code=2 pid=12068 tid=31448
+continue=1 error=18
+event code=2 pid=12068 tid=17828
+continue=1 error=18
+event code=2 pid=12068 tid=26588
+continue=1 error=18
+event code=2 pid=12068 tid=30164
+continue=1 error=18
+event code=2 pid=12068 tid=18236
+continue=1 error=18
+event code=2 pid=12068 tid=21648
+continue=1 error=18
+event code=2 pid=12068 tid=5020
+continue=1 error=18
+event code=2 pid=12068 tid=9360
+continue=1 error=18
+event code=2 pid=12068 tid=17376
+continue=1 error=18
+event code=2 pid=12068 tid=23220
+continue=1 error=18
+event code=2 pid=12068 tid=24064
+continue=1 error=18
+event code=2 pid=12068 tid=15180
+continue=1 error=18
+event code=2 pid=12068 tid=13456
+continue=1 error=18
+event code=2 pid=12068 tid=10688
+continue=1 error=18
+event code=2 pid=12068 tid=22392
+continue=1 error=18
+event code=2 pid=12068 tid=20612
+continue=1 error=18
+event code=2 pid=12068 tid=1956
+continue=1 error=18
+event code=2 pid=12068 tid=29176
+continue=1 error=18
+event code=2 pid=12068 tid=9424
+continue=1 error=18
+event code=2 pid=12068 tid=18752
+continue=1 error=18
+event code=2 pid=12068 tid=29848
+continue=1 error=18
+event code=2 pid=12068 tid=17856
+continue=1 error=18
+event code=2 pid=12068 tid=30404
+continue=1 error=18
+event code=2 pid=12068 tid=24308
+continue=1 error=18
+event code=2 pid=12068 tid=2952
+continue=1 error=18
+event code=2 pid=12068 tid=2200
+continue=1 error=18
+event code=2 pid=12068 tid=5624
+continue=1 error=18
+event code=2 pid=12068 tid=12508
+continue=1 error=18
+event code=2 pid=12068 tid=12300
+continue=1 error=18
+event code=2 pid=12068 tid=392
+continue=1 error=18
+event code=2 pid=12068 tid=23024
+continue=1 error=18
+event code=2 pid=12068 tid=13960
+continue=1 error=18
+event code=2 pid=12068 tid=18216
+continue=1 error=18
+event code=2 pid=12068 tid=29956
+continue=1 error=18
+event code=2 pid=12068 tid=25148
+continue=1 error=18
+event code=2 pid=12068 tid=25176
+continue=1 error=18
+event code=2 pid=12068 tid=24948
+continue=1 error=18
+event code=2 pid=12068 tid=6760
+continue=1 error=18
+event code=2 pid=12068 tid=27468
+continue=1 error=18
+event code=2 pid=12068 tid=23448
+continue=1 error=18
+event code=2 pid=12068 tid=16300
+continue=1 error=18
+event code=2 pid=12068 tid=18328
+continue=1 error=18
+event code=2 pid=12068 tid=24668
+continue=1 error=18
+event code=2 pid=12068 tid=9316
+continue=1 error=18
+event code=2 pid=12068 tid=22616
+continue=1 error=18
+event code=2 pid=12068 tid=7872
+continue=1 error=18
+event code=2 pid=12068 tid=24052
+continue=1 error=18
+event code=2 pid=12068 tid=31276
+continue=1 error=18
+event code=2 pid=12068 tid=368
+continue=1 error=18
+event code=2 pid=12068 tid=25932
+continue=1 error=18
+event code=2 pid=12068 tid=29488
+continue=1 error=18
+event code=2 pid=12068 tid=28836
+continue=1 error=18
+event code=2 pid=12068 tid=14788
+continue=1 error=18
+event code=2 pid=12068 tid=27280
+continue=1 error=18
+event code=2 pid=12068 tid=16424
+continue=1 error=18
+event code=2 pid=12068 tid=20912
+continue=1 error=18
+event code=2 pid=12068 tid=7072
+continue=1 error=18
+event code=2 pid=12068 tid=17504
+continue=1 error=18
+event code=2 pid=12068 tid=30848
+continue=1 error=18
+event code=2 pid=12068 tid=27784
+continue=1 error=18
+event code=2 pid=12068 tid=14112
+continue=1 error=18
+event code=2 pid=12068 tid=28244
+continue=1 error=18
+event code=2 pid=12068 tid=3992
+continue=1 error=18
+event code=2 pid=12068 tid=19288
+continue=1 error=18
+event code=2 pid=12068 tid=22984
+continue=1 error=18
+event code=2 pid=12068 tid=15736
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=6 pid=12068 tid=13816
+continue=1 error=18
+event code=2 pid=12068 tid=26636
+continue=1 error=18
+event code=1 pid=12068 tid=26636
+exception=0x80000003 thread=26636 address=0x775da6d0
+event code=4 pid=12068 tid=26636
+continue=1 error=18
+event code=1 pid=12068 tid=23620
+exception=0x80000004 thread=23620 address=0x654dfeee
+thread=23620 eip=0x654dfeee esp=0x9f50fd8 eax=0x0 ecx=0x3e23e7e4 edx=0x1 ebx=0x5dd6db dr0=0x2301003c dr7=0xd0001
+context 30..60: [0, 0, 2164260864, 1073643648, 0, 43, 83, 43, 43, 587268096, 167055320, 6149851, 1, 1042540516, 0, 167055988, 1699610350, 35, 518, 167055320, 43, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+verify thread=13816 dr0=0x0 dr7=0x400
+verify thread=23936 dr0=0x0 dr7=0x400
+verify thread=22724 dr0=0x0 dr7=0x0
+verify thread=31096 dr0=0x0 dr7=0x0
+verify thread=25580 dr0=0x0 dr7=0x0
+verify thread=22936 dr0=0x0 dr7=0x0
+verify thread=8420 dr0=0x0 dr7=0x0
+verify thread=13812 dr0=0x0 dr7=0x0
+verify thread=2228 dr0=0x0 dr7=0x0
+verify thread=21336 dr0=0x0 dr7=0x0
+verify thread=13424 dr0=0x0 dr7=0x0
+verify thread=23620 dr0=0x0 dr7=0x0
+verify thread=30964 dr0=0x0 dr7=0x0
+verify thread=10080 dr0=0x0 dr7=0x0
+verify thread=3480 dr0=0x0 dr7=0x400
+verify thread=11832 dr0=0x0 dr7=0x400
+verify thread=26460 dr0=0x0 dr7=0x0
+verify thread=15892 dr0=0x0 dr7=0x400
+verify thread=3372 dr0=0x0 dr7=0x0
+verify thread=5192 dr0=0x0 dr7=0x400
+verify thread=25812 dr0=0x0 dr7=0x0
+verify thread=27568 dr0=0x0 dr7=0x400
+verify thread=19740 dr0=0x0 dr7=0x0
+verify thread=18952 dr0=0x0 dr7=0x400
+verify thread=20776 dr0=0x0 dr7=0x400
+verify thread=15760 dr0=0x0 dr7=0x400
+verify thread=10040 dr0=0x0 dr7=0x400
+verify thread=25728 dr0=0x0 dr7=0x400
+verify thread=14212 dr0=0x0 dr7=0x400
+verify thread=19156 dr0=0x0 dr7=0x400
+verify thread=17556 dr0=0x0 dr7=0x400
+verify thread=13924 dr0=0x0 dr7=0x400
+verify thread=29680 dr0=0x0 dr7=0x400
+verify thread=31312 dr0=0x0 dr7=0x400
+verify thread=14064 dr0=0x0 dr7=0x400
+verify thread=15216 dr0=0x0 dr7=0x0
+verify thread=27220 dr0=0x0 dr7=0x0
+verify thread=20112 dr0=0x0 dr7=0x400
+verify thread=27224 dr0=0x0 dr7=0x0
+verify thread=30312 dr0=0x0 dr7=0x400
+verify thread=18992 dr0=0x0 dr7=0x400
+verify thread=9268 dr0=0x0 dr7=0x400
+verify thread=8812 dr0=0x0 dr7=0x400
+verify thread=25280 dr0=0x0 dr7=0x400
+verify thread=31448 dr0=0x0 dr7=0x400
+verify thread=17828 dr0=0x0 dr7=0x400
+verify thread=26588 dr0=0x0 dr7=0x400
+verify thread=30164 dr0=0x0 dr7=0x400
+verify thread=18236 dr0=0x0 dr7=0x400
+verify thread=21648 dr0=0x0 dr7=0x400
+verify thread=5020 dr0=0x0 dr7=0x400
+verify thread=9360 dr0=0x0 dr7=0x400
+verify thread=17376 dr0=0x0 dr7=0x400
+verify thread=23220 dr0=0x0 dr7=0x400
+verify thread=24064 dr0=0x0 dr7=0x0
+verify thread=15180 dr0=0x0 dr7=0x400
+verify thread=13456 dr0=0x0 dr7=0x0
+verify thread=10688 dr0=0x0 dr7=0x400
+verify thread=22392 dr0=0x0 dr7=0x0
+verify thread=20612 dr0=0x0 dr7=0x0
+verify thread=1956 dr0=0x0 dr7=0x400
+verify thread=29176 dr0=0x0 dr7=0x400
+verify thread=9424 dr0=0x0 dr7=0x400
+verify thread=18752 dr0=0x0 dr7=0x0
+verify thread=29848 dr0=0x0 dr7=0x0
+verify thread=17856 dr0=0x0 dr7=0x0
+verify thread=30404 dr0=0x0 dr7=0x400
+verify thread=24308 dr0=0x0 dr7=0x400
+verify thread=2952 dr0=0x0 dr7=0x400
+verify thread=2200 dr0=0x0 dr7=0x400
+verify thread=5624 dr0=0x0 dr7=0x400
+verify thread=12508 dr0=0x0 dr7=0x400
+verify thread=12300 dr0=0x0 dr7=0x400
+verify thread=392 dr0=0x0 dr7=0x400
+verify thread=23024 dr0=0x0 dr7=0x400
+verify thread=13960 dr0=0x0 dr7=0x400
+verify thread=18216 dr0=0x0 dr7=0x400
+verify thread=29956 dr0=0x0 dr7=0x400
+verify thread=25148 dr0=0x0 dr7=0x400
+verify thread=25176 dr0=0x0 dr7=0x400
+verify thread=24948 dr0=0x0 dr7=0x400
+verify thread=6760 dr0=0x0 dr7=0x400
+verify thread=27468 dr0=0x0 dr7=0x400
+verify thread=23448 dr0=0x0 dr7=0x400
+verify thread=16300 dr0=0x0 dr7=0x400
+verify thread=18328 dr0=0x0 dr7=0x400
+verify thread=24668 dr0=0x0 dr7=0x400
+verify thread=9316 dr0=0x0 dr7=0x400
+verify thread=22616 dr0=0x0 dr7=0x400
+verify thread=7872 dr0=0x0 dr7=0x400
+verify thread=24052 dr0=0x0 dr7=0x400
+verify thread=31276 dr0=0x0 dr7=0x400
+verify thread=368 dr0=0x0 dr7=0x400
+verify thread=25932 dr0=0x0 dr7=0x400
+verify thread=29488 dr0=0x0 dr7=0x0
+verify thread=28836 dr0=0x0 dr7=0x400
+verify thread=14788 dr0=0x0 dr7=0x400
+verify thread=27280 dr0=0x0 dr7=0x400
+verify thread=16424 dr0=0x0 dr7=0x400
+verify thread=20912 dr0=0x0 dr7=0x400
+verify thread=7072 dr0=0x0 dr7=0x400
+verify thread=17504 dr0=0x0 dr7=0x400
+verify thread=30848 dr0=0x0 dr7=0x400
+verify thread=27784 dr0=0x0 dr7=0x400
+verify thread=14112 dr0=0x0 dr7=0x400
+verify thread=28244 dr0=0x0 dr7=0x400
+verify thread=3992 dr0=0x0 dr7=0x400
+verify thread=19288 dr0=0x0 dr7=0x400
+verify thread=22984 dr0=0x0 dr7=0x400
+verify thread=15736 dr0=0x0 dr7=0x0
+detach=1

@@ -1,0 +1,43 @@
+child 12372 addr 51e100
+attach pid=12372 watch=0x51e100
+threads=[16576, 5032, 29316, 29624, 20788]
+verify thread=16576 dr0=0x51e100 dr7=0xd0401
+verify thread=5032 dr0=0x51e100 dr7=0xd0401
+verify thread=29316 dr0=0x51e100 dr7=0xd0401
+verify thread=29624 dr0=0x51e100 dr7=0xd0401
+verify thread=20788 dr0=0x51e100 dr7=0xd0401
+event code=3 pid=12372 tid=16576
+continue=1 error=18
+event code=6 pid=12372 tid=16576
+continue=1 error=18
+event code=2 pid=12372 tid=5032
+continue=1 error=18
+event code=2 pid=12372 tid=29316
+continue=1 error=18
+event code=2 pid=12372 tid=29624
+continue=1 error=18
+event code=6 pid=12372 tid=16576
+continue=1 error=18
+event code=6 pid=12372 tid=16576
+continue=1 error=18
+event code=6 pid=12372 tid=16576
+continue=1 error=18
+event code=6 pid=12372 tid=16576
+continue=1 error=18
+event code=2 pid=12372 tid=20788
+continue=1 error=18
+event code=1 pid=12372 tid=20788
+exception=0x80000003 thread=20788 address=0x775da6d0 raw=[3, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 208, 166, 93, 119, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+event code=4 pid=12372 tid=20788
+continue=1 error=18
+event code=1 pid=12372 tid=16576
+exception=0x80000004 thread=16576 address=0x501096 raw=[4, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 150, 16, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+thread=16576 eip=0x501096 esp=0xbef9cc eax=0x1 ecx=0x77551f83 edx=0x0 ebx=0x1 edi=0x5181d0 esi=0xbef9d4 ebp=0xbefa40 dr0=0x51e100 dr7=0xd0001
+context 30..60: [0, 0, 0, 0, 0, 43, 83, 43, 43, 5341648, 12515796, 1, 0, 2002067331, 1, 12515904, 5247126, 35, 514, 12515788, 43, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+verify thread=16576 dr0=0x0 dr7=0x0
+verify thread=5032 dr0=0x0 dr7=0x400
+verify thread=29316 dr0=0x0 dr7=0x400
+verify thread=29624 dr0=0x0 dr7=0x400
+detach=1
+
+

@@ -1,0 +1,44 @@
+child 25548 addr 2be100
+attach pid=25548 watch=0x2be100
+threads=[5904, 26524, 15840, 26960, 14520]
+verify thread=5904 dr0=0x2be100 dr7=0xd0401
+verify thread=26524 dr0=0x2be100 dr7=0xd0401
+verify thread=15840 dr0=0x2be100 dr7=0xd0401
+verify thread=26960 dr0=0x2be100 dr7=0xd0401
+verify thread=14520 dr0=0x2be100 dr7=0xd0401
+event code=3 pid=25548 tid=5904
+continue=1 error=18
+event code=6 pid=25548 tid=5904
+continue=1 error=18
+event code=2 pid=25548 tid=26524
+continue=1 error=18
+event code=2 pid=25548 tid=15840
+continue=1 error=18
+event code=2 pid=25548 tid=26960
+continue=1 error=18
+event code=6 pid=25548 tid=5904
+continue=1 error=18
+event code=6 pid=25548 tid=5904
+continue=1 error=18
+event code=6 pid=25548 tid=5904
+continue=1 error=18
+event code=6 pid=25548 tid=5904
+continue=1 error=18
+event code=6 pid=25548 tid=5904
+continue=1 error=18
+event code=2 pid=25548 tid=14520
+continue=1 error=18
+event code=1 pid=25548 tid=14520
+exception=0x80000003 thread=14520 address=0x0
+event code=4 pid=25548 tid=14520
+continue=1 error=18
+event code=1 pid=25548 tid=5904
+exception=0x80000004 thread=5904 address=0x0
+thread=5904 dr0=0x2be100 dr7=0xd0001
+verify thread=5904 dr0=0x0 dr7=0x0
+verify thread=26524 dr0=0x0 dr7=0x400
+verify thread=15840 dr0=0x0 dr7=0x400
+verify thread=26960 dr0=0x0 dr7=0x400
+detach=1
+
+

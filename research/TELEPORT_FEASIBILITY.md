@@ -223,6 +223,91 @@ MOV ESI,[EBP+8] | TEST ESI,ESI | JZ +0x6f        ; null-object early exit @0x10c
 
 ## Verdict
 
+### Follow-up: limits of the bulk-write search
+
+#### Live controller and physics trace (2026-12-29)
+
+**Follow-up roll probe.** An opt-in diagnostic rotates the rendered camera
+basis on writable 896-byte `WRITE_DISCARD` uploads. Launch with
+`pwsh -NoProfile -File tools/build/launch_game.ps1 -RollProbe 30`; omit the
+switch to disable it. A 30-degree trial changed the published camera matrix
+and visibly tilted the scene (`evidence/fc3_teleport/roll-upload-probe.png`).
+Position, yaw and pitch were also changed during the same run
+(`evidence/fc3_teleport/combined-after.png`). This is a rendering-stage probe,
+not a verified gameplay camera or culling update; the image exposes geometry
+at scene edges, so it is not yet a complete roll implementation. The user
+requested that this opt-in diagnostic be retained.
+
+The current legacy `tp` takes exactly three coordinates. It now rejects extra
+arguments rather than silently ignoring yaw, pitch and roll. The six-argument
+teleport is still unimplemented. The proxy does not save, but an autosave by
+the game can persist position changes.
+
+The user authorized campaign testing with possible autosaves after a backup.
+Six files from Ubisoft Connect's Far Cry 3 `46` save directory were copied to
+`evidence/save-backup-20261229/46` and verified against the originals by
+SHA-256. The clean diagnostic proxy build was deployed before the run.
+
+In one process, a hardware write breakpoint traced the global player-height
+position `FC3_d3d11.dll + 0x282b100` through `FUN_10ed0d00` to a transform
+updated by `FUN_11707a70`, called from `FUN_116e65c0`. The active controller's
+virtual position getter ultimately reads `[[[body+0x154]+0x60]+0x18]+0x30`.
+The body was reached from the candidate view object as
+`[[[view+0x1c]+0x1f0]+0x38]`. These pointers were live heap values, not stable
+addresses. A scan for the view-object vtable at module RVA `0x1fb938c` found
+five candidates in this run, of which only one had a non-null complete physics
+chain. In a second process, the same vtable scan and comparison against the
+engine-global position again found one matching object. This is a lead, not a
+general-purpose validated player resolver.
+
+A single write to that position vector moved X about 2 units; the published
+camera followed, and a subsequent walk changed both positions. A later 10-unit
+X write likewise moved the camera and position; Z subsequently fell under
+gravity. Captures are `evidence/fc3_teleport/before-physics-write.png`,
+`after-physics-write.png`, and `ten-metre-write.png`. These tests do not prove
+long-distance streaming, collision correctness, thread safety, or persistence
+across game updates in all situations.
+
+The same view object's floats at `+0x584` and `+0x58c` changed the published
+camera pitch and yaw respectively, in radians, in this session. Setting the
+middle field `+0x588` to 0.7 persisted in memory but did not change the
+published rotation matrix in the observed gameplay view; it was restored to
+zero. Thus nonzero roll remains unverified and the full six-parameter goal is
+not met. Relevant captures include `yaw-write.png` and `pitch-roll-write.png`.
+An independent four-second test continuously wrote a 0.6-radian quaternion
+and enabled the nearby `+0x461/+0x462` override flags; both flags read back as
+set, but the published rotation matrix remained unchanged throughout. The
+test does not prove that this override affects the gameplay camera or that
+the writes landed at the correct phase. The probe cleared its flags afterward.
+
+Two earlier runs ended with Windows exception `0x80000004` after the original
+hardware-breakpoint probe detached. `research/debugger/tp_watch.rs` adds stack
+capture and disarms breakpoints while the debug event still suspends the game;
+the game remained responsive through multiple captures with this version. The
+user chose to keep this temporary research probe. This observation does not
+prove that the debugger is safe for every workload.
+
+The four saved `evidence/fc3_teleport/discovery/bisect*.json` runs did not
+identify an authoritative player address; one records a crash. A camera
+position change alone does not establish player or physics movement. The
+binary-search assumption is also unproven: candidates may include transient
+copies, multiple interacting fields, and values overwritten between writes.
+After a crash, heap addresses from that process cannot identify a target in a
+new run. Further write tests need independent player and view verification.
+
+The current `tp` command accepts XYZ only and calls the unverified editor
+path; it does not satisfy the required XYZ plus yaw/pitch/roll contract.
+Avoid interpreting it as a completed session-only teleport. In particular,
+not manually saving is not protection against an automatic save. Before a
+campaign write experiment, establish a tested way to prevent writes to the
+real saves, including any automatic or cloud synchronization path.
+
+### Retail follow-up
+
+The proxy console already exposes `tp`, `tpdump`, and `tpglobals`. The campaign run found the editor ObjectManager null and the alternative entity-list context a stub. That rules out the tested editor-based player lookup in this retail session. The static pointer recipe below is historical.
+
+A custom console command remains possible if it queues a request to a verified retail logic-thread path. The next probe would observe a known-good retail relocation, such as fast travel on a save with an unlocked destination, and identify the request handler, coordinate payload, and streaming order. The existing zone-plus-two-floats candidate has not demonstrated arbitrary XYZ or safe session-only behavior. Use benchmark `-spawnpos` for repeatable capture locations while that remains open.
+
 **Q1 is now resolved statically:** the player is the unique `obj+0x40 != 0` entity, reachable via
 the ObjectManager (`DAT_1282aec4`, clean API) or the runtime entity list. **Q4 is corrected:**
 `FCE_Camera_SetAngles` sets the angles (via an EAX register arg), not "discards" them. Option 1
