@@ -37,6 +37,7 @@ pub(crate) struct Replay {
     previous_frame: Option<u32>,
     pending: Option<(usize, bool)>,
     leaf: Option<LeafInputs>,
+    reuse_previous_output: bool,
 }
 
 const LEAF_CB_BYTES: usize = 896;
@@ -266,7 +267,12 @@ impl Replay {
             prior: [make_buffer(device, buffer_size(constants[0]), 4, false)?, make_buffer(device, buffer_size(constants[1]), 4, false)?],
             stages: if readback { Some([make_buffer(device, bytes, 0, true)?, make_buffer(device, bytes, 0, true)?, make_buffer(device, bytes, 0, true)?]) } else { None },
             args, bytes: bytes as usize, previous_frame: None, pending: None, leaf: None,
+            reuse_previous_output: false,
         })
+    }
+
+    pub(crate) fn reuse_previous_output(&mut self) {
+        self.reuse_previous_output = true;
     }
 
     pub(crate) unsafe fn draw(&mut self, ctx: *mut c_void, draw: Draw, args: DrawArgs, constants: &[*mut c_void; 2], frame: u32, event: usize) -> Option<([*mut c_void; 2], bool)> {
@@ -293,6 +299,9 @@ impl Replay {
         let set_vs_cb: VsCbFn = std::mem::transmute(*vt.add(CTX_VS_CB));
         let copy: CopyResourceFn = std::mem::transmute(*vt.add(CTX_COPY_RESOURCE));
         let consecutive = self.previous_frame.is_some_and(|f| f.wrapping_add(1) == frame);
+        if consecutive && self.reuse_previous_output {
+            copy(ctx, self.output[1].0, self.output[0].0);
+        }
         if let Some(leaf) = self.leaf.as_mut() {
             let attrs = &mut leaf.attributes;
             let get_vs: GetShaderFn = std::mem::transmute(*vt.add(CTX_VS_GET_SHADER));
@@ -360,7 +369,7 @@ impl Replay {
                 }
             }
         }
-        let passes: &[usize] = if !consecutive { &[0] } else if self.stages.is_some() { &[0, 1, 2] } else { &[0, 2] };
+        let passes: &[usize] = if !consecutive || self.reuse_previous_output { &[0] } else if self.stages.is_some() { &[0, 1, 2] } else { &[0, 2] };
         for &pass in passes {
             if pass == 1 { set_vs_cb(ctx, 2, 1, &self.prior[1].0); }
             if pass == 2 { set_vs_cb(ctx, 1, 2, [self.prior[0].0, self.prior[1].0].as_ptr()); }
@@ -371,8 +380,10 @@ impl Replay {
             if let Some(stages) = &self.stages { copy(ctx, stages[pass].0, output); }
         }
         set_gs(ctx, null_mut(), std::ptr::null(), 0);
-        if consecutive { set_vs_cb(ctx, 1, 2, constants.as_ptr()); }
-        for (buffer, source) in self.prior.iter().zip(constants) { copy(ctx, buffer.0, *source); }
+        if !self.reuse_previous_output {
+            if consecutive { set_vs_cb(ctx, 1, 2, constants.as_ptr()); }
+            for (buffer, source) in self.prior.iter().zip(constants) { copy(ctx, buffer.0, *source); }
+        }
         self.previous_frame = Some(frame);
         if self.stages.is_some() { self.pending = Some((event, consecutive)); }
         Some(([self.output[0].0, self.output[usize::from(consecutive)].0], consecutive))

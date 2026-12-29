@@ -21,7 +21,19 @@ const WIND_FAMILIES: &[u64] = &[
     0xf9ec6c69d3d2362d, // family 0: the `Grass` variant traced for the palm (S4/M3).
     0xa3a8cc928de5298e, // family 1: beach grass-patch candidate (23-65 instances in the 2026-12-28 census); live test pending.
 ];
-fn wind_family(hash: u64) -> bool { WIND_FAMILIES.contains(&hash) }
+const TREE_LEAF: u64 = 0x14045b49774336b0;
+fn wind_family(hash: u64) -> bool {
+    static TREE_MODE: OnceLock<u8> = OnceLock::new();
+    match *TREE_MODE.get_or_init(|| match std::env::var("FC3_TAA_TREE_VECTORS").as_deref() {
+        Ok("only") => 2,
+        Ok("1") => 1,
+        _ => 0,
+    }) {
+        2 => hash == TREE_LEAF,
+        1 => hash == TREE_LEAF || WIND_FAMILIES.contains(&hash),
+        _ => WIND_FAMILIES.contains(&hash),
+    }
+}
 fn matches_draw(args: DrawArgs) -> bool {
     // Any indexed instanced triangle list bound to a registered wind shader can
     // contribute; batch sizes vary per mesh and LOD, so only the structural
@@ -237,19 +249,25 @@ pub(crate) type DrawVertices = unsafe extern "system" fn(*mut c_void, u32, u32);
 /// Returns true only after performing the original draw. The native trampoline
 /// avoids reentering the diagnostic and main render hooks during GPU replay.
 pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster: DrawVertices) -> bool {
+    let trace = args.count == 840 && crate::probes::roof_trace::sampling();
+    let report = |gate: &str| {
+        if trace {
+            log::info!("[leaf gate] ctx={ctx:p} instances={} gate={gate}", args.instances);
+        }
+    };
     if !enabled() { return false; }
-    let Some(present) = crate::resolve::ui_boundary::pending_present(ctx) else { return false; };
+    let Some(present) = crate::resolve::ui_boundary::pending_present(ctx) else { report("present"); return false; };
     let vs = stage_shader(ctx, CTX_VS_GET_SHADER);
-    if !SHADERS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(&(vs.0 as usize))) { return false; }
+    if !SHADERS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(&(vs.0 as usize))) { report("shader"); return false; }
     MATCHED_ARGS.fetch_or(1 << args.instances.min(31), Ordering::Relaxed);
-    if !matches_draw(args) { return false; }
+    if !matches_draw(args) { report("arguments"); return false; }
     let v = vt(ctx);
     let get_viewport: GetViewportsFn = std::mem::transmute(*v.add(CTX_RS_GET_VIEWPORTS));
     let (mut count, mut viewport) = (1, Viewport::default());
     get_viewport(ctx, &raw mut count, &raw mut viewport);
     let size = (viewport.width as u32, viewport.height as u32);
     if count != 1 || viewport.x != 0.0 || viewport.y != 0.0 || size.0 == 0 || size.1 == 0
-        || viewport.min_depth != 0.0 || viewport.max_depth != 1.0 { return false; }
+        || viewport.min_depth != 0.0 || viewport.max_depth != 1.0 { report("viewport"); return false; }
     type GetRt = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut *mut c_void);
     let get_rt: GetRt = std::mem::transmute(*v.add(CTX_OM_GET_RT));
     let (mut rtvs, mut dsv) = ([null_mut(); 8], null_mut());
@@ -257,7 +275,7 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
     let (_rt_refs, _ds_ref) = (rtvs.map(OwnedRef), OwnedRef(dsv));
     if dsv.is_null() || !rtvs[..4].iter().zip([90, 90, 90, 60]).all(|(&rt, fmt)| {
         describe_texture(resource(rt).0).is_some_and(|d| (d.width, d.height, d.format, d.sample_count) == (size.0, size.1, fmt, 1))
-    }) { return false; }
+    }) { report("targets"); return false; }
     DRAWS.fetch_add(1, Ordering::Relaxed);
 
     let mut slot = STATE.lock().unwrap();
@@ -277,7 +295,7 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
         s.valid_prior_pose = false;
         s.replays.retain(|_, entry| entry.last_draw.is_some_and(|last| present.wrapping_sub(last) <= REPLAY_RETENTION));
     }
-    if s.frame_dsv.0 != dsv { return false; }
+    if s.frame_dsv.0 != dsv { report("depth target"); return false; }
     let Some(vertices) = args.count.checked_mul(args.instances) else { return false; };
     let get_vb: GetVbFn = std::mem::transmute(*v.add(CTX_IA_GET_VB));
     let (mut buffers, mut strides, mut offsets) = ([null_mut(); 4], [0; 4], [0; 4]);
@@ -297,10 +315,12 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
         // mesh. Leave it native and suppress ambiguous history next present.
         entry.last_duplicate = Some(present);
         DUPLICATES.fetch_add(1, Ordering::Relaxed);
+        report("duplicate");
         return false;
     }
     if s.frame_draws >= MAX_DRAWS_PER_PRESENT || vertices > MAX_VERTICES_PER_PRESENT - s.frame_vertices {
         BUDGET_SKIPS.fetch_add(1, Ordering::Relaxed);
+        report("frame budget");
         return false;
     }
     let get_cb: VsCbFn = std::mem::transmute(*v.add(CTX_VS_GET_CB));
@@ -310,11 +330,18 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
     if !s.replays.contains_key(&mesh) {
         if s.replays.len() == MAX_REPLAYS {
             BUDGET_SKIPS.fetch_add(1, Ordering::Relaxed);
+            report("cache budget");
             return false;
         }
         let cache = SHADERS.lock().unwrap();
         let Some(code) = cache.as_ref().and_then(|m| m.get(&(vs.0 as usize))) else { return false; };
-        let Some(replay) = Replay::create(s.device.0, code, args, &constants, false) else { return false; };
+        let tree = code.iter().fold(0xcbf29ce484222325u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        }) == TREE_LEAF;
+        let Some(mut replay) = Replay::create(s.device.0, code, args, &constants, false) else { report("create replay"); return false; };
+        if tree {
+            replay.reuse_previous_output();
+        }
         s.replays.insert(mesh.clone(), MeshReplay {
             _shader: OwnedRef(addref(vs.0)), _geometry: OwnedRef(addref(buffers[0])), _index: OwnedRef(addref(index)),
             replay, last_draw: None, last_duplicate: None,
@@ -322,7 +349,7 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
         MESH_CHANGES.fetch_add(1, Ordering::Relaxed);
     }
     let entry = s.replays.get_mut(&mesh).unwrap();
-    let Some((mut clips, consecutive)) = entry.replay.draw(ctx, native, args, &constants, present, 0) else { return false; };
+    let Some((mut clips, consecutive)) = entry.replay.draw(ctx, native, args, &constants, present, 0) else { report("replay"); return false; };
     entry.last_draw = Some(present);
     let prior_pose = consecutive && entry.last_duplicate != Some(present.wrapping_sub(1));
     if !prior_pose {
@@ -380,6 +407,7 @@ pub(crate) unsafe fn draw(ctx: *mut c_void, native: Draw, args: DrawArgs, raster
     target.present = Some(present);
     REPLAYED.fetch_add(1, Ordering::Relaxed);
     s.valid_prior_pose |= prior_pose;
+    report(if prior_pose { "submitted with history" } else { "submitted without history" });
     true
 }
 

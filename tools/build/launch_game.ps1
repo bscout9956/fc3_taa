@@ -31,6 +31,7 @@
 #   -ObjectVectorRules path enable live rigid and skinned world vectors from a traced draw profile
 #   -AutoNpcVectors        match compatible NPC materials and mesh ranges automatically
 #   -FoliageVectors       enable depth-checked motion for traced wind-foliage draws with Halton at 1440p
+#   -TreeVectorsOnly      test the opt-in Leaf prototype without the grass families
 #   -BenchResolve         FC3_TAA_BENCH_RESOLVE=1: lift the STATE_IN_GAME gate on the
 #                           pre-ui resolve triggers so a -spawnpos benchmark run
 #                           composites vectors (benchmark never registers in-game)
@@ -107,6 +108,7 @@ param(
     [string]$ObjectVectorRules = '',
     [switch]$AutoNpcVectors,
     [Alias('PalmVectors')][switch]$FoliageVectors,
+    [switch]$TreeVectorsOnly,
     # Benchmark-mode resolve bypass (FC3_TAA_BENCH_RESOLVE=1): benchmark launches
     # never register STATE_IN_GAME, which gates the pre-ui resolve triggers; this
     # lifts both gates so a -spawnpos benchmark run composites vectors.
@@ -170,6 +172,11 @@ if ($Help) {
 # interactive shell would otherwise silently configure the run.
 Get-ChildItem Env: | Where-Object { $_.Name -like 'FC3_TAA_*' } | ForEach-Object {
     Remove-Item "Env:$($_.Name)" -ErrorAction SilentlyContinue
+}
+
+if ($TreeVectorsOnly) {
+    $FoliageVectors = $true
+    $env:FC3_TAA_TREE_VECTORS = 'only'
 }
 
 if ($NoHooks -ne '0') { $env:FC3_TAA_NOHOOKS = $NoHooks }
