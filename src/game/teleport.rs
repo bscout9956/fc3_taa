@@ -6,9 +6,8 @@
 //! body. The `+0x40` filter is the engine's own teleport native's
 //! (`FUN_111d1100`) player discriminator.
 //!
-//! **Session-only diagnostic.** A position write is not persisted to saves —
-//! saves and `data_win32/` are read-only per the project's hard limits, so a
-//! teleport must never be followed by a save. Every engine deref is guarded by
+//! **Session-only diagnostic.** The proxy does not write saves, but the game
+//! may persist a changed position through an autosave. Every engine deref is guarded by
 //! `region_readable`, and the SetPos prologue is checked fail-closed
 //! (prefix + function-specific `JZ` discriminator), like `daylight.rs`.
 //!

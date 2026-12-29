@@ -443,12 +443,12 @@ fn cmd_tpglobals(s: &mut ConsoleState) {
 }
 
 /// `tp <x> <y> <z>` — move the player via `FCE_Object_SetPos`. In-game gated
-/// and session-only: a position write is not persisted, and the world must
-/// never be saved afterwards (saves are read-only). Fail-closed on the engine
+/// and session-only in intent. The game's autosave may persist the new position.
+/// Fail-closed on the engine
 /// prologue; every deref is `region_readable`-guarded.
 fn cmd_tp(s: &mut ConsoleState, args: &[&str]) {
-    if args.len() < 3 {
-        err(s, "usage: tp <x> <y> <z>");
+    if args.len() != 3 {
+        err(s, "usage: tp <x> <y> <z> (view angles are not supported yet)");
         return;
     }
     if gamestate::poll() != Some(gamestate::STATE_IN_GAME) {

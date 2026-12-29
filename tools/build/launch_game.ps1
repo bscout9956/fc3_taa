@@ -13,6 +13,7 @@
 #   -Showdepth              show-depth mode for the run (enables resolve)
 #   -Hudtest                force the diagnostics HUD open at load
 #   -Console                FC3_TAA_CONSOLE=1 proxy console (backtick toggles it in game)
+#   -RollProbe DEGREES      experimental camera-upload roll diagnostic (visual only)
 #   -Crashlog               FC3_TAA_CRASHLOG=1 crash trace (pair with a -Diagnostic build)
 #   -Dump                   FC3_TAA_DUMP=1 in-process full dump on first hardware
 #                           exception (logs/crashdumps), WER-independent
@@ -81,6 +82,8 @@ param(
     # Proxy console (FC3_TAA_CONSOLE=1): arms the backtick-toggled ImGui console.
     # Off by default; the clean-slate below would otherwise wipe a shell-set value.
     [switch]$Console,
+    # Experimental rendered-camera roll probe, degrees (empty disables it).
+    [string]$RollProbe = '',
     # Crash-investigation trace: FC3_TAA_CRASHLOG=1 writes hooked-method entry/exit,
     # DSV transitions, resolve begin/end and resource destruction (thread-id stamped)
     # to logs/crash.log. Pair with a build.ps1 -Diagnostic deploy.
@@ -296,6 +299,7 @@ if ($Measure -ne '0') {
     $env:FC3_TAA_JITTER = '1'
 }
 if ($Console) { $env:FC3_TAA_CONSOLE = '1' }
+if ($RollProbe -ne '') { $env:FC3_TAA_TP_ROLL = $RollProbe }
 
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks'"
 if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve enabled via env" }

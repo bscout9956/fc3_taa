@@ -671,6 +671,40 @@ fn decode(f: &[f32]) -> Result<Camera, &'static str> {
     })
 }
 
+/// Opt-in research probe: rotate a decoded viewport camera's image-plane basis.
+///
+/// # Safety
+/// `ptr` must point to a writable mapping of at least `len` bytes.
+pub(crate) unsafe fn probe_view_roll(ptr: usize, len: usize, map_kind: u32) {
+    static ROLL: OnceLock<Option<f32>> = OnceLock::new();
+    let angle = *ROLL.get_or_init(|| {
+        std::env::var("FC3_TAA_TP_ROLL")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && v.abs() <= 180.0)
+            .map(f32::to_radians)
+    });
+    let Some(angle) = angle else { return };
+    // WRITE_DISCARD replaces the buffer, so repeated uploads cannot compound roll.
+    if len != 896 || map_kind != 4 || ptr == 0 {
+        return;
+    }
+    let p = ptr as *mut u8;
+    if !camera_shape_hint(p) { return; }
+    let mut f = [0f32; POS_IDX + 4];
+    for (i, value) in f.iter_mut().enumerate() {
+        *value = read_f32(p, i * 4);
+    }
+    let Ok(cam) = decode(&f) else { return };
+    let (s, c) = angle.sin_cos();
+    for j in 0..3 {
+        let right = cam.r[0][j];
+        let up = cam.r[1][j];
+        write_f32(p, j * 4, cam.m00 * (c * right + s * up));
+        write_f32(p, (4 + j) * 4, cam.m11 * (c * up - s * right));
+    }
+}
+
 /// V = [R | -R*p], then VP = P*V. Row-major, matching the shader's layout.
 ///
 /// `jitter` is the NDC offset the frame was rendered with; in view-space P it belongs in

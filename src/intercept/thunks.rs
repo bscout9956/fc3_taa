@@ -439,6 +439,8 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                             p_resource, r.map_type, why
                         );
                     }
+                    let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
+                    camera::probe_view_roll(r.data.0 as usize, w, map_kind);
                     camera::note(
                         p_resource as usize,
                         r.map_type,
@@ -451,7 +453,6 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                     // (d3d11.h:1273) READ=1..WRITE_NO_OVERWRITE=5; the
                     // D3D11_MAP_FLAG_DO_NOT_WAIT flag (0x100000) is OR'd in, so mask
                     // it off before comparing — WRITE_DISCARD|DO_NOT_WAIT is writable.
-                    let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
                     if matches!(map_kind, 2..=5) {
                         camera::patch_jitter(p_resource as usize, r.data.0 as usize, w, map_kind);
                     } else if cfg::diag() && !READMAP_LOGGED.swap(true, Ordering::Relaxed) {
