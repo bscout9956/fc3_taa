@@ -1169,11 +1169,6 @@ unsafe fn drain_messages() {
     let mut count = 0usize;
     if let Ok(mut q) = MSG_QUEUE.lock() {
         while let Some(m) = q.pop_front() {
-            // Up/Down become console history instead of ImGui caret movement
-            // (see console::intercept_history_key).
-            if console::intercept_history_key(m.msg, m.wp) {
-                continue;
-            }
             if io_ptr.is_null() {
                 win32::dear_imgui_backend_win32_wnd_proc_handler(hwnd, m.msg, m.wp, m.lp);
             } else {

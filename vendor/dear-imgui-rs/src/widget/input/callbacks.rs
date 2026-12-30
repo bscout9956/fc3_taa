@@ -104,20 +104,16 @@ impl<'cb> TextCallbackData<'cb> {
         );
         let editable_resize = data.Flags & sys::ImGuiInputTextFlags_CallbackResize != 0
             && data.Flags & sys::ImGuiInputTextFlags_ReadOnly == 0;
-        let size = if editable_resize {
-            // InputTextEx passes TextA to edit callbacks before resizing the caller's buffer.
-            // BufSize can still describe that smaller caller buffer after typing or pasting.
-            assert!(!data.Ctx.is_null(), "missing text callback context");
-            let text = unsafe { &(*data.Ctx).InputTextState.TextA };
-            assert_eq!(data.Buf, text.Data, "unexpected text callback buffer");
-            text.Size
-        } else {
-            data.BufSize
-        };
-        assert!(
-            data.BufTextLen < size,
-            "internal imgui error: callback text must fit its buffer with a trailing NUL"
-        );
+        // Editable callbacks receive ImGui's live, NUL-terminated TextA buffer;
+        // BufSize may describe the smaller caller buffer until CallbackResize.
+        // Avoid inspecting ImGuiContext internals: their layout is not ABI-stable
+        // and the pregenerated i686 binding does not match the native layout.
+        if !editable_resize {
+            assert!(
+                data.BufTextLen < data.BufSize,
+                "internal imgui error: callback text must fit its buffer with a trailing NUL"
+            );
+        }
         data.BufTextLen as usize
     }
 

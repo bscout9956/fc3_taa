@@ -21,10 +21,10 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dear_imgui_rs::sys as sys;
-use dear_imgui_rs::{Condition, Ui};
+use dear_imgui_rs::{Condition, HistoryDirection, InputTextCallback, InputTextCallbackHandler, TextCallbackData, Ui};
 
 use crate::{camera, cfg, game::gamepatch, game::gamestate, hud, resolve::taa};
 
@@ -48,31 +48,6 @@ static FOCUS_NEXT: AtomicBool = AtomicBool::new(false);
 /// bottom — without this, the manual-scroll detector reads the fresh scroll_y as
 /// a scroll-up and pins a reopened console at the top.
 static SCROLL_BOTTOM: AtomicBool = AtomicBool::new(false);
-
-/// History recall request, set by the message drain (which intercepts Up/Down
-/// *before* they reach the text field) and consumed by the next `draw`. -1 =
-/// older, +1 = newer, 0 = none. Doing it at the drain level is what makes
-/// history work while the input box is focused: the arrows never reach `ImGui`'s
-/// text widget, so they can't be eaten as caret movement.
-static HIST_REQ: AtomicI8 = AtomicI8::new(0);
-
-/// Intercept Up/Down keydowns for history while the console is open. Returns
-/// true when the message was consumed as a history request (the caller must NOT
-/// feed it to the `ImGui` backend). `VK_UP=0x26`, `VK_DOWN=0x28`.
-pub(crate) fn intercept_history_key(msg: u32, wp: usize) -> bool {
-    if !CONSOLE_VISIBLE.load(Ordering::Relaxed) {
-        return false;
-    }
-    if (msg == 0x0100 || msg == 0x0104) && (wp == 0x26 || wp == 0x28) {
-        HIST_REQ.store(if wp == 0x26 { -1 } else { 1 }, Ordering::Relaxed);
-        return true;
-    }
-    false
-}
-
-fn take_history_request() -> i8 {
-    HIST_REQ.swap(0, Ordering::Relaxed)
-}
 
 #[must_use]
 pub fn console_visible() -> bool {
@@ -149,11 +124,6 @@ struct ConsoleState {
     last_scroll: f32,
     /// The child's scroll position this frame (to re-arm follow on toggle-on).
     child_scroll: f32,
-    /// Set by a history recall, consumed after the input widget is drawn: asks
-    /// ImGui to re-read the (mutated) input buffer into its cached edit state and
-    /// park the caret at the end. Replaces the old widget-id churn, which orphaned
-    /// the single global edit state's active id and reset the caret to the start.
-    reload_pending: bool,
     /// The greeting prints once per process (the `thread_local` outlives session
     /// rebuilds, like the HUD's `UiState`).
     greeted: bool,
@@ -171,7 +141,6 @@ thread_local! {
             follow: false,
             last_scroll: 0.0,
             child_scroll: 0.0,
-            reload_pending: false,
             greeted: false,
         })
     };
@@ -232,16 +201,6 @@ pub fn draw(ui: &Ui) {
                     note(&mut s, "FC3 TAA proxy console — type 'help' for commands.");
                     note(&mut s, "Proxy knobs + engine bridge: 'game <cmd>' runs engine console commands (docs/CONSOLE.md).");
                     s.follow = true;
-                }
-
-                // Up/Down recall history, console convention (the buffer is
-                // replaced wholesale). The arrows are intercepted at the message
-                // drain so the focused text field never eats them.
-                let req = take_history_request();
-                match req {
-                    -1 => hist_prev(&mut s),
-                    1 => hist_next(&mut s),
-                    _ => {}
                 }
 
                 // Reopening must show the newest output. The ImGui context is
@@ -318,25 +277,16 @@ pub fn draw(ui: &Ui) {
                 if FOCUS_NEXT.swap(false, Ordering::Relaxed) {
                     unsafe { sys::igSetKeyboardFocusHere(0) };
                 }
-                // Stable widget id: a recalled entry is pushed into the cached edit
-                // state through the reload flag below, not by churning the id (which
-                // would orphan the single global edit state's active id).
+                // ImGui owns the active edit buffer. History updates it inside
+                // its callback, keeping its text, selection and caret in sync.
+                let ConsoleState { input, history, hist_pos, .. } = &mut *s;
                 let submitted = ui
-                    .input_text("##console_cmd", &mut s.input)
+                    .input_text("##console_cmd", input)
                     .enter_returns_true(true)
                     .hint("command | Enter runs it | Up/Down history | backtick closes")
+                    .callback_flags(InputTextCallback::HISTORY)
+                    .callback(HistoryEditor { history, pos: hist_pos })
                     .build();
-                if s.reload_pending {
-                    s.reload_pending = false;
-                    // Re-read the buffer a history recall just mutated into the edit
-                    // state, caret at the end. Only meaningful while the field holds
-                    // the global edit state (i.e. is active); an inactive field already
-                    // displays the buffer directly, so there is nothing to reload.
-                    let state = unsafe { sys::igGetInputTextState(sys::igGetItemID()) };
-                    if !state.is_null() {
-                        unsafe { sys::ImGuiInputTextState_ReloadUserBufAndMoveToEnd(state) };
-                    }
-                }
                 if submitted {
                     submit(&mut s);
                     // Keep the caret on the input after a command: Enter otherwise
@@ -356,41 +306,38 @@ pub fn draw(ui: &Ui) {
 // History navigation.
 // ---------------------------------------------------------------------------
 
-fn hist_prev(s: &mut ConsoleState) {
-    if s.history.is_empty() {
-        return;
-    }
-    let pos = match s.hist_pos {
-        None => s.history.len() - 1,
-        Some(p) => p.saturating_sub(1),
-    };
-    s.hist_pos = Some(pos);
-    s.input = s.history[pos].clone();
-    recall_refresh(s);
+struct HistoryEditor<'a> {
+    history: &'a VecDeque<String>,
+    pos: &'a mut Option<usize>,
 }
 
-fn hist_next(s: &mut ConsoleState) {
-    let Some(p) = s.hist_pos else { return };
-    if p + 1 >= s.history.len() {
-        s.hist_pos = None;
-        s.input.clear();
-    } else {
-        s.hist_pos = Some(p + 1);
-        s.input = s.history[p + 1].clone();
+fn history_step<'a>(history: &'a VecDeque<String>, pos: &mut Option<usize>, direction: HistoryDirection) -> Option<&'a str> {
+    match direction {
+        HistoryDirection::Up if !history.is_empty() => {
+            let next = pos.map_or(history.len() - 1, |p| p.saturating_sub(1));
+            *pos = Some(next);
+            Some(&history[next])
+        }
+        HistoryDirection::Down => match *pos {
+            Some(p) if p + 1 < history.len() => {
+                *pos = Some(p + 1);
+                Some(&history[p + 1])
+            }
+            Some(_) => { *pos = None; Some("") }
+            None => None,
+        },
+        _ => None,
     }
-    recall_refresh(s);
 }
 
-/// After a history recall mutates the input buffer, ask ImGui to re-read it into
-/// the widget's cached edit state (caret to the end) and keep keyboard focus on
-/// the field. Driven through the input-text state's reload flag rather than by
-/// churning the widget id: this ImGui build keeps a *single global* edit state, so
-/// a new id would orphan the active id and re-initialize the caret at the start
-/// (the "writes in reverse after Up/Down" bug). The reload itself happens after
-/// the widget is drawn — see `reload_pending` in `draw`.
-fn recall_refresh(s: &mut ConsoleState) {
-    s.reload_pending = true;
-    FOCUS_NEXT.store(true, Ordering::Relaxed);
+impl InputTextCallbackHandler for HistoryEditor<'_> {
+    fn on_history(&mut self, direction: HistoryDirection, mut data: TextCallbackData<'_>) {
+        if let Some(text) = history_step(self.history, self.pos, direction) {
+            let len = data.str().len();
+            data.remove_chars(0, len);
+            data.push_str(text);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -904,15 +851,36 @@ mod tests {
         for c in ["a", "b", "c"] {
             s.history.push_back(c.to_owned());
         }
-        hist_prev(&mut s);
-        assert_eq!(s.input, "c");
-        hist_prev(&mut s);
-        assert_eq!(s.input, "b");
-        hist_next(&mut s);
-        assert_eq!(s.input, "c");
-        hist_next(&mut s);
-        assert_eq!(s.input, "");
+        assert_eq!(history_step(&s.history, &mut s.hist_pos, HistoryDirection::Up), Some("c"));
+        assert_eq!(history_step(&s.history, &mut s.hist_pos, HistoryDirection::Up), Some("b"));
+        assert_eq!(history_step(&s.history, &mut s.hist_pos, HistoryDirection::Down), Some("c"));
+        assert_eq!(history_step(&s.history, &mut s.hist_pos, HistoryDirection::Down), Some(""));
         assert_eq!(s.hist_pos, None);
+    }
+
+    #[test]
+    fn imgui_history_recall_appends_in_order() {
+        let mut ctx = dear_imgui_rs::Context::create();
+        ctx.io_mut().set_display_size([800.0, 600.0]);
+        ctx.font_atlas().try_claim_legacy_renderer().unwrap().build();
+        ctx.set_ini_filename::<std::path::PathBuf>(None).unwrap();
+        let history = VecDeque::from(["help".to_owned()]);
+        let mut pos = None;
+        let mut input = String::new();
+        for frame in 0..5 {
+            if frame == 2 { ctx.io_mut().add_key_event(dear_imgui_rs::Key::UpArrow, true); }
+            if frame == 3 { ctx.io_mut().add_key_event(dear_imgui_rs::Key::UpArrow, false); ctx.io_mut().add_input_characters_utf8(" xyz"); }
+            let ui = ctx.frame();
+            ui.window("history test").build(|| {
+                if frame == 0 { ui.set_keyboard_focus_here(); }
+                ui.input_text("command", &mut input)
+                    .callback_flags(InputTextCallback::HISTORY)
+                    .callback(HistoryEditor { history: &history, pos: &mut pos })
+                    .build();
+            });
+            let _ = ctx.render_legacy();
+        }
+        assert_eq!(input, "help xyz");
     }
 
     #[test]
