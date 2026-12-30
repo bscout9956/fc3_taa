@@ -522,7 +522,9 @@ static PS_DEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_OBJECT_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_FOLIAGE_VECTORS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_STABLE_CURRENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static STABLE_CURRENT_LOGGED: AtomicBool = AtomicBool::new(false);
+static STABLE_CURRENT_LAST: AtomicBool = AtomicBool::new(false);
+static STABLE_CURRENT_ACTIVE_LOGGED: AtomicBool = AtomicBool::new(false);
+static STABLE_CURRENT_INACTIVE_LOGGED: AtomicBool = AtomicBool::new(false);
 static VS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PS_NODEPTH_OBJ: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SAMPLER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -1282,7 +1284,8 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
         return false;
     }
     PS_DEPTH_OBJ.store(ps, Ordering::Relaxed);
-    if crate::vectors::fan_clip::stable_current_available() {
+    // Create once so the HUD/console can enable reconstruction without a relaunch.
+    {
         let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_stable_current_ps_depth.cso"));
         let mut shader = std::ptr::null_mut();
         let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut shader);
@@ -3412,8 +3415,12 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
         && crate::vectors::foliage_vectors::enabled() {
         crate::vectors::foliage_vectors::depth_source(published, (desc.width, desc.height))
     } else { None };
+    // Sample the runtime marker once for the whole resolve. Otherwise a marker
+    // change between the allocation and shader-selection checks can leave the
+    // selected path without its captured parameters for this frame.
+    let stable_wanted = crate::cfg::stable_current() || crate::vectors::fan_clip::stable_current_enabled();
     let mut captured_params = (comparison.is_some() || crate::vectors::object_vector_rules::live()
-        || foliage_depth.is_some() || crate::vectors::fan_clip::stable_current_enabled())
+        || foliage_depth.is_some() || stable_wanted || STABLE_CURRENT_LAST.load(Ordering::Relaxed))
         .then(|| TaaParams::new(desc.width, desc.height));
     let saved = save_state(ctx, n < 3);
     if crate::cfg::diag() && n.is_multiple_of(120) {
@@ -3464,13 +3471,39 @@ pub(crate) unsafe fn resolve(swapchain: *mut c_void, present: u32, pre_ui: bool)
         crate::vectors::foliage_vectors::log_capture_status(present, foliage_depth.is_some(), captured_params.as_ref());
     }
     let stable_shader = PS_STABLE_CURRENT.load(Ordering::Relaxed);
-    let stable_wanted = crate::vectors::fan_clip::stable_current_enabled();
     let stable_current = pre_ui && use_depth && !stable_shader.is_null()
         && crate::cfg::jitter_pattern() == crate::cfg::JPAT_HALTON
         && captured_params.as_ref().is_some_and(|p| p.resolve[2] == 0.0 && p.resolve[3] > 0.5
             && p.cyclic[0] < 0.5 && p.cyclic[2] < 0.5)
-        && stable_wanted;
-    if stable_wanted && !STABLE_CURRENT_LOGGED.swap(true, Ordering::Relaxed) {
+        && stable_wanted && !objects_bound && !foliage_bound;
+    // Stable and raster-grid histories have different coordinate systems.
+    // On either transition, discard feedback for this draw, so the next frame
+    // samples a history produced in the selected coordinate system.
+    let previous_stable = STABLE_CURRENT_LAST.load(Ordering::Relaxed);
+    if stable_current != previous_stable {
+        let Some(params) = captured_params.as_mut() else {
+            HIST_VALID.store(false, Ordering::Relaxed);
+            restore_state(ctx, &saved);
+            return;
+        };
+        params.resolve[0] = 0.0;
+        let cb = CB.load(Ordering::Relaxed);
+        let map: MapFn = std::mem::transmute(*vt(ctx).add(CTX_MAP));
+        let unmap: UnmapFn = std::mem::transmute(*vt(ctx).add(CTX_UNMAP));
+        let mut mapped = MappedSubresource { data: std::ptr::null_mut(), row_pitch: 0, depth_pitch: 0 };
+        let hr = map(ctx, cb, 0, MAP_WRITE_DISCARD, 0, &raw mut mapped);
+        if hr != 0 || mapped.data.is_null() {
+            if hr == 0 { unmap(ctx, cb, 0); }
+            HIST_VALID.store(false, Ordering::Relaxed);
+            restore_state(ctx, &saved);
+            return;
+        }
+        std::ptr::copy_nonoverlapping(&raw const *params, mapped.data.cast::<TaaParams>(), 1);
+        unmap(ctx, cb, 0);
+        STABLE_CURRENT_LAST.store(stable_current, Ordering::Relaxed);
+    }
+    let logged = if stable_current { &STABLE_CURRENT_ACTIVE_LOGGED } else { &STABLE_CURRENT_INACTIVE_LOGGED };
+    if stable_wanted && !logged.swap(true, Ordering::Relaxed) {
         log::info!(
             "taa: [stable current] active={} pre_ui={} use_depth={} shader={} jpat={} params={:?}",
             stable_current, pre_ui, use_depth, !stable_shader.is_null(),

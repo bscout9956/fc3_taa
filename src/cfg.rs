@@ -138,6 +138,8 @@ pub const B_FOLIAGE_VECTORS: u32 = 1 << 29;
 /// `FC3_TAA_AUTO_NPC_VECTORS=1` seeds it. A runtime HUD/console toggle: candidate
 /// NPC shaders are recorded unconditionally, so arming this needs no relaunch.
 pub const B_AUTO_NPC: u32 = 1 << 18;
+/// Experimental stable-grid current reconstruction, opt-in at runtime.
+pub const B_STABLE_CURRENT: u32 = 1 << 19;
 /// Benchmark-mode resolve bypass: benchmark launches never register
 /// `STATE_IN_GAME`, and the pre-ui resolve triggers (ui_boundary.rs) are gated
 /// on it, so resolve — and with it the foliage vectors — never runs there.
@@ -195,6 +197,7 @@ fn init_words() -> [u32; SHM_SIZE / 4] {
     if env_eq1("FC3_TAA_SHARPEN") { flags |= B_SHARPEN; }
     if env_eq1("FC3_TAA_FOLIAGE_VECTORS") || env_eq1("FC3_TAA_PALM_VECTORS") { flags |= B_FOLIAGE_VECTORS; }
     if env_eq1("FC3_TAA_AUTO_NPC_VECTORS") { flags |= B_AUTO_NPC; }
+    if env_eq1("FC3_TAA_STABLE_CURRENT") { flags |= B_STABLE_CURRENT; }
     if env_eq1("FC3_TAA_BENCH_RESOLVE") { flags |= B_BENCH_RESOLVE; }
 
     w[OFF_MAGIC / 4] = 0; // magic written last
@@ -404,6 +407,7 @@ fn log_defaults_line() {
     if flag(B_SHARPEN) { parts.push("sharpen=1".into()); }
     if flag(B_FOLIAGE_VECTORS) { parts.push("foliagevec=1".into()); }
     if flag(B_AUTO_NPC) { parts.push("autonpc=1".into()); }
+    if flag(B_STABLE_CURRENT) { parts.push("stablecurrent=1".into()); }
     if !flag(B_WEAPON_MASK) { parts.push("weapon_mask=0".into()); }
     if flag(B_VALIDATE) { parts.push("validate=1".into()); }
     if flag(B_VSAMPLE) { parts.push("vsample=1".into()); }
@@ -519,6 +523,9 @@ pub fn foliage_vectors() -> bool { flag(B_FOLIAGE_VECTORS) }
 #[must_use]
 pub fn auto_npc_vectors() -> bool { flag(B_AUTO_NPC) }
 
+#[must_use]
+pub fn stable_current() -> bool { flag(B_STABLE_CURRENT) }
+
 /// Benchmark-mode resolve bypass on/off (`B_BENCH_RESOLVE`).
 #[must_use]
 pub fn bench_resolve() -> bool { flag(B_BENCH_RESOLVE) }
@@ -611,6 +618,7 @@ pub fn set_jitter_pattern(v: u32) {
 pub fn set_sharpen(v: bool) { set_flag(B_SHARPEN, v); log::info!("cfg: sharpen = {v}"); }
 pub fn set_foliage_vectors(v: bool) { set_flag(B_FOLIAGE_VECTORS, v); log::info!("cfg: foliagevec = {v}"); }
 pub fn set_auto_npc_vectors(v: bool) { set_flag(B_AUTO_NPC, v); log::info!("cfg: autonpc = {v}"); }
+pub fn set_stable_current(v: bool) { set_flag(B_STABLE_CURRENT, v); log::info!("cfg: stablecurrent = {v}"); }
 pub fn set_sharpen_amount(v: f32) {
     // Clamped where it enters the section, mirroring the reader's fallback: an
     // out-of-range word reads back as DEFAULT_SHARPEN, so storing one would be a lie.
@@ -870,7 +878,7 @@ mod tests {
         let bits = [B_TAA, B_CAM, B_JITTER, B_CYCLIC, B_DIAG, B_VALIDATE, B_VSAMPLE,
                     B_CRASHLOG, B_DUMP, B_FXAA_OFF, B_MOTION_CLARITY, B_STATIC_EDGE_TRIAL,
                     B_WEAPON_MASK, B_FORCE_ACCEPT, B_RING_LOG, B_MOTION_EDGE_COVERAGE,
-                    B_CONSOLE, B_SHARPEN, B_FOLIAGE_VECTORS, B_AUTO_NPC];
+                    B_CONSOLE, B_SHARPEN, B_FOLIAGE_VECTORS, B_AUTO_NPC, B_STABLE_CURRENT, B_BENCH_RESOLVE];
         for (i, a) in bits.iter().enumerate() {
             for b in &bits[i + 1..] {
                 assert_eq!(a & b, 0, "flag bits {a:#06x} and {b:#06x} overlap");

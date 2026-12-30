@@ -45,6 +45,7 @@
 #   -MotionGrid             explicitly select adaptive Motion Grid (the gameplay default)
 #   -StaticEdgeTrial        allow small color drift between repeated Rook phases in adaptive Motion Grid
 #   -MotionEdgeCoverage    try depth-based subpixel coverage at moving world edges
+#   -StableCurrent          enable experimental stable-grid reconstruction
 #   -MotionClarity          use Motion Grid and skip stationary phase averaging
 #   -Shipping               select the legacy resolve for comparison
 #   -MotionComparison       capture one longer trial in the selected resolve mode
@@ -127,6 +128,7 @@ param(
     [switch]$StaticEdgeTrial,
     [switch]$MotionEdgeCoverage,
     [switch]$MotionClarity,
+    [switch]$StableCurrent,
     [switch]$Shipping,
     [switch]$MotionComparison,
     [switch]$CyclicRaw,
@@ -265,6 +267,7 @@ if ($WeaponProbe -or $HudDofProbe -or $MotionVecProbe -or $MotionGrid -or $Motio
     $env:FC3_TAA_MOTION_GRID = '1'
 }
 if ($MotionClarity) { $env:FC3_TAA_MOTION_CLARITY = '1' }
+if ($StableCurrent) { $env:FC3_TAA_STABLE_CURRENT = '1' }
 if ($FoliageVectors) { $env:FC3_TAA_FOLIAGE_VECTORS = '1' }
 if ($BenchResolve) { $env:FC3_TAA_BENCH_RESOLVE = '1' }
 if ($StaticEdgeTrial) { $env:FC3_TAA_STATIC_EDGE_TRIAL = '1' }

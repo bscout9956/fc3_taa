@@ -402,6 +402,7 @@ fn execute(s: &mut ConsoleState, raw: &str) {
         // palmvec is the legacy alias of the wind-foliage replay toggle.
         "foliagevec" | "palmvec" => { toggle_cmd(s, &args, cfg::foliage_vectors, cfg::set_foliage_vectors, "foliagevec"); }
         "autonpc" => { toggle_cmd(s, &args, cfg::auto_npc_vectors, cfg::set_auto_npc_vectors, "autonpc"); }
+        "stablecurrent" => { toggle_cmd(s, &args, cfg::stable_current, cfg::set_stable_current, "stablecurrent"); }
         "showdepth" => cmd_value_f32(s, &args, cfg::set_showdepth, "showdepth <0-5>", |v| (0.0..=5.0).contains(&v)),
         "skygeom" => cmd_value_f32(s, &args, cfg::set_skygeom, "skygeom <float>", |_| true),
         "hw" => cmd_value_f32(s, &args, cfg::set_history_weight, "hw <0-1>", |v| (0.0..=1.0).contains(&v)),
@@ -807,6 +808,7 @@ const COMMANDS: &[Cmd] = &[
     Cmd { name: "sharpen", usage: "sharpen [0|1] [amount]", desc: "post-resolve sharpen (off by default)" },
     Cmd { name: "foliagevec", usage: "foliagevec [0|1]", desc: "wind-foliage vector replay (opt-in; legacy alias palmvec)" },
     Cmd { name: "autonpc", usage: "autonpc [0|1]", desc: "automatic NPC vector replay (opt-in; runtime toggle)" },
+    Cmd { name: "stablecurrent", usage: "stablecurrent [0|1]", desc: "experimental stable-grid current reconstruction" },
     Cmd { name: "cam", usage: "cam [0|1]", desc: "camera decode watch" },
     Cmd { name: "diag", usage: "diag [0|1]", desc: "diagnostics markers" },
     Cmd { name: "fxaa", usage: "fxaa [0|1]", desc: "FXAA on/off (game override)" },

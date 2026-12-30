@@ -241,19 +241,15 @@ with angles in degrees. It was developed against an isolated save session
 (`-TeleportSandbox`, since removed — see the note below). It queues to the
 native look update, resolves the controller in that
 call, checks the physics position against the engine's player position, and
-sets the view roll before camera and frustum construction. Position and angle
-writes through this combined command still require a live test. Long-distance
+sets the view roll before camera and frustum construction. A nearby live test
+of the combined command subsequently moved the camera and applied the requested angles (see the 2026-12-29 smoke test below). Long-distance
 streaming, collision recovery, and position at a destination that is unloaded
 remain unverified.
 
 **Sandbox gate removed (2026-12-29).** At the operator's request the
-`FC3_TAA_TELEPORT_SANDBOX` requirement was dropped: the launcher switch was
-more friction than the risk, autosave writes to the real saves during
-teleport testing are accepted as easily revertible, and a changed save is
-straightforward to revert. `tp` now installs on any campaign session whose
-engine build matches the verified prologues; `fc3_save_sandbox.ps1` remains
-an optional tool. The AGENTS.md save read-only rule is left for the operator
-to update.
+`FC3_TAA_TELEPORT_SANDBOX` requirement and launcher switch were removed. `tp` installs on campaign sessions whose engine
+build matches the verified prologues. The current project rules require the real
+saves to remain read-only; use `fc3_save_sandbox.ps1` for live testing.
 
 The save isolation tool copied and verified six files with Ubisoft Connect
 closed, then swapped the copies into the active folder. On launch the client
@@ -351,8 +347,8 @@ copies, multiple interacting fields, and values overwritten between writes.
 After a crash, heap addresses from that process cannot identify a target in a
 new run. Further write tests need independent player and view verification.
 
-The current `tp` command accepts XYZ only and calls the unverified editor
-path; it does not satisfy the required XYZ plus yaw/pitch/roll contract.
+**Historical status, superseded by the native-hook prototype and smoke test above:**
+the former `tp` command accepted XYZ only and called the unverified editor path.
 Avoid interpreting it as a completed session-only teleport. In particular,
 not manually saving is not protection against an automatic save. Before a
 campaign write experiment, establish a tested way to prevent writes to the

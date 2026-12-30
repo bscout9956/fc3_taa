@@ -48,19 +48,20 @@ are in `docs/OPS.md`.
   `SysWOW64\dxgi.dll`'s `CreateDXGIFactory*` exports are detoured in-process by
   `dxgi_patch.rs`). A stale `dxgi.dll` in the game bin shadows the real DXGI and splits the
   hook chain — `tools/build/build.ps1` and `run_tests.ps1` remove it.
-- **Default resolve: adaptive Motion Grid with rook jitter**, resolved after FC3's world
-  composite and before its HUD. `motion_grid::requested()` is on for `farcry3_d3d11.exe`
+- **Resolve selection:** Motion Grid is requested by default in the game, but the default
+  Halton jitter uses the fallback resolve; the Motion Grid repeat path requires Rook.
+  Resolve occurs after FC3's world composite and before its HUD. `motion_grid::requested()` is on for `farcry3_d3d11.exe`
   unless Fixed Grid, static capture, or resolve-comparison is requested. `-Shipping` selects
   the legacy EMA resolve, `-FixedGrid` and `-CyclicRaw` select the two diagnostic accumulators,
   and `-MotionClarity` (HUD: **Prefer motion clarity**) keeps the depth-checked motion path
   throughout. With that option off, the mode keeps two rook cycles and averages
-  four current colors against their prior-cycle phases at settled pixels (fixed-texel,
-  linear light); a phase that fails the repeat check, or a moving camera, uses the
+  four current colors against their prior-cycle phases at settled pixels when Rook makes
+  the grid eligible (fixed-texel, linear light); a phase that fails the repeat check, or a moving camera, uses the
   depth-checked motion path.
 - **Jitter is injected before rasterization.** The Unmap hook decodes the 896-byte camera
   buffer, then patches the x/y rows of FC3's position-relative projection before forwarding
   the Unmap; the effective displacement is `clip.xy += jitterNdc * clip.w`, with z and w
-  unchanged. Four ±0.25 px rook offsets by default; Halton(2,3) available (`FC3_TAA_JPAT`,
+  unchanged. Halton(2,3) is the default; four ±0.25 px rook offsets are available (`FC3_TAA_JPAT`,
   HUD combo). The hook patches **each discard** of the 896-byte buffer, not once per frame —
   FC3 issues 108–109 `WRITE_DISCARD` uploads per frame to that resource, so an
   identity-keyed patch does not survive them. Jitter requires the resolve to be enabled.
@@ -69,8 +70,8 @@ are in `docs/OPS.md`.
   stays raw — sharpening inside the resolve PS would feed the sharpened output back into
   accumulation. **Off by default** (`FC3_TAA_SHARPEN=1` arms it; HUD Anti-aliasing page, console
   `sharpen`, or shared-section bit 28; amount word 88, default 0.25, clamped 0–1). Any
-  creation/bind failure falls back to the unsharpened blit. Default-on awaits the M1 A/B
-  verdict. The pass runs after the fan-clip capture, which relies on the resolve's own
+  creation/bind failure falls back to the unsharpened blit. The M1 verdict kept it off
+  by default. The pass runs after the fan-clip capture, which relies on the resolve's own
   SRV/CB/sampler bindings.
   **Crash fix (2026-12-28).** The proxy log ended immediately after Sharpen was enabled,
   and Windows recorded Application Error 1000 in the system `d3d11.dll` with exception
@@ -199,7 +200,7 @@ native 1920×1080 and the 1440p weapon/foliage baselines are unreachable from th
 `MainPS` returns `ReasonColor(ClassifyReason(...))` at `gResolve.z > 4.5`, *before* the
 `ResolveMotionGrid` dispatch, so the mode-5 map measures the legacy classification path only.
 Historical mode-5 numbers (the ~95% accepted flip after the `pos_w` fix, the sky-bucket
-percentages) are therefore not measurements of the default Motion Grid path. The sky-onto-geometry
+percentages) are therefore not measurements of the Rook Motion Grid path. The sky-onto-geometry
 bucket's rejection is load-bearing — history at those pixels is previous-frame geometry, and
 accepting it smears geometry into sky.
 
@@ -529,8 +530,7 @@ The operator also supplied a 2560×1440 screenshot taken in motion after the sky
 
 ### 15. Stable-current resolve is experimental and leaves residual jitter sources (2026-12-29)
 
-The `STABLE_CURRENT` resolve permutation (enabled only when the capture directory has
-`stable-current-probe` at launch and `stable-current` at runtime) removed the stationary
+The `STABLE_CURRENT` resolve permutation removed the stationary
 Halton cable shake at 1440p: 0.066 px resolved edge span versus 1.084 px for the normal
 redraw and 1.012 px raw (jitter off 0 px). See
 [evidence/fc3_stable_current_1440/README.md](../evidence/fc3_stable_current_1440/README.md).
@@ -540,13 +540,17 @@ Before any default promotion:
   the jittered `uv` (`src/shaders/taa_resolve.hlsl:1058`), and the 3x3 history clamp samples
   raw `gCurTex` at jittered `uv` (`src/shaders/taa_resolve.hlsl:1341`). Either may explain
   the remaining 0.066 px span; not isolated.
-- `stable_current_enabled()` stats the marker file on every Present (twice per Present after
-  the 2026-12-29 gating fix). Replace with a cached/atomic flag before a shipping path.
-- The shader is compiled only when `stable-current-probe` exists at launch and silently
-  falls back otherwise; add a startup log for the missing-probe case.
+- A new opt-in shared runtime flag is controlled by the AA HUD, `stablecurrent [0|1]`,
+  or `launch_game.ps1 -StableCurrent`. The shader is created at startup; the flag avoids
+  marker-file polling when enabled. The legacy capture markers remain supported for
+  experiments. HUD and console toggles were verified at 1440p; an off/on capture
+  showed no black flash, and the first off frame matched raw color. The on transition
+  feedback weight still needs an independent check.
+- Object and foliage vector shaders take precedence; stable-current does not yet combine
+  with their replay paths. Measure the impact and validate transitions before promotion.
 - Cost of the 16-tap Catmull-Rom reconstruction plus 9-tap clamp has not been measured.
-- Validation covers a stationary camera and a rigid edge only; moving-camera reprojection
-  and non-Halton patterns are untested. The no-depth fallback contract gap is tracked
+- A preliminary walk capture exists, but moving-camera quality is not yet established;
+  non-Halton patterns are untested. The no-depth fallback contract gap is tracked
   separately in section 3.
 
 ## Closed leads — do not redo

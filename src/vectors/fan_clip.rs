@@ -64,8 +64,14 @@ pub(crate) fn edge_history_armed() -> bool {
 
 pub(crate) fn stable_current_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| raw_resolve_armed()
-        && directory().is_some_and(|dir| dir.join("stable-current-probe").is_file()))
+    *AVAILABLE.get_or_init(|| {
+        let available = raw_resolve_armed()
+            && directory().is_some_and(|dir| dir.join("stable-current-probe").is_file());
+        if !available && directory().is_some_and(|dir| dir.join("stable-current").is_file()) {
+            log::warn!("stable current requested but unavailable: create raw-resolve and stable-current-probe before launch");
+        }
+        available
+    })
 }
 
 pub(crate) fn stable_current_enabled() -> bool {

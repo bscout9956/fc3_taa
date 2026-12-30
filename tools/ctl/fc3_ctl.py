@@ -894,8 +894,12 @@ def main() -> int:
         # VK (the VK is case-insensitive); case rides on the WM_CHAR the system
         # generates from the key state, which is what ImGui's text input reads.
         vks = []
+        # ASCII punctuation code points are not Windows virtual-key codes:
+        # ord('.') is VK_DELETE and ord('-') is VK_INSERT. Use the OEM keys
+        # so decimal and negative coordinates reach the console as text.
+        punctuation_vks = {'.': 0xBE, '-': 0xBD}
         for ch in text:
-            vk = ord(ch.upper())
+            vk = punctuation_vks.get(ch, ord(ch.upper()))
             if vk not in SCANS:
                 print(f"FAIL: char {ch!r} (vk 0x{vk:x}) is not in SCANS — extend the "
                       "table in fc3_ctl.py; a VK-only SendInput (wScan=0) is a coin "

@@ -4,7 +4,7 @@ Single release doc. **No changelog until 1.0.1** — when that tag lands, a `## 
 
 ## 1.0 target
 
-Scope = [TAA_PLAN.md](TAA_PLAN.md) §6 (work items) and §7 (milestones). Direction verdicts 2026-12-27: standard TAA skeleton plus motion sources parsed from the game; Motion Grid derivation and edge coverage are tricks behind flags (plan §5 ledger). Player-facing scope carried from the archived release plan: adaptive resolve with Rook jitter, weapon/arm mask and sky accumulation on, native motion blur off by default; player choices **Adaptive / Prefer motion clarity / Off**; advanced knobs stay developer-accessible with a DIM notice whenever an exposed control is unavailable in the selected mode.
+Scope = [TAA_PLAN.md](TAA_PLAN.md) §6 (work items) and §7 (milestones). Direction verdicts 2026-12-27: standard TAA skeleton plus motion sources parsed from the game; Motion Grid derivation and edge coverage are tricks behind flags (plan §5 ledger). Player-facing scope carried from the archived release plan: Halton jitter with the fallback resolve (Motion Grid repeat requires Rook), weapon/arm mask and sky accumulation on, native motion blur off by default; player choices **Adaptive / Prefer motion clarity / Off**; advanced knobs stay developer-accessible with a DIM notice whenever an exposed control is unavailable in the selected mode.
 
 ## Readiness checklist
 
@@ -29,9 +29,9 @@ Post-1.0 ideas (carried from the archive): DLSS Super Resolution (blocked by the
 
 ## Player notes
 
-Carried verbatim from [archive/RELEASE-NOTES-1.0.md](archive/RELEASE-NOTES-1.0.md).
+Adapted from [archive/RELEASE-NOTES-1.0.md](archive/RELEASE-NOTES-1.0.md), with current defaults.
 
-Adaptive Motion Grid adds temporal anti-aliasing to Far Cry 3 in DirectX 11 mode. It smooths edges when the camera settles and uses a motion-aware resolve during turns. The game draws its HUD after the resolve, so the minimap and text stay sharp on the verified gameplay paths. The mod adapts to whatever resolution the game runs at; validation covered 1280x720 and 2560x1440, and no resolution-specific issues have been observed.
+The mod adds temporal anti-aliasing to Far Cry 3 in DirectX 11 mode. Halton jitter uses the fallback resolve by default; selecting Rook allows the adaptive Motion Grid repeat path when its other gates are met. The game draws its HUD after the resolve, so the minimap and text stay sharp on the verified gameplay paths. The mod adapts to whatever resolution the game runs at; validation covered 1280x720 and 2560x1440, and no resolution-specific issues have been observed.
 
 ### Install or remove
 
@@ -39,7 +39,7 @@ Follow the [install guide](../README.md#installing) for the Large Address Aware 
 
 ### In-game controls
 
-- **Home** opens the settings. Adaptive Motion Grid with Rook jitter is the default.
+- **Home** opens the settings. Halton jitter is the default; the adaptive Motion Grid repeat path requires Rook.
 - **Prefer motion clarity** prioritizes clarity during movement and reduces the extra smoothing on settled edges. Select **Off** to turn TAA off; this also stops projection jitter.
 - **Protect weapon and arms** is enabled by default. Native motion blur starts off. **Post FX** can restore the game's motion blur setting and control gameplay and cinematic depth of field independently.
 - **Diagnostics** contains the motion and depth views. **Performance** controls the frame-time window. **Advanced** contains history tuning, camera, cursor, logging, and startup settings.

@@ -1940,6 +1940,15 @@ fn taa_section(ui: &Ui) {
     });
     tip(ui, "Sub-pixel sample pattern: the rook 2x2 grid, or a Halton(2,3) sequence spanning one pixel. Switching mid-run costs one frame of offset mismatch while the patcher and the resolve catch up.");
 
+    let mut stable_current = cfg::stable_current();
+    if ui.checkbox("Stable current reconstruction (experimental)", &mut stable_current) {
+        cfg::set_stable_current(stable_current);
+    }
+    tip(ui, "Reconstruct current color on a stable grid. Requires Halton and camera/depth; object or foliage vector replay takes priority.");
+    if stable_current && (!cfg::taa_enabled() || cfg::jitter_pattern() != cfg::JPAT_HALTON) {
+        ui.text_colored(DIM, "Inactive unless TAA and Halton jitter are enabled.");
+    }
+
     section(ui, "Image detail");
     let mut sharpen = cfg::sharpen();
     if ui.checkbox("Sharpen resolved image", &mut sharpen) {

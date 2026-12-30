@@ -35,18 +35,17 @@ proxy facts), `TAA_PLAN.md` (direction), `CURRENT-ISSUES.md` (evidence log).
 The experimental teleport command takes six values: `tp x y z yaw pitch roll`
 (angles in degrees). It needs no arming step: the hooks install at startup on
 any campaign session whose engine build matches the verified prologues, and
-`tp` works from the proxy console. Save isolation is no longer required — the
-game may autosave the teleported position to the real saves, which the
-operator accepts as easily revertible; `tools/ctl/fc3_save_sandbox.ps1`
-remains available as an optional disposable-save session. The combined
-command has not yet been live-tested. See `research/TELEPORT_FEASIBILITY.md`
-for the native camera and culling measurements.
+`tp` works from the proxy console. The game may autosave the teleported position;
+keep the real saves read-only and use `tools/ctl/fc3_save_sandbox.ps1` for live
+testing. A nearby combined position-and-orientation smoke test passed; distant
+streaming, collision recovery, destination culling, and a zero-roll return are
+unverified. See `research/TELEPORT_FEASIBILITY.md` for details.
 
 The HUD's Diagnostics pane includes the last decoded camera XYZ and derived
 yaw, pitch, and roll in degrees. XYZ is the camera position, not the player's
 ground position. The readout uses the rendered Z-up camera basis and may be
 stale when no new camera is decoded; it is not a teleport command. This HUD
-addition has not yet been visually verified in game.
+readout was visually verified in game during the nearby teleport smoke test.
 
 The full contract is `CONTROL_HARNESS.md`. Operating rules:
 
@@ -134,16 +133,10 @@ A loaded save drops the player inside a hut; sky/TAA/depth captures need outdoor
 exit is a **rust-red wooden door with a small mesh window**; no waypoint or minimap mark
 marks it. The step-by-step loop also lives in the `fc3-exit-loop` skill.
 
-**Status (2026-12-29): runtime teleport is in development — the exit loop remains the
-outdoors method.** Direct writes to the player's physics/transform position vector are
-verified to move the player and the published camera
-(`evidence/fc3_teleport/before-physics-write.png`, `after-physics-write.png`,
-`ten-metre-write.png`); yaw/pitch follow from view-object fields (+0x58c/+0x584). Camera
-roll is a rendering-stage probe only (`-RollProbe <deg>`, `research/ROLL_PROBE.md`) and
-shows a culling mismatch. No verified teleport command exists: the legacy `tp <x> <y> <z>`
-uses the editor path verified dead in retail and now rejects extra arguments. Research
-record: `research/TELEPORT_FEASIBILITY.md`. Do not treat teleport as superseding this
-section until a command exists and is visually validated.
+**Status: the exit loop remains the reliable outdoors method.** The six-argument native
+teleport command passed a nearby isolated-save position-and-orientation smoke test; a
+separate native-roll test checked the frustum basis. Teleporting to distant or unloaded
+locations and destination culling remain unverified. See `research/TELEPORT_FEASIBILITY.md`.
 
 1. `enter <pid>`, then capture until the hut interior is visible (`in-game` ≠ loaded).
 2. Coarse sweep left (`look <pid> -2000 0`), capture, repeat — usually 1–3 steps; the
