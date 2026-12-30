@@ -14,6 +14,6 @@ campaign test; geometry at the edges suggests a culling mismatch. Evidence is
 in `evidence/fc3_teleport/roll-upload-final.png` (local, not tracked).
 
 The separate experimental `tp <x> <y> <z> <yaw> <pitch> <roll>` path uses the
-native camera basis and is gated on a disposable save session. Its live roll
-and culling evidence, along with the launcher blocker for the combined test,
-are tracked in `TELEPORT_FEASIBILITY.md`.
+native camera basis and runs on any campaign session whose build matches the
+verified prologues; save isolation is optional (gate removed 2026-12-29). Its
+live roll and culling evidence are tracked in `TELEPORT_FEASIBILITY.md`.

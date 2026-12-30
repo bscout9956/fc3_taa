@@ -1,4 +1,4 @@
-//! Experimental campaign teleport, enabled for isolated save sessions.
+//! Experimental campaign teleport, enabled on the supported campaign build.
 
 use std::arch::naked_asm;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -44,7 +44,7 @@ pub(super) unsafe fn install() {
 
 pub(crate) fn request(values: [f32; 6]) -> Result<(), &'static str> {
     if !INSTALLED.load(Ordering::Acquire) {
-        return Err("requires an isolated save session and the supported campaign build");
+        return Err("requires the supported campaign build");
     }
     let mut request = REQUEST.lock().map_err(|_| "request queue unavailable")?;
     let now = Instant::now();

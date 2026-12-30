@@ -237,13 +237,23 @@ dot products near zero with rolled right. See `evidence/fc3_teleport/`
 `native-hook-player-views.png` and `discovery/native-frustum-basis.txt`.
 
 **Isolated campaign prototype.** The console accepts `tp x y z yaw pitch roll`
-with angles in degrees. Only `-TeleportSandbox <active-save-folder>` arms the
-command. It queues to the native look update, resolves the controller in that
+with angles in degrees. It was developed against an isolated save session
+(`-TeleportSandbox`, since removed — see the note below). It queues to the
+native look update, resolves the controller in that
 call, checks the physics position against the engine's player position, and
 sets the view roll before camera and frustum construction. Position and angle
 writes through this combined command still require a live test. Long-distance
 streaming, collision recovery, and position at a destination that is unloaded
 remain unverified.
+
+**Sandbox gate removed (2026-12-29).** At the operator's request the
+`FC3_TAA_TELEPORT_SANDBOX` requirement was dropped: the launcher switch was
+more friction than the risk, autosave writes to the real saves during
+teleport testing are accepted as easily revertible, and a changed save is
+straightforward to revert. `tp` now installs on any campaign session whose
+engine build matches the verified prologues; `fc3_save_sandbox.ps1` remains
+an optional tool. The AGENTS.md save read-only rule is left for the operator
+to update.
 
 The save isolation tool copied and verified six files with Ubisoft Connect
 closed, then swapped the copies into the active folder. On launch the client
