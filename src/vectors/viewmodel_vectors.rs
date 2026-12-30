@@ -44,19 +44,19 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn record_shader(shader: usize, bytecode: &[u8]) {
-    if !enabled() {
-        return;
-    }
+    // Recording is unconditional: shader hashes are only capturable at CreateShader
+    // time, and the object-vector modes (auto-NPC, fan, external rules, viewmodel
+    // probe) arm at runtime. Record the union of every candidate set; the draw path
+    // filters by the mode actually armed, so extra entries are never replayed.
     let hash = bytecode.iter().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
     });
     let mut shaders = MATCHED_SHADERS.lock().unwrap();
     shaders.retain(|(ptr, _)| *ptr != shader);
-    let eligible = match crate::vectors::object_vector_rules::selected() {
-        Some(rules) => rules.iter().any(|rule| rule.shader == hash),
-        None if crate::vectors::object_vector_rules::automatic_npc() => crate::vectors::object_vector_rules::npc_vertex_shader(hash),
-        None => matches!(hash, GUN_VS | ARM_VS | RIFLE_VS),
-    };
+    let eligible = crate::vectors::object_vector_rules::selected()
+        .is_some_and(|rules| rules.iter().any(|rule| rule.shader == hash))
+        || crate::vectors::object_vector_rules::npc_vertex_shader(hash)
+        || matches!(hash, GUN_VS | ARM_VS | RIFLE_VS);
     if eligible {
         shaders.push((shader, hash));
     }

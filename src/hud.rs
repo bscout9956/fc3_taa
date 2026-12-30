@@ -1960,18 +1960,24 @@ fn taa_section(ui: &Ui) {
         tip(ui, "Higher values can make temporal noise more visible.");
     }
 
-    if crate::vectors::foliage_vectors::available() {
-        section(ui, "Foliage wind vectors");
-        let mut foliage = cfg::foliage_vectors();
-        if ui.checkbox("Enable foliage wind vectors", &mut foliage) { cfg::set_foliage_vectors(foliage); }
-        tip(ui, "Uses traced wind-foliage draws for depth-checked history with Halton jitter at the game's current resolution.");
-        if foliage && !crate::vectors::foliage_vectors::enabled() {
-            ui.text_colored(WARN, "Requires active Halton jitter and normal resolve output.");
-        } else if foliage && crate::vectors::foliage_vectors::history_bound() {
-            ui.text_colored(OK, "Foliage history active");
-        } else if foliage {
-            ui.text_colored(DIM, "Waiting for a matching foliage draw and fresh depth.");
-        }
+    section(ui, "Foliage wind vectors");
+    let mut foliage = cfg::foliage_vectors();
+    if ui.checkbox("Enable foliage wind vectors", &mut foliage) { cfg::set_foliage_vectors(foliage); }
+    tip(ui, "Uses traced wind-foliage draws for depth-checked history with Halton jitter at the game's current resolution.");
+    if foliage && !crate::vectors::foliage_vectors::enabled() {
+        ui.text_colored(WARN, "Requires active Halton jitter and normal resolve output.");
+    } else if foliage && crate::vectors::foliage_vectors::history_bound() {
+        ui.text_colored(OK, "Foliage history active");
+    } else if foliage {
+        ui.text_colored(DIM, "Waiting for a matching foliage draw and fresh depth.");
+    }
+
+    section(ui, "Auto NPC vectors");
+    let mut autonpc = cfg::auto_npc_vectors();
+    if ui.checkbox("Enable auto NPC vectors", &mut autonpc) { cfg::set_auto_npc_vectors(autonpc); }
+    tip(ui, "Replays verified opaque NPC skin/cloth draws as world motion vectors against the 1440p G-buffer history.");
+    if autonpc && !crate::vectors::object_vector_rules::automatic_npc() {
+        ui.text_colored(WARN, "Inactive while a fan/object rule profile is selected.");
     }
 
 }
@@ -2022,6 +2028,14 @@ fn resolve_tuning(ui: &Ui) {
         cfg::set_force_accept(force);
     }
     tip(ui, "Bypass the phase-repeat history check when Motion Grid's static path is active.");
+
+    let mut skygeom = cfg::skygeom();
+    row(ui, "Sky-onto-geometry", || {
+        if ui.slider_f32("##skygeom", &mut skygeom, 0.0, 1.0) {
+            cfg::set_skygeom(skygeom);
+        }
+    });
+    tip(ui, "Relax the sky-history guard: 0 keeps sky taps on earlier sky, 1 lets sky history land on geometry.");
 }
 
 fn camera_controls(ui: &Ui) {
@@ -2103,6 +2117,21 @@ fn diagnostics_section(ui: &Ui) {
         _ => {}
     }
 
+    let mut motionvec = cfg::motion_vector();
+    if ui.checkbox("Object motion vectors", &mut motionvec) {
+        cfg::set_motion_vector(motionvec);
+    }
+    tip(ui, "Search a window of the history frame per pixel that camera-only reprojection misses, supplying independent object motion.");
+    if motionvec {
+        let mut radius = cfg::motion_radius();
+        row(ui, "Search radius", || {
+            if ui.slider_f32("##mv_radius", &mut radius, cfg::MIN_MVRAD, cfg::MAX_MVRAD) {
+                cfg::set_motion_radius(radius);
+            }
+        });
+        tip(ui, "History search window radius in pixels; 3 is a 7x7 window.");
+    }
+
     section(ui, "Depth and rejection");
     let mut sd = with_ui(|s| s.showdepth);
     row(ui, "Depth view", || {
@@ -2135,6 +2164,31 @@ fn diagnostics_section(ui: &Ui) {
             "Jitter and blending observed in this mode are not the real path."
         );
     }
+
+    section(ui, "Trials and validation");
+    let mut static_edge = cfg::static_edge_trial();
+    if ui.checkbox("Static-edge trial", &mut static_edge) {
+        cfg::set_static_edge_trial(static_edge);
+    }
+    tip(ui, "Motion Grid diagnostic trial for static-path edge handling.");
+
+    let mut motion_edge = cfg::motion_edge_coverage();
+    if ui.checkbox("Motion-edge coverage", &mut motion_edge) {
+        cfg::set_motion_edge_coverage(motion_edge);
+    }
+    tip(ui, "Motion Grid diagnostic: mark motion-edge coverage in the resolve.");
+
+    let mut validate = cfg::validation();
+    if ui.checkbox("Depth validation (stage 6)", &mut validate) {
+        cfg::set_validation(validate);
+    }
+    tip(ui, "Stage-6 async depth validation (staging ring + event queries, Present-time ingestion).");
+
+    let mut vsample = cfg::vsample();
+    if ui.checkbox("Sample validation (contract R)", &mut vsample) {
+        cfg::set_vsample(vsample);
+    }
+    tip(ui, "Contract-R sample validation; fail-closed while the issuance gate is unresolved.");
 }
 
 // ---------------------------------------------------------------------------

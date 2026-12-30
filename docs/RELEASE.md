@@ -23,7 +23,7 @@ Open:
 
 - [ ] Finalize the notes and package the selected build: remaining control-name / limitation / setup checks against the selected candidate, and the tested commit + DLL checksum. The only recorded md5 (`6eda9213…`) came from uncommitted changes and cannot be the release artifact; the build is byte-non-deterministic (shader `.cso` regenerated each build), so the checksum is per-build.
 
-Tracked separately (re-scoped in plan §6): live reflex-sight protection; automatic NPC vectors (opt-in, expansion is plan §4); broader testing (pause/resume, loading, resolution changes, frame cost); experiment backlog (deeper jitter coverage, custom jitter patterns, image-based motion estimator).
+Tracked separately (re-scoped in plan §6): live reflex-sight protection; automatic NPC vectors (now a runtime HUD/console toggle — `autonpc` / AA page; material and object expansion is plan §4); broader testing (pause/resume, loading, resolution changes, frame cost); experiment backlog (deeper jitter coverage, custom jitter patterns, image-based motion estimator).
 
 Post-1.0 ideas (carried from the archive): DLSS Super Resolution (blocked by the x86 executable; candidate is a separate x64 DX11 process with shared-texture round trip), FSR 3.1 offline first then FSR 4 on supported Radeon hardware, and a shared upscaling test reusing the mod's pre-HUD color/depth/camera/jitter captures.
 

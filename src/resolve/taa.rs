@@ -1299,7 +1299,10 @@ unsafe fn create_shaders(dev: *mut c_void) -> bool {
         if hr >= 0 && !foliage.is_null() { PS_FOLIAGE_VECTORS.store(foliage, Ordering::Relaxed); }
         else { log::warn!("[foliage vectors] resolve shader unavailable: {}", hr_name(hr)); }
     }
-    if crate::vectors::object_vector_rules::live() {
+    // Always created: auto-NPC vectors are a runtime HUD toggle, so this resolve
+    // shader must exist even when no object-vector mode is armed at init. The
+    // per-frame objects_bound gate decides when it is actually bound.
+    {
         let code = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/taa_object_vectors_ps_depth.cso"));
         let mut shader = std::ptr::null_mut();
         let hr = fps(dev, code.as_ptr(), code.len(), nulls.as_ptr(), &raw mut shader);

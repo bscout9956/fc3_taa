@@ -44,7 +44,6 @@ fn matches_draw(args: DrawArgs) -> bool {
 }
 const VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/foliage_vectors_vs_depth.cso"));
 const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders/foliage_vectors_ps_depth.cso"));
-static AVAILABLE: OnceLock<bool> = OnceLock::new();
 static SHADERS: Mutex<Option<HashMap<usize, Vec<u8>>>> = Mutex::new(None);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static DRAWS: AtomicU32 = AtomicU32::new(0);
@@ -87,9 +86,12 @@ pub(crate) fn invalidate_history(ctx: *mut c_void) {
 }
 
 pub(crate) fn available() -> bool {
-    // FC3_TAA_FOLIAGE_VECTORS is canonical; FC3_TAA_PALM_VECTORS stays as a legacy alias.
-    *AVAILABLE.get_or_init(|| std::env::var("FC3_TAA_FOLIAGE_VECTORS").as_deref() == Ok("1")
-        || std::env::var("FC3_TAA_PALM_VECTORS").as_deref() == Ok("1"))
+    // Always available: wind-foliage shader bytecode is only capturable at
+    // CreateShader time, so recording (and the draw hook) is armed unconditionally
+    // to let the HUD toggle replay at any point in a session. The runtime gate is
+    // cfg::foliage_vectors() via enabled(); FC3_TAA_FOLIAGE_VECTORS (legacy alias
+    // FC3_TAA_PALM_VECTORS) only seeds that flag at startup.
+    true
 }
 
 pub(crate) fn enabled() -> bool {

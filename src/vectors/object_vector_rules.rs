@@ -54,7 +54,6 @@ pub(crate) const MAX_RULES: usize = u64::BITS as usize;
 static FAN_LIVE: OnceLock<bool> = OnceLock::new();
 static FAN_PROBE: OnceLock<bool> = OnceLock::new();
 static EXTERNAL: OnceLock<Option<Vec<Rule>>> = OnceLock::new();
-static AUTOMATIC_NPC: OnceLock<bool> = OnceLock::new();
 
 const NPC_SKIN: u64 = 0xe8d9d3694e695620;
 const NPC_CLOTH: u64 = 0xd891ad7e48b5bad9;
@@ -106,12 +105,10 @@ pub(crate) fn live() -> bool {
 }
 
 pub(crate) fn automatic_npc() -> bool {
-    *AUTOMATIC_NPC.get_or_init(|| {
-        let enabled = std::env::var("FC3_TAA_AUTO_NPC_VECTORS").as_deref() == Ok("1")
-            && selected().is_none();
-        if enabled { log::info!("[object vectors] automatic NPC matching enabled"); }
-        enabled
-    })
+    // Runtime HUD/console toggle (B_AUTO_NPC; FC3_TAA_AUTO_NPC_VECTORS seeds it at
+    // startup). Stays off while a fan/object rule profile is selected, because that
+    // mode owns the object-vector replay path.
+    crate::cfg::auto_npc_vectors() && selected().is_none()
 }
 
 pub(crate) fn selected() -> Option<&'static [Rule]> {

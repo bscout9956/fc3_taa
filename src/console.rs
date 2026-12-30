@@ -41,6 +41,14 @@ pub(crate) static CONSOLE_VISIBLE: AtomicBool = AtomicBool::new(false);
 /// loses commands.
 static FOCUS_NEXT: AtomicBool = AtomicBool::new(false);
 
+/// Set by `toggle()` (key thread), consumed by the first frame after opening:
+/// snaps the output to the newest line. The ImGui context is rebuilt on reopen
+/// (teardown drops it when both windows close), so the output child restarts at
+/// scroll 0 while `ConsoleState.last_scroll` still holds the previous session's
+/// bottom — without this, the manual-scroll detector reads the fresh scroll_y as
+/// a scroll-up and pins a reopened console at the top.
+static SCROLL_BOTTOM: AtomicBool = AtomicBool::new(false);
+
 /// History recall request, set by the message drain (which intercepts Up/Down
 /// *before* they reach the text field) and consumed by the next `draw`. -1 =
 /// older, +1 = newer, 0 = none. Doing it at the drain level is what makes
@@ -91,6 +99,7 @@ pub fn toggle() {
     let ms = crate::now_ms();
     if was_hidden {
         FOCUS_NEXT.store(true, Ordering::Relaxed);
+        SCROLL_BOTTOM.store(true, Ordering::Relaxed);
         // Reset the observation counters so the close log only sees this session.
         hud::take_input_counters();
         log::info!("taa: CONSOLE opened ts_ms={ms}");
@@ -140,10 +149,11 @@ struct ConsoleState {
     last_scroll: f32,
     /// The child's scroll position this frame (to re-arm follow on toggle-on).
     child_scroll: f32,
-    /// Bumped on every history recall. `ImGui`'s `InputText` caches its own text
-    /// and only reads the caller's buffer when it first sees a widget id, so a
-    /// new id per recall is what makes a recalled entry actually display.
-    gen: u32,
+    /// Set by a history recall, consumed after the input widget is drawn: asks
+    /// ImGui to re-read the (mutated) input buffer into its cached edit state and
+    /// park the caret at the end. Replaces the old widget-id churn, which orphaned
+    /// the single global edit state's active id and reset the caret to the start.
+    reload_pending: bool,
     /// The greeting prints once per process (the `thread_local` outlives session
     /// rebuilds, like the HUD's `UiState`).
     greeted: bool,
@@ -161,7 +171,7 @@ thread_local! {
             follow: false,
             last_scroll: 0.0,
             child_scroll: 0.0,
-            gen: 0,
+            reload_pending: false,
             greeted: false,
         })
     };
@@ -234,6 +244,17 @@ pub fn draw(ui: &Ui) {
                     _ => {}
                 }
 
+                // Reopening must show the newest output. The ImGui context is
+                // rebuilt on reopen (teardown drops it when both windows close), so
+                // the output child restarts at scroll 0 while `last_scroll` still
+                // holds the previous session's bottom; snapping here (instead of
+                // running the manual-scroll detector) keeps a reopened console at
+                // the newest line and re-arms auto-scroll.
+                let force_bottom = SCROLL_BOTTOM.swap(false, Ordering::Relaxed);
+                if force_bottom {
+                    s.follow = true;
+                }
+
                 // Output child. Field-level borrows keep `s.input` free for the
                 // input widget below.
                 let out_lines = &s.out;
@@ -253,20 +274,29 @@ pub fn draw(ui: &Ui) {
                             ui.text_colored(line.color, &line.text);
                         }
                         child_cur = ui.scroll_y();
-                        // A manual scroll (wheel or drag) moves the view away from the
-                        // position we parked last frame: stop auto-scrolling so the
-                        // operator's reading position is respected.
-                        if follow && (child_cur - last_set).abs() > 0.5 {
-                            user_scrolled = true;
-                        }
-                        // Park on the newest line only while auto-scroll is on AND this
-                        // frame is not the one where the user first scrolled — snapping
-                        // on the detection frame caused a one-scroll snap-back.
-                        if follow && !user_scrolled {
+                        if force_bottom {
+                            // Open frame of a fresh session: jump to the newest line.
+                            // The child's scroll_y is 0 on a rebuilt context and must
+                            // not be mistaken for a manual scroll-up.
                             new_scroll = ui.scroll_max_y();
                             ui.set_scroll_y(new_scroll);
                         } else {
-                            new_scroll = child_cur;
+                            // A manual scroll (wheel or drag) moves the view away from
+                            // the position we parked last frame: stop auto-scrolling so
+                            // the operator's reading position is respected.
+                            if follow && (child_cur - last_set).abs() > 0.5 {
+                                user_scrolled = true;
+                            }
+                            // Park on the newest line only while auto-scroll is on AND
+                            // this frame is not the one where the user first scrolled —
+                            // snapping on the detection frame caused a one-scroll
+                            // snap-back.
+                            if follow && !user_scrolled {
+                                new_scroll = ui.scroll_max_y();
+                                ui.set_scroll_y(new_scroll);
+                            } else {
+                                new_scroll = child_cur;
+                            }
                         }
                     });
                 if user_scrolled {
@@ -288,14 +318,25 @@ pub fn draw(ui: &Ui) {
                 if FOCUS_NEXT.swap(false, Ordering::Relaxed) {
                     unsafe { sys::igSetKeyboardFocusHere(0) };
                 }
-                // The id carries the recall generation: a fresh id makes ImGui
-                // re-read the buffer, which is how a recalled entry displays.
-                let id = format!("##console_cmd{}", s.gen);
+                // Stable widget id: a recalled entry is pushed into the cached edit
+                // state through the reload flag below, not by churning the id (which
+                // would orphan the single global edit state's active id).
                 let submitted = ui
-                    .input_text(&id, &mut s.input)
+                    .input_text("##console_cmd", &mut s.input)
                     .enter_returns_true(true)
                     .hint("command | Enter runs it | Up/Down history | backtick closes")
                     .build();
+                if s.reload_pending {
+                    s.reload_pending = false;
+                    // Re-read the buffer a history recall just mutated into the edit
+                    // state, caret at the end. Only meaningful while the field holds
+                    // the global edit state (i.e. is active); an inactive field already
+                    // displays the buffer directly, so there is nothing to reload.
+                    let state = unsafe { sys::igGetInputTextState(sys::igGetItemID()) };
+                    if !state.is_null() {
+                        unsafe { sys::ImGuiInputTextState_ReloadUserBufAndMoveToEnd(state) };
+                    }
+                }
                 if submitted {
                     submit(&mut s);
                     // Keep the caret on the input after a command: Enter otherwise
@@ -325,7 +366,7 @@ fn hist_prev(s: &mut ConsoleState) {
     };
     s.hist_pos = Some(pos);
     s.input = s.history[pos].clone();
-    bump_gen(s);
+    recall_refresh(s);
 }
 
 fn hist_next(s: &mut ConsoleState) {
@@ -337,13 +378,18 @@ fn hist_next(s: &mut ConsoleState) {
         s.hist_pos = Some(p + 1);
         s.input = s.history[p + 1].clone();
     }
-    bump_gen(s);
+    recall_refresh(s);
 }
 
-/// Force the input widget to re-read the buffer (new id) and keep the caret on
-/// it after a history recall.
-fn bump_gen(s: &mut ConsoleState) {
-    s.gen = s.gen.wrapping_add(1);
+/// After a history recall mutates the input buffer, ask ImGui to re-read it into
+/// the widget's cached edit state (caret to the end) and keep keyboard focus on
+/// the field. Driven through the input-text state's reload flag rather than by
+/// churning the widget id: this ImGui build keeps a *single global* edit state, so
+/// a new id would orphan the active id and re-initialize the caret at the start
+/// (the "writes in reverse after Up/Down" bug). The reload itself happens after
+/// the widget is drawn — see `reload_pending` in `draw`.
+fn recall_refresh(s: &mut ConsoleState) {
+    s.reload_pending = true;
     FOCUS_NEXT.store(true, Ordering::Relaxed);
 }
 
@@ -408,6 +454,7 @@ fn execute(s: &mut ConsoleState, raw: &str) {
         "sharpen" => cmd_sharpen(s, &args),
         // palmvec is the legacy alias of the wind-foliage replay toggle.
         "foliagevec" | "palmvec" => { toggle_cmd(s, &args, cfg::foliage_vectors, cfg::set_foliage_vectors, "foliagevec"); }
+        "autonpc" => { toggle_cmd(s, &args, cfg::auto_npc_vectors, cfg::set_auto_npc_vectors, "autonpc"); }
         "showdepth" => cmd_value_f32(s, &args, cfg::set_showdepth, "showdepth <0-5>", |v| (0.0..=5.0).contains(&v)),
         "skygeom" => cmd_value_f32(s, &args, cfg::set_skygeom, "skygeom <float>", |_| true),
         "hw" => cmd_value_f32(s, &args, cfg::set_history_weight, "hw <0-1>", |v| (0.0..=1.0).contains(&v)),
@@ -812,6 +859,7 @@ const COMMANDS: &[Cmd] = &[
     Cmd { name: "jpat", usage: "jpat <halton|rook>", desc: "jitter pattern" },
     Cmd { name: "sharpen", usage: "sharpen [0|1] [amount]", desc: "post-resolve sharpen (off by default)" },
     Cmd { name: "foliagevec", usage: "foliagevec [0|1]", desc: "wind-foliage vector replay (opt-in; legacy alias palmvec)" },
+    Cmd { name: "autonpc", usage: "autonpc [0|1]", desc: "automatic NPC vector replay (opt-in; runtime toggle)" },
     Cmd { name: "cam", usage: "cam [0|1]", desc: "camera decode watch" },
     Cmd { name: "diag", usage: "diag [0|1]", desc: "diagnostics markers" },
     Cmd { name: "fxaa", usage: "fxaa [0|1]", desc: "FXAA on/off (game override)" },
