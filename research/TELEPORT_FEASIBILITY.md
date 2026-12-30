@@ -372,3 +372,21 @@ object's 3D position fields (the Lua/FCE offset discrepancy), and (2) confirm `F
 persists against the character controller and the camera angles survive the per-frame update. Both
 are cheap (one `tp` + `cam_pos` readback + screenshot). The Present-thread race and the read-only
 save limit (Q6) still apply.
+
+### 2026-12-29: six-axis console smoke test
+
+With a disposable copy of the campaign saves active and cloud synchronization disabled,
+`tp 1463 1302 135 30 10 20` was queued and moved the camera from approximately
+`(1461.724, 1301.782, 136.152)` to `(1462.767, 1302.102, 136.146)`. The HUD
+reported yaw/pitch/roll `30.0 / 9.9 / 20.0` degrees and the view was visibly tilted
+(`evidence/fc3_teleport/test-console.png`, `hud-diagnostics.png`). Camera XYZ is
+not the player root; offsets and physics make it inappropriate to compare the two
+as identical coordinates. This checks a nearby move only, not long-distance streaming,
+collision safety, persistence across reload, or culling at the destination.
+
+A console history check exposed an issue (fixed in commit `5015bae`): Up after reopening did not visibly
+recall the command, and typing after that produced reversed text; the attempted
+zero-roll return command was rejected (`evidence/fc3_teleport/return-crop.png`).
+Therefore the return and zero-roll test remain open. The original six save files were
+restored and SHA-256 checked against `evidence/save-backup-20261229/46` after closing
+the game and Ubisoft Connect; the previous cloud-sync settings were restored.
