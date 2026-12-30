@@ -442,35 +442,29 @@ fn cmd_tpglobals(s: &mut ConsoleState) {
     ok(s, unsafe { crate::game::teleport::globals() });
 }
 
-/// `tp <x> <y> <z>` — move the player via `FCE_Object_SetPos`. In-game gated
-/// and session-only in intent. The game's autosave may persist the new position.
-/// Fail-closed on the engine
-/// prologue; every deref is `region_readable`-guarded.
 fn cmd_tp(s: &mut ConsoleState, args: &[&str]) {
-    if args.len() != 3 {
-        err(s, "usage: tp <x> <y> <z> (view angles are not supported yet)");
+    const USAGE: &str = "usage: tp <x> <y> <z> <yaw> <pitch> <roll> (angles in degrees)";
+    if args.len() != 6 {
+        err(s, USAGE);
         return;
     }
     if gamestate::poll() != Some(gamestate::STATE_IN_GAME) {
         err(s, "tp: not in-game — load a world first");
         return;
     }
-    let mut vals = [0f32; 3];
-    for (slot, a) in vals.iter_mut().zip(args.iter()) {
+    let mut vals = [0f32; 6];
+    for (i, (slot, a)) in vals.iter_mut().zip(args.iter()).enumerate() {
+        let bound = match i { 0..=2 => 10000.0, 4 => 89.0, _ => 180.0 };
         match a.parse::<f32>() {
-            Ok(v) if v.is_finite() && (-10000.0..=10000.0).contains(&v) => *slot = v,
+            Ok(v) if v.is_finite() && v.abs() <= bound => *slot = v,
             _ => {
-                err(s, format!("tp: bad coordinate {a:?} — usage: tp <x> <y> <z>"));
+                err(s, format!("tp: {a:?} must be within ±{bound}. {USAGE}"));
                 return;
             }
         }
     }
-    match unsafe { crate::game::teleport::set_pos(vals[0], vals[1], vals[2]) } {
-        Ok((before, after)) => ok(s, format!(
-            "tp: target ({:.1},{:.1},{:.1}) | before ({:.1},{:.1},{:.1}) | after ({:.1},{:.1},{:.1}) phys_id={}",
-            vals[0], vals[1], vals[2],
-            before.x, before.y, before.z,
-            after.x, after.y, after.z, after.physics_id)),
+    match crate::game::runtime_teleport::request(vals) {
+        Ok(()) => ok(s, "tp: queued for the player update"),
         Err(e) => err(s, format!("tp: {e}")),
     }
 }

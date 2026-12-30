@@ -1,4 +1,4 @@
-//! Runtime player teleport via the engine's editor position API (FCE_*).
+//! Historical readout probes for the engine's editor teleport API (FCE_*).
 //!
 //! Research: `research/TELEPORT_FEASIBILITY.md` (Ghidra passes 1-7). The player
 //! is the unique ObjectManager entity whose player-flag byte `+0x40` is
@@ -6,15 +6,12 @@
 //! body. The `+0x40` filter is the engine's own teleport native's
 //! (`FUN_111d1100`) player discriminator.
 //!
-//! **Session-only diagnostic.** The proxy does not write saves, but the game
-//! may persist a changed position through an autosave. Every engine deref is guarded by
-//! `region_readable`, and the SetPos prologue is checked fail-closed
-//! (prefix + function-specific `JZ` discriminator), like `daylight.rs`.
+//! These probes are separate from the isolated campaign teleport hook.
 //!
 //! Layout caveat (Q1): the Lua entity layout (X float@+0x28, zone int@+0x2c,
 //! Y float@+0x30 — 2D+zone) is *not* the FCE object layout (X/Y/Z floats at
 //! +0x2c/+0x30/+0x34 — 3D). `dump_player` exists to confirm the 3D offsets on
-//! the live object before `set_pos` writes to them.
+//! the live object during investigation.
 
 use std::ffi::c_void;
 
@@ -47,15 +44,6 @@ extern "system" {
     // Matches the existing declarations in intercept/{proxy,dxgi_patch}.rs so
     // clashing_extern_declarations stays quiet (same name, same signature).
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-}
-
-/// The resolved player object plus its position, for logging.
-pub struct PlayerInfo {
-    pub obj: *mut c_void,
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub physics_id: i32,
 }
 
 unsafe fn engine() -> Result<*mut c_void, String> {
@@ -138,20 +126,6 @@ unsafe fn resolve_player() -> Result<*mut c_void, String> {
     Ok(player as *mut c_void)
 }
 
-/// Read-only: the player's current position and physics id.
-pub unsafe fn player_info() -> Result<PlayerInfo, String> {
-    let obj = resolve_player()?;
-    let o = obj as usize;
-    region(o, POS_Z + 4)?;
-    Ok(PlayerInfo {
-        obj,
-        x: read_f32(o + POS_X)?,
-        y: read_f32(o + POS_Y)?,
-        z: read_f32(o + POS_Z)?,
-        physics_id: read_u32(o + PHYSICS_ID)? as i32,
-    })
-}
-
 /// Read-only: dump the player object's `+0x20..+0x48` window as raw words plus
 /// the float position, to confirm the 3D offsets before any write.
 pub unsafe fn dump_player() -> Result<String, String> {
@@ -178,32 +152,6 @@ pub unsafe fn dump_player() -> Result<String, String> {
         read_u32(o + 0x2c)? as i32,
     );
     Ok(out)
-}
-
-/// Teleport: call `FCE_Object_SetPos` on the resolved player. Fail-closed on
-/// the prologue. Returns the pre- and post-write positions.
-pub unsafe fn set_pos(x: f32, y: f32, z: f32) -> Result<(PlayerInfo, PlayerInfo), String> {
-    let base = engine()?;
-    let func = GetProcAddress(base, c"FCE_Object_SetPos".as_ptr().cast::<u8>());
-    if func.is_null() {
-        return Err("FCE_Object_SetPos export not found".into());
-    }
-    let f = func as usize;
-    region(f, 17)?;
-    let code = std::slice::from_raw_parts(func as *const u8, 17);
-    if code[..15] != SETPOS_PREFIX || code[15..] != SETPOS_JZ {
-        return Err("FCE_Object_SetPos prologue does not match the verified build".into());
-    }
-    let setpos: unsafe extern "C" fn(*mut c_void, f32, f32, f32) =
-        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, f32, f32, f32)>(func);
-    let before = player_info()?;
-    setpos(before.obj, x, y, z);
-    let after = player_info()?;
-    log::info!(
-        "teleport: SetPos target=({x},{y},{z}) obj={:p} before=({:.2},{:.2},{:.2}) after=({:.2},{:.2},{:.2}) phys_id={}",
-        before.obj, before.x, before.y, before.z, after.x, after.y, after.z, after.physics_id
-    );
-    Ok((before, after))
 }
 
 /// Read-only diagnostic: the state of the Ghidra globals window and the FCE_*

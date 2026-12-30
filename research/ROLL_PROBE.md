@@ -13,6 +13,7 @@ teleport command. The 30-degree diagnostic visibly tilted the scene in a
 campaign test; geometry at the edges suggests a culling mismatch. Evidence is
 in `evidence/fc3_teleport/roll-upload-final.png` (local, not tracked).
 
-The legacy console command accepts exactly `tp <x> <y> <z>` and does not
-implement view angles. The game may autosave a changed position even though
-the proxy does not write saves itself.
+The separate experimental `tp <x> <y> <z> <yaw> <pitch> <roll>` path uses the
+native camera basis and is gated on a disposable save session. Its live roll
+and culling evidence, along with the launcher blocker for the combined test,
+are tracked in `TELEPORT_FEASIBILITY.md`.

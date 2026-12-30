@@ -13,13 +13,14 @@ def run(program):
             if ref.getReferenceType().isCall():
                 address = ref.getFromAddress()
                 print(address, functions.getFunctionContaining(address))
-    caller = functions.getFunctionContaining(space.getAddress(0x1175CFAD))
-    if caller is not None:
-        decompiler = DecompInterface()
-        try:
-            decompiler.openProgram(program)
-            result = decompiler.decompileFunction(caller, 30, None)
-            if result.decompileCompleted():
-                print(result.getDecompiledFunction().getC())
-        finally:
-            decompiler.dispose()
+    decompiler = DecompInterface()
+    try:
+        decompiler.openProgram(program)
+        for address in (0x1175CFAD, 0x11502020):
+            function = functions.getFunctionContaining(space.getAddress(address))
+            if function is not None:
+                result = decompiler.decompileFunction(function, 30, None)
+                if result.decompileCompleted():
+                    print(result.getDecompiledFunction().getC())
+    finally:
+        decompiler.dispose()

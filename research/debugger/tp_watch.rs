@@ -130,6 +130,16 @@ fn read_regs(tid: u32, pid: u32) {
         println!("context 30..60: {:?}", &ctx[30..61]);
         println!("stack words:");
         dump_floats(pid, ctx[49], 64);
+        let process = OpenProcess(0x0010 | 0x0400, 0, pid);
+        if !process.is_null() {
+            let mut parent = 0u32;
+            let mut got = 0usize;
+            if ReadProcessMemory(process, ctx[45] as *const c_void, (&mut parent as *mut u32).cast(), 4, &mut got) != 0 && got == 4 {
+                println!("caller frame=0x{parent:x}");
+                dump_floats(pid, parent, 16);
+            }
+            CloseHandle(process);
+        }
         println!("source floats [esi+0x84..0x9c]");
         dump_floats(pid, ctx[40] + 0x84, 7);
         println!("destination floats [edi+0x2c..0x44]");

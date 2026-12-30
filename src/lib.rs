@@ -309,6 +309,7 @@ pub(crate) fn init(first_call: &str) {
         unsafe {
             crate::game::gamepatch::sync_fxaa();
             crate::game::gamepatch::apply_post_fx_defaults();
+            crate::game::install_native_roll();
         }
         // Home (HUD) and F9 (resolve pause) key polling live in hud.rs.
         hud::spawn_key_thread();

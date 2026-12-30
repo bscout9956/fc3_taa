@@ -86,7 +86,7 @@ static FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Resolve the game module. It is a static import, so a null handle means the name is
 /// wrong rather than that the module is missing.
-fn module_base() -> Option<usize> {
+pub(super) fn module_base() -> Option<usize> {
     let mut name: Vec<u16> = "FC3_d3d11.dll".encode_utf16().collect();
     name.push(0);
     let base = unsafe { GetModuleHandleW(name.as_ptr()) };
@@ -97,7 +97,7 @@ fn module_base() -> Option<usize> {
 }
 
 /// Overwrite `patch.len()` bytes at `base + rva` with `patch`, returning the originals.
-unsafe fn write_code<const N: usize>(base: usize, rva: usize, patch: &[u8; N]) -> Option<[u8; N]> {
+pub(super) unsafe fn write_code<const N: usize>(base: usize, rva: usize, patch: &[u8; N]) -> Option<[u8; N]> {
     let addr = (base + rva) as *mut c_void;
     let mut old = 0u32;
     if unsafe { VirtualProtect(addr, patch.len(), PAGE_EXECUTE_READWRITE, &raw mut old) } == 0 {
@@ -108,6 +108,7 @@ unsafe fn write_code<const N: usize>(base: usize, rva: usize, patch: &[u8; N]) -
     std::ptr::copy_nonoverlapping(patch.as_ptr(), addr.cast::<u8>(), patch.len());
     let mut ignore = 0u32;
     unsafe {
+        FlushInstructionCache(GetCurrentProcess(), addr, patch.len());
         VirtualProtect(addr, patch.len(), old, &raw mut ignore);
     }
     Some(saved)

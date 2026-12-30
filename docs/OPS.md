@@ -32,6 +32,17 @@ proxy facts), `TAA_PLAN.md` (direction), `CURRENT-ISSUES.md` (evidence log).
 
 ## 2. Input and state
 
+The experimental teleport command requires six values: `tp x y z yaw pitch roll`.
+Angles are in degrees. To arm it, fully exit Ubisoft Connect in offline mode
+with cloud saves disabled. Run `tools/ctl/fc3_save_sandbox.ps1 -Action Begin
+-SaveDirectory <FC3-save-folder>` and pass that same directory to
+`launch_game.ps1 -Console -TeleportSandbox <FC3-save-folder>`. After the test,
+close the game and launcher and use `-Action End` on the same directory before
+going back online. The command runs inside the disposable copy and the game may
+autosave there. The combined command has not yet been tested in a loaded
+isolated campaign. See `research/TELEPORT_FEASIBILITY.md` for the native camera
+and culling measurements and the offline startup blocker.
+
 The HUD's Diagnostics pane includes the last decoded camera XYZ and derived
 yaw, pitch, and roll in degrees. XYZ is the camera position, not the player's
 ground position. The readout uses the rendered Z-up camera basis and may be

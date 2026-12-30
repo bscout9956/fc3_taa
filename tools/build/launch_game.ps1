@@ -14,6 +14,7 @@
 #   -Hudtest                force the diagnostics HUD open at load
 #   -Console                FC3_TAA_CONSOLE=1 proxy console (backtick toggles it in game)
 #   -RollProbe DEGREES      experimental camera-upload roll diagnostic (visual only)
+#   -TeleportSandbox PATH  enable experimental tp using an isolated save folder
 #   -Crashlog               FC3_TAA_CRASHLOG=1 crash trace (pair with a -Diagnostic build)
 #   -Dump                   FC3_TAA_DUMP=1 in-process full dump on first hardware
 #                           exception (logs/crashdumps), WER-independent
@@ -85,6 +86,7 @@ param(
     [switch]$Console,
     # Experimental rendered-camera roll probe, degrees (empty disables it).
     [string]$RollProbe = '',
+    [string]$TeleportSandbox = '',
     # Crash-investigation trace: FC3_TAA_CRASHLOG=1 writes hooked-method entry/exit,
     # DSV transitions, resolve begin/end and resource destruction (thread-id stamped)
     # to logs/crash.log. Pair with a build.ps1 -Diagnostic deploy.
@@ -305,6 +307,11 @@ if ($Measure -ne '0') {
 }
 if ($Console) { $env:FC3_TAA_CONSOLE = '1' }
 if ($RollProbe -ne '') { $env:FC3_TAA_TP_ROLL = $RollProbe }
+if ($TeleportSandbox -ne '') {
+    & (Join-Path $PSScriptRoot '../ctl/fc3_save_sandbox.ps1') -Action Check -SaveDirectory $TeleportSandbox
+    $env:FC3_TAA_TELEPORT_SANDBOX = '1'
+    $env:FC3_TAA_LOG = 'info'
+}
 
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks'"
 if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve enabled via env" }

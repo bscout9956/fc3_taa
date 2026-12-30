@@ -8,7 +8,7 @@ def run(prog):
     space = prog.getAddressFactory().getDefaultAddressSpace()
     dec = DecompInterface()
     dec.openProgram(prog)
-    for va in (0x11662BEE,):
+    for va in (0x11503EAB, 0x118AC820, 0x118AC88E):
         function = fm.getFunctionContaining(space.getAddress(va))
         print("\n=== %08x %s ===" % (va, function))
         if function is not None:

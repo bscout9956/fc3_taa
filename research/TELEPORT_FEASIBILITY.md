@@ -227,6 +227,31 @@ MOV ESI,[EBP+8] | TEST ESI,ESI | JZ +0x6f        ; null-object early exit @0x10c
 
 #### Live controller and physics trace (2026-12-29)
 
+**Native roll and culling.** The startup hook at RVA `0x18ac8cc` modifies the
+up vector before engine normalization. Filtering views by proximity to the
+player selected the gameplay views that the earlier single-caller test missed.
+At 30 degrees, the screenshot and published camera both rolled. The six native
+frustum planes at camera `+0x230` were read in the same run. Side-plane normals
+had dot products near zero with rolled up, while top and bottom normals had
+dot products near zero with rolled right. See `evidence/fc3_teleport/`
+`native-hook-player-views.png` and `discovery/native-frustum-basis.txt`.
+
+**Isolated campaign prototype.** The console accepts `tp x y z yaw pitch roll`
+with angles in degrees. Only `-TeleportSandbox <active-save-folder>` arms the
+command. It queues to the native look update, resolves the controller in that
+call, checks the physics position against the engine's player position, and
+sets the view roll before camera and frustum construction. Position and angle
+writes through this combined command still require a live test. Long-distance
+streaming, collision recovery, and position at a destination that is unloaded
+remain unverified.
+
+The save isolation tool copied and verified six files with Ubisoft Connect
+closed, then swapped the copies into the active folder. On launch the client
+reset offline mode and logged ownership-connection failures before starting
+the game. The original folder was restored and all six hashes matched the
+backup. Cloud sync and the launcher mode were restored after the originals
+were back in place.
+
 **Engine camera roll.** A later breakpoint probe at `FC3_d3d11.dll + 0x18ac8cc`
 rotated the up vector at `ESI + 0x40c` around the forward vector at
 `ESI + 0x400`, after `FUN_118ac710` populated those vectors. The probe filtered
@@ -259,10 +284,10 @@ not a verified gameplay camera or culling update; the image exposes geometry
 at scene edges, so it is not yet a complete roll implementation. The user
 requested that this opt-in diagnostic be retained.
 
-The current legacy `tp` takes exactly three coordinates. It now rejects extra
-arguments rather than silently ignoring yaw, pitch and roll. The six-argument
-teleport is still unimplemented. The proxy does not save, but an autosave by
-the game can persist position changes.
+Before the isolated campaign prototype, the legacy `tp` accepted three
+coordinates and rejected extra arguments. The legacy editor setter has since
+been removed from the console path. An engine autosave can still write to the
+disposable copy during an isolated session.
 
 The user authorized campaign testing with possible autosaves after a backup.
 Six files from Ubisoft Connect's Far Cry 3 `46` save directory were copied to
