@@ -440,7 +440,7 @@ pub(crate) unsafe extern "system" fn thunk_unmap(
                         );
                     }
                     let map_kind = r.map_type & !D3D11_MAP_DO_NOT_WAIT;
-                    camera::probe_view_roll(p_resource as usize, r.data.0 as usize, w, map_kind);
+                    camera::probe_view_roll(r.data.0 as usize, w, map_kind);
                     camera::note(
                         p_resource as usize,
                         r.map_type,

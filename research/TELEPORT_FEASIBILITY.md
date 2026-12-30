@@ -227,6 +227,27 @@ MOV ESI,[EBP+8] | TEST ESI,ESI | JZ +0x6f        ; null-object early exit @0x10c
 
 #### Live controller and physics trace (2026-12-29)
 
+**Engine camera roll.** A later breakpoint probe at `FC3_d3d11.dll + 0x18ac8cc`
+rotated the up vector at `ESI + 0x40c` around the forward vector at
+`ESI + 0x400`, after `FUN_118ac710` populated those vectors. The probe filtered
+on the observed gameplay source and destination objects. It logged 375 matches
+with zero reported write failures, and the scene visibly tilted in
+`evidence/fc3_teleport/roll-view-source-active.png`. This runs before native
+view-matrix construction: `FUN_11503f60` uses these vectors to build an
+orthogonal basis. This confirms a native render-camera input for roll. It does
+not establish which basis culling uses, or provide a persistent proxy hook.
+The heap and stack addresses in the probe logs are specific to that process.
+The captured return address resolves to `FUN_1175cc00` at call site
+`0x1175cfad` (Ghidra image base `0x10000000`). Ghidra found eight direct
+callers of `FUN_118ac710`, so a hook on the shared function needs a gameplay
+caller or camera identity check. See `research/ghidra_tp_camera_callers.py`
+to reproduce the caller list and decompile the observed gameplay caller.
+
+The current project instructions keep saves read-only. Before any further live
+position writes, establish a verified way to prevent those writes from reaching
+the real saves through autosave. The prior backup is recovery evidence, not
+save isolation.
+
 **Follow-up roll probe.** An opt-in diagnostic rotates the rendered camera
 basis on writable 896-byte `WRITE_DISCARD` uploads. Launch with
 `pwsh -NoProfile -File tools/build/launch_game.ps1 -RollProbe 30`; omit the

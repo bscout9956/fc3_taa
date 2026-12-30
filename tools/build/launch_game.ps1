@@ -85,8 +85,6 @@ param(
     [switch]$Console,
     # Experimental rendered-camera roll probe, degrees (empty disables it).
     [string]$RollProbe = '',
-    # Temporary diagnostic: record stacks for decoded camera uploads.
-    [switch]$RollTrace,
     # Crash-investigation trace: FC3_TAA_CRASHLOG=1 writes hooked-method entry/exit,
     # DSV transitions, resolve begin/end and resource destruction (thread-id stamped)
     # to logs/crash.log. Pair with a build.ps1 -Diagnostic deploy.
@@ -307,7 +305,6 @@ if ($Measure -ne '0') {
 }
 if ($Console) { $env:FC3_TAA_CONSOLE = '1' }
 if ($RollProbe -ne '') { $env:FC3_TAA_TP_ROLL = $RollProbe }
-if ($RollTrace) { $env:FC3_TAA_TP_TRACE = '1'; $env:FC3_TAA_LOG = 'info' }
 
 Write-Host "launch: NOHOOKS=$NoHooks SKIP='$SkipHooks'"
 if ($Showdepth -ne '0') { Write-Host "launch: SHOWDEPTH=$Showdepth -> resolve enabled via env" }

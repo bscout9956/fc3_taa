@@ -42,11 +42,6 @@ extern "system" {
     ) -> *mut c_void;
 }
 
-#[link(name = "ntdll")]
-extern "system" {
-    fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
-}
-
 const PAGE_READWRITE: u32 = 0x04;
 const FILE_MAP_READ: u32 = 0x0004;
 const FILE_MAP_WRITE: u32 = 0x0002;
@@ -687,7 +682,7 @@ fn decode(f: &[f32]) -> Result<Camera, &'static str> {
 ///
 /// # Safety
 /// `ptr` must point to a writable mapping of at least `len` bytes.
-pub(crate) unsafe fn probe_view_roll(res: usize, ptr: usize, len: usize, map_kind: u32) {
+pub(crate) unsafe fn probe_view_roll(ptr: usize, len: usize, map_kind: u32) {
     static ROLL: OnceLock<Option<f32>> = OnceLock::new();
     let angle = *ROLL.get_or_init(|| {
         std::env::var("FC3_TAA_TP_ROLL")
@@ -708,19 +703,6 @@ pub(crate) unsafe fn probe_view_roll(res: usize, ptr: usize, len: usize, map_kin
         *value = read_f32(p, i * 4);
     }
     let Ok(cam) = decode(&f) else { return };
-    static TRACE: OnceLock<bool> = OnceLock::new();
-    if *TRACE.get_or_init(|| std::env::var_os("FC3_TAA_TP_TRACE").is_some())
-        && crate::game::gamestate::poll() == Some(crate::game::gamestate::STATE_IN_GAME)
-    {
-        static SEEN: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
-        if SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new())).lock()
-            .is_ok_and(|mut seen| seen.len() < 12 && seen.insert(res))
-        {
-            let mut frames = [ptr::null_mut(); 16];
-            let count = RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), ptr::null_mut());
-            log::info!("tp: camera upload res={res:#x} stack={:?}", &frames[..count as usize]);
-        }
-    }
     let (s, c) = angle.sin_cos();
     for j in 0..3 {
         let right = cam.r[0][j];
